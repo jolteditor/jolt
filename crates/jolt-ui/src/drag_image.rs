@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt
 // - platform/platform-impl/src/com/intellij/ui/drag/DialogDragImageView.kt
+// - platform/util/ui/src/com/intellij/ui/ScreenUtil.java
 
 //! A click-through drag image which can follow a captured drag beyond the
 //! source window. Wayland uses the in-window image, like GlassPaneDragImageView.
@@ -23,6 +24,81 @@ pub fn inline_offset(pointer: Point<Pixels>, anchor: Point<Pixels>, size: Size<P
 fn center(size: Size<Pixels>) -> Point<Pixels> {
     point((size.width / 2.).floor(), (size.height / 2.).floor())
 }
+/// DockManagerImpl.createNewDockContainerFor centres the preferred editor
+/// size at the device point, then ScreenUtil moves and crops the rectangle.
+fn fit_drop(pointer: Point<Pixels>, preferred: Size<Pixels>, work: Bounds<Pixels>, decoration: Pixels) -> Bounds<Pixels> {
+    let width = preferred.width.min(work.size.width);
+    let height = preferred.height.min((work.size.height - decoration).max(px(1.)));
+    let origin = pointer - center(preferred);
+    let left = origin.x.clamp(work.left(), work.right() - width);
+    let top = origin.y.clamp(work.top(), (work.bottom() - height - decoration).max(work.top()));
+    Bounds::new(point(left, top), gpui::size(width, height))
+}
+
+/// Convert the pointer into the coordinate space expected by the destination
+/// GPUI display. Cocoa uses display-local points, Windows global logical pixels.
+pub fn detached_bounds(
+    source: &Window,
+    pointer: Point<Pixels>,
+    preferred: Size<Pixels>,
+    cx: &App,
+) -> (Option<gpui::DisplayId>, Bounds<Pixels>) {
+    #[allow(unused_mut)]
+    let mut position = source.bounds().origin + pointer;
+    let mut display = source.display(cx).or_else(|| cx.primary_display());
+
+    #[cfg(target_os = "macos")]
+    let decoration = {
+        use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+        use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+        // AppKit's origin is at the lower left of the primary display.
+        // CGDisplayBounds uses its upper left. Both already use points,
+        // independently of the Retina backing scale.
+        if let Some(p) = Platform::screen(source, pointer) {
+            let global = point(p.x, px(CGDisplayBounds(CGMainDisplayID()).size.height as f32) - p.y);
+            for candidate in cx.displays() {
+                let origin = CGDisplayBounds(u64::from(candidate.id()) as u32).origin;
+                let local = global - point(px(origin.x as f32), px(origin.y as f32));
+                if candidate.bounds().contains(&local) {
+                    position = local;
+                    display = Some(candidate);
+                    break;
+                }
+            }
+        }
+        // GPUI's window bounds describe the content size but the frame's
+        // top-left. Leave room for the native, non-transparent title bar.
+        let style =
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::Miniaturizable;
+        let frame = NSWindow::frameRectForContentRect_styleMask(Default::default(), style, objc2::MainThreadMarker::new().unwrap());
+        px(frame.size.height as f32)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let decoration = px(0.);
+    #[cfg(target_os = "windows")]
+    if let Some(p) = Platform::screen(source, pointer) {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let device = windows_sys::Win32::Foundation::POINT { x: f32::from(p.x) as i32, y: f32::from(p.y) as i32 };
+        // SAFETY: the monitor handle comes from MonitorFromPoint and info
+        // is a writable MONITORINFO with its size initialized.
+        let monitor = unsafe { MonitorFromPoint(device, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if let Some(candidate) = cx.displays().into_iter().find(|d| u64::from(d.id()) == monitor as u64)
+            && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0
+        {
+            let physical = (info.rcMonitor.right - info.rcMonitor.left) as f32;
+            position = p * (f32::from(candidate.bounds().size.width) / physical);
+            display = Some(candidate);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if let Some(candidate) = cx.displays().into_iter().find(|d| d.bounds().contains(&position)) {
+        display = Some(candidate);
+    }
+    let Some(display) = display else { return (None, Bounds::centered_at(position, preferred)) };
+    (Some(display.id()), fit_drop(position, preferred, display.visible_bounds(), decoration))
+}
+
 pub struct DragWindow {
     size: Size<Pixels>,
     handle: Cell<Option<AnyWindowHandle>>,
@@ -75,7 +151,7 @@ impl DragWindow {
     ) -> Option<Rc<Self>> {
         let platform = Platform::new(source, cx)?;
         let origin = source.mouse_position() - center(size);
-        let image = Rc::new(Self { size, handle: Cell::new(None), position: Cell::new(platform.screen(source, origin)?), platform });
+        let image = Rc::new(Self { size, handle: Cell::new(None), position: Cell::new(Platform::screen(source, origin)?), platform });
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(source.bounds().origin + origin, size))),
             titlebar: None,
@@ -123,7 +199,7 @@ impl DragWindow {
     }
     pub fn move_to(&self, source: &Window, pointer: Point<Pixels>, cx: &mut App) {
         let origin = pointer - center(self.size);
-        let Some(position) = self.platform.screen(source, origin) else { return };
+        let Some(position) = Platform::screen(source, origin) else { return };
         if self.position.replace(position) == position {
             return;
         }
@@ -145,7 +221,7 @@ impl Platform {
         // callbacks run on AppKit's main thread.
         Some(unsafe { handle.ns_view.cast().as_ref() })
     }
-    fn screen(&self, source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+    fn screen(source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
         let view = Self::view(source)?;
         let y = f64::from(f32::from(origin.y));
         let p =
@@ -171,7 +247,7 @@ impl Platform {
         matches!(raw(source)?, RawWindowHandle::Win32(_))
             .then(|| Self { executor: cx.foreground_executor().clone(), pending: Default::default() })
     }
-    fn screen(&self, source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+    fn screen(source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
         let RawWindowHandle::Win32(h) = raw(source)? else { return None };
         let scale = source.scale_factor();
         let mut p = windows_sys::Win32::Foundation::POINT {
@@ -221,7 +297,7 @@ impl Platform {
         let (connection, _) = x11rb::connect(None).ok()?;
         Some(Self { connection })
     }
-    fn screen(&self, source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+    fn screen(source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
         Some((source.bounds().origin + origin) * source.scale_factor())
     }
     fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
@@ -248,7 +324,7 @@ impl Platform {
     fn new(_: &Window, _: &App) -> Option<Self> {
         None
     }
-    fn screen(&self, _: &Window, _: Point<Pixels>) -> Option<Point<Pixels>> {
+    fn screen(_: &Window, _: Point<Pixels>) -> Option<Point<Pixels>> {
         None
     }
     fn place(&self, _: &Window, _: Point<Pixels>, _: bool) {}
@@ -258,6 +334,23 @@ impl Platform {
 mod tests {
     use super::*;
     use gpui::size;
+    #[test]
+    fn oversized_editor_fits_the_destination_including_its_frame() {
+        let work = Bounds::new(point(px(0.), px(32.)), size(px(1200.), px(800.)));
+        let result = fit_drop(point(px(1190.), px(820.)), size(px(2000.), px(1100.)), work, px(24.));
+        assert_eq!(result.origin, work.origin);
+        assert_eq!(result.size, size(px(1200.), px(776.)));
+    }
+
+    #[test]
+    fn smaller_editor_keeps_its_size_on_a_negative_origin_display() {
+        let work = Bounds::new(point(px(-1500.), px(-30.)), size(px(1500.), px(1000.)));
+        let preferred = size(px(650.), px(400.));
+        let result = fit_drop(point(px(-20.), px(0.)), preferred, work, px(0.));
+        assert_eq!(result.origin, point(px(-650.), px(-30.)));
+        assert_eq!(result.size, preferred);
+    }
+
     #[test]
     fn inline_drag_tracks_the_cursor_and_stays_in_the_viewport() {
         let viewport = size(px(800.), px(600.));

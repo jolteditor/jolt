@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/actions/EditSourceInNewWindowAction.java
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileEditorManagerImpl.kt
 
@@ -68,9 +69,18 @@ impl EditorArea {
             return;
         }
         let path = tab.path.clone();
-        let center = position.map_or(window.bounds().center(), |pos| window.bounds().origin + pos);
-        let bounds = Bounds::centered_at(center, window.viewport_size());
+        // EditorTabbedContainerDragOutDelegate passes the editor window size.
+        let preferred = self
+            .groups
+            .panes
+            .get(&source)
+            .map(|s| s.get())
+            .filter(|s| s.width > px(0.) && s.height > px(0.))
+            .unwrap_or(window.viewport_size());
+        let pointer = position.unwrap_or_else(|| Bounds::new(gpui::Point::default(), window.viewport_size()).center());
+        let (display_id, bounds) = jolt_ui::drag_image::detached_bounds(window, pointer, preferred, cx);
         let options = WindowOptions {
+            display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(tab.name.clone()), ..Default::default() }),
             ..Default::default()

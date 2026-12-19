@@ -1104,6 +1104,7 @@ impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vertical = TabOptions::get(cx).vertical();
         for side in self.tabs.iter().flat_map(|t| std::iter::once(t.side).chain(t.mirrors.keys().copied())) {
+            self.groups.panes.entry(side).or_default();
             let handle = self.groups.scroll.entry(side).or_default();
             if self.groups.bars.get(&side).is_none_or(|bar| bar.vertical() != vertical) {
                 self.groups.bars.insert(side, jolt_ui::scrollbar::TabsScrollBar::new(handle, vertical, cx));

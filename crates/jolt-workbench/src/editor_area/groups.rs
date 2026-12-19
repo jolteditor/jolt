@@ -109,6 +109,7 @@ pub(super) struct Groups {
     pub drag: Option<DragTab>,
     pub image: Option<gpui::WeakEntity<DragImage>>,
     pub target: Option<(usize, Zone)>,
+    pub panes: BTreeMap<usize, std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>>,
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
     pub selected: BTreeMap<usize, PathBuf>,
@@ -292,6 +293,7 @@ impl EditorArea {
         if !self.groups.layout.prune(&used) {
             self.groups.layout = Layout::default()
         }
+        self.groups.panes.retain(|n, _| used(*n));
         self.groups.bars.retain(|n, _| used(*n));
         self.groups.scroll.retain(|n, _| used(*n));
         self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
@@ -497,6 +499,9 @@ impl EditorArea {
         div().size_full().min_h_0().min_w_0().child(
             div()
                 .id(("editor-group", side))
+                .when_some(self.groups.panes.get(&side).cloned(), |d, pane| {
+                    d.child(canvas(|_, _, _| {}, move |bounds, _, _, _| pane.set(bounds.size)).absolute().size_full())
+                })
                 .flex()
                 .when(!options.vertical() && !options.after(), |d| d.flex_col())
                 .when(!options.vertical() && options.after(), |d| d.flex_col_reverse())
