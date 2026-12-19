@@ -125,3 +125,27 @@ is activated so its header actions remain visible. On macOS, the debug port's
 `layer` command reports the backing layer's size, scale, gravity and live resize
 state. The check verifies top-left placement at each size. Ordinary screenshots
 alone cannot detect stretching of the previous drawable by the compositor.
+
+## Drag tabs between displays
+
+Use a disposable project window with a text file open. Choose a source pane
+larger than the destination work area, then repeat with a narrow split. Include
+a destination with a different scale and a negative desktop origin when available.
+
+1. Start a tab drag with `down` and `move`. While over the editor, use
+   `windows`, `use N` and `capture` to inspect the separate tab label.
+2. Return to the source with `use 0`. Move over the Project tool window and
+   then beyond the main window onto the other display. Capture the preview at
+   each step. Expect the dragged document's visible lines and scroll position,
+   with the longer edge scaled to about 220 logical points. Check `layer` on
+   macOS to distinguish a scale change from a change in logical size.
+3. Move back over the editor. Verify the label returns and Escape closes
+   the preview. Repeat with a single move from the tab to the other display.
+4. Release there with `up`. Check the actual native window frame against
+   the destination's usable bounds, including the title bar. A small split
+   should retain its pane size. A large one should fit entirely on screen.
+   On macOS GPUI reports display-local bounds, so also check global position
+   in the window server's window list.
+
+On Wayland inspect the inline image in the source window. The compositor
+controls placement of the detached window.

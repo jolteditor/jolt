@@ -109,6 +109,7 @@ pub(super) struct Groups {
     pub drag: Option<DragTab>,
     pub image: Option<gpui::WeakEntity<DragImage>>,
     pub target: Option<(usize, Zone)>,
+    pub area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     pub panes: BTreeMap<usize, std::rc::Rc<std::cell::Cell<gpui::Size<Pixels>>>>,
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
@@ -163,13 +164,40 @@ impl Render for DividerImage {
     }
 }
 
+// DockManagerImpl.MyDragSession preserves the component
+// aspect ratio with a 220-point longest edge and truncates both dimensions.
+fn thumbnail_size(size: gpui::Size<Pixels>) -> (gpui::Size<Pixels>, f32) {
+    let scale = 220.0 / f64::from(f32::from(size.width.max(size.height)));
+    let scaled = size.map(|length| px((f64::from(f32::from(length)) * scale).floor().max(1.) as f32));
+    (scaled, scale as f32)
+}
 struct DragLabel {
+    thumbnail: Option<jolt_editor::EditorThumbnail>,
+    outside: bool,
     owner: gpui::WeakEntity<EditorArea>,
     drag: DragTab,
     size: gpui::Size<Pixels>,
 }
+impl DragLabel {
+    fn image_size(&self) -> gpui::Size<Pixels> {
+        if self.outside
+            && let Some(snapshot) = &self.thumbnail
+        {
+            thumbnail_size(snapshot.size()).0
+        } else {
+            self.size
+        }
+    }
+}
 impl Render for DragLabel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div().overflow_hidden().opacity(1. - 0.1);
+        if self.outside
+            && let Some(snapshot) = &self.thumbnail
+        {
+            let (size, ratio) = thumbnail_size(snapshot.size());
+            return root.w(size.width).h(size.height).bg(editor::background(cx.theme())).child(snapshot.render(ratio, cx));
+        }
         let DragTab(index, side) = self.drag;
         let tab = self
             .owner
@@ -179,15 +207,12 @@ impl Render for DragLabel {
         // DockManagerImpl.DragImageDialog uses 10% transparency. Like
         // JBTabsImpl.startDropOver, paint the real tab with its own UI font.
         let theme = cx.theme();
-        div()
-            .w(self.size.width)
+        root.w(self.size.width)
             .h(self.size.height)
-            .overflow_hidden()
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
             .text_color(editor_tabs::foreground(theme))
             .bg(editor_tabs::background(theme))
-            .opacity(1. - 0.1)
             .children(tab)
     }
 }
@@ -208,16 +233,53 @@ impl DragImage {
         window: &Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let label = cx.new(|_| DragLabel { owner, drag, size });
+        // Capture the dragged view, even if a different tab is selected.
+        let thumbnail = owner
+            .read_with(cx, |area, _| {
+                let t = area.tabs.get(drag.0)?;
+                let content = if t.side == drag.1 { &t.content } else { t.mirrors.get(&drag.1)? };
+                match content {
+                    TabContent::Editor(ed) => Some(ed.clone()),
+                    _ => None,
+                }
+            })
+            .ok()
+            .flatten()
+            .map(|ed| ed.update(cx, |ed, cx| ed.thumbnail(window, cx)));
+        // GPUI only sends DragMoveEvent after the move that starts a drag.
+        let outside =
+            owner.read_with(cx, |area, cx| Self::outside(window.mouse_position(), area.groups.area.get(), window, cx)).unwrap_or_default();
+        let label = cx.new(|_| DragLabel { owner, drag, size, thumbnail, outside });
+        let size = label.read(cx).image_size();
         let source = window.window_handle();
         cx.new(|cx| {
             let popup = jolt_ui::drag_image::DragWindow::open(label.clone(), size, window, cx);
             Self { label, popup, size, offset, source }
         })
     }
-    pub fn follow(&self, position: gpui::Point<Pixels>, window: &Window, cx: &mut App) {
+    fn outside(position: gpui::Point<Pixels>, mut area: Bounds<Pixels>, window: &Window, cx: &App) -> bool {
+        // DockableEditorTabbedContainer.extendAcceptArea, TabsUtil.UNSCALED_DROP_TOLERANCE.
+        let opts = TabOptions::get(cx);
+        if !opts.vertical() && !opts.hidden() {
+            let tolerance = px(15.);
+            if !opts.after() {
+                area.origin.y -= tolerance
+            }
+            area.size.height += tolerance;
+        }
+        !area.contains(&position) || !Bounds::new(gpui::Point::default(), window.viewport_size()).contains(&position)
+    }
+    pub fn follow(&mut self, position: gpui::Point<Pixels>, area: Bounds<Pixels>, window: &Window, cx: &mut App) {
+        let outside = Self::outside(position, area, window, cx);
+        if self.label.read(cx).outside != outside {
+            self.size = self.label.update(cx, |label, cx| {
+                label.outside = outside;
+                cx.notify();
+                label.image_size()
+            });
+        }
         if let Some(popup) = &self.popup {
-            popup.move_to(window, position, cx)
+            popup.move_to(window, position, self.size, cx)
         }
     }
 }
@@ -614,6 +676,14 @@ impl EditorArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editor_preview_preserves_aspect_and_truncates() {
+        let size = |w, h| gpui::size(px(w), px(h));
+        assert_eq!(thumbnail_size(size(800., 1000.)).0, size(176., 220.));
+        // 1200 * (220.0 / 1200) is just below 220 in double precision.
+        assert_eq!(thumbnail_size(size(800., 1200.)).0, size(146., 219.));
+        assert_eq!(thumbnail_size(size(1200., 800.)).0, size(219., 146.));
+    }
     #[test]
     fn trapezoids_follow_the_closest_relative_edge() {
         assert_eq!(Zone::at(0.05, 0.1), Zone::Left);

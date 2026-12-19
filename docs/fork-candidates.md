@@ -446,3 +446,13 @@ be rediscovered.
   Wayland file drag currently passes no icon surface to the compositor.
 - **Fork** could supply a compositor-managed drag icon when GPUI exposes
   an internal drag session with a custom Wayland icon and cancellation events.
+
+### The longest edge of an editor drag image can lose a pixel
+
+- **Community** computes a double-precision scale in `DockManagerImpl.MyDragSession`
+  in `platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt`.
+  It multiplies each dimension by the scale and truncates. For a 1,200-point
+  edge, the product is just below 220 and the image ends up 219 points wide.
+- **Jolt** preserves that calculation in `jolt_workbench::editor_area::groups::thumbnail_size`.
+- **Fork** could set the longer edge to the intended size directly and round
+  only the shorter edge.

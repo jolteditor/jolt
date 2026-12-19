@@ -19,7 +19,7 @@ pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
-pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, Position};
+pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorThumbnail, Position};
 pub use search::SearchOptions;
 pub use search_bar::{FindHistory, FindSettings};
 pub use settings::EditorSettings;

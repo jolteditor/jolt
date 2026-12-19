@@ -1112,10 +1112,12 @@ impl Render for EditorArea {
         }
         let window: &Window = window;
         let cx: &Context<Self> = cx;
+        let area = self.groups.area.clone();
         // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the
         // header height).
         div()
             .id("editor-area")
+            .child(canvas(|_, _, _| {}, move |bounds, _, _, _| area.set(bounds)).absolute().size_full())
             .capture_key_down(cx.listener(|area, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     && area.groups.image.as_ref().is_some_and(|image| image.upgrade().is_some())
@@ -1130,7 +1132,7 @@ impl Render for EditorArea {
             }))
             .on_drag_move(cx.listener(|area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
                 if let Some(image) = &area.groups.image {
-                    let _ = image.update(cx, |image, cx| image.follow(event.event.position, window, cx));
+                    let _ = image.update(cx, |image, cx| image.follow(event.event.position, event.bounds, window, cx));
                 }
             }))
             .on_mouse_up_out(

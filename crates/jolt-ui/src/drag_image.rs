@@ -100,9 +100,8 @@ pub fn detached_bounds(
 }
 
 pub struct DragWindow {
-    size: Size<Pixels>,
     handle: Cell<Option<AnyWindowHandle>>,
-    position: Cell<Point<Pixels>>,
+    position: Cell<Bounds<Pixels>>,
     platform: Platform,
 }
 
@@ -110,7 +109,7 @@ struct Platform {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     executor: gpui::ForegroundExecutor,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pending: Rc<Cell<Option<Point<Pixels>>>>,
+    pending: Rc<Cell<Option<Bounds<Pixels>>>>,
     #[cfg(target_os = "linux")]
     connection: x11rb::rust_connection::RustConnection,
 }
@@ -119,7 +118,7 @@ struct Platform {
 impl Platform {
     // Moving a native window can synchronously invoke GPUI's on_moved
     // callback. Release the App borrow first and coalesce queued positions.
-    fn queue_move(&self, origin: Point<Pixels>, place: impl FnOnce(Point<Pixels>) + 'static) {
+    fn queue_move(&self, origin: Bounds<Pixels>, place: impl FnOnce(Bounds<Pixels>) + 'static) {
         if self.pending.replace(Some(origin)).is_some() {
             return;
         }
@@ -151,7 +150,8 @@ impl DragWindow {
     ) -> Option<Rc<Self>> {
         let platform = Platform::new(source, cx)?;
         let origin = source.mouse_position() - center(size);
-        let image = Rc::new(Self { size, handle: Cell::new(None), position: Cell::new(Platform::screen(source, origin)?), platform });
+        let image =
+            Rc::new(Self { handle: Cell::new(None), position: Cell::new(Bounds::new(Platform::screen(source, origin)?, size)), platform });
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(source.bounds().origin + origin, size))),
             titlebar: None,
@@ -197,9 +197,10 @@ impl DragWindow {
     pub fn visible(&self) -> bool {
         self.handle.get().is_some()
     }
-    pub fn move_to(&self, source: &Window, pointer: Point<Pixels>, cx: &mut App) {
-        let origin = pointer - center(self.size);
+    pub fn move_to(&self, source: &Window, pointer: Point<Pixels>, size: Size<Pixels>, cx: &mut App) {
+        let origin = pointer - center(size);
         let Some(position) = Platform::screen(source, origin) else { return };
+        let position = Bounds::new(position, size);
         if self.position.replace(position) == position {
             return;
         }
@@ -229,14 +230,21 @@ impl Platform {
         let p = view.window()?.convertPointToScreen(view.convertPoint_toView(p, None));
         Some(point(px(p.x as f32), px(p.y as f32)))
     }
-    fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
+    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: bool) {
         let Some(native) = Self::view(window).and_then(|v| v.window()) else { return };
         if init {
             native.setIgnoresMouseEvents(true);
             native.setHasShadow(false);
         }
-        self.queue_move(origin, move |origin| {
-            native.setFrameTopLeftPoint(objc2_foundation::NSPoint::new(f32::from(origin.x) as f64, f32::from(origin.y) as f64))
+        self.queue_move(bounds, move |bounds| {
+            use objc2_foundation::{NSPoint, NSRect, NSSize};
+            let top = NSPoint::new(f32::from(bounds.origin.x) as f64, f32::from(bounds.origin.y) as f64);
+            let size = NSSize::new(f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64);
+            if native.frame().size == size {
+                native.setFrameTopLeftPoint(top)
+            } else {
+                native.setFrame_display(NSRect::new(NSPoint::new(top.x, top.y - size.height), size), true);
+            }
         });
     }
 }
@@ -258,7 +266,7 @@ impl Platform {
         let ok = unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h.hwnd.get() as _, &mut p) };
         (ok != 0).then(|| point(px(p.x as f32), px(p.y as f32)))
     }
-    fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
+    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: bool) {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let Some(RawWindowHandle::Win32(h)) = raw(window) else { return };
         let hwnd = h.hwnd.get() as _;
@@ -270,7 +278,9 @@ impl Platform {
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             }
         }
-        self.queue_move(origin, move |origin| {
+        let scale = window.scale_factor();
+        self.queue_move(bounds, move |bounds| {
+            let origin = bounds.origin;
             // SAFETY: queued moves are discarded with the drag. Check the HWND
             // in case the platform has already destroyed the popup.
             unsafe {
@@ -280,9 +290,9 @@ impl Platform {
                         HWND_TOPMOST,
                         f32::from(origin.x) as i32,
                         f32::from(origin.y) as i32,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOSIZE,
+                        (f32::from(bounds.size.width) * scale).round() as i32,
+                        (f32::from(bounds.size.height) * scale).round() as i32,
+                        SWP_NOACTIVATE,
                     );
                 }
             }
@@ -300,7 +310,7 @@ impl Platform {
     fn screen(source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
         Some((source.bounds().origin + origin) * source.scale_factor())
     }
-    fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
+    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: bool) {
         use x11rb::{
             connection::Connection,
             protocol::{
@@ -313,7 +323,12 @@ impl Platform {
         if init {
             let _ = self.connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[]);
         }
-        let bounds = ConfigureWindowAux::new().x(f32::from(origin.x).round() as i32).y(f32::from(origin.y).round() as i32);
+        let scale = window.scale_factor();
+        let bounds = ConfigureWindowAux::new()
+            .x(f32::from(bounds.origin.x).round() as i32)
+            .y(f32::from(bounds.origin.y).round() as i32)
+            .width((f32::from(bounds.size.width) * scale).round() as u32)
+            .height((f32::from(bounds.size.height) * scale).round() as u32);
         let _ = self.connection.configure_window(id, &bounds);
         let _ = self.connection.flush();
     }
@@ -327,7 +342,7 @@ impl Platform {
     fn screen(_: &Window, _: Point<Pixels>) -> Option<Point<Pixels>> {
         None
     }
-    fn place(&self, _: &Window, _: Point<Pixels>, _: bool) {}
+    fn place(&self, _: &Window, _: Bounds<Pixels>, _: bool) {}
 }
 
 #[cfg(test)]

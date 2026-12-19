@@ -1,5 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (getComponentImage)
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SelectWordHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/UnSelectWordHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleColumnModeAction.java
@@ -339,8 +340,47 @@ impl Colors {
     }
 }
 
+/// Frozen at drag start. Painting it never registers an input handler or
+/// writes the miniature layout back into the live editor.
+#[derive(Clone)]
+pub struct EditorThumbnail {
+    frame: Frame,
+    gutter: GutterLayout,
+    size: gpui::Size<Pixels>,
+}
+impl EditorThumbnail {
+    pub fn size(&self) -> gpui::Size<Pixels> {
+        self.size
+    }
+    pub fn render(&self, ratio: f32, cx: &App) -> impl IntoElement + use<> {
+        let mut frame = self.frame.clone();
+        let mut gutter = self.gutter;
+        gutter.width *= ratio;
+        gutter.line_numbers_x *= ratio;
+        gutter.line_numbers_width *= ratio;
+        gutter.annotations_width *= ratio;
+        gutter.separator_x *= ratio;
+        frame.thumbnail = true;
+        frame.line_height *= ratio;
+        frame.scroll = frame.scroll * ratio;
+        frame.font_size *= ratio;
+        frame.number_font_size *= ratio;
+        frame.metrics.space_width *= ratio;
+        frame.metrics.ascent = (frame.metrics.ascent as f32 * ratio).round() as i32;
+        frame.metrics.line_height = f32::from(frame.line_height).ceil() as i32;
+        frame.metrics.font = FontMetrics::new(&frame.font.family, frame.font_size, gpui::FontWeight::NORMAL, cx);
+        frame.number_metrics = FontMetrics::new(&frame.font.family, frame.number_font_size, gpui::FontWeight::NORMAL, cx);
+        frame.caret_visible = false;
+        frame.annotation = None;
+        frame.canvas(gutter, true)
+    }
+}
+
 /// Everything a paint needs, taken from the editor and theme when it renders.
+#[derive(Clone)]
 struct Frame {
+    thumbnail: bool,
+    line_height: Pixels,
     projection: Option<Rc<projection::Projection>>,
     secondary: Vec<Span>,
     embedded: Option<SharedString>,
@@ -1716,6 +1756,15 @@ impl Editor {
         self.preferred_column = preferred;
     }
 
+    /// JBTabsImpl.getComponentImage uses the component's last laid-out size.
+    pub fn thumbnail(&self, window: &Window, cx: &Context<Self>) -> EditorThumbnail {
+        let mut size = self.painted.get().0.size;
+        if size.width <= px(0.) || size.height <= px(0.) {
+            size = gpui::size(px(500.), px(500.))
+        }
+        EditorThumbnail { frame: self.frame(window, cx), gutter: self.gutter(cx), size }
+    }
+
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
         let (matches, match_fills, current_match) = self.visible_search(window, cx);
         let theme = cx.theme();
@@ -1725,6 +1774,8 @@ impl Editor {
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
         let span = |(a, b)| (pos(a), pos(b));
         Frame {
+            thumbnail: false,
+            line_height: metrics.line_height_px(),
             projection: projection.clone(),
             embedded: self.embedded.clone(),
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
@@ -1862,18 +1913,7 @@ impl Render for Editor {
                 horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
             // In the legacy style the horizontal bar is opaque and takes its height from the view.
-            .child(
-                div().size_full().pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) }).child(
-                    canvas(
-                        move |bounds, window, _| {
-                            let layout = frame.layout(bounds, gutter, dragging, window);
-                            (frame, layout)
-                        },
-                        move |bounds, (frame, layout), window, cx| frame.paint(bounds, gutter, layout, window, cx),
-                    )
-                    .size_full(),
-                ),
-            )
+            .child(div().size_full().pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) }).child(frame.canvas(gutter, dragging)))
             // An embedded editor has none of the file editor's decorations.
             .when(embedded.is_none(), |main| {
                 main
@@ -1935,8 +1975,18 @@ struct TextLayout {
 }
 
 impl Frame {
+    fn canvas(self, gutter: GutterLayout, dragging: bool) -> impl IntoElement {
+        canvas(
+            move |bounds, window, _| {
+                let layout = self.layout(bounds, gutter, dragging, window);
+                (self, layout)
+            },
+            move |bounds, (frame, layout), window, cx| frame.paint(bounds, gutter, layout, window, cx),
+        )
+        .size_full()
+    }
     fn layout(&self, bounds: Bounds<Pixels>, gutter: GutterLayout, dragging: bool, window: &mut Window) -> TextLayout {
-        let line_height = self.metrics.line_height_px();
+        let line_height = self.line_height;
         let first = (self.scroll.y / line_height).floor().max(0.) as usize;
         let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize).min(self.document.line_count());
         let text_area = Bounds::from_corners(point(bounds.origin.x + px(gutter.width), bounds.origin.y), bounds.bottom_right());
@@ -1974,14 +2024,18 @@ impl Frame {
 
     fn paint(self, bounds: Bounds<Pixels>, gutter: GutterLayout, layout: TextLayout, window: &mut Window, cx: &mut App) {
         // Typed text and input methods reach the editor through its input handler.
-        window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
+        if !self.thumbnail {
+            window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
+        }
         let TextLayout { first, last, text, selection, selected_text } = layout;
-        window.set_cursor_style(gpui::CursorStyle::IBeam, &text);
+        if !self.thumbnail {
+            window.set_cursor_style(gpui::CursorStyle::IBeam, &text);
+        }
         for hit in &selected_text {
             window.set_cursor_style(gpui::CursorStyle::Arrow, hit);
         }
         let text_area = text.bounds;
-        let line_height = self.metrics.line_height_px();
+        let line_height = self.line_height;
         let embedded = self.embedded.is_some();
         let settings = EditorSettings::get(cx);
         let line_numbers = settings.line_numbers && !embedded;
@@ -2277,6 +2331,9 @@ impl Frame {
                 }
             }
         }
+        if self.thumbnail {
+            return;
+        }
         // The widest line seen so far: measuring every line of a giant file is not affordable.
         if self.projection.is_some() && bounds.size.width != self.painted.get().0.size.width {
             window.refresh();
@@ -2306,7 +2363,7 @@ impl Frame {
     ) -> Vec<Row> {
         let scale = window.scale_factor();
         let snap = |value: f32| if to_pixels { snap(value, scale) } else { value };
-        let line_height = self.metrics.line_height_px();
+        let line_height = self.line_height;
         let text_x = text_area.origin.x - self.scroll.x;
         let mut rows = Vec::new();
         for line in start.line.max(first.saturating_sub(1))..=end.line.min(last) {
@@ -2321,7 +2378,7 @@ impl Frame {
             let left = f32::from(text_x + display.x_for_column(from, &shaped, &self.metrics));
             let right = f32::from(text_x + display.x_for_column(to, &shaped, &self.metrics)) + stub;
             let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
-            rows.push(Row { top: snap(top), bottom: snap(top + self.metrics.line_height as f32), left: snap(left), right: snap(right) });
+            rows.push(Row { top: snap(top), bottom: snap(top + f32::from(self.line_height)), left: snap(left), right: snap(right) });
         }
         rows
     }
