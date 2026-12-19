@@ -238,6 +238,11 @@ pub struct Tree<T: TreeId> {
     rows: Vec<TreeRow<T>>,
     expanded: HashSet<T>,
     selected: Option<T>,
+    /// With `DISCONTIGUOUS_TREE_SELECTION`, the other selected rows beside the lead, and the row
+    /// a Shift click extends from.
+    multiple: bool,
+    also_selected: Vec<T>,
+    anchor: Option<T>,
     hovered: Option<T>,
     layout: TreeLayout,
     style: TreeStyle,
@@ -351,6 +356,9 @@ impl<T: TreeId> Tree<T> {
             rows: Vec::new(),
             expanded: HashSet::new(),
             selected: None,
+            multiple: false,
+            also_selected: Vec::new(),
+            anchor: None,
             hovered: None,
             layout,
             style: TreeStyle::Default,
@@ -770,15 +778,32 @@ impl<T: TreeId> Tree<T> {
         self.selected.as_ref()
     }
 
+    /// Allows selecting several rows (`TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION`): a
+    /// Cmd (Ctrl) click toggles a row, a Shift click selects the rows from the anchor.
+    pub fn set_multiple_selection(&mut self, multiple: bool) {
+        self.multiple = multiple;
+    }
+
+    /// The selected rows in their order (`getSelectionPaths`), the lead among them.
+    pub fn selection(&self) -> Vec<&T> {
+        self.rows.iter().map(|row| &row.id).filter(|id| self.selected.as_ref() == Some(*id) || self.also_selected.contains(id)).collect()
+    }
+
+    fn is_selected(&self, id: &T) -> bool {
+        self.selected.as_ref() == Some(id) || self.also_selected.contains(id)
+    }
+
     pub fn hovered(&self) -> Option<&T> {
         self.hovered.as_ref()
     }
 
     /// Selects a node and scrolls to it.
     pub fn select(&mut self, id: Option<T>, cx: &mut Context<Self>) {
-        if self.selected == id {
+        self.anchor = id.clone();
+        if self.selected == id && self.also_selected.is_empty() {
             return;
         }
+        self.also_selected.clear();
         self.selected = id.clone();
         if let Some(index) = self.selected_index() {
             self.scroll_handle.scroll_to_item(index, ScrollStrategy::Nearest);
@@ -934,6 +959,33 @@ impl<T: TreeId> Tree<T> {
         if self.is_separator(&row.id) {
             return;
         }
+        // `BasicTreeUI.selectPathForEvent`: a toggle or an extension keeps the other rows.
+        let toggle = event.modifiers.platform || event.modifiers.control;
+        if self.multiple && !self.popup && (toggle || event.modifiers.shift) {
+            let lead = row.id.clone();
+            if event.modifiers.shift {
+                let from = self.anchor.as_ref().and_then(|anchor| self.rows.iter().position(|r| &r.id == anchor)).unwrap_or(index);
+                let (start, end) = (from.min(index), from.max(index));
+                self.also_selected = self.rows[start..=end].iter().map(|r| r.id.clone()).filter(|id| *id != lead).collect();
+                self.selected = Some(lead.clone());
+            } else if self.is_selected(&lead) {
+                // A toggled lead hands over to another selected row.
+                if self.selected.as_ref() == Some(&lead) {
+                    self.selected = self.also_selected.pop();
+                } else {
+                    self.also_selected.retain(|id| *id != lead);
+                }
+            } else {
+                if let Some(previous) = self.selected.take() {
+                    self.also_selected.push(previous);
+                }
+                self.selected = Some(lead.clone());
+                self.anchor = Some(lead.clone());
+            }
+            cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+            cx.notify();
+            return;
+        }
         self.select(Some(row.id.clone()), cx);
         if self.popup {
             // `toggleClickCount` 1: a node toggles, a leaf is chosen.
@@ -955,7 +1007,7 @@ impl<T: TreeId> Tree<T> {
     fn right_mouse_down(&mut self, index: Option<usize>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let id = index.and_then(|index| self.rows.get(index)).map(|row| row.id.clone());
-        if id.is_some() {
+        if id.as_ref().is_some_and(|id| !self.is_selected(id)) {
             self.select(id.clone(), cx);
         }
         cx.emit(TreeEvent::ContextMenu { id, position: event.position });
@@ -987,7 +1039,7 @@ impl<T: TreeId> Tree<T> {
                 .into_any_element();
         }
         let custom_control = self.custom_controls.as_ref().and_then(|control| control(&row.id));
-        let selected = self.selected.as_ref() == Some(&row.id);
+        let selected = self.is_selected(&row.id);
         let hovered = self.hovered.as_ref() == Some(&row.id);
         let state =
             CellState { index, depth: row.depth, leaf: row.leaf, expanded: row.expanded, selected, focused, hovered, row_height: height };

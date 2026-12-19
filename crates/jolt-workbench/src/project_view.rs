@@ -87,6 +87,8 @@ impl ProjectView {
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
             let mut tree = Tree::new(layout, renderer, cx);
+            // `ProjectViewPane`'s tree selects several nodes (`DISCONTIGUOUS_TREE_SELECTION`).
+            tree.set_multiple_selection(true);
             tree.drag_rows = true;
             tree.cache_row_width();
             let names = rows.clone();
@@ -228,6 +230,11 @@ impl ProjectView {
 
     pub fn selected<'a>(&self, cx: &'a App) -> Option<&'a Path> {
         self.tree.read(cx).selected().filter(|p| !p.as_os_str().is_empty()).map(PathBuf::as_path)
+    }
+
+    /// Every selected file and folder, in the tree's order (`getSelectedPaths`).
+    pub fn selection(&self, cx: &App) -> Vec<PathBuf> {
+        self.tree.read(cx).selection().into_iter().filter(|p| !p.as_os_str().is_empty()).cloned().collect()
     }
 
     pub fn pane(&self) -> Pane {

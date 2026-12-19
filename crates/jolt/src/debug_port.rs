@@ -93,6 +93,8 @@ pub fn start(cx: &mut App) {
 struct State {
     trace: Option<trace::Trace>,
     pressed: Option<MouseButton>,
+    /// The modifiers `modifiers` holds, which the mouse commands send too.
+    held: Modifiers,
     /// The window commands act on, as an index into the app's windows (`use N`).
     target: usize,
     /// The native window `fakeactive` makes key once the command returns.
@@ -185,7 +187,7 @@ impl State {
             match command {
                 "move" => {
                     let position = at()?;
-                    let event = MouseMoveEvent { position, pressed_button: self.pressed, modifiers: Modifiers::default() };
+                    let event = MouseMoveEvent { position, pressed_button: self.pressed, modifiers: self.held };
                     if let Some(trace) = &mut self.trace {
                         trace.mark_move(window.window_handle().window_id());
                     }
@@ -198,7 +200,7 @@ impl State {
                         let event = MouseDownEvent {
                             button: MouseButton::Left,
                             position,
-                            modifiers: Modifiers::default(),
+                            modifiers: self.held,
                             click_count: number(2).map_or(1, |count| count as usize),
                             first_mouse: false,
                         };
@@ -209,7 +211,7 @@ impl State {
                         let event = MouseUpEvent {
                             button: MouseButton::Left,
                             position,
-                            modifiers: Modifiers::default(),
+                            modifiers: self.held,
                             click_count: number(2).map_or(1, |count| count as usize),
                         };
                         window.dispatch_event(PlatformInput::MouseUp(event), cx);
@@ -248,6 +250,7 @@ impl State {
                     let held = |name: &str| args.iter().any(|arg| *arg == name);
                     let modifiers =
                         Modifiers { shift: held("shift"), control: held("ctrl"), alt: held("alt"), platform: held("cmd"), function: false };
+                    self.held = modifiers;
                     let event = gpui::ModifiersChangedEvent { modifiers, capslock: Default::default() };
                     window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
                 }

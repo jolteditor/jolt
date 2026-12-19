@@ -2070,7 +2070,12 @@ impl Workbench {
                 );
             }
             // `DeleteHandler`: the safe delete dialog, then the file to the trash.
-            "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
+            // From the Project view, every selected file when the menu's is among them.
+            "$Delete" => {
+                let selection = self.project_view.read(cx).selection(cx);
+                let paths = if selection.contains(&context.path) { selection } else { vec![context.path.clone()] };
+                self.confirm_delete(paths, window, cx)
+            }
             "RenameElement" => self.show_rename(context.path.clone(), window, cx),
             // `SynchronizeCurrentFileAction.synchronizeFiles`: the folders listed again, the
             // editors of changed files read again, and the files' VCS state refreshed.
@@ -3274,7 +3279,10 @@ impl Render for Workbench {
                     // `DeleteAction` and `RenameElementAction` from the keyboard, as from the
                     // popup menu: the safe delete dialog, or the rename popup.
                     match action.id.as_ref() {
-                        "$Delete" => return this.confirm_delete(vec![path], window, cx),
+                        "$Delete" => {
+                            let paths = this.project_view.read(cx).selection(cx);
+                            return this.confirm_delete(if paths.is_empty() { vec![path] } else { paths }, window, cx);
+                        }
                         "RenameElement" => return this.show_rename(path, window, cx),
                         _ => {}
                     }
