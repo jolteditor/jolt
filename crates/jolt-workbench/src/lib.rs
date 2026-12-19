@@ -18,6 +18,7 @@ mod find_files;
 mod git_operations;
 mod git_options;
 mod island;
+mod line_status_popup;
 mod log_graph;
 mod log_view;
 pub mod main_menu;

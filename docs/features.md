@@ -59,6 +59,7 @@ Status values:
 | Large file viewer | Read-only paged viewer above 20 MB | Todo | Editor already marks such documents |
 | Live templates | Expandable code snippets | Todo | |
 | Editor context menu | Right-click menu in the editor | Partial | Generate opens an empty popup and Show Context Actions offers only scratch from selection. Go To, Refactor and Local History are submenus with every item disabled. No Git submenu |
+| Gutter menu | Right-click menu in the gutter | Partial | Annotate, Add Bookmark, Soft-Wrap and the Appearance toggles work. Add Mnemonic Bookmark, Configure Soft Wraps, Gutter Icons settings and the breadcrumbs choices are disabled. No breakpoint items, as there is no debugger |
 | Editor settings | Editor, appearance and font pages | Partial | Saved but not applied: smooth and animated caret, method separators, highlight selection occurrences, end highlighting at text end, letter spacing. No Editor > General page (Smart Home, soft wrap masks, trailing spaces, virtual space). View > Active Editor items are disabled and there is no font zoom |
 | Inlay hints | Inline type and parameter hints | Todo | Through LSP |
 | Image viewer | Opening images in the editor | Todo | |
@@ -97,7 +98,7 @@ Status values:
 |---|---|---|---|
 | Diff | File, folder, clipboard, selection and VCS comparison | Partial | Side-by-side, with previous and next difference and per-change arrows toward a side that can be edited. Show Diff works from the Commit window, the staging area, the Git Log, the Git submenu and, in a window of its own, the Push and Rollback dialogs. Compare Previous and Next File move between the changes, with a file counter; Next Difference doesn't go on to the next file. No Go to Changed File popup, unified view, whitespace or highlighting options, settings or editing. The folder comparison is a list, not a diff panel |
 | Annotate | Blame in the editor gutter | Partial | Toggling and the gutter work. No hover tooltip, no click to open the commit and no annotation popup (close, options, Show Diff, Annotate Revision) |
-| Gutter change markers | Changed-line markers and rollback in the gutter | Partial | Added, modified and deleted lines are marked against `HEAD` as the document changes, matching IntelliJ's New UI markers. No hover popup (rollback, show diff, copy), no separate staged and unstaged markers with the staging area, and no marks in the error stripe |
+| Gutter change markers | Changed-line markers and rollback in the gutter | Partial | Added, modified and deleted lines are marked against `HEAD` as the document changes, matching IntelliJ's New UI markers. Clicking one opens its popup: previous and next change, Rollback Lines, Show Diff and Copy over the old lines. The popup's old lines have no syntax or word highlighting and no right-click menu (Highlight Words); Show Diff opens the file's diff at its first change, not this one; the popup is a separate window that takes the focus, unlike IntelliJ's hint, and isn't pixel-checked yet. Markers don't widen on hover. No separate staged and unstaged markers with the staging area, and no marks in the error stripe |
 | Merge conflicts | Three-way merge tool | Todo | Merges and rebases stop at conflicts |
 | Changelists and shelf | Grouping and setting aside changes | Todo | |
 | Patches | Creating and applying patches | Todo | |

@@ -76,6 +76,54 @@ impl EditorArea {
         .detach();
     }
 
+    /// Shows a marker's popup (`LineStatusMarkerPopupService.showPopupAt`) at `anchor` in the
+    /// window, as wide as given, or under the range's last line.
+    pub(crate) fn show_line_status_popup(
+        &mut self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        range: jolt_editor::line_status::LineStatusRange,
+        anchor: Option<(gpui::Point<gpui::Pixels>, gpui::Pixels)>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(base) = self.line_status.bases.get(path).cloned().flatten() else { return };
+        let (anchor, width) = anchor.unwrap_or_else(|| editor.read(cx).line_status_anchor(&range, cx));
+        let ranges = editor.read(cx).line_status();
+        let main = window.window_handle();
+        let owner = cx.weak_entity();
+        let popup = cx.new(|_| {
+            crate::line_status_popup::LineStatusPopup::new(editor.downgrade(), owner, main, path.to_path_buf(), range, ranges, &base)
+        });
+        let height = popup.read(cx).height(cx);
+        let origin = window.bounds().origin + anchor;
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(width, gpui::px(height))))),
+            titlebar: None,
+            focus: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        cx.open_window(options, move |window, cx| {
+            // A hint closes as soon as the user moves on (`HintManager.HIDE_BY_ANY_KEY`, clicks
+            // elsewhere).
+            popup.update(cx, |_, cx| {
+                cx.observe_window_activation(window, |_, window, _| {
+                    if !window.is_window_active() {
+                        window.remove_window();
+                    }
+                })
+                .detach();
+            });
+            popup
+        })
+        .detach();
+    }
+
     /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read
     /// again (`LineStatusTrackerManager` on `VcsBaseContentProviderListener`).
     pub(super) fn reload_line_status_bases(&mut self, cx: &mut Context<Self>) {

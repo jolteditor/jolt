@@ -414,6 +414,29 @@ impl EditorArea {
                             cx.notify();
                         }
                     }
+                    EditorEvent::LineStatusPopup { range, anchor, width } => {
+                        let (range, anchor, width) = (*range, *anchor, *width);
+                        let Some(path) = this
+                            .tabs
+                            .iter()
+                            .find(|tab| {
+                                std::iter::once(&tab.content)
+                                    .chain(tab.mirrors.values())
+                                    .any(|c| matches!(c, TabContent::Editor(e) if *e == editor))
+                            })
+                            .map(|tab| tab.path.clone())
+                        else {
+                            return;
+                        };
+                        let owner = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            cx.with_window(editor.entity_id(), |window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.show_line_status_popup(&editor, &path, range, Some((anchor, width)), window, cx)
+                                });
+                            });
+                        });
+                    }
                     EditorEvent::ContentPopup { position } | EditorEvent::GutterPopup { position, .. } => {
                         let gutter = match event {
                             EditorEvent::GutterPopup { line, .. } => Some(*line),

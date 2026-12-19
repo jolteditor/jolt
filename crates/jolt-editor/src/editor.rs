@@ -189,6 +189,9 @@ pub enum EditorEvent {
     GutterPopup { position: Point<Pixels>, line: usize },
     /// The editor content's popup, separate from the gutter (EditorImpl.invokePopupIfNeeded).
     ContentPopup { position: Point<Pixels> },
+    /// A click on a VCS marker (`LineStatusMarkerRendererWithPopupController.doAction`): the
+    /// range, and where its popup shows in window coordinates, as wide as the text area there.
+    LineStatusPopup { range: crate::line_status::LineStatusRange, anchor: Point<Pixels>, width: Pixels },
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -441,6 +444,56 @@ impl Editor {
     pub fn set_line_status(&mut self, ranges: Option<Vec<crate::line_status::LineStatusRange>>, cx: &mut Context<Self>) {
         self.line_status = ranges.map(Rc::new);
         cx.notify();
+    }
+
+    /// The changed ranges the gutter marks.
+    pub fn line_status(&self) -> Vec<crate::line_status::LineStatusRange> {
+        self.line_status.as_ref().map(|ranges| ranges.to_vec()).unwrap_or_default()
+    }
+
+    /// A marker's rows in window coordinates (`LineStatusMarkerDrawUtil.paintRect` and
+    /// `paintTriangle`): its lines' rows less a pixel each end, or 2 * 5 - 2 around a deletion.
+    fn line_status_rows(&self, range: &crate::line_status::LineStatusRange, cx: &App) -> (Pixels, Pixels) {
+        let (bounds, _) = self.painted.get();
+        let line_height = self.metrics(cx).line_height_px();
+        let projection = self.projection(cx);
+        let visual = |p: Position| projection.as_ref().map_or(p.line, |view| view.visual(p).line);
+        let line_top = |row: usize| bounds.origin.y + line_height * row as f32 - self.scroll.y;
+        if range.line1 == range.line2 {
+            let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
+            let y = line_top(visual(Position { line: range.line1, column: 0 })).max(bounds.origin.y + px(half));
+            (y - px(half) + px(1.), y + px(half) - px(1.))
+        } else {
+            let last = range.line2 - 1;
+            let end = visual(Position { line: last, column: self.document.line_len(last.min(self.document.line_count() - 1)) });
+            (line_top(visual(Position { line: range.line1, column: 0 })) + px(1.), line_top(end) + line_height - px(1.))
+        }
+    }
+
+    /// Where a range's popup shows (`LineStatusMarkerPopupService.showPopupAt` with no mouse):
+    /// under its last line, the popup's text over the editor's (`getEditorTextOffset`: the
+    /// fragment's one-pixel border and two-pixel inset), and the text area's width from there.
+    pub fn line_status_anchor(&self, range: &crate::line_status::LineStatusRange, cx: &App) -> (Point<Pixels>, Pixels) {
+        let (bounds, _) = self.painted.get();
+        let (_, bottom) = self.line_status_rows(range, cx);
+        let x = bounds.origin.x + px(self.gutter(cx).width) - px(3.);
+        (point(x, bottom + px(1.)), bounds.origin.x + bounds.size.width - x)
+    }
+
+    /// The marker under a window point in the gutter's marker area
+    /// (`LineStatusMarkerDrawUtil.isInsideMarkerArea`), if any.
+    fn line_status_at(&self, position: Point<Pixels>, cx: &App) -> Option<crate::line_status::LineStatusRange> {
+        let ranges = self.line_status.as_ref().filter(|_| self.embedded.is_none())?;
+        let (bounds, _) = self.painted.get();
+        let gutter = self.gutter(cx);
+        let x = position.x - bounds.origin.x;
+        if x < px(gutter.extra_right_free_painters_x()) || x >= px(gutter.width) {
+            return None;
+        }
+        ranges.iter().copied().find(|range| {
+            let (top, bottom) = self.line_status_rows(range, cx);
+            position.y >= top - px(1.) && position.y <= bottom + px(1.)
+        })
     }
 
     /// Whether the gutter shows text annotations (`isAnnotationsShown`).
@@ -1100,6 +1153,19 @@ impl Editor {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        // A click on a VCS marker shows its popup under the clicked line
+        // (`LineStatusMarkerPopupService.showPopupAt` with the mouse position).
+        if event.click_count == 1
+            && let Some(range) = self.line_status_at(event.position, cx)
+        {
+            let (bounds, _) = self.painted.get();
+            let line_height = self.metrics(cx).line_height_px();
+            let row = ((event.position.y - bounds.origin.y + self.scroll.y) / line_height).floor() + 1.;
+            let y = bounds.origin.y + line_height * row - self.scroll.y;
+            let x = bounds.origin.x + px(self.gutter(cx).width) - px(3.);
+            cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y), width: bounds.origin.x + bounds.size.width - x });
+            return;
+        }
         let position = self.position_at(event.position, window, cx);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
