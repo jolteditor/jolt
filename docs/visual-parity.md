@@ -149,3 +149,30 @@ a destination with a different scale and a negative desktop origin when availabl
 
 On Wayland inspect the inline image in the source window. The compositor
 controls placement of the detached window.
+
+### Check the label and cursor over text
+
+On macOS, use a disposable Community frame with a text file open. While
+dragging its tab over editor text, use a second terminal to select the
+`DragImageDialog` listed by `windows` with `use N`. Save the entire label
+with `vcapture PATH` and restore `use frame`. The Community port can capture
+the drag but its `hover` command cannot start one.
+
+Open the same file in a disposable Jolt instance at the same scale, with
+matching theme, font and tab settings. Supply a point inside the file name
+and a point over editor text in Jolt window coordinates. For example,
+
+```sh
+target/parity-env/bin/python scripts/parity/tab_drag.py \
+  --jolt "$JOLT_DEBUG_SOCKET" --reference /tmp/drag-ij.png \
+  --output target/parity/drag --tab 575 62 --text 532 96
+```
+
+The check requires one source window and a separate preview window. It checks
+I-beam → arrow → I-beam across drag and Escape, compares every label pixel
+without rescaling and writes a comparison strip. The default per-channel
+threshold is 10. Use `--threshold 0` for strict equality. Expect a dimmed
+icon and name without a selected outline, close button or file status badge.
+Also capture both native windows with `screencapture -x -o -l WINDOW_ID PATH`
+and compare RGBA including the corners. The ports capture the content before
+macOS applies the window mask and opacity.

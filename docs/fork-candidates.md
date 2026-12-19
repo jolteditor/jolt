@@ -456,3 +456,15 @@ be rediscovered.
 - **Jolt** preserves that calculation in `jolt_workbench::editor_area::groups::thumbnail_size`.
 - **Fork** could set the longer edge to the intended size directly and round
   only the shorter edge.
+
+### An editor drag label uses the dialog color and loses tab actions
+
+- **Community** creates a temporary tab with the presentation text and icon in
+  `platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt`.
+  `JBTabsImpl.startDropOver` paints it at preferred size. The transparent parts
+  expose the inherited Swing `control` color in `DockManagerImpl.DragImageDialog`.
+  Even a selected file gets dimmed text and has no close button or dirty marker.
+- **Jolt** reproduces the actionless layout in `editor_area::TabGeometry` and
+  the dialog background in `editor_area::groups::DragLabel`.
+- **Fork** could use a dedicated theme color for the drag surface and retain
+  useful file state such as unsaved changes while still hiding click targets.
