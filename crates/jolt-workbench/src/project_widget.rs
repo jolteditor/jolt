@@ -48,7 +48,8 @@ pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEn
     for entry in &mut actions {
         if let MenuEntry::Item(item) = entry {
             // `OpenFileAction`; the other actions are not ported yet.
-            item.enabled = item.id.as_ref() == "OpenFile";
+            item.set_enabled(item.id.as_ref() == "OpenFile");
+            item.unported = item.id.as_ref() != "OpenFile";
         }
     }
     let mut entries = jolt_ui::list_popup::from_menu(actions);

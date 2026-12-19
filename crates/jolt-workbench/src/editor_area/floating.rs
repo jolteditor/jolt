@@ -180,7 +180,7 @@ impl EditorArea {
                 | "RevealIn"
                 | "OpenInAssociatedApplication"
                 | "CopyReferencePopupGroup" => {}
-                _ => item.enabled = false,
+                _ => item.set_enabled(false),
             }
             true
         });

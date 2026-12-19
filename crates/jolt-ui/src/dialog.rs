@@ -64,6 +64,8 @@ pub struct DialogButton {
     options: Vec<DialogButtonOption>,
     /// The text as the content's state sets it (`setOKButtonText`), over `label`.
     text: Option<std::rc::Rc<LabelCheck>>,
+    /// Shown but not working yet (`crate::unported`).
+    unported: bool,
 }
 
 type LabelCheck = dyn Fn(&App) -> SharedString;
@@ -86,11 +88,11 @@ pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: false, enabled: None, options: Vec::new(), text: None }
+        Self { label: label.into(), default: false, enabled: None, options: Vec::new(), text: None, unported: false }
     }
 
     pub fn default(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: true, enabled: None, options: Vec::new(), text: None }
+        Self { label: label.into(), default: true, enabled: None, options: Vec::new(), text: None, unported: false }
     }
 
     /// Adds an option, chosen from the popup under the button's arrow (`OptionAction.getOptions`),
@@ -103,6 +105,12 @@ impl DialogButton {
     /// Enabled while `enabled` holds, as the content's state changes.
     pub fn enabled_when(mut self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         self.enabled = Some(std::rc::Rc::new(enabled));
+        self
+    }
+
+    /// Marks the button as shown but not working yet (`crate::unported`).
+    pub fn unported(mut self) -> Self {
+        self.unported = true;
         self
     }
 
@@ -495,7 +503,9 @@ impl Render for DialogWrapper {
             .flat_map(|(index, button)| {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
                 let element = if button.options.is_empty() {
-                    Button::new(("dialog-button", index), button.text(cx))
+                    let element = Button::new(("dialog-button", index), button.text(cx));
+                    let element = if button.unported { element.unported() } else { element };
+                    element
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))

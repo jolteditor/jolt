@@ -302,7 +302,7 @@ fn settings_entries(settings: PopupSettings) -> Vec<ListEntry> {
         toggle("git.branches.show.recent", "Show Recent Branches", settings.show_recent),
         toggle("git.branches.show.tags", "Show Tags", settings.show_tags),
         // `GitBranchesTreePopupResizeAction`: once the popup was resized, which isn't kept yet.
-        ListEntry::Item(ListItem::new("git.branches.popup.resize", "Restore Popup Size").enabled(false)),
+        ListEntry::Item(ListItem::new("git.branches.popup.resize", "Restore Popup Size").enabled(false).unported()),
     ]
 }
 
@@ -1556,7 +1556,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
     let current_name = refs.current.clone().or_else(|| refs.head.clone()).unwrap_or_default();
     let (x, cur) = (quoted(name), quoted(&current_name));
     let update = |item: &mut MenuItem| -> bool {
-        item.enabled = true;
+        item.set_enabled(true);
         match item.id.as_ref() {
             "GitCheckoutAction" => {
                 item.text = "Checkout".into();
@@ -1573,22 +1573,22 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             // `GitCheckoutWithUpdateAction`: disabled without a tracked branch.
             "Git.Checkout.Update" => {
                 item.text = "Checkout and Update".into();
-                item.enabled = refs.upstreams.contains_key(selected_name);
+                item.set_enabled(refs.upstreams.contains_key(selected_name));
                 selected_local && !selected_current && refs.has_remotes
             }
             "Git.Ref.Compare.With" => {
                 item.text = format!("Compare with {cur}").into();
-                item.enabled = false;
+                item.set_enabled(false);
                 !current
             }
             "Git.Ref.Diff.With.Local" => {
                 item.text = "Show Diff with Working Tree".into();
-                item.enabled = false;
+                item.set_enabled(false);
                 true
             }
             "GitRebaseBranchAction" => {
                 item.text = format!("Rebase {cur} onto {x}").into();
-                item.enabled = !detached;
+                item.set_enabled(!detached);
                 branch && !current
             }
             "GitMergeRefAction" => {
@@ -1597,13 +1597,13 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             }
             "Git.CreateNewWorkingTree" => {
                 item.text = format!("New Worktree from {}\u{2026}", quoted(selected_name)).into();
-                item.enabled = false;
+                item.set_enabled(false);
                 true
             }
             // `GitUpdateSelectedBranchAction`: disabled without a tracked branch.
             "GitUpdateSelectedBranchAction" => {
                 item.text = "Update".into();
-                item.enabled = refs.upstreams.contains_key(name);
+                item.set_enabled(refs.upstreams.contains_key(name));
                 local && refs.has_remotes
             }
             "GitPushBranchAction" => {
@@ -1630,7 +1630,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                     let short = name.split_once('/').map_or(name, |(_, branch)| branch);
                     crate::push_dialog::is_branch_protected(short, &crate::update_process::git_options(cx).protected_branches)
                 };
-                item.enabled = (local || remote) && !protected;
+                item.set_enabled((local || remote) && !protected);
                 !current
             }
             // `GitTrackedBranchActionGroup`: the tracked branch's own actions, a step further; its

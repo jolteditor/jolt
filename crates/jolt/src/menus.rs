@@ -198,12 +198,12 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
                     enabled: false,
                     icon,
                     submenu: None,
-                    unported: false,
+                    unported: true,
                 })
             }
             // `ActionMenu.updateIcon`: a group's own icon, where it has one.
             MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
-                unported: false,
+                unported: true,
                 id: id.clone().into(),
                 text: text.clone().into(),
                 shortcut: None,
@@ -296,11 +296,22 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
                 }
                 let action = PerformAction { id: id.clone().into() };
                 // The workbench's actions present themselves for the active project.
+                // The menu bar is native, so an unported item says so in its text rather than with
+                // the unported mark (`jolt_ui::unported`).
+                let label = |text: String, unported: bool| {
+                    if unported && jolt_ui::unported::enabled() { format!("{text} (unported)") } else { text }
+                };
                 match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
                     Some(presentation) if !presentation.visible => {}
-                    Some(presentation) => items
-                        .push(MenuItem::action(presentation.text, action).checked(presentation.checked).disabled(!presentation.enabled)),
-                    None => items.push(MenuItem::action(text.clone(), action).disabled(!IMPLEMENTED.contains(&id.as_str()))),
+                    Some(presentation) => items.push(
+                        MenuItem::action(label(presentation.text, presentation.unported), action)
+                            .checked(presentation.checked)
+                            .disabled(!presentation.enabled),
+                    ),
+                    None => {
+                        let implemented = IMPLEMENTED.contains(&id.as_str());
+                        items.push(MenuItem::action(label(text.clone(), !implemented), action).disabled(!implemented));
+                    }
                 }
             }
             // A group that computes its children when it shows has none here yet.
@@ -334,19 +345,25 @@ fn set_menus(cx: &mut App) {
     let theme_id = cx.theme().id().to_owned();
     let main_menu = cx.global::<Actions>().0.registry.menu(MAIN_MENU);
 
-    let mut menus = vec![Menu::new("Jolt").items([
-        MenuItem::action("About Jolt", PerformAction { id: "About".into() }).disabled(true),
-        MenuItem::separator(),
-        MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }),
-        MenuItem::separator(),
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
-        MenuItem::separator(),
-        MenuItem::action("Hide Jolt", Hide),
-        MenuItem::action("Hide Others", HideOthers),
-        MenuItem::action("Show All", ShowAll),
-        MenuItem::separator(),
-        MenuItem::action("Quit Jolt", Quit),
-    ])];
+    let mut menus = vec![
+        Menu::new("Jolt").items([
+            MenuItem::action(
+                if jolt_ui::unported::enabled() { "About Jolt (unported)" } else { "About Jolt" },
+                PerformAction { id: "About".into() },
+            )
+            .disabled(true),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Jolt", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Jolt", Quit),
+        ]),
+    ];
     for entry in &main_menu {
         if let MenuEntry::Submenu { text, children, .. } = entry {
             menus.push(Menu::new(text.clone()).items(menu_items(children, &theme_id, cx)));

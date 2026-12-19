@@ -339,7 +339,7 @@ impl Workbench {
             for entry in entries {
                 if let jolt_ui::popup_menu::MenuEntry::Item(item) = entry {
                     if item.id.as_ref() == "Git.Fetch" {
-                        item.enabled = enabled;
+                        item.set_enabled(enabled);
                     }
                     if let Some(submenu) = &mut item.submenu {
                         walk(submenu, enabled);
@@ -616,11 +616,13 @@ impl Workbench {
         for entry in &mut entries {
             if let MenuEntry::Item(item) = entry {
                 // `QuickChangeLookAndFeel.isEnabled`: not while the theme follows the OS.
-                item.enabled = match item.id.as_ref() {
+                item.set_enabled(match item.id.as_ref() {
                     "ShowSettings" => true,
                     "ChangeLaf" => !jolt_settings::ThemeSync::get(cx).enabled,
                     _ => false,
-                };
+                });
+                // The rest (Keymap, View Mode, Plugins, Run Anything and the others) aren't ported.
+                item.unported = !matches!(item.id.as_ref(), "ShowSettings" | "ChangeLaf");
             }
         }
         let entries = jolt_ui::list_popup::trim_separators(jolt_ui::list_popup::from_menu(entries));
@@ -662,7 +664,11 @@ impl Workbench {
             // Running isn't ported.
             ListEntry::Item(ListItem { unported: true, ..ListItem::new("RunConfiguration.CurrentFile", "Current File") }),
             ListEntry::Separator,
-            ListEntry::Item(ListItem { enabled: false, ..ListItem::new("editRunConfigurations", "Edit Configurations\u{2026}") }),
+            ListEntry::Item(ListItem {
+                enabled: false,
+                unported: true,
+                ..ListItem::new("editRunConfigurations", "Edit Configurations\u{2026}")
+            }),
         ];
         let popup = jolt_ui::list_popup::PopupWindow::open(
             None,
@@ -710,7 +716,11 @@ impl Workbench {
         }
         // `ShowPluginsWithSearchOptionAction` ("laf.action.install.theme"): no plugins to get yet.
         entries.push(ListEntry::Separator);
-        entries.push(ListEntry::Item(ListItem { enabled: false, ..ListItem::new("InstallTheme", "Get More Themes\u{2026}") }));
+        entries.push(ListEntry::Item(ListItem {
+            enabled: false,
+            unported: true,
+            ..ListItem::new("InstallTheme", "Get More Themes\u{2026}")
+        }));
         let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let pending = generation.clone();
         let popup = cx.new(|cx| {
@@ -1626,7 +1636,7 @@ impl Workbench {
             .map(|(id, label, vertical)| {
                 let mut item = MenuItem::new(id, label);
                 item.shortcut = ActionShortcuts::text(id, cx);
-                item.enabled = vertical == (anchor == Anchor::Bottom);
+                item.set_enabled(vertical == (anchor == Anchor::Bottom));
                 MenuEntry::Item(item)
             })
             .collect(),
@@ -2189,7 +2199,7 @@ impl Workbench {
             content_size,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
-                jolt_ui::dialog::DialogButton::new("Preview").enabled_when(|_| false),
+                jolt_ui::dialog::DialogButton::new("Preview").enabled_when(|_| false).unported(),
                 // `RefactoringDialog.validateButtons`.
                 jolt_ui::dialog::DialogButton::default("Refactor")
                     .enabled_when(move |cx| valid.upgrade().is_some_and(|dialog| dialog.read(cx).error(cx).is_none())),
@@ -2503,14 +2513,14 @@ impl Workbench {
         let merge = commit.parents.len() > 1;
         let entries = jolt_ui::popup_menu::present(jolt_ui::popup_menu::ActionGroups::entries("Vcs.Log.ContextMenu", cx), &|item| {
             match item.id.as_ref() {
-                "Vcs.CopyRevisionNumberAction" | "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.enabled = true,
+                "Vcs.CopyRevisionNumberAction" | "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.set_enabled(true),
                 // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle
                 // `cherry.pick.action.text`).
                 "Vcs.CherryPick" => {
                     item.text = "Cherry-Pick".into();
-                    item.enabled = !merge;
+                    item.set_enabled(!merge);
                 }
-                "Git.Revert.In.Log" => item.enabled = !merge,
+                "Git.Revert.In.Log" => item.set_enabled(!merge),
                 _ => {}
             }
             true

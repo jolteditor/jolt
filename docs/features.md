@@ -14,8 +14,8 @@ Status values:
 In the app, controls that show but don't work yet carry a dashed purple outline (the unported mark,
 see [CONTRIBUTING.md](../CONTRIBUTING.md#mark-what-doesnt-work-yet)), including tool windows and
 Settings pages without content; the rows below list what doesn't work.
-Still without a mark: the log filter's history arrow, the Push dialog's Define remote link, the
-email links in commit details, and the menu bar's native items.
+Disabled controls carry the mark when they are disabled because Jolt lacks what they do, and the
+menu bar's unported items end with "(unported)".
 
 ## Platform
 
@@ -60,7 +60,7 @@ email links in commit details, and the menu bar's native items.
 | Extend Selection | Grow and shrink the selection | Partial | Word, line, paragraph and file only; IntelliJ's plain text rules also select sentences, bracket and quote contents and the trimmed line. Syntax-aware selection needs LSP selection ranges |
 | Editor tabs and splits | Tabs, preview tabs, pinning, splits, detached windows | Partial | The tab menu works. No Next and Previous Splitter, Maximize Editor in Split, Stretch Split or Tab List. Settings has 6 of IntelliJ's tab options. Detached windows have a tab strip, status bar and drag back to the project, but hold a single tab: other tabs can't be dropped in and they can't be split. Only closing, saving, encoding, pinning, Go to Line and Copy Reference are handled there |
 | Encodings and line separators | Detecting and preserving file encodings and separators | Partial | UTF-8 and UTF-16 only: Latin-1 and Windows-1252 files open as binary. Changing either always converts and saves; no Reload in another encoding or File Encodings page. The File menu's separator and BOM actions are disabled |
-| Saving and recovery | Saving, external change detection, crash recovery | Ported | Recovery journals, conflict dialogs and saving when the window loses focus |
+| Saving and recovery | Saving, external change detection, crash recovery | Ported | Recovery journals, conflict dialogs and saving when the window loses focus. The recovered-changes hint uses IntelliJ's information hint colors but isn't pixel-checked |
 | Scratch files | Files outside the project | Partial | The Scratches pane and scratch from selection work. New Scratch File is not handled, scratches are always plain text with no language chooser, and there are no scratch buffers |
 | Large file viewer | Read-only paged viewer above 20 MB | Todo | Editor already marks such documents |
 | Live templates | Expandable code snippets | Todo | |
@@ -79,7 +79,7 @@ email links in commit details, and the menu bar's native items.
 | Find in Files | Project-wide text search and replace | Partial | Project, Directory and Open Files scopes only, with no directory browser or custom scopes. No Find tool window, so results can't be opened there. No mask exclusions, context filter or pinning. The preview has no highlighting |
 | Recent files and locations | Navigation history, Back and Forward | Partial | Recent Files and Recent Locations are plain lists, without the Switcher, code snippets or changed-only filter. Back and Forward positions don't follow edits. No Last Edit Location or Recent Changed Files |
 | Bookmarks | Line and file bookmarks | Partial | Line bookmarks only, not drawn in the gutter. No mnemonic or file bookmarks, descriptions or lists, and the Bookmarks tool window is empty |
-| Project view | Project tree, nesting, compact folders, file operations | Partial | The header and gear menu work. Several files can be selected with Cmd and Shift clicks, and Delete takes them all; Copy, Cut, Move, Compare and the other menu actions still take only the clicked file, and Shift with the arrow keys doesn't extend the selection. Rename (⇧F6) and Delete (Delete, Backspace) work from the keyboard. Copy To, Move To and Compare With take a typed path instead of a file chooser. No drop from outside the app. Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled |
+| Project view | Project tree, nesting, compact folders, file operations | Partial | The header and gear menu work; Expand opens the selection level by level as IntelliJ's tree does. Several files can be selected with Cmd and Shift clicks, and Delete takes them all; Copy, Cut, Move, Compare and the other menu actions still take only the clicked file, and Shift with the arrow keys doesn't extend the selection. Rename (⇧F6) and Delete (Delete, Backspace) work from the keyboard. Copy To, Move To and Compare With take a typed path instead of a file chooser. No drop from outside the app. Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled |
 | File structure | Structure popup and tool window | Todo | LSP document symbols |
 | Go to declaration, symbol and usages | Code navigation | Todo | Through LSP |
 

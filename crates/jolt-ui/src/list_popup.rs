@@ -138,6 +138,19 @@ pub fn empty_menu() -> Vec<ListEntry> {
 }
 
 impl ListItem {
+    /// Marks the item as shown but not working yet (`crate::unported`).
+    pub fn unported(mut self) -> Self {
+        self.unported = true;
+        self
+    }
+
+    /// Sets whether the item is enabled as its owner presents it (`Presentation.setEnabled`): the
+    /// owner handles it, so it isn't unported.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.unported = false;
+    }
+
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),

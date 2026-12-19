@@ -968,7 +968,7 @@ impl CommitView {
                     })
                     // `ShowMessageHistoryAction`: enabled with recent messages
                     // (`VcsConfiguration.recentMessages`), which Jolt does not keep yet.
-                    .child(ActionButton::new("message-history", "expui/general/history.svg").disabled(true))
+                    .child(ActionButton::new("message-history", "expui/general/history.svg").disabled(true).unported())
                     .children(legend),
             )
             // The message, in its insets.

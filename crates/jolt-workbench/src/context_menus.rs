@@ -110,35 +110,35 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.submenu = Some(new_group.to_vec());
         }
         "NewFile" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.icon = MenuIcon::Path(jolt_ui::icons::file_types::TEXT.into())
         }
         // `action.NewScratchFile.text.with.new`, and `CreateDirectoryOrPackageAction` outside
         // source roots.
         "NewScratchFile" => {
             item.text = "New Scratch File".into();
-            item.enabled = true;
+            item.set_enabled(true);
             item.icon = MenuIcon::Path(jolt_ui::icons::file_types::TEXT.into())
         }
         "NewDir" => {
             item.icon = MenuIcon::Path(jolt_ui::icons::nodes::FOLDER.into());
             item.text = "Directory".into();
-            item.enabled = true;
+            item.set_enabled(true);
         }
-        "$Cut" | "$Copy" => item.enabled = true,
+        "$Cut" | "$Copy" => item.set_enabled(true),
         "FindUsages" | "ReformatCode" | "OptimizeImports" => {}
         // `SynchronizeCurrentFileAction`: the selected files read again from disk.
-        "SynchronizeCurrentFile" => item.enabled = true,
+        "SynchronizeCurrentFile" => item.set_enabled(true),
         // `RenameElementAction` on a file or folder: the Rename dialog.
-        "RenameElement" => item.enabled = true,
+        "RenameElement" => item.set_enabled(true),
         // `CopyReferencePopup` performs itself: it lists the paths in a popup of its own.
         "CopyReferencePopupGroup" => {
             item.submenu = None;
-            item.enabled = true;
+            item.set_enabled(true);
         }
         // The paste group shows as Paste when its other actions do not apply.
         "PasteGroup" => {
-            item.enabled = true;
+            item.set_enabled(true);
             if let Some(paste) = paste_action(item) {
                 item.shortcut = paste.shortcut;
                 item.icon = paste.icon;
@@ -148,17 +148,17 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "ChangesView.ApplyPatch" => return matches!(extension.as_str(), "patch" | "diff"),
         // Find and Replace in Files act on a folder.
         "FindInPath" | "ReplaceInPath" => {
-            item.enabled = !file;
+            item.set_enabled(!file);
             return !file;
         }
         "RefactoringMenu" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.text = "Refactor".into()
         }
-        "CopyElement" => item.enabled = true,
+        "CopyElement" => item.set_enabled(true),
         "Inline" | "SafeDelete" => {}
         "Move" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.text = if file { "Move File\u{2026}" } else { "Move Directory\u{2026}" }.into()
         }
         "popup@ExpandableBookmarkContextMenu" => {}
@@ -166,10 +166,10 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "ToggleBookmark" => item.text = "Add Bookmark".into(),
         "$Delete" => {
             item.text = "Delete\u{2026}".into();
-            item.enabled = true;
+            item.set_enabled(true);
         }
         "OpenInRightSplit" => {
-            item.enabled = file;
+            item.set_enabled(file);
             return file;
         }
         "OverrideFileTypeAction" => return file,
@@ -185,7 +185,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.submenu = Some(git_group.to_vec());
         }
         "CompareTwoFiles" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.text = "Compare With\u{2026}".into()
         }
         // The Git group's actions, under it.
@@ -193,7 +193,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
     }
     // A group shows its actions even while they do not run.
     if item.submenu.is_some() {
-        item.enabled = true;
+        item.set_enabled(true);
     }
     true
 }
@@ -203,7 +203,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
 pub(crate) fn editor_menu(can_fold: bool, selection: bool, column_mode: bool, cx: &App) -> Vec<MenuEntry> {
     present(ActionGroups::entries("EditorPopupMenu", cx), &|item| {
         if item.id.as_ref() == "CollapseSelection" {
-            item.enabled = can_fold;
+            item.set_enabled(can_fold);
             true
         } else {
             present_editor(item, selection, column_mode)
@@ -215,24 +215,24 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
     match item.id.as_ref() {
         // CutAction / CopyAction consult isCutVisible / isCopyVisible only in the editor popup.
         "$Cut" | "$Copy" | "CopyAsPlainText" | "$SearchWeb" | "FindSelectionInPath" => {
-            item.enabled = selection;
+            item.set_enabled(selection);
             return selection;
         }
-        "$Paste" | "EditorPasteSimple" | "CopyReference" | "Copy.Paste.Special" => item.enabled = true,
+        "$Paste" | "EditorPasteSimple" | "CopyReference" | "Copy.Paste.Special" => item.set_enabled(true),
         "LocalHistory.ShowSelectionHistory" => return selection,
         "EditorToggleColumnMode" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };
         }
-        "ShowIntentionActions" | "CompareClipboardWithSelection" => item.enabled = true,
+        "ShowIntentionActions" | "CompareClipboardWithSelection" => item.set_enabled(true),
         // `GenerateAction`'s popup has no generators without language support.
         "Generate" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.unported = true;
         }
-        "PasteMultiple" => item.enabled = true,
+        "PasteMultiple" => item.set_enabled(true),
         "RenameElement" => {}
-        "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
+        "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.set_enabled(true),
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
         "GotoDeclaration"
         | "GotoImplementation"
@@ -247,8 +247,10 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         | "LocalHistory.ShowHistory"
         | "LocalHistory.PutLabel"
         | "RecentChanges" => {}
-        "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => item.enabled = true,
-        id if id.starts_with("Expand") || id.starts_with("Collapse") => item.enabled = item.submenu.is_some(),
+        "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => {
+            item.set_enabled(true)
+        }
+        id if id.starts_with("Expand") || id.starts_with("Collapse") => item.set_enabled(item.submenu.is_some()),
         "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
         _ => return false,
     }
@@ -257,10 +259,10 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
 
 fn present_open_in(item: &mut MenuItem) {
     match item.id.as_ref() {
-        "RevealGroup" | "OpenInAssociatedApplication" => item.enabled = true,
+        "RevealGroup" | "OpenInAssociatedApplication" => item.set_enabled(true),
         "RevealIn" => {
             item.text = file_manager_name().into();
-            item.enabled = true;
+            item.set_enabled(true);
         }
         _ => {}
     }
@@ -318,28 +320,28 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
     match item.id.as_ref() {
         // A tool window's tab moved into the editor.
         "MoveToolWindowTabFromEditorToToolWindowAction" => return false,
-        "CloseContent" => item.enabled = true,
+        "CloseContent" => item.set_enabled(true),
         // `CloseAllEditorsButActiveAction`: shown, enabled with other tabs.
-        "CloseAllEditorsButActive" => item.enabled = count > 1,
-        "CloseAllEditors" => item.enabled = true,
+        "CloseAllEditorsButActive" => item.set_enabled(count > 1),
+        "CloseAllEditors" => item.set_enabled(true),
         "CloseAllUnmodifiedEditors" => {
-            item.enabled = context.file.vcs.is_some() && closes(&|_, path| !context.changed.iter().any(|changed| changed == path));
+            item.set_enabled(context.file.vcs.is_some() && closes(&|_, path| !context.changed.iter().any(|changed| changed == path)));
             return item.enabled;
         }
         "CloseAllUnpinnedEditors" => {
-            item.enabled = context.has_pins;
+            item.set_enabled(context.has_pins);
             return item.enabled;
         }
         "CloseAllToTheLeft" => {
-            item.enabled = context.index > 0;
+            item.set_enabled(context.index > 0);
             return item.enabled;
         }
         "CloseAllToTheRight" => {
-            item.enabled = context.index + 1 < count;
+            item.set_enabled(context.index + 1 < count);
             return item.enabled;
         }
         "CloseAllReadonly" => {
-            item.enabled = closes(&|_, path| TabContext::is_read_only(path));
+            item.set_enabled(closes(&|_, path| TabContext::is_read_only(path)));
             return item.enabled;
         }
         // The welcome screen's, a diff editor's and template languages' actions.
@@ -347,36 +349,36 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
             return false;
         }
         id if id.starts_with("Vcs.Diff.") || id.starts_with("Vcs.CombinedDiff.") => return false,
-        "SplitVertically" | "SplitHorizontally" => item.enabled = true,
+        "SplitVertically" | "SplitHorizontally" => item.set_enabled(true),
         "MoveTabRight" | "MoveTabDown" => {
-            item.enabled = count > 1;
+            item.set_enabled(count > 1);
             return item.enabled;
         }
         "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
-            item.enabled = context.split;
+            item.set_enabled(context.split);
             return item.enabled;
         }
         "PinActiveEditorTab" => {
-            item.enabled = true;
+            item.set_enabled(true);
             item.text = if context.pinned { "Unpin Tab" } else { "Pin Tab" }.into()
         }
         "KeepTabOpen" => {
-            item.enabled = context.preview;
+            item.set_enabled(context.preview);
             return context.preview;
         }
-        "ConfigureEditorTabs" => item.enabled = true,
-        "EditSourceInNewWindow" => item.enabled = true,
+        "ConfigureEditorTabs" => item.set_enabled(true),
+        "EditSourceInNewWindow" => item.set_enabled(true),
         "ReopenClosedTab" => {
-            item.enabled = context.has_closed;
+            item.set_enabled(context.has_closed);
             return item.enabled;
         }
         // Scratch files and files of unknown types have their own.
         "Scratch.ChangeLanguage" | "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
         // `RenameFileAction`: the Rename dialog for the file.
-        "RenameFile" => item.enabled = true,
+        "RenameFile" => item.set_enabled(true),
         // The bookmarks group has no bookmark to act on from a tab.
         "popup@ExpandableBookmarkContextMenu" => {
-            item.enabled = false;
+            item.set_enabled(false);
             return true;
         }
         // The file's own actions, as the Project view presents them.
@@ -398,11 +400,12 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         }
         // `ScheduleForAdditionAction` with `GitAdd.isStatusForAddition`.
         "Git.Add" => {
-            item.enabled = vcs.untracked
-                || vcs
-                    .statuses
-                    .iter()
-                    .any(|status| matches!(status, FileStatus::Modified | FileStatus::Conflict | FileStatus::Added | FileStatus::Deleted));
+            item.set_enabled(
+                vcs.untracked
+                    || vcs.statuses.iter().any(|status| {
+                        matches!(status, FileStatus::Modified | FileStatus::Conflict | FileStatus::Added | FileStatus::Deleted)
+                    }),
+            );
         }
         "Git.RemoveFromVcs" => return vcs.tracked,
         // `AnnotateToggleAction`: a tracked file's annotation, a toggle.
@@ -411,19 +414,19 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
                 return false;
             }
             item.text = "Annotate with Git Blame".into();
-            item.enabled = true;
+            item.set_enabled(true);
             item.icon = if context.annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
         }
         // `CompareWithTheSameVersionAction`.
         "Compare.SameVersion" => {
             item.text = "Show Diff".into();
-            item.enabled = true;
+            item.set_enabled(true);
             return file && vcs.tracked && changed;
         }
         "Compare.Selected" | "Show.Current.Revision" => return file && vcs.tracked,
         "Git.CompareWithBranch" | "Vcs.ShowTabbedFileHistory" => return vcs.tracked,
         "ChangesView.Revert" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return changed;
         }
         // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
@@ -432,57 +435,57 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         }
         "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
         // `GitCreateNewBranchAction`: not in a repository without commits.
-        "Git.CreateNewBranch" => item.enabled = vcs.repository.head().is_some(),
+        "Git.CreateNewBranch" => item.set_enabled(vcs.repository.head().is_some()),
         // `GitStash`: any repository.
-        "Git.Stash" => item.enabled = true,
+        "Git.Stash" => item.set_enabled(true),
         // `VcsPushAction` and `CommonUpdateProjectAction`: any repository.
-        "Vcs.Push" | "Vcs.UpdateProject" => item.enabled = true,
+        "Vcs.Push" | "Vcs.UpdateProject" => item.set_enabled(true),
         // `GitPull`: with a remote.
-        "Git.Pull" => item.enabled = vcs.repository.has_remotes(),
+        "Git.Pull" => item.set_enabled(vcs.repository.has_remotes()),
         // `GitMerge.update`: hidden while merging, enabled on a branch or a detached head.
         "Git.Merge" => {
-            item.enabled = matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached);
+            item.set_enabled(matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached));
             return vcs.state != RepositoryState::Merging;
         }
         // `GitBranchesAction`: any repository.
-        "Git.Branches" => item.enabled = true,
+        "Git.Branches" => item.set_enabled(true),
         // `GitRebase`: hidden while rebasing, enabled on a branch or a detached head.
         "Git.Rebase" => {
-            item.enabled = matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached);
+            item.set_enabled(matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached));
             return vcs.state != RepositoryState::Rebasing;
         }
         // `GitTag` (`GitRepositoryAction`): any repository.
-        "Git.Tag" => item.enabled = true,
+        "Git.Tag" => item.set_enabled(true),
         // `GitResetHead` (`GitRepositoryAction`): any repository.
-        "Git.Reset" => item.enabled = true,
+        "Git.Reset" => item.set_enabled(true),
         // `GitConfigureRemotesAction`: a project with repositories.
-        "Git.Configure.Remotes" => item.enabled = true,
+        "Git.Configure.Remotes" => item.set_enabled(true),
         "Git.Clone" => {}
         "Git.Fetch" => {}
         // `GitUnstash` (`GitRepositoryAction`): any repository.
-        "Git.Unstash" => item.enabled = true,
+        "Git.Unstash" => item.set_enabled(true),
         // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
         "Git.Merge.Commit" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return vcs.state == RepositoryState::Merging && !vcs.repository.has_conflicts();
         }
         // `GitAbortOperationAction`: enabled in its operation's state.
         "Git.Merge.Abort" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return vcs.state == RepositoryState::Merging;
         }
         "Git.MainMenu.RebaseActions" | "Git.Rebase.Abort" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
             if vcs.state != RepositoryState::Rebasing {
                 return false;
             }
-            item.enabled = true;
+            item.set_enabled(true);
         }
         "Git.Revert.Abort" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return vcs.state == RepositoryState::Reverting;
         }
         "Git.CherryPick.Abort" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return vcs.state == RepositoryState::Grafting;
         }
         "Git.CherryPick.Continue" => return vcs.state == RepositoryState::Grafting,
@@ -526,12 +529,12 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
     match item.id.as_ref() {
         // `AbstractCommitChangesAction`: the commit of the selected files.
         "CheckinFiles" => item.text = if single { "Commit File\u{2026}" } else { "Commit Files\u{2026}" }.into(),
-        "ChangesView.Revert" => item.enabled = true,
+        "ChangesView.Revert" => item.set_enabled(true),
         // `ShowDiffAction`: with changes selected.
-        "Diff.ShowDiff" => item.enabled = !context.files.is_empty(),
+        "Diff.ShowDiff" => item.set_enabled(!context.files.is_empty()),
         "Diff.ShowStandaloneDiff" => {
             item.text = "Show Diff in a New Tab".into();
-            item.enabled = !context.files.is_empty();
+            item.set_enabled(!context.files.is_empty());
         }
         "ChangesView.Move" => {
             item.text = if single { "Move to Another Changelist\u{2026}" } else { "Move Files to Another Changelist\u{2026}" }.into()
@@ -539,12 +542,12 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         // `ChangesViewPopupJumpToSourceAction`, as `EditSource`.
         "ChangesView.EditSource" => {
             item.text = "Jump to Source".into();
-            item.enabled = file_node && on_disk;
+            item.set_enabled(file_node && on_disk);
             return on_disk;
         }
         "CopyReferencePopupGroup" => {
             item.submenu = None;
-            item.enabled = file_node;
+            item.set_enabled(file_node);
             return on_disk;
         }
         "$Delete" => {
@@ -552,11 +555,11 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
             return on_disk;
         }
         // `ScheduleForAdditionAction`: unversioned files, or changes `GitAdd` adds.
-        "ChangesView.AddUnversioned" => item.enabled = !changelist,
+        "ChangesView.AddUnversioned" => item.set_enabled(!changelist),
         "ChangesView.NewChangeList" | "ChangesView.Rename" => return in_changelist,
         "ChangesView.RemoveChangeList" => return changelist,
         "ChangesView.CreatePatch" | "ChangesView.CreatePatchToClipboard" | "ChangesView.Shelve" => {}
-        "ChangesView.Refresh" => item.enabled = true,
+        "ChangesView.Refresh" => item.set_enabled(true),
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
             if !(file_node && on_disk) {
                 return false;
@@ -572,7 +575,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         _ => return present_git(item, &context.file),
     }
     if item.submenu.is_some() {
-        item.enabled = true;
+        item.set_enabled(true);
     }
     true
 }
@@ -615,7 +618,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         "Git.Stage.Add" => {
             item.text = "Stage".into();
             item.icon = action_icon("AllIcons.General.Add");
-            item.enabled = true;
+            item.set_enabled(true);
             return context.unstaged || context.untracked;
         }
         "Git.Stage.Add.No.Content" => {
@@ -625,7 +628,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         "Git.Stage.Reset" => {
             item.text = "Unstage".into();
             item.icon = action_icon("AllIcons.General.Remove");
-            item.enabled = true;
+            item.set_enabled(true);
             return context.staged;
         }
         "Git.Stage.Stash.Files" => {
@@ -635,7 +638,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         "Git.Stage.Revert" => {
             item.text = "Rollback".into();
             item.icon = action_icon("AllIcons.Actions.Rollback");
-            item.enabled = true;
+            item.set_enabled(true);
             return context.unstaged;
         }
         "$Delete" => {
@@ -644,17 +647,17 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         }
         // `updateStageDiffAvailability`: files that are not ignored.
         "Diff.ShowDiff" => {
-            item.enabled = any;
+            item.set_enabled(any);
             return any;
         }
         "Git.Stage.ThreeSideDiff" => return any,
         "Diff.ShowStandaloneDiff" => {
             item.text = "Show Diff in a New Tab".into();
-            item.enabled = any;
+            item.set_enabled(any);
             return any;
         }
         "EditSource" => {
-            item.enabled = context.on_disk.len() == 1;
+            item.set_enabled(context.on_disk.len() == 1);
             return on_disk;
         }
         "ChangesView.CreatePatchFromChanges" | "ChangesView.CreatePatchToClipboard" => return any,
@@ -664,7 +667,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
                 return false;
             }
             if item.submenu.is_some() {
-                item.enabled = true;
+                item.set_enabled(true);
             }
         }
         _ => return false,
@@ -690,17 +693,17 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
     Some(match item.id.as_ref() {
         // `GitBranchesAction`: any repository.
         "Git.Branches" => {
-            item.enabled = true;
+            item.set_enabled(true);
             true
         }
         // `VcsShowLogAction` and `RefreshAction`: a project with a repository.
         "Vcs.Show.Log" | "ChangesView.Refresh" => {
-            item.enabled = true;
+            item.set_enabled(true);
             true
         }
         // `GitFetch`: with a remote.
         "Git.Fetch" => {
-            item.enabled = vcs.repository.has_remotes();
+            item.set_enabled(vcs.repository.has_remotes());
             true
         }
         "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
@@ -730,18 +733,18 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
     match item.id.as_ref() {
         // `AbstractCommonUpdateAction.update`: "…" when the options dialog shows first.
         "Vcs.UpdateProject" => {
-            item.enabled = true;
+            item.set_enabled(true);
             if crate::update_project::show_options(&context.path) {
                 item.text = "Update Project\u{2026}".into();
             }
         }
         // `CommonCheckinProjectAction`, or the staging area's commit (`GitStageCommitAction`).
         "CheckinProject" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return !vcs.staging;
         }
         "Git.Commit.Stage" => {
-            item.enabled = true;
+            item.set_enabled(true);
             return vcs.staging;
         }
         // `GitCreateWorkingTreeAction`: its icon only in this popup.
@@ -752,7 +755,7 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
         "GitCheckoutFromInputAction" => {
             item.text = "Checkout Tag or Revision\u{2026}".into();
             // `disableActionIfAnyRepositoryIsFresh`.
-            item.enabled = vcs.repository.head().is_some();
+            item.set_enabled(vcs.repository.head().is_some());
         }
         _ => return present_git(item, context),
     }
@@ -926,7 +929,7 @@ mod tests {
         }
         for id in ["$Paste", "Copy.Paste.Special", "EditorPasteSimple", "CopyReference"] {
             let mut item = MenuItem::new(id, "");
-            item.enabled = false;
+            item.set_enabled(false);
             assert!(present_editor(&mut item, false, false) && item.enabled);
         }
     }
@@ -942,7 +945,7 @@ mod tests {
             "CompareClipboardWithSelection",
         ] {
             let mut item = MenuItem::new(id, "");
-            item.enabled = false;
+            item.set_enabled(false);
             assert!(present_editor(&mut item, true, true) && item.enabled, "{id}");
             if id == "EditorToggleColumnMode" {
                 assert!(matches!(item.icon, MenuIcon::Checked));

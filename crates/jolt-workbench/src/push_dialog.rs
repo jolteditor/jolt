@@ -595,6 +595,14 @@ impl PushDialog {
             None if !self.has_remotes => fragments.push(Fragment::new("Define remote", link).underline(state.selected)),
             None => fragments.push(Fragment::new("Cannot push", error)),
         }
+        // The Define remote link's dialog (`GitDefineRemoteDialog`) isn't ported: the mark goes
+        // over the link's own text.
+        let define_remote = (self.target.is_none() && !self.has_remotes).then(|| {
+            let (link, before) = fragments.split_last().expect("the link fragment");
+            let start = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(before, window, cx);
+            let width = fragments_width(std::slice::from_ref(link), window, cx);
+            div().absolute().top_0().bottom_0().left(px(x + start)).w(px(width)).child(jolt_ui::unported::overlay())
+        });
         // `doPaintIcon` with the icon on the right: after the text's end and the gap, at the left
         // ipad.
         let text_end = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx);
@@ -621,6 +629,7 @@ impl PushDialog {
             .pl(px(x))
             .child(ColoredCell::new(state.row_height).ipad(REPOSITORY_IPAD, REPOSITORY_IPAD).append_all(fragments))
             .children(label)
+            .children(define_remote.filter(|_| jolt_ui::unported::enabled()))
             .into_any_element()
     }
 

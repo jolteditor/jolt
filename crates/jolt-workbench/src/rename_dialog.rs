@@ -219,7 +219,7 @@ impl Render for RenameDialog {
                     .absolute()
                     .left(px(SCOPE_WIDTH))
                     .top(px(scope_combo_top))
-                    .child(Button::icon("scope-browse", "general/ellipsis.svg").enabled(false)),
+                    .child(Button::icon("scope-browse", "general/ellipsis.svg").enabled(false).unported()),
             )
     }
 }

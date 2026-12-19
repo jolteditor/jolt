@@ -38,6 +38,8 @@ pub struct Extension {
     pub on_click: Option<ClickHandler>,
     /// Text drawn as its icon (`TextIcon`), with that icon's size, in place of `icon`.
     pub text_icon: Option<(crate::text_icon::TextIcon, gpui::Size<f32>)>,
+    /// Shown but not working yet (`crate::unported`): its icon carries the unported mark.
+    pub unported: bool,
 }
 
 impl Extension {
@@ -46,6 +48,13 @@ impl Extension {
     /// `SearchTextField`'s `JTextField.Search.Gap` (4) after it.
     pub fn search(history: bool) -> Self {
         let icon: SharedString = if history { "expui/inline/searchHistory.svg".into() } else { "expui/general/search.svg".into() };
+        let mut search = Self::search_icon(icon);
+        // The history popup (`SearchTextField.showPopup`) isn't ported.
+        search.unported = history;
+        search
+    }
+
+    fn search_icon(icon: SharedString) -> Self {
         Self {
             icon: Some(icon.clone()),
             hovered_icon: Some(icon),
@@ -55,6 +64,7 @@ impl Extension {
             after_icon_offset: 4.,
             on_click: None,
             text_icon: None,
+            unported: false,
         }
     }
 
@@ -70,6 +80,7 @@ impl Extension {
             after_icon_offset: 0.,
             on_click: Some(Rc::new(on_click)),
             text_icon: None,
+            unported: false,
         }
     }
 
@@ -86,6 +97,7 @@ impl Extension {
             after_icon_offset: 0.,
             on_click: None,
             text_icon: None,
+            unported: false,
         }
     }
 
@@ -101,6 +113,7 @@ impl Extension {
             after_icon_offset: 0.,
             on_click: None,
             text_icon: Some((icon, size)),
+            unported: false,
         }
     }
 
@@ -208,6 +221,7 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
                 d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| on_click(window, cx))
             })
+            .when(extension.unported && crate::unported::enabled(), |d| d.child(crate::unported::overlay()))
             .into_any_element(),
     )
 }

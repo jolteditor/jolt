@@ -93,6 +93,8 @@ pub(super) struct Presentation {
     pub parents: HashMap<PathBuf, PathBuf>,
     pub files_with_children: HashSet<PathBuf>,
     pub compacted: HashMap<PathBuf, PathBuf>,
+    /// How deep below the expansion anchor the deepest listed folder is.
+    pub deepest: usize,
 }
 
 impl Presentation {
@@ -104,7 +106,7 @@ impl Presentation {
         &mut self,
         root: PathBuf,
         expanded: &mut HashSet<PathBuf>,
-        anchor: Option<&Path>,
+        anchor: Option<(&Path, usize)>,
         model: &Model,
     ) -> Vec<TreeNode<PathBuf>> {
         let mut roots = vec![self.directory(root, expanded, anchor, model)];
@@ -139,8 +141,19 @@ impl Presentation {
         }
     }
 
-    fn directory(&mut self, path: PathBuf, expanded: &mut HashSet<PathBuf>, anchor: Option<&Path>, model: &Model) -> TreeNode<PathBuf> {
-        let recursive = anchor.is_some_and(|a| path == a || (path.starts_with(a) && !path.is_symlink()));
+    /// `anchor` expands its subtree down to the given depth below it (its own children at 1).
+    fn directory(
+        &mut self,
+        path: PathBuf,
+        expanded: &mut HashSet<PathBuf>,
+        anchor: Option<(&Path, usize)>,
+        model: &Model,
+    ) -> TreeNode<PathBuf> {
+        let below = anchor.and_then(|(a, _)| path.strip_prefix(a).ok()).map(|p| p.components().count());
+        if let Some(below) = below {
+            self.deepest = self.deepest.max(below);
+        }
+        let recursive = anchor.is_some_and(|(a, depth)| path == a || (!path.is_symlink() && below.is_some_and(|below| below < depth)));
         if recursive {
             expanded.insert(path.clone());
         }
@@ -183,7 +196,7 @@ impl Presentation {
                 } else if !self.parents.contains_key(&child) {
                     self.file(&child, model);
                     if let Some(children) = nested.remove(&child) {
-                        if recursive || anchor == Some(child.as_path()) {
+                        if recursive || anchor.is_some_and(|(a, _)| a == child.as_path()) {
                             expanded.insert(child.clone());
                         }
                         for file in &children {

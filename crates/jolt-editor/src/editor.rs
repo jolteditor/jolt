@@ -1944,12 +1944,17 @@ impl Render for Editor {
             if matches!(anchor, gpui::Anchor::BottomLeft) {
                 at.y -= self.metrics(cx).line_height_px();
             }
+            // `HintUtil.getInformationHint`: the scheme's `INFORMATION_HINT` behind the text, inside
+            // `getHintBorderColor`, the scheme's `HINT_BORDER`.
             let border =
                 theme.scheme_color("HINT_BORDER").unwrap_or_else(|| gpui::rgb(if theme.is_dark() { 0x5A5D63 } else { 0xC9CCD6 }).into());
+            let background = theme
+                .scheme_color("INFORMATION_HINT")
+                .unwrap_or_else(|| gpui::rgb(if theme.is_dark() { 0x4B4D4D } else { 0xF7F7F7 }).into());
             gpui::deferred(
                 gpui::anchored().position(at).anchor(anchor).position_mode(gpui::AnchoredPositionMode::Window).child(
                     div()
-                        .bg(theme.color_or("Editor.ToolTip.background", 0x26282C))
+                        .bg(background)
                         .border_1()
                         .border_color(border)
                         .p(px(2.))

@@ -38,6 +38,8 @@ pub struct MenuPresentation {
     pub visible: bool,
     pub enabled: bool,
     pub text: String,
+    /// Shown but not ported (`jolt_ui::unported`).
+    pub unported: bool,
 }
 
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
@@ -56,17 +58,23 @@ pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         enabled: false,
         icon: MenuIcon::None,
         submenu: None,
-        unported: false,
+        unported: true,
     };
     let visible = crate::context_menus::present_main_menu(&mut item, context)?;
-    Some(MenuPresentation { checked: false, visible, enabled: item.enabled, text: item.text.to_string() })
+    Some(MenuPresentation {
+        checked: false,
+        visible,
+        enabled: item.enabled,
+        text: item.text.to_string(),
+        unported: item.unported && !item.enabled,
+    })
 }
 
 fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -> Option<MenuPresentation> {
     if editor.in_search_field && !matches!(id, "Find" | "Replace" | "FindNext" | "FindPrevious" | "$Paste" | "$SelectAll") {
         return None;
     }
-    let mut item = MenuPresentation { checked: false, visible: true, enabled: true, text: text.to_owned() };
+    let mut item = MenuPresentation { checked: false, visible: true, enabled: true, text: text.to_owned(), unported: false };
     match id {
         "MoveLineUp"
         | "MoveLineDown"

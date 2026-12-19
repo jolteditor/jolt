@@ -129,6 +129,12 @@ it, outside the layout (`jolt_ui::unported`). Call `.unported()` on a `Button`, 
 element, or the `Unported` trait on a positioned `div`. Remove the mark in the change that makes
 the control work, and log the gap in `docs/features.md`. `JOLT_UNPORTED_MARKS=0` hides the marks.
 
+Mark a control that is disabled because Jolt lacks what it does too, so that it reads apart from
+one IntelliJ disables for the state (no selection, no remote). Menu items from the action groups
+start unported: a presenter that decides an item's state calls `set_enabled`, which clears the
+mark, and one that only shows an item disabled leaves it. The native menu bar can't draw over its
+items, so an unported one ends with "(unported)".
+
 ### Record fork candidates
 
 When a port reproduces something only for compatibility, add it to

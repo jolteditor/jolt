@@ -255,12 +255,34 @@ pub fn render_in(
 
     // The metadata panel: (10, 14, 10, 0), the root's color left of the hash with several roots.
     let author_height = wrapped_text::height(&author_lines);
+    // The email links (`HtmlPanel`'s mailto links) open nothing yet: the mark goes over each of
+    // their pieces.
+    let email_marks: Vec<_> = if jolt_ui::unported::enabled() {
+        author_lines
+            .iter()
+            .flat_map(|line| line.pieces.iter().filter(|piece| piece.color == link).map(move |piece| (line, piece)))
+            .map(|(line, piece)| {
+                let width = f32::from(jolt_ui::text_metrics::java_string_width(&piece.text, &piece.font, size, window));
+                div()
+                    .absolute()
+                    .left(px(SIDE_BORDER + piece.x))
+                    .top(px(INTERNAL_BORDER + line.top))
+                    .w(px(width))
+                    .h(px(line.height))
+                    .child(jolt_ui::unported::overlay())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     rows.push((
         div()
+            .relative()
             .pt(px(INTERNAL_BORDER))
             .pl(px(SIDE_BORDER))
             .pb(px(INTERNAL_BORDER))
             .child(WrappedText::new(author_runs, message_width, size).break_words())
+            .children(email_marks)
             .into_any_element(),
         INTERNAL_BORDER + author_height + INTERNAL_BORDER,
     ));

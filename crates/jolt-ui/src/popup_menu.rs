@@ -92,6 +92,13 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
+    /// Sets whether the item is enabled as its owner presents it (`Presentation.setEnabled`): the
+    /// owner handles it, so it isn't unported.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.unported = false;
+    }
+
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
         Self { id: id.into(), text: text.into(), shortcut: None, enabled: true, icon: MenuIcon::None, submenu: None, unported: false }
     }
@@ -558,8 +565,17 @@ pub fn present(entries: Vec<MenuEntry>, update: &impl Fn(&mut MenuItem) -> bool)
                 if !update(&mut item) {
                     return None;
                 }
+                // An item enabled to run works; one left disabled without its owner deciding is
+                // unported.
+                if item.enabled {
+                    item.unported = false;
+                }
                 if let Some(children) = item.submenu.take() {
                     let children = present(children, update);
+                    // A submenu works while any of its items does.
+                    if children.iter().any(|child| matches!(child, MenuEntry::Item(child) if !child.unported)) {
+                        item.unported = false;
+                    }
                     if !children.iter().any(|child| matches!(child, MenuEntry::Item(_))) {
                         return None;
                     }

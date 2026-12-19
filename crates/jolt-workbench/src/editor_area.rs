@@ -720,21 +720,21 @@ impl EditorArea {
             match item.id.as_ref() {
                 "Annotate" if in_git => {
                     item.text = "Annotate with Git Blame".into();
-                    item.enabled = true;
+                    item.set_enabled(true);
                     item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
                 "ToggleBookmark" => {
-                    item.enabled = true;
+                    item.set_enabled(true);
                     item.text = if marked { "Remove Bookmark" } else { "Add Bookmark" }.into()
                 }
                 "ToggleBookmarkWithMnemonic" => item.text = "Add Mnemonic Bookmark\u{2026}".into(),
                 "EditorToggleUseSoftWraps" => {
-                    item.enabled = true;
+                    item.set_enabled(true);
                     item.icon = if editor.read(cx).soft_wraps() { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
-                "EditorGutterPopupMenu.Appearance" => item.enabled = true,
+                "EditorGutterPopupMenu.Appearance" => item.set_enabled(true),
                 "EditorGutterToggleGlobalLineNumbers" => {
-                    item.enabled = true;
+                    item.set_enabled(true);
                     item.icon = if line_numbers { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
                 "XDebugger.Show.Breakpoints.Over.Line.Numbers" => item.icon = MenuIcon::Checked,
@@ -742,7 +742,7 @@ impl EditorArea {
                     let settings = jolt_editor::EditorSettings::get(cx);
                     let checked =
                         if item.id == "EditorGutterToggleGlobalIndentLines" { settings.indent_guides } else { settings.sticky_lines };
-                    item.enabled = true;
+                    item.set_enabled(true);
                     item.icon = if checked { MenuIcon::Checked } else { MenuIcon::Unchecked };
                 }
                 // Breadcrumbs is disabled (`ToggleBreadcrumbsSettingsAction`), its choices with it.

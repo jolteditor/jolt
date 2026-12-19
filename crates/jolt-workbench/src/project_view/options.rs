@@ -21,11 +21,11 @@ impl ProjectView {
                 "ProjectView.CompactDirectories" => self.model.compact,
                 "ViewInplaceComments" => self.model.details,
                 "ProjectView.FileNesting" if self.pane() == Pane::Project => {
-                    item.enabled = true;
+                    item.set_enabled(true);
                     return true;
                 }
                 "ProjectView.CustomizeTrees" => {
-                    item.enabled = true;
+                    item.set_enabled(true);
                     return true;
                 }
                 "ProjectView.ShowExcludedFiles" => self.show_excluded(),
@@ -34,7 +34,7 @@ impl ProjectView {
                 "ProjectView.SortByTimeDescending" => self.sort() == Sort::Newest,
                 "ProjectView.SortByTimeAscending" => self.sort() == Sort::Oldest,
                 _ if item.submenu.is_some() => {
-                    item.enabled = true;
+                    item.set_enabled(true);
                     return true;
                 }
                 _ => return false,
@@ -43,7 +43,7 @@ impl ProjectView {
             if let Some(text) = item.text.strip_prefix("Sort by ").or_else(|| item.text.strip_prefix("Show ")) {
                 item.text = text.to_owned().into()
             }
-            item.enabled = true;
+            item.set_enabled(true);
             item.icon = if selected { MenuIcon::Checked } else { MenuIcon::Unchecked };
             true
         });

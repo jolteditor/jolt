@@ -666,21 +666,21 @@ impl GitLogView {
             .vertical()
             .button(ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg").unported())
             .separator()
-            .button(ActionButton::new("Git.New.Branch.In.Log", general::ADD).disabled(true))
+            .button(ActionButton::new("Git.New.Branch.In.Log", general::ADD).disabled(true).unported())
             .when(!self.remotes.is_empty(), |toolbar| {
                 // `UpdateSelectedBranchAction` (`AllIcons.Actions.CheckOut`).
-                toolbar.button(ActionButton::new("Git.Update.Selected", "expui/vcs/update.svg").disabled(true))
+                toolbar.button(ActionButton::new("Git.Update.Selected", "expui/vcs/update.svg").disabled(true).unported())
             })
-            .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true))
-            .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true))
+            .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true).unported())
+            .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true).unported())
             .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg").unported())
             .button(
                 ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg")
                     .disabled(self.remotes.is_empty() || self.fetching)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "Git.Fetch".into() }), cx)),
             )
-            .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true))
-            .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true))
+            .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true).unported())
+            .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true).unported())
             .separator()
             .button(ActionButton::new("Git.Log.Branches.Settings", "expui/general/settings.svg").dropdown(true).unported())
             .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg").unported())

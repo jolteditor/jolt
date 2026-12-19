@@ -150,8 +150,8 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
                 ))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
-                .child(run_widget_button("run", run::RUN, theme, |b| b.stroke(run_color).disabled(true)))
-                .child(run_widget_button("debug", run::DEBUG, theme, |b| b.stroke(run_color).disabled(true)))
+                .child(run_widget_button("run", run::RUN, theme, |b| b.stroke(run_color).disabled(true).unported()))
+                .child(run_widget_button("debug", run::DEBUG, theme, |b| b.stroke(run_color).disabled(true).unported()))
                 .child(clickable(
                     run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| b.stroke(icon_color)),
                     ToolbarWidget::RunMore,

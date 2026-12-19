@@ -348,22 +348,34 @@ impl ProjectView {
         let mut expanded = self.tree.read(cx).expanded().clone();
         let root = self.tree_root();
         let model = self.model.clone();
+        // `TreeUtil.promiseExpandRecursively` expands as it visits, so the tree grows level by level
+        // rather than all at once at the end of a long walk.
         self.expansion = Some(cx.spawn(async move |this, cx| {
-            let (expanded, roots, rows) = cx
-                .background_spawn(async move {
-                    let mut rows = Presentation::default();
-                    let roots = rows.build(root, &mut expanded, Some(&anchor), &model);
-                    (expanded, roots, rows)
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                *this.rows.borrow_mut() = rows;
-                this.tree.update(cx, |tree, cx| {
-                    tree.set_expanded_set(expanded, cx);
-                    tree.set_roots(roots, cx);
+            let mut depth = 1;
+            loop {
+                let (root, anchor, model) = (root.clone(), anchor.clone(), model.clone());
+                let (next, roots, rows) = cx
+                    .background_spawn(async move {
+                        let mut rows = Presentation::default();
+                        let roots = rows.build(root, &mut expanded, Some((&anchor, depth)), &model);
+                        (expanded, roots, rows)
+                    })
+                    .await;
+                // Done once the walk listed no folder at this depth.
+                let done = rows.deepest < depth;
+                expanded = next.clone();
+                let applied = this.update(cx, |this, cx| {
+                    *this.rows.borrow_mut() = rows;
+                    this.tree.update(cx, |tree, cx| {
+                        tree.set_expanded_set(next, cx);
+                        tree.set_roots(roots, cx);
+                    });
                 });
-            })
-            .ok();
+                if applied.is_err() || done {
+                    break;
+                }
+                depth += 1;
+            }
         }));
     }
 
@@ -605,7 +617,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&root, selected.join("cycle")).unwrap();
         let mut state = HashSet::from([root.clone()]);
-        Presentation::default().build(root.clone(), &mut state, Some(&selected), &Model::default());
+        Presentation::default().build(root.clone(), &mut state, Some((&selected, usize::MAX)), &Model::default());
         assert_eq!(state, HashSet::from([root.clone(), selected.clone(), selected.join("nested")]));
         std::fs::remove_dir_all(root).unwrap();
     }
