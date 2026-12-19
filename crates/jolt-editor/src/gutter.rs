@@ -82,6 +82,12 @@ impl GutterLayout {
 }
 
 impl GutterLayout {
+    /// Where the extra right free painters area starts (`getExtraLineMarkerFreePaintersAreaOffset`),
+    /// before its 1-pixel gap at the gutter's right edge.
+    pub fn extra_right_free_painters_x(&self) -> f32 {
+        self.width - LAST_GAP - EXTRA_RIGHT_FREE_PAINTERS
+    }
+
     /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
     /// area and the gap after them are left out.
     /// No gutter, as an editor embedded in a component has (`EditorTextField`).

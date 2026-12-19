@@ -231,6 +231,8 @@ pub struct Editor {
     embedded: Option<SharedString>,
     /// Text annotations in the gutter, with their columns' widths.
     annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
+    /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
+    line_status: Option<Rc<Vec<crate::line_status::LineStatusRange>>>,
     /// An `EditorTextField`'s font, from the look and feel, its lines a font height apart; else the
     /// editor font.
     field_font: Option<(gpui::Font, Pixels)>,
@@ -411,6 +413,8 @@ struct Frame {
     /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
     rounded: bool,
     annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
+    /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
+    line_status: Option<Rc<Vec<crate::line_status::LineStatusRange>>>,
 }
 
 impl Editor {
@@ -429,6 +433,13 @@ impl Editor {
             (Rc::new(annotation), widths)
         });
         self.clamp_scroll(cx);
+        cx.notify();
+    }
+
+    /// Marks the lines changed against the VCS base in the gutter (`LineStatusMarkerRenderer`), or
+    /// none.
+    pub fn set_line_status(&mut self, ranges: Option<Vec<crate::line_status::LineStatusRange>>, cx: &mut Context<Self>) {
+        self.line_status = ranges.map(Rc::new);
         cx.notify();
     }
 
@@ -516,6 +527,7 @@ impl Editor {
             _search_bar_events: None,
             embedded: None,
             annotation: None,
+            line_status: None,
             field_font: None,
             one_line: false,
             caret_width: CARET_WIDTH,
@@ -1803,6 +1815,7 @@ impl Editor {
             current_match: current_match.map(span),
             rounded: EditorSettings::get(cx).rounded_highlighting,
             annotation: self.annotation.clone(),
+            line_status: self.line_status.clone(),
         }
     }
 
@@ -2079,6 +2092,34 @@ impl Frame {
             let x = text_x + px((RIGHT_MARGIN as f32 * self.metrics.space_width).floor());
             if x >= text_area.origin.x {
                 window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
+            }
+        }
+
+        // The VCS markers (`LineStatusMarkerDrawUtil.paintDefault` in the New UI): a rounded bar of
+        // the change's color over its rows, or one 2 * 5 - 2 tall around a deletion's place.
+        if let Some(ranges) = self.line_status.as_ref().filter(|_| !embedded) {
+            let theme = cx.theme();
+            let width = theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32;
+            let x = bounds.origin.x + px(gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET);
+            let visual_line = |line: usize| self.projection.as_ref().map_or(line, |p| p.visual(Position { line, column: 0 }).line);
+            for range in ranges.iter() {
+                let Some(color) = theme.scheme_color(range.color_key()) else { continue };
+                let (top, bottom) = if range.line1 == range.line2 {
+                    let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
+                    let y = line_top(visual_line(range.line1)).max(bounds.origin.y + px(half));
+                    (y - px(half) + px(1.), y + px(half) - px(1.))
+                } else {
+                    let last = range.line2 - 1;
+                    let end = self
+                        .projection
+                        .as_ref()
+                        .map_or(last, |p| p.visual(Position { line: last, column: self.document.line_len(last) }).line);
+                    (line_top(visual_line(range.line1)) + px(1.), line_top(end) + line_height - px(1.))
+                };
+                if bottom <= top || bottom < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
+                    continue;
+                }
+                window.paint_quad(fill(Bounds::new(point(x, top), size(px(width), bottom - top)), color).corner_radii(px(width / 2.)));
             }
         }
 

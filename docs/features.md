@@ -97,7 +97,7 @@ Status values:
 |---|---|---|---|
 | Diff | File, folder, clipboard, selection and VCS comparison | Partial | Side-by-side, with previous and next difference and per-change arrows toward a side that can be edited. Show Diff works from the Commit window, the staging area, the Git Log, the Git submenu and, in a window of its own, the Push and Rollback dialogs. Compare Previous and Next File move between the changes, with a file counter; Next Difference doesn't go on to the next file. No Go to Changed File popup, unified view, whitespace or highlighting options, settings or editing. The folder comparison is a list, not a diff panel |
 | Annotate | Blame in the editor gutter | Partial | Toggling and the gutter work. No hover tooltip, no click to open the commit and no annotation popup (close, options, Show Diff, Annotate Revision) |
-| Gutter change markers | Changed-line markers and rollback in the gutter | Todo | |
+| Gutter change markers | Changed-line markers and rollback in the gutter | Partial | Added, modified and deleted lines are marked against `HEAD` as the document changes, matching IntelliJ's New UI markers. No hover popup (rollback, show diff, copy), no separate staged and unstaged markers with the staging area, and no marks in the error stripe |
 | Merge conflicts | Three-way merge tool | Todo | Merges and rebases stop at conflicts |
 | Changelists and shelf | Grouping and setting aside changes | Todo | |
 | Patches | Creating and applying patches | Todo | |

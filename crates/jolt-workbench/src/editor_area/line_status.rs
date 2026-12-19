@@ -1,0 +1,101 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/LineStatusTrackerManager.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LocalLineStatusTrackerImpl.kt
+
+//! The editors' VCS markers (`LineStatusTrackerManager`): each open file's text against its
+//! content in `HEAD`, recomputed off the UI thread as the document changes.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{AppContext as _, Context, Entity};
+use jolt_editor::Editor;
+
+use super::{EditorArea, TabContent};
+
+/// The base content each tracked file is compared with (none for a file the VCS doesn't track),
+/// and the latest computation per file, so a slower earlier one can't win.
+#[derive(Default)]
+pub(super) struct LineStatusBases {
+    bases: HashMap<PathBuf, Option<Arc<String>>>,
+    generations: HashMap<PathBuf, u64>,
+}
+
+impl EditorArea {
+    /// The editors showing `path`, its tab's and its mirrors'.
+    fn editors_of(&self, path: &Path) -> Vec<Entity<Editor>> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.path == path)
+            .flat_map(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values()))
+            .filter_map(|content| match content {
+                TabContent::Editor(editor) => Some(editor.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Starts tracking a file opened in an editor (`LineStatusTrackerManager.onEditorCreated`).
+    pub(super) fn track_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.line_status.bases.contains_key(path) && !self.line_status.generations.contains_key(path) {
+            self.refresh_line_status(path, cx);
+        }
+    }
+
+    /// Recomputes a file's markers against its base, reading the base first if it has none yet.
+    pub(super) fn refresh_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors_of(path).into_iter().next() else { return };
+        let text = editor.read(cx).text();
+        let generation = {
+            let next = self.line_status.generations.get(path).map_or(0, |g| g + 1);
+            self.line_status.generations.insert(path.to_path_buf(), next);
+            next
+        };
+        let base = self.line_status.bases.get(path).cloned();
+        let file = path.to_path_buf();
+        let task = cx.background_spawn(async move {
+            let base = base.unwrap_or_else(|| load_base(&file));
+            let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute(base, &text));
+            (base, ranges)
+        });
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let (base, ranges) = task.await;
+            this.update(cx, |this, cx| {
+                if this.line_status.generations.get(&path) != Some(&generation) {
+                    return;
+                }
+                this.line_status.bases.insert(path.clone(), base);
+                for editor in this.editors_of(&path) {
+                    editor.update(cx, |editor, cx| editor.set_line_status(ranges.clone(), cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read
+    /// again (`LineStatusTrackerManager` on `VcsBaseContentProviderListener`).
+    pub(super) fn reload_line_status_bases(&mut self, cx: &mut Context<Self>) {
+        self.line_status.bases.clear();
+        let mut paths: Vec<PathBuf> = self.tabs.iter().map(|tab| tab.path.clone()).collect();
+        paths.dedup();
+        for path in paths {
+            self.refresh_line_status(&path, cx);
+        }
+    }
+}
+
+/// The file's content in `HEAD`, or none for a file outside a repository or not tracked
+/// (`GitTrackerContentProvider.isTrackedFile`).
+fn load_base(path: &Path) -> Option<Arc<String>> {
+    let repository = jolt_git::Repository::discover(path)?;
+    if !repository.is_tracked(path) {
+        return None;
+    }
+    let bytes = repository.file_content("HEAD", path).ok()?;
+    Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
+}

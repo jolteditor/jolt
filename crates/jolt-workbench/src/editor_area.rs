@@ -30,6 +30,7 @@
 mod files;
 mod floating;
 mod groups;
+mod line_status;
 mod storage;
 mod workspace;
 
@@ -146,6 +147,7 @@ pub struct EditorArea {
     focus_handle: FocusHandle,
     /// The text or gutter popup while it shows.
     comparison: Option<Entity<crate::clipboard_diff::ClipboardDiff>>,
+    line_status: line_status::LineStatusBases,
     /// The changes the comparison moves between (`ChangeDiffRequestChain`), and its subscription.
     change_chain: Vec<crate::change_diff::ChangeRequest>,
     _chain_subscription: Option<gpui::Subscription>,
@@ -180,8 +182,13 @@ impl Focusable for EditorArea {
 
 impl EditorArea {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        // Tabs take their files' status colors as version control refreshes.
-        cx.observe_global::<crate::commit_view::FileStatuses>(|_, cx| cx.notify()).detach();
+        // Tabs take their files' status colors as version control refreshes, and the editors
+        // their markers against the new base.
+        cx.observe_global::<crate::commit_view::FileStatuses>(|this: &mut Self, cx| {
+            this.reload_line_status_bases(cx);
+            cx.notify();
+        })
+        .detach();
         Self {
             groups: Default::default(),
             history: Default::default(),
@@ -192,6 +199,7 @@ impl EditorArea {
             active: None,
             focus_handle: cx.focus_handle(),
             comparison: None,
+            line_status: Default::default(),
             change_chain: Vec::new(),
             _chain_subscription: None,
             comparison_active: false,
@@ -400,6 +408,9 @@ impl EditorArea {
                             }
                             tab.preview = false;
                             tab.record(this.recovery_dir.as_deref(), cx);
+                            // `LocalLineStatusTracker` follows the document's changes.
+                            let path = tab.path.clone();
+                            this.refresh_line_status(&path, cx);
                             cx.notify();
                         }
                     }
@@ -455,6 +466,9 @@ impl EditorArea {
         match self.tabs.get(index).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
             _ => window.focus(&self.focus_handle, cx),
+        }
+        if let Some(path) = self.tabs.get(index).map(|tab| tab.path.clone()) {
+            self.track_line_status(&path, cx);
         }
         cx.notify();
     }

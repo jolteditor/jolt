@@ -10,6 +10,7 @@ mod error_stripe;
 pub use error_stripe::AnimationTrace;
 pub mod gutter;
 mod line_actions;
+pub mod line_status;
 pub mod metrics;
 pub mod search;
 mod search_bar;
