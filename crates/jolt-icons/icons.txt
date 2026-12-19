@@ -169,3 +169,7 @@ platform/icons/src/expui/nodes/starEmpty.svg
 platform/icons/src/expui/toolwindows/find.svg
 platform/icons/src/expui/toolwindows/run.svg
 platform/icons/src/expui/toolwindows/debug.svg
+
+# ToggleReadOnlyAttributePanel (AllIcons.Ide.Readonly and Readwrite)
+platform/icons/src/expui/general/locked.svg
+platform/icons/src/expui/general/unlocked.svg

@@ -72,8 +72,7 @@ struct EditorTab {
     path: PathBuf,
     name: SharedString,
     content: TabContent,
-    /// The file's modification time and size as it was read.
-    stamp: Option<(std::time::SystemTime, u64)>,
+    stamp: Option<FileStamp>,
 }
 
 impl EditorTab {
@@ -226,9 +225,13 @@ impl EditorArea {
     }
 
     fn remember(&mut self, cx: &App) {
-        if let Some(location) = self.location(cx)
-            && self.back.last() != Some(&location)
-        {
+        if let Some(location) = self.location(cx) {
+            self.remember_location(location);
+        }
+    }
+
+    fn remember_location(&mut self, location: (PathBuf, usize)) {
+        if self.back.last() != Some(&location) {
             self.back.push(location);
             self.forward.clear();
         }
@@ -721,6 +724,43 @@ impl EditorArea {
         }
     }
 
+    pub(crate) fn perform_goto_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.window_index(window) else { return };
+        let tab = &self.tabs[index];
+        let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
+        let path = tab.path.clone();
+        use jolt_ui::input_popup::{InputMessage, InputPopup};
+        let TabContent::Editor(editor) = content else { return };
+        let editor = editor.clone();
+        let caret = editor.read(cx).caret();
+        let parse = move |s: &str| crate::editor_actions::coordinates(s, caret.line);
+        let popup = cx.new(|cx| {
+            InputPopup::new(
+                "Go to Line:Column",
+                false,
+                move |s| parse(s).is_none().then(|| InputMessage::Error("Invalid line or column".into())),
+                cx,
+            )
+        });
+        popup.update(cx, |popup, cx| popup.initial_value(&format!("{}:{}", caret.line + 1, caret.column + 1), cx));
+        ContextMenu::show_input(
+            self,
+            |this| &mut this.context_menu,
+            popup,
+            move |this, value, _, cx| {
+                let Some((line, col)) = parse(&value) else { return };
+                this.remember_location((path.clone(), editor.read(cx).caret_offset()));
+                editor.update(cx, |ed, cx| {
+                    let doc = ed.document();
+                    let offset = doc.char_index(line.min(doc.line_count() - 1), col);
+                    ed.select_range(offset, offset, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
     fn perform(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.comparison_active && self.floating_side(window).is_none() {
             if matches!(action.id.as_ref(), "CloseContent" | "EditorEscape") {
@@ -737,38 +777,7 @@ impl EditorArea {
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
             "Back" | "Forward" => self.navigate(action.id == "Back", window, cx),
-            "GotoLine" => {
-                use jolt_ui::input_popup::{InputMessage, InputPopup};
-                let TabContent::Editor(editor) = &tab.content else { return };
-                let editor = editor.clone();
-                let caret = editor.read(cx).caret();
-                let parse = move |s: &str| crate::editor_actions::coordinates(s, caret.line);
-                let popup = cx.new(|cx| {
-                    InputPopup::new(
-                        "Go to Line:Column",
-                        false,
-                        move |s| parse(s).is_none().then(|| InputMessage::Error("Invalid line or column".into())),
-                        cx,
-                    )
-                });
-                popup.update(cx, |popup, cx| popup.initial_value(&format!("{}:{}", caret.line + 1, caret.column + 1), cx));
-                ContextMenu::show_input(
-                    self,
-                    |this| &mut this.context_menu,
-                    popup,
-                    move |this, value, _, cx| {
-                        let Some((line, col)) = parse(&value) else { return };
-                        this.remember(cx);
-                        editor.update(cx, |ed, cx| {
-                            let doc = ed.document();
-                            let offset = doc.char_index(line.min(doc.line_count() - 1), col);
-                            ed.select_range(offset, offset, cx);
-                        });
-                    },
-                    window,
-                    cx,
-                );
-            }
+            "GotoLine" => self.perform_goto_line(window, cx),
             "PasteMultiple" => jolt_ui::clipboard::choose(window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
@@ -1375,10 +1384,17 @@ impl TabGeometry {
     }
 }
 
-/// A file's modification time and size, which change as it is written.
-fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+/// Cache permissions with the other file attributes so rendering the
+/// status bar doesn't perform I/O on every caret movement.
+#[derive(Clone, Copy, PartialEq)]
+struct FileStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+    readonly: bool,
+}
+fn stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.modified().ok()?, metadata.len()))
+    Some(FileStamp { modified: metadata.modified().ok()?, len: metadata.len(), readonly: metadata.permissions().readonly() })
 }
 
 #[cfg(test)]

@@ -64,3 +64,13 @@ impl Render for Help {
         )
     }
 }
+
+/// The delayed help tooltip shared by toolbar buttons and status widgets.
+pub fn with_help<T: gpui::StatefulInteractiveElement>(element: T, text: impl Into<SharedString>) -> T {
+    use gpui::AppContext as _;
+    let text = text.into();
+    element.tooltip_show_delay(DELAY).tooltip(move |_, cx| {
+        let label = text.clone();
+        cx.new(|cx| Help::new(label, cx)).into()
+    })
+}

@@ -183,11 +183,7 @@ impl RenderOnce for ActionButton {
         let dropdown = self.dropdown;
         let icon_size = self.icon_size;
         if let Some(text) = self.help {
-            use gpui::{AppContext as _, StatefulInteractiveElement as _};
-            button = button.tooltip_show_delay(crate::help_tooltip::DELAY).tooltip(move |_, cx| {
-                let label = text.clone();
-                cx.new(|cx| crate::help_tooltip::Help::new(label, cx)).into()
-            });
+            button = crate::with_help(button, text);
         }
         let disabled = self.disabled;
         let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {

@@ -6,6 +6,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/EncodingPanel.java
 // - platform/configuration-store-impl/src/SaveAndSyncHandlerImpl.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SaveAllAction.kt
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/ToggleReadOnlyAttributePanel.kt
+// - platform/platform-impl/src/com/intellij/ui/docking/impl/DockWindow.kt
 
 use super::*;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
@@ -55,7 +57,8 @@ impl EditorTab {
 
 impl EditorArea {
     /// DockWindow creates a child status bar with its own currentFileEditorFlow.
-    pub(crate) fn status_widgets(&self, side: Option<usize>, cx: &App) -> Vec<SharedString> {
+    pub(crate) fn status_widgets(&self, side: Option<usize>, cx: &App) -> Vec<crate::status_bar::Widget> {
+        use crate::status_bar::Widget;
         let index = match side {
             Some(n) => self.selected(n),
             None => self.active,
@@ -67,7 +70,43 @@ impl EditorArea {
             TabContent::Notice(_) => String::new(),
         };
         let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
-        vec![position.into(), fmt.endings.label().into(), fmt.encoding.label().into(), "4 spaces".into()]
+        let mut widgets = vec![
+            Widget::Position(position.into()),
+            Widget::Endings(fmt.endings.label()),
+            Widget::Encoding(fmt.encoding.label()),
+            Widget::Indent("4 spaces"),
+        ];
+        if let Some(stamp) = tab.stamp {
+            widgets.push(Widget::ReadOnly(stamp.readonly));
+        }
+        widgets
+    }
+
+    pub(crate) fn toggle_read_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.window_index(window) else { return };
+        // ToggleReadOnlyAttributePanel saves pending edits before locking the file.
+        if !self.save_all(false, window, cx) {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        if let Err(err) = storage::toggle_read_only(&tab.path) {
+            AlertDialog::show(
+                AlertOptions {
+                    title: "Error".into(),
+                    message: err.to_string().into(),
+                    default: 0,
+                    options: vec!["OK".into()],
+                    icon: AlertIcon::Error,
+                    help: false,
+                    do_not_ask: None,
+                },
+                window,
+                |_, _| {},
+                cx,
+            );
+        }
+        tab.stamp = stamp(&tab.path);
+        cx.notify();
     }
 
     pub(crate) fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,6 +298,9 @@ impl EditorArea {
                 continue;
             }
             let current = stamp(&tab.path);
+            if current.map(|s| s.readonly) != tab.stamp.map(|s| s.readonly) {
+                cx.notify();
+            }
             if !force && current == tab.stamp {
                 continue;
             }

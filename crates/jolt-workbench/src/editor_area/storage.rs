@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java
 // - platform/util/src/com/intellij/util/io/SafeFileOutputStream.java
+// - platform/ide-core/src/com/intellij/util/io/ReadOnlyAttributeUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/MemoryDiskConflictResolver.java
 
 use jolt_editor::{
@@ -29,6 +30,25 @@ impl From<io::Error> for Failure {
     fn from(e: io::Error) -> Self {
         Self::Write(e)
     }
+}
+
+/// ReadOnlyAttributeUtil.setReadOnlyAttribute for local files.
+pub(super) fn toggle_read_only(path: &Path) -> io::Result<()> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected a regular file"));
+    }
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // set_readonly(false) on Unix grants write access to everyone.
+        let mode = permissions.mode();
+        permissions.set_mode(if permissions.readonly() { mode | 0o200 } else { mode & !0o222 });
+    }
+    #[cfg(not(unix))]
+    permissions.set_readonly(!permissions.readonly());
+    fs::set_permissions(path, permissions)
 }
 
 /// Check the actual file even when a process preserved timestamps or byte length.
@@ -233,6 +253,19 @@ mod tests {
         assert!(matches!(write(&path, Some(b"new"), b"more"), Err(Failure::Conflict(None))));
         assert!(!path.exists());
         write(&path, None, b"restore").unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unlocking_grants_only_owner_write_and_preserves_execute_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("script");
+        fs::write(&file, "test").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o775)).unwrap();
+        toggle_read_only(&file).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o555);
+        toggle_read_only(&file).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o755);
     }
     #[cfg(unix)]
     #[test]

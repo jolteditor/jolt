@@ -24,6 +24,7 @@ pub mod form_layout;
 pub mod grid_layout_manager;
 pub mod gui_form;
 mod help_tooltip;
+pub use help_tooltip::with_help;
 mod icon;
 pub mod input_popup;
 pub mod integer_metrics;

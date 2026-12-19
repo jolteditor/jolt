@@ -1,6 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/EditorBasedStatusBarPopup.kt
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/PositionPanel.kt
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/ToggleReadOnlyAttributePanel.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/IdeStatusBarImpl.kt (size and borders)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/TextPanel.kt (text widgets)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/WidgetEffectRenderer.kt (hover)
@@ -10,7 +12,8 @@
 //! The status bar: breadcrumbs of the open file on the left, text widgets on the right.
 
 use gpui::{
-    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _, px,
+    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::status_bar;
 use jolt_ui::icons::{general, nodes};
@@ -33,9 +36,17 @@ const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
 const HOVER_ARC: f32 = 4.;
 
-pub fn render(
+pub(crate) enum Widget {
+    Position(SharedString),
+    Endings(&'static str),
+    Encoding(&'static str),
+    Indent(&'static str),
+    ReadOnly(bool),
+}
+
+pub(crate) fn render(
     crumbs: Vec<Crumb>,
-    widgets: Vec<SharedString>,
+    widgets: Vec<Widget>,
     editors: &gpui::Entity<crate::editor_area::EditorArea>,
     cx: &App,
 ) -> impl IntoElement + use<> {
@@ -118,7 +129,7 @@ fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div 
 /// `StatusBar.Widget.hoverInsets`.
 fn widget(
     index: usize,
-    text: SharedString,
+    widget: Widget,
     height: i32,
     metrics: &FontMetrics,
     theme: &Theme,
@@ -128,14 +139,34 @@ fn widget(
     let hover_background = status_bar::widget_hover_background(theme);
     let hover_foreground = status_bar::widget_hover_foreground(theme);
     let group = SharedString::from(format!("status-widget-{index}"));
-    div()
-        .when(matches!(index, 1 | 2), |d| {
-            jolt_ui::with_bounds(d, move |bounds, window, cx| {
-                editors.update(cx, |ed, cx| ed.format_menu(index == 1, bounds.origin, window, cx));
-            })
-        })
-        .id(("status-widget", index))
-        .group(group.clone())
+    let id = ("status-widget", index);
+    let (item, content) = match widget {
+        Widget::Position(text) => {
+            let item = jolt_ui::with_help(div().id(id), "Go to Line").on_click(move |_, window, cx| {
+                editors.update(cx, |area, cx| area.perform_goto_line(window, cx));
+            });
+            (item, text_at_baseline(text, metrics.string_y(height), metrics).into_any_element())
+        }
+        Widget::ReadOnly(locked) => {
+            let help = if locked { "Make file writable" } else { "Make file read-only" };
+            let item = jolt_ui::with_help(div().id(id), help).on_click(move |_, window, cx| {
+                editors.update(cx, |area, cx| area.toggle_read_only(window, cx));
+            });
+            let path = if locked { "expui/general/locked.svg" } else { "expui/general/unlocked.svg" };
+            (item, div().flex().items_center().child(icon(path)).into_any_element())
+        }
+        Widget::Endings(text) | Widget::Encoding(text) | Widget::Indent(text) => {
+            let mut item = div();
+            if !matches!(widget, Widget::Indent(_)) {
+                let lines = matches!(widget, Widget::Endings(_));
+                item = jolt_ui::with_bounds(item, move |bounds, window, cx| {
+                    editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
+                });
+            }
+            (item.id(id), text_at_baseline(text.into(), metrics.string_y(height), metrics).into_any_element())
+        }
+    };
+    item.group(group.clone())
         .relative()
         .h(px(height as f32))
         .flex()
@@ -155,7 +186,7 @@ fn widget(
                 .invisible()
                 .group_hover(group, move |s| s.visible().bg(hover_background)),
         )
-        .child(text_at_baseline(text, metrics.string_y(height), metrics))
+        .child(content)
 }
 
 /// Single-line text placed so its baseline is `baseline` pixels below the top of its row.
