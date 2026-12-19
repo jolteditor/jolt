@@ -919,27 +919,40 @@ impl EditorArea {
         let pill = jolt_ui::islands_tab::pill(editor_tabs::row_height(theme), active, selected, group.clone(), theme);
 
         let pinned = tab.is_some_and(|t| t.pinned);
-        let dirty = !pinned && tab.is_some_and(EditorTab::dirty);
+        let dirty = tab.is_some_and(EditorTab::dirty);
+        // CloseTab.getIcon checks the action button's hover state independently
+        // of the hover that reveals the button on an unselected tab.
+        let button_group = SharedString::from(format!("close-tab-{side}-{index}"));
+        let show_close = !pinned && options.close != 2;
         let close = div()
             .id(("close-tab", index))
+            .group(button_group.clone())
             .absolute()
             .left(geometry.close_x)
             .top(geometry.icon_y)
             .size(px(16.))
-            .when(!dirty, |d| d.child(icon(if pinned { "expui/general/pin.svg" } else { general::CLOSE_SMALL })))
-            // CloseTab.kt replaces the close button with a six-pixel information dot until hovered.
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(pinned, |d| d.child(icon("expui/general/pin.svg")))
             .when(dirty, |d| {
-                d.flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(theme.color_or("IconBadge.infoBackground", if theme.is_dark() { 0x548AF7 } else { 0x588CF3 }))
-                            .group_hover(group.clone(), |s| s.invisible()),
-                    )
-                    .child(div().absolute().invisible().group_hover(group.clone(), |s| s.visible()).child(icon(general::CLOSE_SMALL)))
+                let diameter = px(6.);
+                // CloseTab.BadgeDotProvider centers the pin's badge at (0.7, 0.2).
+                d.child(
+                    div()
+                        .absolute()
+                        .size(diameter)
+                        .rounded_full()
+                        .when(pinned, |dot| dot.left(px(16.) * 0.7 - diameter / 2.).top(px(16.) * 0.2 - diameter / 2.))
+                        .bg(theme.color_or("IconBadge.infoBackground", if theme.is_dark() { 0x548AF7 } else { 0x588CF3 }))
+                        .when(show_close, |dot| dot.group_hover(button_group.clone(), |s| s.invisible())),
+                )
+            })
+            .when(show_close, |d| {
+                d.when(!dirty, |d| {
+                    d.child(div().absolute().group_hover(button_group.clone(), |s| s.invisible()).child(icon(general::CLOSE_SMALL)))
+                })
+                .child(div().absolute().invisible().group_hover(button_group, |s| s.visible()).child(icon(general::CLOSE_SMALL_HOVERED)))
             })
             .when(!selected && !dirty && !pinned, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
