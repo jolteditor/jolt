@@ -5,7 +5,8 @@ plugins, and what Jolt does about each. It is filled in bit by bit.
 
 Status values:
 
-- **Ported:** Jolt has it, ported from IntelliJ.
+- **Ported:** Jolt has it, ported from IntelliJ, and everything it shows works.
+- **Partial:** Jolt has some of it; the notes list what is missing or does nothing.
 - **Todo:** planned but not built yet.
 - **Replaced:** Jolt does it differently; the notes say how and why.
 - **Unsupported:** deliberately left out; the notes say why (see also [deferred features](deferred.md)).
@@ -18,16 +19,16 @@ Status values:
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| New UI and Islands themes | The default look: themes, icons, frame layout | Ported | Theme JSON and icons are bundled unmodified |
-| Actions, menus and keymaps | Action system, main menu, context menus, shortcuts | Ported | Default and macOS keymaps |
-| Main toolbar | Project, branch and run widgets | Ported | The run widget opens its popup; running isn't ported |
-| Tool windows | Stripes, islands, docking, floating, drag between stripes | Ported | |
-| Status bar | Widgets, breadcrumbs, encoding and line separator | Ported | |
-| Notifications | Balloons for events and errors | Ported | |
-| Recent projects | Opening and switching projects | Ported | |
+| New UI and Islands themes | The default look: themes, icons, frame layout | Partial | All 9 bundled themes load, but the non-Islands ones (Dark, Light, Darcula) still get rounded island panels; IntelliJ draws islands only when the theme asks for them. View > Appearance > Theme lists only the two Islands themes |
+| Actions, menus and keymaps | Action system, main menu, context menus, shortcuts | Partial | About 116 of 494 main menu items can be enabled (Help, Run, Refactor and Tools none). Some actions that work from shortcuts show disabled in the menu (Go to File, Search Everywhere, Close Tab, Rename, Annotate). Native macOS menu bar only: no menu button on Linux and Windows. 2 of 10 keymaps bundled, and the macOS keymap is used on every OS. The Keymap page is a simplified list: no keymap chooser, one shortcut per action, no search by shortcut |
+| Main toolbar | Project, branch and run widgets | Partial | The project and branch widgets work. The settings menu enables only Settings and Theme. The run widget opens its popup but Current File does nothing; running isn't ported |
+| Tool windows | Stripes, islands, docking, floating, drag between stripes | Partial | Only Project, Commit and Git have content; Structure, Notifications, Problems, Terminal, Services, Bookmarks, Find, Run, Debug and TODO are empty. View Mode offers Docked and Float only (IntelliJ has five), and only for those three. Sizes are saved per side, not per tool window |
+| Status bar | Widgets, breadcrumbs, encoding and line separator | Partial | Position, line separator, encoding and read-only work. The indent widget always shows 4 spaces and can't be clicked. Breadcrumbs can't be clicked. No background progress or widget menu |
+| Notifications | Balloons for events and errors | Partial | Balloons work, raised only by Git. Balloons past the visible maximum are dropped. The Notifications tool window is empty and the balloon's Settings opens an empty page |
+| Recent projects | Opening and switching projects | Partial | Recorded and listed in the project widget. The last project isn't reopened at startup. No recent projects in the File menu, Close Project, Manage Projects or removing entries |
 | Compact mode | Denser toolbars, tabs and tool windows | Todo | The option is in Settings and the theme has compact values, but the setting never reaches the theme |
 | UI font | Custom UI font and size | Ported | |
-| Sync theme with OS | Switching between light and dark with the system | Ported | |
+| Sync theme with OS | Switching between light and dark with the system | Partial | Syncing works, but the preferred light and dark themes can't be chosen |
 | Tree indent guides and smaller indents | Tree appearance options | Ported | |
 | Widescreen tool window layout | Side tool windows span the full height | Todo | The option is in Settings but not applied |
 | Tool window names and stripes | Showing names under stripe icons, hiding stripes | Todo | The options are in Settings but not applied |
@@ -42,20 +43,23 @@ Status values:
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| Text editing | Typing, selection, undo, clipboard | Ported | Plain text only until LSP lands |
-| Multiple carets and column selection | Editing several places at once | Ported | |
-| Find and replace | Search bar in the editor | Ported | |
-| Folding and soft wraps | Collapsing regions and wrapping long lines | Ported | Manual folds; LSP folding ranges are todo |
-| Indent guides, whitespace and sticky lines | Editor decorations | Ported | |
-| Line operations | Move, duplicate, join, sort and change case | Ported | |
-| Clipboard history | Paste from earlier copies | Ported | |
-| Extend Selection | Grow and shrink the selection | Ported | Plain text rules; syntax-aware needs LSP selection ranges |
-| Editor tabs and splits | Tabs, preview tabs, pinning, splits, detached windows | Ported | |
-| Encodings and line separators | Detecting and preserving file encodings and separators | Ported | |
-| Saving and recovery | Saving, external change detection, crash recovery | Ported | |
-| Scratch files | Files outside the project | Ported | |
+| Text editing | Typing, selection, undo, clipboard | Partial | Plain text only. Home doesn't go to the first non-blank character first (Smart Home). Tab size is fixed at 4 and Tab always inserts spaces. Trailing spaces are never stripped on save. No Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to Center or Match Brace |
+| Multiple carets and column selection | Editing several places at once | Partial | Shift+arrows, word and page moves, Move Line, Sort Lines and Extend Selection drop all but one caret. No Alt+drag or middle-button column selection, and no Add Carets to Ends of Selected Lines |
+| Find and replace | Search bar in the editor | Partial | Preserve Case toggles but replace ignores it. The new line, Filter and More buttons do nothing. No In Selection, Find All, Select All Occurrences or Find Word at Caret. Regular expressions use Rust's `regex`, so lookaround and backreferences differ |
+| Folding | Collapsing regions | Partial | Manual folds only, not saved. No fold markers in the gutter. The Expand to Level items are disabled; no recursive or block folding |
+| Soft wraps | Wrapping long lines | Partial | A per-editor toggle, not saved. Markdown and text files don't open wrapped. No wrap indent or soft wrap settings. Turning it on copies the whole document |
+| Indent guides, whitespace and sticky lines | Editor decorations | Partial | Indent guides don't highlight the caret's block. Sticky lines are based on indentation, not IntelliJ's code structure; they are off by default, can't be clicked, show no line numbers, are hidden with soft wraps or folds, and have no settings |
+| Line operations | Move, duplicate, join, sort and change case | Ported | Transpose, Fill Paragraph and Convert Indents are under Text editing |
+| Clipboard history | Paste from earlier copies | Partial | No type-to-filter in the list, and the preview is plain text, not an editor |
+| Extend Selection | Grow and shrink the selection | Partial | Word, line, paragraph and file only; IntelliJ's plain text rules also select sentences, bracket and quote contents and the trimmed line. Syntax-aware selection needs LSP selection ranges |
+| Editor tabs and splits | Tabs, preview tabs, pinning, splits, detached windows | Partial | The tab menu works. Close Tab, Close Others, Close All, Keep Tab Open and Configure Editor Tabs are disabled in the Window menu, though their shortcuts work. No Next and Previous Splitter, Maximize Editor in Split, Stretch Split or Tab List. Settings has 6 of IntelliJ's tab options. Detached windows hold one pane |
+| Encodings and line separators | Detecting and preserving file encodings and separators | Partial | UTF-8 and UTF-16 only: Latin-1 and Windows-1252 files open as binary. Changing either always converts and saves; no Reload in another encoding or File Encodings page. The File menu's separator and BOM actions are disabled |
+| Saving and recovery | Saving, external change detection, crash recovery | Ported | Recovery journals, conflict dialogs and saving when the window loses focus |
+| Scratch files | Files outside the project | Partial | The Scratches pane and scratch from selection work. New Scratch File is not handled, scratches are always plain text with no language chooser, and there are no scratch buffers |
 | Large file viewer | Read-only paged viewer above 20 MB | Todo | Editor already marks such documents |
 | Live templates | Expandable code snippets | Todo | |
+| Editor context menu | Right-click menu in the editor | Partial | Generate opens an empty popup and Show Context Actions offers only scratch from selection. Go To, Refactor and Local History are submenus with every item disabled. No Git submenu |
+| Editor settings | Editor, appearance and font pages | Partial | Saved but not applied: smooth and animated caret, method separators, highlight selection occurrences, end highlighting at text end, letter spacing. No Editor > General page (Smart Home, soft wrap masks, trailing spaces, virtual space). View > Active Editor items are disabled and there is no font zoom |
 | Inlay hints | Inline type and parameter hints | Todo | Through LSP |
 | Image viewer | Opening images in the editor | Todo | |
 
@@ -63,12 +67,12 @@ Status values:
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| Search Everywhere | Go to File, actions and other contributors | Ported | Files and actions only; symbols need LSP |
-| Go to Line | Jump to a line and column | Ported | |
-| Find in Files | Project-wide text search and replace | Ported | |
-| Recent files and locations | Navigation history, Back and Forward | Ported | |
-| Bookmarks | Line and file bookmarks | Ported | |
-| Project view | Project tree, nesting, compact folders, file operations | Ported | |
+| Search Everywhere | Go to File, actions and other contributors | Partial | Only file names are searched, in the All and Files tabs; Classes, Symbols, Actions and Text return nothing. Switching tabs doesn't search again. Preview, Filter, Open in Find Window, the scope chooser and history do nothing; Include non-project items is ignored. The Navigate menu items are disabled |
+| Go to Line | Jump to a line and column | Partial | An input popup, not IntelliJ's dialog; no relative `+N`/`-N`. Clicking the caret position in the status bar does nothing |
+| Find in Files | Project-wide text search and replace | Partial | Project, Directory and Open Files scopes only, with no directory browser or custom scopes. No Find tool window, so results can't be opened there. No mask exclusions, context filter or pinning. The preview has no highlighting |
+| Recent files and locations | Navigation history, Back and Forward | Partial | Recent Files and Recent Locations are plain lists, without the Switcher, code snippets or changed-only filter. Back and Forward positions don't follow edits. No Last Edit Location or Recent Changed Files |
+| Bookmarks | Line and file bookmarks | Partial | Line bookmarks only, not drawn in the gutter. No mnemonic or file bookmarks, descriptions or lists, and the Bookmarks tool window is empty |
+| Project view | Project tree, nesting, compact folders, file operations | Partial | The header and gear menu work. Single selection only. Rename and Delete don't work from the keyboard. Copy To, Move To and Compare With take a typed path instead of a file chooser. No drop from outside the app. Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled |
 | File structure | Structure popup and tool window | Todo | LSP document symbols |
 | Go to declaration, symbol and usages | Code navigation | Todo | Through LSP |
 
@@ -91,8 +95,8 @@ Status values:
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| Diff | File, folder, clipboard and selection comparison | Ported | |
-| Annotate | Blame in the editor gutter | Ported | |
+| Diff | File, folder, clipboard and selection comparison | Partial | Side-by-side, read-only, with previous and next difference and per-change apply arrows. No unified view, whitespace or highlighting options, settings or editing. The folder comparison is a list, not a diff panel. No diff of VCS changes: every Show Diff in the Git UI does nothing |
+| Annotate | Blame in the editor gutter | Partial | Toggling and the gutter work. No hover tooltip, no click to open the commit and no annotation popup (close, options, Show Diff, Annotate Revision) |
 | Gutter change markers | Changed-line markers and rollback in the gutter | Todo | |
 | Merge conflicts | Three-way merge tool | Todo | Merges and rebases stop at conflicts |
 | Changelists and shelf | Grouping and setting aside changes | Todo | |
@@ -121,7 +125,7 @@ Status values:
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| Settings dialog | Settings tree, pages and search | Ported | Appearance, Editor, Keymap and Git pages so far |
+| Settings dialog | Settings tree, pages and search | Partial | 6 of 61 pages work (Appearance, Editor Appearance, Font, Tabs, Keymap, Git); the rest are empty. Search leaves out Keymap. The help button does nothing. Appearance: 16 of 18 options are saved but not applied, the zoom and antialiasing choices aren't saved, and Background Image and the color scheme gear do nothing |
 
 ## Git (`plugins/git4idea`)
 
@@ -129,14 +133,15 @@ Apache 2.0.
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| Commit | Commit tool window, with or without the staging area | Ported | |
-| Log | Git log with graph and commit details | Ported | |
-| Branches | Branches popup and branch actions | Ported | |
-| Push, pull and update | Syncing with remotes | Ported | |
-| Merge and rebase | Merge and rebase dialogs and processes | Ported | |
-| Stash, reset, tags, remotes | Other Git operations | Ported | |
-| Interactive rebase | Editing the rebase plan | Todo | The rebase dialog passes `--interactive`; its editor isn't ported |
+| Commit | Commit tool window, with or without the staging area | Partial | Commit, Stage, Unstage, Rollback and Jump to Source work. Rollback, Show Diff, Shelve and View Options in the Changes toolbar do nothing. Commit and Push, the commit options gear, the amend commit link and message history do nothing or are disabled. No Stash tab, partial staging or before-commit checks. An empty commit gives no feedback |
+| Log | Git log with graph and commit details | Partial | Display only. Refresh, Cherry-pick, Presentation Settings, Go to Ref and graph options do nothing. The text filter can't be typed in; the branch, user, date and path filters are labels. Clicking a branch in the branches panel does nothing. No context menu, multiple selection or keyboard navigation. Capped at 1000 commits |
+| Branches | Branches popup and branch actions | Partial | Most actions work. Compare With, Show Diff with Working Tree, New Worktree, deleting and pushing tags are disabled. No smart checkout when local changes block it |
+| Push, pull and update | Syncing with remotes | Partial | Push works, but its Diff, Edit Source and Group By do nothing, and the target can't be edited. Automatic fetch is saved but never runs. Update always stashes and shows no updated files |
+| Merge and rebase | Merge and rebase dialogs and processes | Partial | No conflicts dialog or merge tool: conflicts stay unresolved. No interactive rebase editor |
+| Stash | Stashing changes | Partial | Creating a stash works. No Unstash dialog, though `jolt-git` can already list, apply and drop stashes |
+| Reset, tags and remotes | Other Git operations | Ported | The dialogs are complete; deleting and pushing tags is under Branches |
 | Cherry-pick | Applying commits from another branch | Todo | |
+| Git settings | The Git settings page | Partial | Saved but not applied: the Git executable path, the CRLF, detached HEAD, large file and file name warnings, cherry-pick suffix, push dialog options, protected branch rules, remote check, credential helper and stash options |
 
 ## Other bundled plugins
 
