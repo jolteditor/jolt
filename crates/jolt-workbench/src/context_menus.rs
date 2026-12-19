@@ -969,3 +969,36 @@ mod tests {
         assert_eq!(copy_reference("CopyPathFromRepositoryRootProvider", &context, root), None);
     }
 }
+
+pub(crate) fn show_copy_reference<V: 'static>(
+    view: &mut V,
+    menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
+    context: &FileContext,
+    root: std::path::PathBuf,
+    position: gpui::Point<gpui::Pixels>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<V>,
+) {
+    let entries = copy_reference_entries(context, cx);
+    let texts: std::collections::HashMap<gpui::SharedString, String> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            jolt_ui::list_popup::ListEntry::Item(item) => copy_reference(&item.id, context, &root).map(|text| (item.id.clone(), text)),
+            jolt_ui::list_popup::ListEntry::Separator | jolt_ui::list_popup::ListEntry::Header(_) => None,
+        })
+        .collect();
+    jolt_ui::popup_menu::ContextMenu::show_list(
+        view,
+        menu,
+        Some("Copy Path/Reference\u{2026}".into()),
+        entries,
+        position,
+        move |_, id, _, cx| {
+            if let Some(text) = texts.get(&id) {
+                jolt_ui::clipboard::write(text.clone(), cx);
+            }
+        },
+        window,
+        cx,
+    );
+}

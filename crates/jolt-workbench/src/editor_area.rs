@@ -317,20 +317,20 @@ impl EditorArea {
                 let editor = cx.new(|cx| Editor::new(document, window, cx));
                 // The status bar shows the caret position.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-                cx.subscribe_in(&editor, window, |this, editor, event, window, cx| match event {
+                cx.subscribe(&editor, |this, editor, event, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
                     EditorEvent::DocumentChanged { start, end, inserted_lines } => {
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| {
                             std::iter::once(&tab.content)
                                 .chain(tab.mirrors.values())
-                                .any(|c| matches!(c,TabContent::Editor(e) if e==editor))
+                                .any(|c| matches!(c,TabContent::Editor(e) if *e==editor))
                         }) {
                             for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
                                 let TabContent::Editor(other) = content else { continue };
-                                if other == editor {
+                                if *other == editor {
                                     continue;
                                 }
-                                other.update(cx, |other, cx| other.sync_document(editor, cx));
+                                other.update(cx, |other, cx| other.sync_document(&editor, cx));
                             }
                             for (path, line) in &mut this.history.bookmarks {
                                 if path == &tab.path {
@@ -346,16 +346,34 @@ impl EditorArea {
                             cx.notify();
                         }
                     }
-                    EditorEvent::ContentPopup { position } => {
-                        let entries = crate::context_menus::editor_menu(
-                            editor.read(cx).can_fold_selection(),
-                            editor.read(cx).has_selection(),
-                            editor.read(cx).column_mode(),
-                            cx,
-                        );
-                        this.show_popup(entries, *position, window, cx);
+                    EditorEvent::ContentPopup { position } | EditorEvent::GutterPopup { position, .. } => {
+                        let gutter = match event {
+                            EditorEvent::GutterPopup { line, .. } => Some(*line),
+                            _ => None,
+                        };
+                        let position = *position;
+                        let owner = cx.weak_entity();
+                        // The editor can move between frames while the owning
+                        // area's main window stays put.
+                        cx.defer(move |cx| {
+                            cx.with_window(editor.entity_id(), |window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    if let Some(line) = gutter {
+                                        this.show_gutter_popup(editor, line, position, window, cx);
+                                    } else {
+                                        let ed = editor.read(cx);
+                                        let entries = crate::context_menus::editor_menu(
+                                            ed.can_fold_selection(),
+                                            ed.has_selection(),
+                                            ed.column_mode(),
+                                            cx,
+                                        );
+                                        this.show_popup(entries, position, window, cx);
+                                    }
+                                });
+                            });
+                        });
                     }
-                    EditorEvent::GutterPopup { position, line } => this.show_gutter_popup(editor.clone(), *line, *position, window, cx),
                 })
                 .detach();
                 TabContent::Editor(editor)
@@ -407,6 +425,14 @@ impl EditorArea {
             None => None,
         };
         self.normalize_groups();
+        if self.active.is_some_and(|i| !self.groups.layout.contains(self.tabs[i].side)) {
+            self.active = None;
+            let side = self.groups.layout.first();
+            if let Some(i) = self.selected(side) {
+                self.choose_side(i, side);
+                self.select_group(i);
+            }
+        }
         cx.notify();
     }
 
@@ -552,14 +578,6 @@ impl EditorArea {
         Some(state)
     }
 
-    /// The caret position widget's text for the active editor.
-    pub fn position_text(&self, cx: &App) -> Option<String> {
-        match &self.tabs.get(self.active?)?.content {
-            TabContent::Editor(editor) => Some(editor.read(cx).position_text()),
-            TabContent::Notice(_) => None,
-        }
-    }
-
     /// `AnnotateToggleAction`: annotates the open file with its Git blame, off the main thread,
     /// or closes the annotation it shows.
     pub(crate) fn toggle_annotation(&mut self, cx: &mut Context<Self>) {
@@ -681,6 +699,10 @@ impl EditorArea {
     }
 
     fn close_label(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(side) = self.floating_side(window) {
+            self.close_floating(side, window, cx);
+            return;
+        }
         if index == self.tabs.len() {
             self.comparison = None;
             self.comparison_active = false;
@@ -700,7 +722,7 @@ impl EditorArea {
     }
 
     fn perform(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.comparison_active {
+        if self.comparison_active && self.floating_side(window).is_none() {
             if matches!(action.id.as_ref(), "CloseContent" | "EditorEscape") {
                 self.close_label(self.tabs.len(), window, cx)
             } else {
@@ -708,7 +730,7 @@ impl EditorArea {
             }
             return;
         }
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
+        let Some(tab) = self.window_index(window).and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
         match action.id.as_ref() {
             "CloseContent" => self.close_tab(self.active.unwrap(), window, cx),
             "Annotate" => self.toggle_annotation(cx),
@@ -830,6 +852,32 @@ impl EditorArea {
         Some(tab.path.strip_prefix(&self.root).unwrap_or(&tab.path))
     }
 
+    pub(crate) fn tab_context(&self, index: usize, cx: &App) -> Option<crate::context_menus::TabContext> {
+        let (local, tabs, has_pins) = self.group_tabs(index)?;
+        let has_closed = self.has_closed();
+        let path = tabs.get(local)?;
+        let annotated = self.is_annotated(path, cx);
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        let mut context = crate::context_menus::TabContext::read(local, tabs, has_closed, annotated, staging);
+        context.preview = self.preview(index);
+        context.pinned = self.pinned(index);
+        context.has_pins = has_pins;
+        context.split = self.split() && self.groups.layout.contains(self.tabs[index].side);
+        Some(context)
+    }
+    fn cancel_drag(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape"
+            && self.groups.image.as_ref().is_some_and(|image| image.upgrade().is_some())
+            && cx.stop_active_drag(window)
+        {
+            self.groups.image = None;
+            self.groups.drag = None;
+            self.groups.target = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
@@ -934,13 +982,13 @@ impl EditorArea {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if index >= this.tabs.len() {
                         return;
                     }
                     this.choose_side(index, side);
-                    cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position });
+                    this.tab_popup(index, event.position, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -949,6 +997,10 @@ impl EditorArea {
                     && let Some(tab) = this.tabs.get_mut(index)
                 {
                     tab.preview = false;
+                }
+                if this.groups.floating.contains_key(&side) {
+                    this.focus_side(side, window, cx);
+                    return;
                 }
                 if index < this.tabs.len() && Some(index) != this.active {
                     this.remember(cx)
@@ -963,7 +1015,8 @@ impl EditorArea {
     /// of `JBEditorTabsBorder`.
     fn render_tab_row(&self, side: usize, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let active = side == self.side() && window.is_window_active() && self.focus_handle.contains_focused(window, cx);
+        let active = window.is_window_active()
+            && (self.groups.floating.contains_key(&side) || (side == self.side() && self.focus_handle.contains_focused(window, cx)));
         let row_height = editor_tabs::row_height(theme);
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
@@ -1022,10 +1075,10 @@ impl EditorArea {
             .child(
                 div().absolute().right(actions.right - px(2.)).top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor()).child(
                     ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).tooltip("Show Options Menu").on_click(
-                        cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        cx.listener(move |this, event: &ClickEvent, window, cx| {
                             if let Some(index) = this.selected(side) {
                                 this.choose_side(index, side);
-                                cx.emit(EditorAreaEvent::TabContextMenu { index, position: event.position() });
+                                this.tab_popup(index, event.position(), window, cx);
                             }
                         }),
                     ),
@@ -1085,24 +1138,14 @@ impl Render for EditorArea {
         }
         let window: &Window = window;
         let cx: &Context<Self> = cx;
+        self.groups.main = Some(window.window_handle());
         let area = self.groups.area.clone();
         // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the
         // header height).
         div()
             .id("editor-area")
             .child(canvas(|_, _, _| {}, move |bounds, _, _, _| area.set(bounds)).absolute().size_full())
-            .capture_key_down(cx.listener(|area, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && area.groups.image.as_ref().is_some_and(|image| image.upgrade().is_some())
-                    && cx.stop_active_drag(window)
-                {
-                    area.groups.image = None;
-                    area.groups.drag = None;
-                    area.groups.target = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
+            .capture_key_down(cx.listener(Self::cancel_drag))
             .on_drag_move(cx.listener(|area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
                 if let Some(image) = &area.groups.image {
                     let _ = image.update(cx, |image, cx| image.follow(event.event.position, event.bounds, window, cx));

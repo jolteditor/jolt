@@ -106,6 +106,7 @@ impl Layout {
 pub(super) struct Groups {
     pub layout: Layout,
     pub next: usize,
+    pub main: Option<gpui::AnyWindowHandle>,
     pub floating: BTreeMap<usize, gpui::AnyWindowHandle>,
     pub drag: Option<DragTab>,
     pub image: Option<gpui::WeakEntity<DragImage>>,
@@ -359,6 +360,7 @@ impl EditorArea {
         if !self.groups.layout.prune(&used) {
             self.groups.layout = Layout::default()
         }
+        self.groups.floating.retain(|n, _| used(*n));
         self.groups.panes.retain(|n, _| used(*n));
         self.groups.bars.retain(|n, _| used(*n));
         self.groups.scroll.retain(|n, _| used(*n));
@@ -432,6 +434,9 @@ impl EditorArea {
     pub(super) fn reorder(&mut self, drag: &DragTab, to: usize, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.groups.drag = None;
         self.groups.target = None;
+        if self.groups.floating.contains_key(&side) {
+            return;
+        }
         let from = drag.0;
         if from >= self.tabs.len() {
             return;
@@ -546,7 +551,11 @@ impl EditorArea {
     pub(crate) fn active_tab_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.active.is_some_and(|i| self.tab_action(id, i, window, cx))
     }
-    fn pane(&self, side: usize, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn over_main_editor(&self, position: gpui::Point<Pixels>, window: &Window, cx: &mut App) -> bool {
+        let Some(main) = self.groups.main else { return false };
+        main.update(cx, |_, target, _| jolt_ui::drag_image::over_rect(window, position, target, self.groups.area.get())).unwrap_or(false)
+    }
+    pub(super) fn pane(&self, side: usize, window: &Window, cx: &Context<Self>) -> Div {
         let selected = self.selected(side);
         let diff = self.comparison.as_ref().filter(|_| self.comparison_active && self.side() == side);
         let content = if let Some(diff) = diff {
@@ -603,6 +612,7 @@ impl EditorArea {
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(i) = selected
+                                    && !this.groups.floating.contains_key(&side)
                                     && this.side() != side
                                 {
                                     this.choose_side(i, side);
@@ -618,6 +628,11 @@ impl EditorArea {
                         }),
                 )
                 .on_drop(cx.listener(move |this, drag: &DragTab, window, cx| {
+                    if this.groups.floating.contains_key(&side) {
+                        this.groups.drag = None;
+                        this.groups.target = None;
+                        return;
+                    }
                     let Some((_, zone)) = this.groups.target.take().filter(|(n, _)| *n == side) else {
                         if drag.1 != side {
                             this.reorder(drag, this.tabs.len(), side, window, cx)

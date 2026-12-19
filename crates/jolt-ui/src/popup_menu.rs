@@ -564,6 +564,7 @@ pub struct ContextMenu {
 type PopupCallback = std::rc::Rc<dyn Fn(&mut App)>;
 
 struct OpenPopup {
+    window: gpui::AnyWindowHandle,
     view: gpui::AnyView,
     dismiss: PopupCallback,
     mouse_out: Option<PopupCallback>,
@@ -572,6 +573,24 @@ struct OpenPopup {
 }
 
 impl ContextMenu {
+    // An editor area can render into multiple windows. subscribe_in follows
+    // the last window that rendered the owner, which can change while a menu
+    // is open. Restore focus and dispatch in the window that opened it.
+    fn subscribe<V: 'static, P: gpui::EventEmitter<E> + 'static, E: 'static>(
+        popup: &gpui::Entity<P>,
+        window: &Window,
+        cx: &mut Context<V>,
+        callback: impl Fn(&mut V, &E, &mut Window, &mut Context<V>) + 'static,
+    ) -> gpui::Subscription {
+        let owner = cx.weak_entity();
+        let handle = window.window_handle();
+        App::subscribe(cx, popup, move |_, event, cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = owner.update(cx, |view, cx| callback(view, event, window, cx));
+            });
+        })
+    }
+
     /// Shows `entries` at a window position for the view `V` that keeps this menu (reached through
     /// `menu`). When an item is chosen, the focus goes back where it was and `on_choose` runs with
     /// the item's action id.
@@ -588,7 +607,7 @@ impl ContextMenu {
             return;
         }
         let popup = cx.new(|cx| PopupMenu::new(entries, position, cx));
-        let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
+        let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let chosen = match event {
                 PopupMenuEvent::Chosen(id) => Some(id.clone()),
                 PopupMenuEvent::Dismissed => None,
@@ -598,6 +617,7 @@ impl ContextMenu {
         let dismiss = popup.clone();
         let out = popup.clone();
         let open = OpenPopup {
+            window: window.window_handle(),
             view: popup.clone().into(),
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed))),
             mouse_out: Some(std::rc::Rc::new(move |cx| out.update(cx, |menu, cx| menu.mouse_out(cx)))),
@@ -657,7 +677,7 @@ impl ContextMenu {
             let list = ListPopup::new(title, entries, position, cx).with_style(style);
             if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
         });
-        let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
+        let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let chosen = match event {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),
                 ListPopupEvent::Dismissed => None,
@@ -666,6 +686,7 @@ impl ContextMenu {
         });
         let dismiss = popup.clone();
         let open = OpenPopup {
+            window: window.window_handle(),
             view: popup.clone().into(),
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed))),
             mouse_out: None,
@@ -688,7 +709,7 @@ impl ContextMenu {
         cx: &mut Context<V>,
     ) {
         use crate::input_popup::InputPopupEvent;
-        let subscription = cx.subscribe_in(&popup, window, move |view, _, event, window, cx| {
+        let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let applied = match event {
                 InputPopupEvent::Applied(name) => Some(SharedString::from(name.clone())),
                 InputPopupEvent::Dismissed => None,
@@ -697,6 +718,7 @@ impl ContextMenu {
         });
         let dismiss = popup.clone();
         let open = OpenPopup {
+            window: window.window_handle(),
             view: popup.clone().into(),
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(InputPopupEvent::Dismissed))),
             mouse_out: None,
@@ -732,7 +754,7 @@ impl ContextMenu {
 
     /// The popup over the window while it shows.
     pub fn render(&self, window: &Window) -> Option<AnyElement> {
-        self.open.as_ref().map(|open| {
+        self.open.as_ref().filter(|open| open.window == window.window_handle()).map(|open| {
             let dismiss = open.dismiss.clone();
             let out = open.mouse_out.clone();
             window_overlay(

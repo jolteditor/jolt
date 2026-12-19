@@ -54,10 +54,22 @@ impl EditorTab {
 }
 
 impl EditorArea {
-    pub(crate) fn format_labels(&self) -> (&'static str, &'static str) {
-        let fmt = self.active.and_then(|i| self.tabs.get(i)?.file.as_ref()).map(|s| s.format).unwrap_or_default();
-        (fmt.endings.label(), fmt.encoding.label())
+    /// DockWindow creates a child status bar with its own currentFileEditorFlow.
+    pub(crate) fn status_widgets(&self, side: Option<usize>, cx: &App) -> Vec<SharedString> {
+        let index = match side {
+            Some(n) => self.selected(n),
+            None => self.active,
+        };
+        let Some(tab) = index.and_then(|i| self.tabs.get(i)) else { return vec![] };
+        let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
+        let position = match content {
+            TabContent::Editor(editor) => editor.read(cx).position_text(),
+            TabContent::Notice(_) => String::new(),
+        };
+        let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
+        vec![position.into(), fmt.endings.label().into(), fmt.encoding.label().into(), "4 spaces".into()]
     }
+
     pub(crate) fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = &self.recovery_dir else { return };
         for (path, doc, journal) in Journal::load(dir) {
@@ -274,7 +286,7 @@ impl EditorArea {
     pub(crate) fn format_menu(&mut self, lines: bool, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use jolt_editor::document::{Encoding, Endings, FileFormat};
         use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
-        let Some(index) = self.active else { return };
+        let Some(index) = self.window_index(window) else { return };
         let tab = &self.tabs[index];
         let Some(file) = &tab.file else { return };
         let path = tab.path.clone();

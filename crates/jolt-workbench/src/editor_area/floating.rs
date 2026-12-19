@@ -1,5 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/docking/impl/DockWindow.kt
+// - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowLeftToolbar.kt
+// - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowRightToolbar.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/EditSourceInNewWindowAction.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
@@ -14,54 +17,200 @@ pub(super) struct Satellite {
     owner: WeakEntity<EditorArea>,
     side: usize,
     source: usize,
+    title: SharedString,
 }
 
 impl Satellite {
-    fn dock(&self, cx: &mut App) {
-        let _ = self.owner.update(cx, |area, cx| {
-            area.groups.floating.remove(&self.side);
-            let Some(i) = area.tabs.iter().position(|t| t.in_side(self.side)) else { return };
-            let dest = if area.groups.layout.contains(self.source) { self.source } else { area.groups.layout.first() };
-            area.choose_side(i, self.side);
-            let tab = &mut area.tabs[i];
-            tab.mirrors.remove(&dest);
-            tab.side = dest;
-            area.select_group(i);
-            area.normalize_groups();
-            cx.notify();
-        });
-    }
     fn perform(&mut self, event: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        match event.id.as_ref() {
-            "CloseContent" | "MoveEditorToOppositeTabGroup" => {
-                self.dock(cx);
-                window.remove_window();
+        let side = self.side;
+        let _ = self.owner.update(cx, |area, cx| {
+            let Some(i) = area.selected(side) else { return };
+            match event.id.as_ref() {
+                "CloseContent" | "CloseAllEditors" => {
+                    area.close_floating(side, window, cx);
+                }
+                "SaveAll" => {
+                    area.save_all(false, window, cx);
+                }
+                "SaveDocument" => {
+                    area.save_one(i, None, window, cx);
+                }
+                "ChangeFileEncodingAction" => area.format_menu(false, window.mouse_position(), window, cx),
+                "PinActiveEditorTab" | "ConfigureEditorTabs" => {
+                    area.tab_action(&event.id, i, window, cx);
+                }
+                "MoveEditorToOppositeTabGroup" => area.dock(side, self.source, cx),
+                "GotoLine" | "PasteMultiple" | "RevealIn" | "OpenInAssociatedApplication" | "CopyReference" | "$SearchWeb" => {
+                    area.perform(event, window, cx)
+                }
+                _ => cx.propagate(),
             }
-            "SaveAll" | "SaveDocument" => {
-                let _ = self.owner.update(cx, |area, cx| area.save_all(false, window, cx));
-            }
-            _ => cx.propagate(),
-        }
+        });
     }
 }
 impl Render for Satellite {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.owner.upgrade().and_then(|owner| {
-            let area = owner.read(cx);
-            let t = area.tabs.iter().find(|t| t.in_side(self.side))?;
-            let content = if t.side == self.side { &t.content } else { t.mirrors.get(&self.side)? };
-            Some(match content {
-                TabContent::Editor(ed) => ed.clone().into_any_element(),
-                TabContent::Notice(text) => area.render_notice(text.clone(), cx).into_any_element(),
+        let side = self.side;
+        let source = self.source;
+        let frame = self.owner.upgrade().and_then(|owner| {
+            owner.update(cx, |area, cx| {
+                let i = area.selected(side)?;
+                if self.title != area.tabs[i].name {
+                    self.title = area.tabs[i].name.clone();
+                    window.set_window_title(&self.title);
+                }
+                let theme = cx.theme();
+                // DockWindow.centerPanel uses BorderLayout(0, 2) with the empty north panel.
+                // ToolWindowLeftToolbar and ToolWindowRightToolbar.createBorder:
+                // empty toolbars still have a one-pixel custom line facing the editor.
+                let border = theme.color_chain(&["ToolWindow.borderColor", "Borders.color"], 0x393B40);
+                let widgets = area.status_widgets(Some(side), cx);
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+                        .text_size(theme.ui_font_size)
+                        .text_color(jolt_ui::current_theme::window::foreground(theme))
+                        .bg(editor_tabs::background(theme))
+                        .pt(px(2.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .border_x_1()
+                                .border_color(border)
+                                .bg(jolt_ui::current_theme::window::background(theme))
+                                .child(div().size_full().bg(editor::background(theme)).child(area.pane(side, window, cx)))
+                                .on_drag_move(cx.listener(move |area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
+                                    if let Some(image) = &area.groups.image {
+                                        let _ = image.update(cx, |image, cx| image.follow(event.event.position, event.bounds, window, cx));
+                                    }
+                                }))
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(move |area, event: &gpui::MouseUpEvent, window, cx| {
+                                        if area.groups.drag.take().is_some_and(|d| d.1 == side)
+                                            && cx.has_active_drag()
+                                            && area.over_main_editor(event.position, window, cx)
+                                        {
+                                            area.dock(side, source, cx);
+                                        }
+                                    }),
+                                ),
+                        )
+                        .child(crate::status_bar::render(vec![], widgets, &owner, cx))
+                        .children(area.context_menu.render(window)),
+                )
             })
         });
-        if content.is_none() {
-            window.defer(cx, |window, _| window.remove_window())
+        if frame.is_none() {
+            window.defer(cx, |window, _| window.remove_window());
         }
-        div().size_full().bg(editor::background(cx.theme())).on_action(cx.listener(Self::perform)).children(content)
+        div()
+            .size_full()
+            .overflow_hidden()
+            .on_action(cx.listener(Self::perform))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let _ = this.owner.update(cx, |area, cx| area.cancel_drag(event, window, cx));
+            }))
+            .children(frame)
     }
 }
 impl EditorArea {
+    pub(super) fn floating_side(&self, window: &Window) -> Option<usize> {
+        self.groups.floating.iter().find_map(|(&side, &handle)| (handle == window.window_handle()).then_some(side))
+    }
+    pub(super) fn window_index(&self, window: &Window) -> Option<usize> {
+        match self.floating_side(window) {
+            Some(side) => self.selected(side),
+            None => self.active,
+        }
+    }
+    pub(super) fn focus_side(&self, side: usize, window: &mut Window, cx: &mut App) {
+        if let Some(i) = self.selected(side) {
+            let tab = &self.tabs[i];
+            if let TabContent::Editor(editor) = tab.mirrors.get(&side).unwrap_or(&tab.content) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        }
+    }
+    // DockWindow.installListeners closes the container's editors on native
+    // close. A failed save keeps the frame and document alive.
+    pub(super) fn close_floating(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.selected(side) else { return true };
+        if self.tabs[i].mirrors.is_empty() {
+            if !self.save_one(i, None, window, cx) {
+                return false;
+            }
+            self.close(i, cx);
+        } else {
+            self.remove_view(i, side);
+            self.normalize_groups();
+            cx.notify();
+        }
+        self.groups.floating.remove(&side);
+        true
+    }
+    fn dock(&mut self, side: usize, source: usize, cx: &mut Context<Self>) {
+        let Some(i) = self.selected(side) else { return };
+        self.groups.floating.remove(&side);
+        let dest = if self.groups.layout.contains(source) { source } else { self.groups.layout.first() };
+        self.choose_side(i, side);
+        self.tabs[i].mirrors.remove(&dest);
+        self.tabs[i].side = dest;
+        self.select_group(i);
+        self.normalize_groups();
+        cx.notify();
+    }
+    pub(super) fn tab_popup(&mut self, index: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(side) = self.floating_side(window) else {
+            cx.emit(EditorAreaEvent::TabContextMenu { index, position });
+            return;
+        };
+        let Some(context) = self.tab_context(index, cx) else { return };
+        let entries = present(crate::context_menus::editor_tab_menu(&context, cx), &|item| {
+            match item.id.as_ref() {
+                "CloseContent"
+                | "CloseAllEditors"
+                | "PinActiveEditorTab"
+                | "ConfigureEditorTabs"
+                | "RevealIn"
+                | "OpenInAssociatedApplication"
+                | "CopyReferencePopupGroup" => {}
+                _ => item.enabled = false,
+            }
+            true
+        });
+        ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            entries,
+            position,
+            move |area, id, window, cx| {
+                if area.selected(side).is_none() {
+                    return;
+                }
+                if id == "CopyReferencePopupGroup" {
+                    crate::context_menus::show_copy_reference(
+                        area,
+                        |this| &mut this.context_menu,
+                        &context.file,
+                        area.root.clone(),
+                        position,
+                        window,
+                        cx,
+                    );
+                } else {
+                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
     pub(super) fn detach(&mut self, index: usize, position: Option<gpui::Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
         let source = tab.side;
@@ -69,6 +218,7 @@ impl EditorArea {
             return;
         }
         let path = tab.path.clone();
+        let title = tab.name.clone();
         // EditorTabbedContainerDragOutDelegate passes the editor window size.
         let preferred = self
             .groups
@@ -91,7 +241,16 @@ impl EditorArea {
         let task = cx.open_window(options, move |window, cx| {
             cx.new(|cx: &mut Context<Satellite>| {
                 if let Some(area) = owner.upgrade() {
-                    cx.observe(&area, |_, _, cx| cx.notify()).detach();
+                    // DockWindow.closeIfEmpty runs even when a covered frame
+                    // isn't being repainted.
+                    cx.observe_in(&area, window, move |_, area, window, cx| {
+                        if area.read(cx).selected(side).is_none() {
+                            window.remove_window();
+                        } else {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
                     cx.observe_release_in(&area, window, |_, _, window, _| window.remove_window()).detach();
                     area.update(cx, |area, cx| {
                         let Some(i) = area.tabs.iter().position(|t| t.path == path && t.in_side(source)) else { return };
@@ -115,12 +274,11 @@ impl EditorArea {
                         cx.notify();
                     });
                 }
-                let view = cx.weak_entity();
-                window.on_window_should_close(cx, move |_, cx| {
-                    let _ = view.update(cx, |view, cx| view.dock(cx));
-                    true
+                let weak = owner.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    weak.update(cx, |area, cx| area.close_floating(side, window, cx)).unwrap_or(true)
                 });
-                Satellite { owner, side, source }
+                Satellite { owner, side, source, title }
             })
         });
         cx.spawn(async move |_, _| {

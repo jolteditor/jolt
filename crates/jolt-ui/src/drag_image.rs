@@ -35,6 +35,15 @@ fn fit_drop(pointer: Point<Pixels>, preferred: Size<Pixels>, work: Bounds<Pixels
     Bounds::new(point(left, top), gpui::size(width, height))
 }
 
+/// Test a drop in native screen coordinates. AppKit's y-axis is inverted,
+/// and Win32 may use a different backing scale for each window.
+pub fn over_rect(source: &Window, pointer: Point<Pixels>, target: &Window, rect: Bounds<Pixels>) -> bool {
+    let Some(p) = Platform::screen(source, pointer) else { return false };
+    let Some(a) = Platform::screen(target, rect.origin) else { return false };
+    let Some(b) = Platform::screen(target, rect.bottom_right()) else { return false };
+    p.x >= a.x.min(b.x) && p.x < a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y < a.y.max(b.y)
+}
+
 /// Convert the pointer into the coordinate space expected by the destination
 /// GPUI display. Cocoa uses display-local points, Windows global logical pixels.
 pub fn detached_bounds(

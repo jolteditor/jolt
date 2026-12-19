@@ -1743,18 +1743,7 @@ impl Workbench {
 
     /// An editor tab's popup menu (`EditorTabPopupMenu`) for tab `index`.
     fn show_tab_menu(&mut self, index: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let area = self.editors.read(cx);
-        let Some((local, tabs, has_pins)) = area.group_tabs(index) else { return };
-        let has_closed = area.has_closed();
-        let Some(path) = tabs.get(local).cloned() else { return };
-        let annotated = self.editors.read(cx).is_annotated(&path, cx);
-        let staging = crate::VcsSettings::get(cx).staging_area;
-        let mut context = context_menus::TabContext::read(local, tabs, has_closed, annotated, staging);
-        let area = self.editors.read(cx);
-        context.preview = area.preview(index);
-        context.pinned = area.pinned(index);
-        context.has_pins = has_pins;
-        context.split = area.split();
+        let Some(context) = self.editors.read(cx).tab_context(index, cx) else { return };
         let entries = context_menus::editor_tab_menu(&context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
@@ -2281,30 +2270,7 @@ impl Workbench {
 
     /// `CopyReferencePopup`: the list of what to copy for a file, at `position`.
     fn show_copy_reference(&mut self, context: &FileContext, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = context_menus::copy_reference_entries(context, cx);
-        let texts: std::collections::HashMap<SharedString, String> = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                jolt_ui::list_popup::ListEntry::Item(item) => {
-                    context_menus::copy_reference(&item.id, context, &self.root).map(|text| (item.id.clone(), text))
-                }
-                jolt_ui::list_popup::ListEntry::Separator | jolt_ui::list_popup::ListEntry::Header(_) => None,
-            })
-            .collect();
-        jolt_ui::popup_menu::ContextMenu::show_list(
-            self,
-            |this| &mut this.context_menu,
-            Some("Copy Path/Reference\u{2026}".into()),
-            entries,
-            position,
-            move |_, id, _, cx| {
-                if let Some(text) = texts.get(&id) {
-                    jolt_ui::clipboard::write(text.clone(), cx);
-                }
-            },
-            window,
-            cx,
-        );
+        context_menus::show_copy_reference(self, |this| &mut this.context_menu, context, self.root.clone(), position, window, cx);
     }
 
     /// Opens `path` in the editor area.
@@ -2875,18 +2841,7 @@ impl Workbench {
             }
         }
         // The editor widgets: caret position, line separator, encoding, indent.
-        let widgets = if active_path.is_some() {
-            let position = self.editors.read(cx).position_text(cx).unwrap_or_default();
-            {
-                let (lf, encoding) = self.editors.read(cx).format_labels();
-                [position.as_str(), lf, encoding, "4 spaces"]
-            }
-            .into_iter()
-            .map(|text| SharedString::from(text.to_owned()))
-            .collect()
-        } else {
-            Vec::new()
-        };
+        let widgets = self.editors.read(cx).status_widgets(None, cx);
         status_bar::render(crumbs, widgets, &self.editors, cx)
     }
 }
