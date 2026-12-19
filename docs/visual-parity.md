@@ -176,3 +176,29 @@ icon and name without a selected outline, close button or file status badge.
 Also capture both native windows with `screencapture -x -o -l WINDOW_ID PATH`
 and compare RGBA including the corners. The ports capture the content before
 macOS applies the window mask and opacity.
+
+### Check the detached editor frame
+
+Use a disposable project with two different text files and no pending edits.
+Drag one tab onto the other screen in both builds. In Community use `windows`
+to locate the file's `MyJFrame`, then `use N`, `tree PATH`, `vcapture PATH`
+and `use frame`. In Jolt select the new window after the transient drag image
+closes. Check `layer`, `bounds`, `active` and `capture PATH`. On macOS the
+Community capture includes the native title region. Align using the root pane
+insets from the component tree. Compare active with active, using `fakeactive`
+only on the disposable Jolt instance if necessary.
+
+- Check the empty toolbar borders, tab label, hover over the close button,
+  entry point at the opposite end and child status bar without breadcrumbs.
+  Compare at the same backing scale. Plugin-specific widgets may differ.
+- Edit the detached file, pin and unpin the modified tab, then save. Check
+  that the original frame still shows the other file. Open the tab, gutter,
+  editor, line separator and encoding menus in turn. Force a capture of the
+  main frame while each is open and verify the popup stays in the child.
+- Click the child caret position and jump to a different line. Toggle the
+  lock twice on a writable disposable file. Verify only the child file's
+  permissions changed. On Unix use a file writable only by its owner.
+- Drag the child tab back over the main editor and release. Verify the child
+  closes, the tab returns and the viewport and undo history survive.
+  Detach again and close the tab. The child should close without reopening
+  the tab in the main editor. Reopen Closed Tab should restore the file.

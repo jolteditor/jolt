@@ -468,3 +468,15 @@ be rediscovered.
   the dialog background in `editor_area::groups::DragLabel`.
 - **Fork** could use a dedicated theme color for the drag surface and retain
   useful file state such as unsaved changes while still hiding click targets.
+
+### Empty toolbars leave borders on detached editor windows
+
+- **Community** wraps the editor in `DockWindow.setupToolWindowPane` in
+  `platform/platform-impl/src/com/intellij/ui/docking/impl/DockWindow.kt`.
+  Even without buttons, the left and right toolbars each occupy a line
+  through `createBorder` in `ToolWindowLeftToolbar.kt` and
+  `ToolWindowRightToolbar.kt` under `platform/platform-impl/src/com/intellij/toolWindow/`.
+  The empty north panel also keeps the vertical gap from the center layout.
+- **Jolt** preserves these in `editor_area::floating::Satellite::render`.
+- **Fork** could let the editor fill the frame when there are no tool buttons
+  or header components to separate.

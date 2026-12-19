@@ -60,12 +60,35 @@ pub fn detached_bounds(
     let decoration = {
         use objc2_app_kit::{NSWindow, NSWindowStyleMask};
         use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+        // GPUI's window bounds describe the content size but the frame's
+        // top-left. Leave room for the native, non-transparent title bar.
+        let style =
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::Miniaturizable;
+        let frame = NSWindow::frameRectForContentRect_styleMask(Default::default(), style, objc2::MainThreadMarker::new().unwrap());
+        let decoration = px(frame.size.height as f32);
         // AppKit's origin is at the lower left of the primary display.
         // CGDisplayBounds uses its upper left. Both already use points,
         // independently of the Retina backing scale.
         if let Some(p) = Platform::screen(source, pointer) {
             let global = point(p.x, px(CGDisplayBounds(CGMainDisplayID()).size.height as f32) - p.y);
-            for candidate in cx.displays() {
+            let displays = cx.displays();
+            // CGGetActiveDisplayList can be empty when the screens sleep.
+            // GPUI then opens on the primary display, whose local coordinates
+            // equal global coordinates. NSScreen retains all online work areas.
+            if displays.is_empty() {
+                let primary_height = CGDisplayBounds(CGMainDisplayID()).size.height;
+                let bounds = |rect: objc2_foundation::NSRect| {
+                    Bounds::new(
+                        point(px(rect.origin.x as f32), px((primary_height - rect.origin.y - rect.size.height) as f32)),
+                        gpui::size(px(rect.size.width as f32), px(rect.size.height as f32)),
+                    )
+                };
+                let screens = objc2_app_kit::NSScreen::screens(objc2::MainThreadMarker::new().unwrap());
+                if let Some(screen) = screens.iter().find(|s| bounds(s.frame()).contains(&global)) {
+                    return (None, fit_drop(global, preferred, bounds(screen.visibleFrame()), decoration));
+                }
+            }
+            for candidate in displays {
                 let origin = CGDisplayBounds(u64::from(candidate.id()) as u32).origin;
                 let local = global - point(px(origin.x as f32), px(origin.y as f32));
                 if candidate.bounds().contains(&local) {
@@ -75,12 +98,7 @@ pub fn detached_bounds(
                 }
             }
         }
-        // GPUI's window bounds describe the content size but the frame's
-        // top-left. Leave room for the native, non-transparent title bar.
-        let style =
-            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::Miniaturizable;
-        let frame = NSWindow::frameRectForContentRect_styleMask(Default::default(), style, objc2::MainThreadMarker::new().unwrap());
-        px(frame.size.height as f32)
+        decoration
     };
     #[cfg(not(target_os = "macos"))]
     let decoration = px(0.);
