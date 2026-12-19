@@ -123,6 +123,23 @@ fn install(cx: &mut App) {
             }
         }
     }
+    // Plain keys of the Project view's actions on its selection (`DeleteAction`'s Delete and
+    // Backspace), bound only there as IntelliJ's editor actions leave them to it.
+    let project_context =
+        Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("ProjectView").expect("a valid context predicate")));
+    for id in ["$Delete"] {
+        for shortcut in system.keymap.shortcuts(id) {
+            let first = &shortcut.first;
+            if first.ctrl || first.alt || first.meta {
+                continue;
+            }
+            let action = Box::new(PerformAction { id: id.into() });
+            match KeyBinding::load(&shortcut.to_string(), action, project_context.clone(), false, None, cx) {
+                Ok(binding) => bindings.push(binding),
+                Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
+            }
+        }
+    }
     cx.bind_keys(bindings);
 
     // Popup menus build their entries from the same registry and keymap.

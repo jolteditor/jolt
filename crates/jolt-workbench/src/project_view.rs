@@ -428,9 +428,13 @@ impl ProjectView {
     }
 }
 
+/// The Project view's key context, for the plain keys of actions on its selection.
+pub(crate) const KEY_CONTEXT: &str = "ProjectView";
+
 impl Render for ProjectView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.tree.clone()
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+        gpui::div().key_context(KEY_CONTEXT).size_full().child(self.tree.clone())
     }
 }
 

@@ -3267,9 +3267,17 @@ impl Render for Workbench {
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
                 if this.project_view.focus_handle(cx).contains_focused(window, cx)
                     && let Some(path) = this.project_view.read(cx).selected(cx).map(Path::to_owned)
-                    && this.file_operation(&action.id, &path, window, cx)
                 {
-                    return;
+                    if this.file_operation(&action.id, &path, window, cx) {
+                        return;
+                    }
+                    // `DeleteAction` and `RenameElementAction` from the keyboard, as from the
+                    // popup menu: the safe delete dialog, or the rename popup.
+                    match action.id.as_ref() {
+                        "$Delete" => return this.confirm_delete(vec![path], window, cx),
+                        "RenameElement" => return this.show_rename(path, window, cx),
+                        _ => {}
+                    }
                 }
                 match action.id.as_ref() {
                     "FindInPath" | "ReplaceInPath" => {
