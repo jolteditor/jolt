@@ -526,7 +526,14 @@ impl Render for SearchBar {
                 );
                 x += 22.;
             }
-            field_box = field_box.child(field_button(("new-line", index), x, 6., "expui/inline/newLine.svg", false, &colors));
+            field_box = field_box.child(jolt_ui::unported::Unported::unported(field_button(
+                ("new-line", index),
+                x,
+                6.,
+                "expui/inline/newLine.svg",
+                false,
+                &colors,
+            )));
             x += 22. + 8.;
             if index == 0 {
                 let toggles: [(&str, &str, OptionField); 3] = [
@@ -589,6 +596,10 @@ impl Render for SearchBar {
                 break;
             }
             let mut button = toolbar_button(id, x, 5., path, enabled, &colors);
+            // The filter and more popups (`SearchSession`'s option groups) aren't ported.
+            if forward.is_none() {
+                button = jolt_ui::unported::Unported::unported(button);
+            }
             if let Some(forward) = forward
                 && enabled
             {

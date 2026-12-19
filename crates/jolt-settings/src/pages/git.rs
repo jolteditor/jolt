@@ -272,7 +272,23 @@ impl GitPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Cell {
-        self.toggle(CheckBox::new(id, text.clone(), checked), text, set, window, cx)
+        // Saved but not applied yet, marked as unported.
+        const UNAPPLIED: &[&str] = &[
+            "git-crlf",
+            "git-detached",
+            "git-large-files",
+            "git-bad-names",
+            "git-push-dialog",
+            "git-push-protected",
+            "git-github-rules",
+            "git-check-remote",
+            "git-credential-helper",
+            "git-combine-stashes",
+            "git-stash-local",
+            "git-exclude-ignored",
+            "git-auto-fetch",
+        ];
+        self.toggle(CheckBox::new(id, text.clone(), checked).unported_when(UNAPPLIED.contains(&id)), text, set, window, cx)
     }
 
     /// A radio button of a buttons group whose option is `option`: selected while it is `value`,

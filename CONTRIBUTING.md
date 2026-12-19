@@ -120,6 +120,15 @@ tree, a list, colored text, a toolbar, a popup, a form row), make it a reusable 
 Before writing a view, check `jolt-ui` for a component that already does the job, and extend it
 rather than copying it.
 
+### Mark what doesn't work yet
+
+A control that shows as IntelliJ has it but does nothing yet (a button without an action, an
+option that is saved but not applied) gets the unported mark: a dashed purple outline painted over
+it, outside the layout (`jolt_ui::unported`). Call `.unported()` on a `Button`, `CheckBox` or
+`ActionButton`, `unported_when(...)` on a `CheckBox`, `jolt_ui::unported::wrap` around any other
+element, or the `Unported` trait on a positioned `div`. Remove the mark in the change that makes
+the control work, and log the gap in `docs/features.md`. `JOLT_UNPORTED_MARKS=0` hides the marks.
+
 ### Record fork candidates
 
 When a port reproduces something only for compatibility, add it to

@@ -11,6 +11,10 @@ Status values:
 - **Replaced:** Jolt does it differently; the notes say how and why.
 - **Unsupported:** deliberately left out; the notes say why (see also [deferred features](deferred.md)).
 
+In the app, controls that show but don't work yet carry a dashed purple outline (the unported mark,
+see [CONTRIBUTING.md](../CONTRIBUTING.md#mark-what-doesnt-work-yet)). Not every dead control has
+one yet; the rows below list what doesn't work.
+
 ## Platform
 
 `intellij-community/platform`, Apache 2.0.

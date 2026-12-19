@@ -664,7 +664,7 @@ impl GitLogView {
     fn render_strip(&self) -> AnyElement {
         let toolbar = ActionToolbar::new("log-branches-toolbar")
             .vertical()
-            .button(ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg"))
+            .button(ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg").unported())
             .separator()
             .button(ActionButton::new("Git.New.Branch.In.Log", general::ADD).disabled(true))
             .when(!self.remotes.is_empty(), |toolbar| {
@@ -673,7 +673,7 @@ impl GitLogView {
             })
             .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true))
             .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true))
-            .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg"))
+            .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg").unported())
             .button(
                 ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg")
                     .disabled(self.remotes.is_empty() || self.fetching)
@@ -682,9 +682,9 @@ impl GitLogView {
             .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true))
             .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true))
             .separator()
-            .button(ActionButton::new("Git.Log.Branches.Settings", "expui/general/settings.svg").dropdown(true))
-            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg"))
-            .button(ActionButton::new("CollapseAll", "expui/general/collapseAll.svg"));
+            .button(ActionButton::new("Git.Log.Branches.Settings", "expui/general/settings.svg").dropdown(true).unported())
+            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg").unported())
+            .button(ActionButton::new("CollapseAll", "expui/general/collapseAll.svg").unported());
         div().flex_none().w(px(STRIP_WIDTH)).h_full().flex().flex_col().child(toolbar).into_any_element()
     }
 
@@ -819,7 +819,8 @@ impl GitLogView {
         for name in ["Branch", "User", "Date", "Paths"] {
             let text = f32::from(jolt_ui::text_metrics::java_string_width(name, &font, font_size, window));
             let width = FILTER_INSET + text + FILTER_ARROW_GAP + 16. + FILTER_INSET;
-            toolbar = toolbar.custom(width, move |_, cx| filter_component(name, cx));
+            // The filters' popups aren't ported.
+            toolbar = toolbar.custom(width, move |_, cx| jolt_ui::unported::wrap(filter_component(name, cx), true));
         }
         let main_width = 2. * jolt_ui::action_toolbar::INSET_X
             + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
@@ -827,7 +828,7 @@ impl GitLogView {
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
         // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
         // log toolbar group after it (`Vcs.Log.Toolbar.Internal`) show nothing in a tool window.
-        let toolbar = toolbar.button(ActionButton::new("log-graph-options", "new/intelliSort.svg").dropdown(true));
+        let toolbar = toolbar.button(ActionButton::new("log-graph-options", "new/intelliSort.svg").dropdown(true).unported());
 
         // `Vcs.Log.Toolbar.RightCorner` (Resume Indexing shows only while indexing is paused).
         let mut corner = ActionToolbar::new("log-corner");
@@ -838,7 +839,10 @@ impl GitLogView {
             }
             let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
             let id = item.id.clone();
-            let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path)
+            let works = matches!(id.as_ref(), "Vcs.Log.Refresh" | "Vcs.CherryPick");
+            let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path);
+            let button = if works { button } else { button.unported() };
+            let button = button
                 .dropdown(item.submenu.is_some())
                 // `VcsCherryPickAction`: with commits selected.
                 .disabled(item.id == "Vcs.CherryPick" && self.selected.is_none())
@@ -1157,15 +1161,15 @@ impl GitLogView {
                     .disabled(!(change_selected || has_changes))
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
-            .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected))
+            .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected).unported())
             // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
             // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's
             // changes are in.
             .when(self.selected_changes.is_some(), |toolbar| {
-                toolbar.button(ActionButton::new("log-history", "expui/general/history.svg").disabled(!change_selected))
+                toolbar.button(ActionButton::new("log-history", "expui/general/history.svg").disabled(!change_selected).unported())
             })
             // `ChangesBrowser.ViewOptions`, a popup group: its button has the dropdown mark.
-            .button(ActionButton::new("log-view-options", "expui/general/show.svg").dropdown(true))
+            .button(ActionButton::new("log-view-options", "expui/general/show.svg").dropdown(true).unported())
             .spacer()
             .button(ActionButton::new("log-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
                 expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();

@@ -489,9 +489,9 @@ impl SearchEverywhere {
                             }),
                         ))
                     })
-                    .child(ActionButton::new("se-preview", "expui/general/previewHorizontally.svg"))
-                    .child(ActionButton::new("se-filter", "expui/general/filter.svg"))
-                    .child(ActionButton::new("se-find", "expui/general/openInToolWindow.svg")),
+                    .child(ActionButton::new("se-preview", "expui/general/previewHorizontally.svg").unported())
+                    .child(ActionButton::new("se-filter", "expui/general/filter.svg").unported())
+                    .child(ActionButton::new("se-find", "expui/general/openInToolWindow.svg").unported()),
             )
     }
 

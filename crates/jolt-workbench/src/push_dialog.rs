@@ -674,8 +674,8 @@ impl PushDialog {
             )
             .separator()
             // `ChangesView.GroupBy`, a popup group.
-            .button(ActionButton::new("push-group-by", "expui/general/show.svg").dropdown(true))
-            .button(ActionButton::new("push-edit-source", "expui/general/edit.svg").disabled(!change_selected))
+            .button(ActionButton::new("push-group-by", "expui/general/show.svg").dropdown(true).unported())
+            .button(ActionButton::new("push-edit-source", "expui/general/edit.svg").disabled(!change_selected).unported())
             .separator()
             // `MyShowDetailsAction`: on by default (`PushSettings.SHOW_DETAILS_PANEL`), enabled for one
             // selected commit.

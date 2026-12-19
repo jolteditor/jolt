@@ -25,6 +25,8 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct Button {
+    /// Shown with the unported mark (`unported`): it doesn't work yet.
+    unported: bool,
     id: ElementId,
     label: SharedString,
     /// An icon in place of the text, in a square button (`FixedSizeButton`).
@@ -40,8 +42,24 @@ pub struct Button {
 }
 
 impl Button {
+    /// Marks the control as shown but not working yet (`crate::unported`).
+    pub fn unported(mut self) -> Self {
+        self.unported = true;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), icon: None, min_width: 0., default: false, enabled: true, custom: None, on_click: None }
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            min_width: 0.,
+            default: false,
+            enabled: true,
+            custom: None,
+            on_click: None,
+            unported: false,
+        }
     }
 
     /// A square button with an icon (`FixedSizeButton`, as a browse button: `General.Ellipsis`).
@@ -119,8 +137,8 @@ fn colors(theme: &Theme, default: bool, enabled: bool) -> Colors {
     }
 }
 
-impl RenderOnce for Button {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl Button {
+    fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let width = if self.icon.is_some() { HEIGHT } else { Self::width(&self.label, window, cx).max(self.min_width) };
         let theme = cx.theme();
         let colors = match self.custom {
@@ -381,5 +399,13 @@ impl RenderOnce for OptionButton {
             )
             .child(main)
             .child(arrow)
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let unported = self.unported;
+        let element = self.render_inner(window, cx).into_any_element();
+        crate::unported::wrap(element, unported)
     }
 }

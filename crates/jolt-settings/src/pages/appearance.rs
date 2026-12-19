@@ -382,7 +382,7 @@ impl AppearancePage {
         let text = message(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        let check = CheckBox::new(id, text.clone(), value).on_toggle(move |checked, _, cx| {
+        let check = CheckBox::new(id, text.clone(), value).unported_when(UNAPPLIED.contains(&id)).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(&mut page.options, checked);
                 cx.notify();
@@ -392,6 +392,25 @@ impl AppearancePage {
         Cell::checkbox(check, width).searchable(text)
     }
 }
+
+/// The options saved but not applied yet, marked as unported.
+const UNAPPLIED: &[&str] = &[
+    "dnd",
+    "smooth",
+    "full-path",
+    "project-colors",
+    "keep-popups",
+    "tw-bars",
+    "tw-names",
+    "tw-left",
+    "tw-right",
+    "tw-wide",
+    "tw-sizes",
+    "mnemonics-controls",
+    "mnemonics-menu",
+    "menu-icons",
+    "tool-window-background",
+];
 
 impl Render for AppearancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -422,6 +441,7 @@ impl Render for AppearancePage {
                 // enabled while the theme follows the system (`LafManager.autodetect`).
                 Cell::toolbar(
                     jolt_ui::ActionButton::new("preferred-theme", "expui/general/settings.svg")
+                        .unported()
                         .dropdown(true)
                         .disabled(!crate::theme_sync::ThemeSync::get(cx).enabled),
                 ),
@@ -454,7 +474,7 @@ impl Render for AppearancePage {
                     .absolute()
                     .left(px(toolbar_x))
                     .top(px(((34. - button_height) / 2.).floor()))
-                    .child(jolt_ui::ActionButton::new("scheme-actions", "expui/general/settings.svg").dropdown(true)),
+                    .child(jolt_ui::ActionButton::new("scheme-actions", "expui/general/settings.svg").dropdown(true).unported()),
             );
         let mut schemes_cell = Cell::new(schemes, schemes_width, 34., crate::form::Padding::default(), None);
         schemes_cell.is_panel = true;
@@ -664,8 +684,10 @@ impl Render for AppearancePage {
             .top_gap(SMALL_ROW_GAP),
             Row::group(message(IDE, "group.ui.options", cx)),
             columns.next().expect("UI options"),
-            Row::new(vec![Cell::field(Button::new("background-image", background.clone()), background_width).searchable(background)])
-                .indent(1),
+            Row::new(vec![
+                Cell::field(Button::new("background-image", background.clone()).unported(), background_width).searchable(background),
+            ])
+            .indent(1),
             Row::group("Tree Views"),
             columns.next().expect("tree views"),
             Row::group(message(IDE, "group.window.options", cx)),

@@ -85,7 +85,8 @@ impl Render for SafeDeleteContent {
                     .child(self.message.clone()),
             )
             .child(div().absolute().left(px(CELL_X)).top(px(first)).child(
-                CheckBox::new("safe-delete", SAFE_DELETE, safe_delete).on_toggle({
+                // The usage search behind them isn't ported: delete always trashes the files.
+                CheckBox::new("safe-delete", SAFE_DELETE, safe_delete).unported().on_toggle({
                     let this = cx.weak_entity();
                     move |checked, _, cx| {
                         this.update(cx, |this, cx| {
@@ -99,16 +100,19 @@ impl Render for SafeDeleteContent {
             .child(
                 // `StateRestoringCheckBox`: unselectable while safe delete is off.
                 div().absolute().left(px(CELL_X)).top(px(second)).child(
-                    CheckBox::new("search-in-comments", SEARCH_IN_COMMENTS, search && safe_delete).enabled(safe_delete).on_toggle({
-                        let this = cx.weak_entity();
-                        move |checked, _, cx| {
-                            this.update(cx, |this, cx| {
-                                this.search_in_comments = checked;
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    }),
+                    CheckBox::new("search-in-comments", SEARCH_IN_COMMENTS, search && safe_delete)
+                        .enabled(safe_delete)
+                        .unported()
+                        .on_toggle({
+                            let this = cx.weak_entity();
+                            move |checked, _, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.search_in_comments = checked;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                        }),
                 ),
             )
     }

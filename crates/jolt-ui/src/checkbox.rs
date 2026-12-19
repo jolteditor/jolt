@@ -30,6 +30,8 @@ type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct CheckBox {
+    /// Shown with the unported mark (`unported`): it doesn't work yet.
+    unported: bool,
     id: ElementId,
     label: SharedString,
     checked: bool,
@@ -42,8 +44,21 @@ pub struct CheckBox {
 }
 
 impl CheckBox {
+    /// Marks the control as shown but not working yet (`crate::unported`).
+    pub fn unported(mut self) -> Self {
+        self.unported = true;
+        self
+    }
+
+    /// Marks the control as unported when `unported` holds.
+    pub fn unported_when(mut self, unported: bool) -> Self {
+        self.unported |= unported;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
         Self {
+            unported: false,
             id: id.into(),
             label: label.into(),
             checked,
@@ -100,8 +115,8 @@ impl CheckBox {
     }
 }
 
-impl RenderOnce for CheckBox {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl CheckBox {
+    fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let width = Self::width(&self.label, window, cx);
         let theme = cx.theme();
         // `LafIconLookup`: checkBox|radio, then [Selected][Focused|Disabled].
@@ -170,5 +185,13 @@ impl RenderOnce for CheckBox {
                 .on_click(move |_, window, cx| handler(!checked, window, cx));
         }
         check
+    }
+}
+
+impl RenderOnce for CheckBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let unported = self.unported;
+        let element = self.render_inner(window, cx).into_any_element();
+        crate::unported::wrap(element, unported)
     }
 }

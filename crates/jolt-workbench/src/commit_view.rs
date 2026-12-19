@@ -692,7 +692,7 @@ impl CommitView {
             )
             .button(ActionButton::new("stage-stash", "new/stash.svg").disabled(!has_changes).on_click(action(|view, cx| view.stash(cx))))
             // `Git.Stage.Ui.Settings`, a popup group: its button has the dropdown mark.
-            .button(ActionButton::new("stage-view-options", "expui/general/show.svg").dropdown(true))
+            .button(ActionButton::new("stage-view-options", "expui/general/show.svg").dropdown(true).unported())
             .button(ActionButton::new("stage-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
                 view.stage_tree.update(cx, |tree, cx| tree.expand_all(cx));
             })))
@@ -786,9 +786,9 @@ impl CommitView {
                     .disabled(!has_selected_changes)
                     .on_click(action(|view, cx| view.show_diff(cx))),
             )
-            .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg").disabled(!has_selected_changes))
+            .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg").disabled(!has_selected_changes).unported())
             // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
-            .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true))
+            .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true).unported())
             .separator()
             // `SelectInChangesViewAction`: the last active editor's file, when the tree has it.
             .button(ActionButton::new("changes-locate", general::LOCATE).disabled(self.locatable().is_none()).on_click(action(
@@ -1023,7 +1023,7 @@ impl CommitView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(ActionButton::new("commit-options", "expui/general/settings.svg")),
+                            .child(ActionButton::new("commit-options", "expui/general/settings.svg").unported()),
                     ),
             )
             .into_any_element()

@@ -41,6 +41,8 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'st
 
 #[derive(IntoElement, Clone)]
 pub struct ActionButton {
+    /// Shown with the unported mark (`unported`): it doesn't work yet.
+    unported: bool,
     help: Option<SharedString>,
     id: ElementId,
     icon: SharedString,
@@ -58,8 +60,15 @@ pub struct ActionButton {
 }
 
 impl ActionButton {
+    /// Marks the control as shown but not working yet (`crate::unported`).
+    pub fn unported(mut self) -> Self {
+        self.unported = true;
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
         Self {
+            unported: false,
             help: None,
             id: id.into(),
             icon: icon.into(),
@@ -144,8 +153,8 @@ impl ActionButton {
     }
 }
 
-impl RenderOnce for ActionButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl ActionButton {
+    fn render_inner(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let radius = self.radius.unwrap_or_else(|| action_button::radius(theme));
         let hover = self.hover_background.unwrap_or_else(|| action_button::hover_background(theme));
@@ -338,5 +347,13 @@ impl RenderOnce for ActionButtonWithText {
                 .on_click(move |event, window, cx| handler(event, window, cx));
         }
         button
+    }
+}
+
+impl RenderOnce for ActionButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let unported = self.unported;
+        let element = self.render_inner(window, cx).into_any_element();
+        crate::unported::wrap(element, unported)
     }
 }

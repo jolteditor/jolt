@@ -221,7 +221,9 @@ impl EditorAppearancePage {
         let text = message(APPLICATION, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
-        let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).on_toggle(move |checked, _, cx| {
+        // Saved but not applied yet, marked as unported.
+        let unapplied = ["smooth-blink", "smooth-caret", "method-separators", "occurrences"].contains(&id);
+        let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
                 cx.notify();

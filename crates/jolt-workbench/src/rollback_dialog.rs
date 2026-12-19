@@ -207,7 +207,7 @@ impl Render for RollbackDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .separator()
-            .button(ActionButton::new("rollback-view-options", "expui/general/show.svg").dropdown(true))
+            .button(ActionButton::new("rollback-view-options", "expui/general/show.svg").dropdown(true).unported())
             .spacer()
             .button(ActionButton::new("rollback-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
                 expand.update(cx, |tree, cx| tree.expand_all(cx)).ok();

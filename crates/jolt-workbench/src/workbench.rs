@@ -2932,8 +2932,8 @@ impl Workbench {
                                 .self_start()
                                 .mt(((header_height - button_size) / 2.).floor())
                                 .flex()
-                                .child(ActionButton::new("vcs-add-tab", general::ADD))
-                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE)),
+                                .child(ActionButton::new("vcs-add-tab", general::ADD).unported())
+                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
                         )
                     }),
             )
