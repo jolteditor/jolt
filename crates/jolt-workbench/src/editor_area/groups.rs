@@ -6,6 +6,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SplitAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/CloseEditorsActionBase.java
 // - platform/platform-impl/src/com/intellij/ide/actions/PinActiveTabAction.java
 
 use super::*;
@@ -241,17 +242,61 @@ impl EditorArea {
     pub(crate) fn pinned(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.pinned)
     }
-    pub(super) fn close_twin(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(t) = self.tabs.get_mut(i)
-            && let Some((side, other)) = t.mirrors.pop_first()
-        {
-            t.content = other;
-            t.side = side;
-            self.normalize_groups();
-            self.activate(i, window, cx);
-            return true;
+    pub(crate) fn group_tabs(&self, i: usize) -> Option<(usize, Vec<PathBuf>, bool)> {
+        let side = self.tabs.get(i)?.side;
+        let index = self.tabs[..i].iter().filter(|t| t.in_side(side)).count();
+        let mut pinned = false;
+        let paths = self
+            .tabs
+            .iter()
+            .filter(|t| t.in_side(side))
+            .map(|t| {
+                pinned |= t.pinned;
+                t.path.clone()
+            })
+            .collect();
+        Some((index, paths, pinned))
+    }
+    pub(crate) fn tab_location(&self, path: &Path) -> Option<(usize, usize)> {
+        self.tabs.iter().enumerate().find(|(_, tab)| tab.path == path).map(|(i, tab)| (i, tab.side))
+    }
+    pub(super) fn remove_view(&mut self, i: usize, side: usize) -> bool {
+        let Some(t) = self.tabs.get_mut(i) else { return false };
+        if t.side != side {
+            return t.mirrors.remove(&side).is_some();
         }
-        false
+        let Some((dest, content)) = t.mirrors.pop_first() else { return false };
+        t.side = dest;
+        t.content = content;
+        true
+    }
+    pub(super) fn close_view(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(i).filter(|t| !t.mirrors.is_empty()) else { return false };
+        let side = tab.side;
+        if self.tabs.iter().enumerate().any(|(j, t)| j != i && t.in_side(side)) {
+            self.closed.retain(|old| old.path != tab.path || old.side != side);
+            self.closed.push(ClosedTab {
+                path: tab.path.clone(),
+                side,
+                index: i,
+                pinned: tab.pinned,
+                view: workspace::view(&tab.content, cx),
+            });
+        }
+        if !self.remove_view(i, side) {
+            return false;
+        }
+        self.normalize_groups();
+        if self.active == Some(i) {
+            self.active = None;
+            let dest = if self.groups.layout.contains(side) { side } else { self.groups.layout.first() };
+            if let Some(index) = self.selected(dest) {
+                self.choose_side(index, dest);
+                self.activate(index, window, cx);
+            }
+        }
+        cx.notify();
+        true
     }
     pub(super) fn reorder(&mut self, drag: &DragTab, to: usize, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.groups.drag = None;
@@ -287,7 +332,7 @@ impl EditorArea {
                 self.tabs[i].pinned ^= true;
             }
             "KeepTabOpen" => self.tabs[i].preview = false,
-            "CloseAllUnpinnedEditors" => self.close_where(|_, _| true, window, cx),
+            "CloseAllUnpinnedEditors" => self.close_where(side, |_, _| true, window, cx),
             "SplitVertically"
             | "SplitHorizontally"
             | "OpenEditorInOppositeTabGroup"
@@ -351,6 +396,7 @@ impl EditorArea {
                 *branch = Layout::Leaf(side);
                 self.normalize_groups();
                 self.activate(i, window, cx);
+                self.trim_group(side, cx);
             }
             "NextTab" | "PreviousTab" => {
                 let n = self.tabs.len();

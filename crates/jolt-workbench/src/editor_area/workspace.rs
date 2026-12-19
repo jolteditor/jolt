@@ -38,12 +38,28 @@ fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
 }
 impl EditorArea {
     pub(crate) fn persist(&self, cx: &App) {
-        let tabs:Vec<_>=self.tabs.iter().filter(|t|!t.preview).map(|t|json!({"path":t.path,"side":t.side,"pinned":t.pinned,"view":view(&t.content,cx),"mirrors":t.mirrors.iter().map(|(n,c)|(n,view(c,cx))).collect::<Vec<_>>()})).collect();
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.preview)
+            .map(|t| {
+                let mirrors: Vec<_> = t.mirrors.iter().map(|(n, c)| (n, view(c, cx))).collect();
+                json!({
+                    "path":t.path, "side":t.side, "pinned":t.pinned,
+                    "view":view(&t.content,cx), "mirrors":mirrors,
+                })
+            })
+            .collect();
         let active = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.path);
         ProjectProperties::set(
             &self.root,
             KEY,
-            json!({"tabs":tabs,"active":active,"layout":self.groups.layout,"next":self.groups.next,"selected":self.groups.selected,"recent":self.history.recent,"bookmarks":self.history.bookmarks,"back":self.back.iter().rev().take(RECENT_LOCATIONS).collect::<Vec<_>>(),"closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>()}),
+            json!({
+                "tabs":tabs, "active":active, "layout":self.groups.layout, "next":self.groups.next,
+                "selected":self.groups.selected, "recent":self.history.recent, "bookmarks":self.history.bookmarks,
+                "back":self.back.iter().rev().take(RECENT_LOCATIONS).collect::<Vec<_>>(),
+                "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
+            }),
         );
     }
     pub(crate) fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -60,7 +76,7 @@ impl EditorArea {
         if let Some(tabs) = data["tabs"].as_array() {
             for row in tabs {
                 let Some(path) = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) else { continue };
-                let i = EditorTab::open(&mut self.tabs, None, path, false, |p| Self::load(p, window, cx));
+                let i = EditorTab::open(&mut self.tabs, 0, None, path, false, |p| Self::load(p, window, cx));
                 let tab = &mut self.tabs[i];
                 tab.attach(cx);
                 tab.side = row["side"].as_u64().map_or(usize::from(row["side"] == true), |n| n as usize);

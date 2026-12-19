@@ -1743,18 +1743,17 @@ impl Workbench {
 
     /// An editor tab's popup menu (`EditorTabPopupMenu`) for tab `index`.
     fn show_tab_menu(&mut self, index: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (tabs, has_closed) = {
-            let editors = self.editors.read(cx);
-            (editors.tab_paths(), editors.has_closed())
-        };
-        let Some(path) = tabs.get(index).cloned() else { return };
+        let area = self.editors.read(cx);
+        let Some((local, tabs, has_pins)) = area.group_tabs(index) else { return };
+        let has_closed = area.has_closed();
+        let Some(path) = tabs.get(local).cloned() else { return };
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let mut context = context_menus::TabContext::read(index, tabs, has_closed, annotated, staging);
+        let mut context = context_menus::TabContext::read(local, tabs, has_closed, annotated, staging);
         let area = self.editors.read(cx);
         context.preview = area.preview(index);
         context.pinned = area.pinned(index);
-        context.has_pins = (0..context.tabs.len()).any(|i| area.pinned(i));
+        context.has_pins = has_pins;
         context.split = area.split();
         let entries = context_menus::editor_tab_menu(&context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
@@ -1778,7 +1777,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let index = context.index;
+        let area = self.editors.read(cx);
+        let Some((index, side)) = area.tab_location(&context.file.path) else { return };
         if self.editors.update(cx, |area, cx| area.tab_action(id, index, window, cx)) {
             return;
         }
@@ -1786,14 +1786,17 @@ impl Workbench {
         self.editors.update(cx, |editors, cx| match id {
             "CloseContent" => editors.close_tab(index, window, cx),
             // `CloseAllEditorsButActiveAction`: all but the tab's file.
-            "CloseAllEditorsButActive" => editors.close_where(|other, _| other != index, window, cx),
-            "CloseAllEditors" => editors.close_where(|_, _| true, window, cx),
-            "CloseAllUnmodifiedEditors" => editors.close_where(|_, path| !changed.iter().any(|changed| changed == path), window, cx),
-            "CloseAllToTheLeft" => editors.close_where(|other, _| other < index, window, cx),
-            "CloseAllToTheRight" => editors.close_where(|other, _| other > index, window, cx),
-            "CloseAllReadonly" => {
-                editors.close_where(|_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()), window, cx)
-            }
+            "CloseAllEditorsButActive" => editors.close_where(side, |other, _| other != index, window, cx),
+            "CloseAllEditors" => editors.close_where(side, |_, _| true, window, cx),
+            "CloseAllUnmodifiedEditors" => editors.close_where(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx),
+            "CloseAllToTheLeft" => editors.close_where(side, |other, _| other < index, window, cx),
+            "CloseAllToTheRight" => editors.close_where(side, |other, _| other > index, window, cx),
+            "CloseAllReadonly" => editors.close_where(
+                side,
+                |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
+                window,
+                cx,
+            ),
             "ReopenClosedTab" => editors.reopen_closed(window, cx),
             _ => {}
         });

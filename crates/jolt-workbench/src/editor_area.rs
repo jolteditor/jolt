@@ -78,7 +78,14 @@ struct EditorTab {
 impl EditorTab {
     /// Only load a document for a new tab. Explicitly opening a preview must
     /// keep its editor, caret and undo stack.
-    fn open(tabs: &mut Vec<Self>, active: Option<usize>, path: PathBuf, preview: bool, load: impl FnOnce(&Path) -> TabContent) -> usize {
+    fn open(
+        tabs: &mut Vec<Self>,
+        side: usize,
+        active: Option<usize>,
+        path: PathBuf,
+        preview: bool,
+        load: impl FnOnce(&Path) -> TabContent,
+    ) -> usize {
         match tabs.iter().position(|tab| tab.path == path) {
             Some(index) => {
                 // EditorWindow.shouldReservePreview never demotes a regular tab.
@@ -91,7 +98,6 @@ impl EditorTab {
                 let content = load(&path);
                 // EditorWindow inserts a preview at the old preview's position,
                 // then trimToSize retires the previous preview on any new open.
-                let side = active.and_then(|i| tabs.get(i)).map_or(0, |t| t.side);
                 let previous = tabs.iter().position(|tab| tab.preview && tab.side == side);
                 let mut index = active.map_or(tabs.len(), |active| active + 1);
                 if let Some(old) = previous {
@@ -258,11 +264,9 @@ impl EditorArea {
             return;
         }
         let existing = self.tabs.iter().any(|t| t.path == path);
-        let index =
-            EditorTab::open(&mut self.tabs, self.active, path, matches!(mode, OpenMode::Preview), |path| Self::load(path, window, cx));
-        if !existing {
-            self.tabs[index].side = side;
-        }
+        let index = EditorTab::open(&mut self.tabs, side, self.active, path, matches!(mode, OpenMode::Preview), |path| {
+            Self::load(path, window, cx)
+        });
         self.tabs[index].attach(cx);
         if self.tabs[index].in_side(side) {
             self.choose_side(index, side);
@@ -295,14 +299,7 @@ impl EditorArea {
             else {
                 break;
             };
-            if self.tabs[i].mirrors.is_empty() {
-                self.close(i, cx)
-            } else {
-                self.choose_side(i, side);
-                let tab = &mut self.tabs[i];
-                (tab.side, tab.content) = tab.mirrors.pop_first().unwrap();
-                self.normalize_groups();
-            }
+            if !self.remove_view(i, side) { self.close(i, cx) } else { self.normalize_groups() }
         }
         if let Some(i) = self.active {
             self.select_group(i)
@@ -395,7 +392,7 @@ impl EditorArea {
             self.comparison = None;
             self.comparison_active = false;
         }
-        self.closed.retain(|old| old.path != tab.path);
+        self.closed.retain(|old| old.path != tab.path || old.side != tab.side);
         self.closed.push(ClosedTab { path: tab.path, side: tab.side, index, pinned: tab.pinned, view: workspace::view(&tab.content, cx) });
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
@@ -432,7 +429,7 @@ impl EditorArea {
 
     /// `CloseEditorAction` on tab `index`.
     pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_twin(index, window, cx) {
+        if self.close_view(index, window, cx) {
             return;
         }
         if !self.save_one(index, None, window, cx) {
@@ -443,21 +440,29 @@ impl EditorArea {
     }
 
     /// Closes the tabs `close` picks by index, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
-    pub(crate) fn close_where(&mut self, close: impl Fn(usize, &Path) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_where(&mut self, side: usize, close: impl Fn(usize, &Path) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         let doomed: Vec<PathBuf> = self
             .tabs
             .iter()
             .enumerate()
-            .filter(|(index, tab)| !tab.pinned && close(*index, &tab.path))
+            .filter(|(index, tab)| tab.in_side(side) && !tab.pinned && close(*index, &tab.path))
             .map(|(_, tab)| tab.path.clone())
             .collect();
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+                if self.remove_view(index, side) {
+                    self.normalize_groups();
+                    continue;
+                }
                 if !self.save_one(index, None, window, cx) {
                     break;
                 }
                 self.close(index, cx);
             }
+        }
+        if let Some(i) = self.selected(side) {
+            self.choose_side(i, side);
+            self.select_group(i)
         }
         self.focus_active(window, cx);
     }
@@ -465,9 +470,22 @@ impl EditorArea {
     /// `ReopenClosedTabAction`: the last closed file opens again.
     pub(crate) fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(old) = self.closed.pop() {
-            if old.path.is_file() && !self.tabs.iter().any(|t| t.path == old.path) {
+            if let Some(i) = self.tabs.iter().position(|t| t.path == old.path) {
+                if self.groups.layout.contains(old.side) && !self.tabs[i].in_side(old.side) {
+                    self.tabs[i].mirror(old.side, window, cx);
+                    self.choose_side(i, old.side);
+                    if let (Some(view), TabContent::Editor(ed)) = (old.view, &self.tabs[i].content) {
+                        ed.update(cx, |ed, cx| ed.restore_viewport(view, cx));
+                    }
+                    self.activate(i, window, cx);
+                    self.trim_group(old.side, cx);
+                    return;
+                }
+                continue;
+            }
+            if old.path.is_file() {
                 let side = if self.groups.layout.contains(old.side) { old.side } else { self.side() };
-                let i = EditorTab::open(&mut self.tabs, None, old.path, false, |p| Self::load(p, window, cx));
+                let i = EditorTab::open(&mut self.tabs, side, None, old.path, false, |p| Self::load(p, window, cx));
                 let mut tab = self.tabs.remove(i);
                 tab.attach(cx);
                 tab.side = side;
@@ -479,6 +497,7 @@ impl EditorArea {
                 self.tabs.insert(index, tab);
                 self.normalize_groups();
                 self.activate(index, window, cx);
+                self.trim_group(side, cx);
                 return;
             }
         }
@@ -666,7 +685,7 @@ impl EditorArea {
             self.comparison_active = false;
             self.focus_active(window, cx);
         } else {
-            if self.close_twin(index, window, cx) {
+            if self.close_view(index, window, cx) {
                 return;
             }
             if !self.save_one(index, None, window, cx) {
@@ -1270,7 +1289,19 @@ mod preview_tests {
     use super::*;
 
     fn open(tabs: &mut Vec<EditorTab>, active: Option<usize>, path: &str, preview: bool) -> usize {
-        EditorTab::open(tabs, active, path.into(), preview, |_| TabContent::Notice("fixture".into()))
+        EditorTab::open(tabs, 0, active, path.into(), preview, |_| TabContent::Notice("fixture".into()))
+    }
+
+    #[test]
+    fn each_group_replaces_only_its_own_preview() {
+        let mut tabs = vec![];
+        for (side, name) in [(0, "left"), (2, "right"), (2, "replacement")] {
+            EditorTab::open(&mut tabs, side, None, name.into(), true, |_| TabContent::Notice("fixture".into()));
+        }
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].path, Path::new("left"));
+        assert_eq!(tabs[1].path, Path::new("replacement"));
+        assert!(tabs[0].preview && tabs[1].preview);
     }
 
     #[test]
@@ -1289,7 +1320,7 @@ mod preview_tests {
         let mut tabs = vec![];
         open(&mut tabs, None, "a", true);
         for preview in [false, true] {
-            assert_eq!(EditorTab::open(&mut tabs, Some(0), "a".into(), preview, |_| panic!("reloaded existing editor")), 0);
+            assert_eq!(EditorTab::open(&mut tabs, 0, Some(0), "a".into(), preview, |_| panic!("reloaded existing editor")), 0);
             assert!(!tabs[0].preview);
         }
         assert_eq!(open(&mut tabs, Some(0), "b", true), 1);

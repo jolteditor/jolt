@@ -423,3 +423,15 @@ be rediscovered.
   `jolt_editor::error_stripe::ErrorStripe::restart_regular_animator`.
 - **Fork** could explicitly set the resting color at cycle end so the final
   appearance is independent of rendering load.
+
+### A vertical tab scrollbar still uses a bottom inset
+
+- **Community** installs the same thin scrollbar for all tab placements in
+  `platform/platform-api/src/com/intellij/ui/components/TabsScrollBar.kt`.
+  On macOS, `TabMacScrollBarUI.getInsets` in the same directory applies a
+  two-pixel bottom inset to the resting thumb even when the strip is vertical.
+  On a side strip the thumb gets shorter and keeps its full width.
+- **Jolt** reproduces the bottom inset in `jolt_ui::scrollbar::Scrollbar::render`
+  for the tab scrollbar.
+- **Fork** could inset the edge next to the editor so the vertical thumb
+  widens on hover just as the horizontal thumb grows taller.
