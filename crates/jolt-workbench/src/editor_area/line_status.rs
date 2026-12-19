@@ -37,11 +37,10 @@ impl EditorArea {
             .collect()
     }
 
-    /// Starts tracking a file opened in an editor (`LineStatusTrackerManager.onEditorCreated`).
+    /// Tracks a file shown in an editor (`LineStatusTrackerManager.onEditorCreated`): its editors,
+    /// new ones included, get the markers, the base read once.
     pub(super) fn track_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !self.line_status.bases.contains_key(path) && !self.line_status.generations.contains_key(path) {
-            self.refresh_line_status(path, cx);
-        }
+        self.refresh_line_status(path, cx);
     }
 
     /// Recomputes a file's markers against its base, reading the base first if it has none yet.

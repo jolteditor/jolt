@@ -24,6 +24,9 @@ const IMPLEMENTED: &[&str] = &[
     "Synchronize",
     "ChangeFileEncodingAction",
     "RecentFiles",
+    "GotoAction",
+    "GotoFile",
+    "SearchEverywhere",
     "RecentLocations",
     "ToggleBookmark",
     "ShowBookmarks",
@@ -130,6 +133,13 @@ fn install(cx: &mut App) {
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group| popup_entries(&groups, &groups.registry.menu(group)))));
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
 
+    // Find Action and the other lists of actions see them enabled as the menu bar does.
+    cx.set_global(jolt_ui::popup_menu::ActionAvailability(std::rc::Rc::new(
+        |id, text, cx| match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
+            Some(presentation) => presentation.visible && presentation.enabled,
+            None => IMPLEMENTED.contains(&id),
+        },
+    )));
     cx.set_global(Actions(system));
     // The workbench has the menu bar rebuilt when what its actions see changes.
     cx.set_global(jolt_workbench::main_menu::RefreshMenus(std::rc::Rc::new(set_menus)));

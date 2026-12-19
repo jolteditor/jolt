@@ -556,7 +556,10 @@ impl Workbench {
             })
             .ok();
         });
-        crate::search_everywhere::show(tab, self.root.clone(), open_file, window, cx);
+        let perform: crate::search_everywhere::PerformAction = std::rc::Rc::new(move |id, cx| {
+            cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)).ok();
+        });
+        crate::search_everywhere::show(tab, self.root.clone(), open_file, perform, window, cx);
     }
 
     /// Where a popup under a toolbar button shows, on the screen
@@ -1974,6 +1977,8 @@ impl Workbench {
             // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
             "GotoFile" => self.show_search_everywhere("FileSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
+            // `GotoActionAction`: Search Everywhere on its Actions tab.
+            "GotoAction" => self.show_search_everywhere("ActionSearchEverywhereContributor", window, cx),
             // `ActivateToolWindowAction`: the tool window hidden while active, else shown and
             // activated, its button put on its stripe.
             id if id.starts_with("Activate") && id.ends_with("ToolWindow") => {

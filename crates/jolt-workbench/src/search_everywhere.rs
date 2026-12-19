@@ -152,6 +152,51 @@ impl DoubleShift {
 
 /// What opens a file the popup chose, in the project's window.
 pub(crate) type OpenFile = std::rc::Rc<dyn Fn(std::path::PathBuf, &mut App)>;
+/// Runs a chosen action in the window that opened the popup.
+pub(crate) type PerformAction = std::rc::Rc<dyn Fn(SharedString, &mut App)>;
+
+/// An action that matches the pattern (`GotoActionModel.MatchedValue`): its id, text, the menu
+/// path it is under (`GotoActionModel.getGroupName`), its shortcut, whether it is enabled, how
+/// well it matches and the text's matched ranges.
+#[derive(Clone)]
+struct ActionMatch {
+    id: SharedString,
+    text: String,
+    location: String,
+    shortcut: Option<SharedString>,
+    enabled: bool,
+    degree: i32,
+    fragments: Vec<std::ops::Range<usize>>,
+}
+
+/// The main menu's actions with their menu paths (`GotoActionItemProvider`'s actions), each once.
+fn menu_actions(cx: &App) -> Vec<(SharedString, String, String, Option<SharedString>)> {
+    fn walk(
+        entries: &[jolt_ui::popup_menu::MenuEntry],
+        path: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<SharedString>,
+        out: &mut Vec<(SharedString, String, String, Option<SharedString>)>,
+    ) {
+        for entry in entries {
+            let jolt_ui::popup_menu::MenuEntry::Item(item) = entry else { continue };
+            let text = item.text.replace('_', "").replace('&', "");
+            match &item.submenu {
+                Some(children) => {
+                    path.push(text.trim_end_matches('\u{2026}').to_owned());
+                    walk(children, path, seen, out);
+                    path.pop();
+                }
+                None if !text.is_empty() && seen.insert(item.id.clone()) => {
+                    out.push((item.id.clone(), text, path.join(" | "), item.shortcut.clone()));
+                }
+                None => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&jolt_ui::popup_menu::ActionGroups::entries("MainMenu", cx), &mut Vec::new(), &mut Default::default(), &mut out);
+    out
+}
 
 /// A file that matches the pattern (`GotoFileModel`'s item): its path from the project's root,
 /// its name, how well it matches, and the name's matched ranges.
@@ -172,6 +217,9 @@ pub(crate) struct SearchEverywhere {
     /// The project's files from its root, once listed.
     files: std::rc::Rc<std::cell::RefCell<Option<Vec<String>>>>,
     results: Vec<FileMatch>,
+    /// The matching actions, listed after the files.
+    actions: Vec<ActionMatch>,
+    perform: PerformAction,
     /// The selected result.
     selection: usize,
     open_file: OpenFile,
@@ -184,7 +232,7 @@ impl Focusable for SearchEverywhere {
 }
 
 impl SearchEverywhere {
-    pub fn new(tab: &str, root: std::path::PathBuf, open_file: OpenFile, cx: &mut Context<Self>) -> Self {
+    pub fn new(tab: &str, root: std::path::PathBuf, open_file: OpenFile, perform: PerformAction, cx: &mut Context<Self>) -> Self {
         let tabs = tabs();
         let selected = tabs.iter().position(|candidate| candidate.id == tab).unwrap_or(0);
         let field = cx.new(TextField::new);
@@ -203,7 +251,19 @@ impl SearchEverywhere {
             this.update(cx, |this, cx| this.search(cx)).ok();
         })
         .detach();
-        Self { tabs, selected, field, include_non_project: false, root, files, results: Vec::new(), selection: 0, open_file }
+        Self {
+            tabs,
+            selected,
+            field,
+            include_non_project: false,
+            root,
+            files,
+            results: Vec::new(),
+            actions: Vec::new(),
+            perform,
+            selection: 0,
+            open_file,
+        }
     }
 
     fn query(&self, cx: &App) -> String {
@@ -234,6 +294,21 @@ impl SearchEverywhere {
                 .collect();
             self.results.sort_by(|a, b| b.degree.cmp(&a.degree).then_with(|| a.name.cmp(&b.name)).then_with(|| a.path.cmp(&b.path)));
         }
+        // `ActionSearchEverywhereContributor` (in All too): the actions whose texts match, the
+        // enabled ones first (`GotoActionModel.MatchedValue.compareTo`), then by how well.
+        self.actions.clear();
+        if !query.is_empty() && matches!(self.tab_id(), "AllTab" | "ActionSearchEverywhereContributor") {
+            let matcher = jolt_ui::name_matcher::build_matcher(&format!("*{query}"), jolt_ui::name_matcher::MatchingMode::IgnoreCase);
+            self.actions = menu_actions(cx)
+                .into_iter()
+                .filter_map(|(id, text, location, shortcut)| {
+                    let fragments = matcher.matching_fragments(&text)?;
+                    let enabled = jolt_ui::popup_menu::ActionAvailability::enabled(&id, &text, cx);
+                    Some(ActionMatch { degree: matcher.matching_degree(&text), id, text, location, shortcut, enabled, fragments })
+                })
+                .collect();
+            self.actions.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| b.degree.cmp(&a.degree)).then_with(|| a.text.cmp(&b.text)));
+        }
         cx.notify();
     }
 
@@ -243,6 +318,15 @@ impl SearchEverywhere {
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.selection.checked_sub(self.results.len()).and_then(|i| self.actions.get(i)) {
+            // `GotoActionAction.openOptionOrPerformAction`: a disabled action does nothing.
+            if action.enabled {
+                let id = action.id.clone();
+                window.remove_window();
+                (self.perform)(id, cx);
+            }
+            return;
+        }
         let Some(result) = self.results.get(self.selection) else { return };
         let path = self.root.join(&result.path);
         (self.open_file)(path, cx);
@@ -257,10 +341,10 @@ impl SearchEverywhere {
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.results.is_empty() {
+        let count = self.results.len() + self.actions.len();
+        if count == 0 {
             return;
         }
-        let count = self.results.len();
         self.selection = if down { (self.selection + 1) % count } else { (self.selection + count - 1) % count };
         cx.notify();
     }
@@ -554,6 +638,103 @@ impl SearchEverywhere {
             .into_any_element()
     }
 
+    /// An action's row (`GotoActionModel.GotoActionListCellRenderer`): its icon place, its text
+    /// with the matches while selected, greyed while disabled, its menu path after it, and its
+    /// shortcut at the right.
+    fn render_action_row(
+        &self,
+        index: usize,
+        action: &ActionMatch,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme();
+        let selected = index == self.selection;
+        let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
+        let inset = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
+        let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
+        let left = inset + f32::from(inner.left);
+        let right = inset + f32::from(inner.right);
+        let foreground = if !action.enabled {
+            theme.color_or("Label.disabledForeground", 0x6F737A)
+        } else if selected {
+            theme.color_or("List.selectionForeground", 0xD1D3D9)
+        } else {
+            theme.color_or("List.foreground", 0xD1D3D9)
+        };
+        let gray = theme.color_or("Component.infoForeground", 0x868A91);
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+        let text_x = left + jolt_ui::colored_text::ICON_SIZE + LCR_GAP;
+        let mut fragments = Vec::new();
+        let mut at = 0;
+        for range in action.fragments.iter().filter(|_| selected) {
+            if range.start > at {
+                fragments.push(jolt_ui::colored_text::Fragment::new(action.text[at..range.start].to_owned(), foreground));
+            }
+            fragments.push(jolt_ui::colored_text::Fragment::new(action.text[range.clone()].to_owned(), foreground).search_match(true));
+            at = range.end;
+        }
+        if at < action.text.len() {
+            fragments.push(jolt_ui::colored_text::Fragment::new(action.text[at..].to_owned(), foreground));
+        }
+        let name_width = f32::from(java_string_width(&action.text, &font, size, window));
+        let shortcut = action.shortcut.clone().unwrap_or_default();
+        let shortcut_width = f32::from(java_string_width(&shortcut, &font, size, window));
+        let baseline = metrics.label_baseline(0, row_height as i32);
+        let text = |content: String, x: f32, color: gpui::Hsla| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(metrics.top_for_baseline(baseline))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(content)
+        };
+        let cell_height = metrics.height as f32 + 2. * jolt_ui::colored_text::TEXT_BORDER;
+        let cell_top = ((row_height - cell_height + 1.) / 2.).floor();
+        div()
+            .id(("se-action-row", index))
+            .relative()
+            .w(px(width))
+            .h(px(row_height))
+            .when(selected, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(inset))
+                        .right(px(inset))
+                        .rounded(px(theme.int("Popup.Selection.arc", 8) as f32 / 2.))
+                        .bg(theme.color_or("List.selectionBackground", 0x2E436E)),
+                )
+            })
+            .child(
+                div().absolute().top(px(cell_top)).left_0().w(px(text_x + name_width + 2.)).h(px(cell_height)).child(
+                    jolt_ui::colored_text::ColoredCell::new(cell_height)
+                        .ipad(text_x - jolt_ui::colored_text::TEXT_BORDER, 0.)
+                        .append_all(fragments),
+                ),
+            )
+            .child(text(action.location.clone(), text_x + name_width + LCR_GAP, if selected { foreground } else { gray }))
+            .child(text(shortcut.to_string(), width - right - shortcut_width, if selected { foreground } else { gray }))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.selection != index {
+                    this.selection = index;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.selection = index;
+                this.open_selected(window, cx);
+            }))
+            .into_any_element()
+    }
+
     /// The results under the field, then the selected file's path (`extendedInfoContainer`).
     fn render_results(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // The rows take the list's width, less the vertical scroll bar's while the rows overflow.
@@ -563,10 +744,12 @@ impl SearchEverywhere {
             - Self::header_height(cx)
             - Self::field_row_height()
             - Self::info_height(cx);
-        let overflows = self.results.len() as f32 * row_height + 2. * LIST_INSET_Y > list_height;
+        let overflows = (self.results.len() + self.actions.len()) as f32 * row_height + 2. * LIST_INSET_Y > list_height;
         let width = if overflows { MIN_WIDTH - f32::from(jolt_ui::scrollbar::THICKNESS) } else { MIN_WIDTH };
-        let rows: Vec<gpui::AnyElement> =
+        let files = self.results.len();
+        let mut rows: Vec<gpui::AnyElement> =
             self.results.iter().enumerate().map(|(index, result)| self.render_row(index, result, width, window, cx)).collect();
+        rows.extend(self.actions.iter().enumerate().map(|(i, action)| self.render_action_row(files + i, action, width, window, cx)));
         let theme = cx.theme();
         let medium = theme.ui_font_size - px(1.);
         let medium_metrics = FontMetrics::new(&theme.ui_font_family, medium, FontWeight::NORMAL, cx);
@@ -665,8 +848,8 @@ impl Render for SearchEverywhere {
 
 /// Shows Search Everywhere on `tab` over `window` (`SeFrontendService.calcPositionAndShow`):
 /// centered across the window, its middle a quarter of the way down.
-pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, window: &mut Window, cx: &mut App) {
-    let content = cx.new(|cx| SearchEverywhere::new(tab, root, open_file, cx));
+pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, perform: PerformAction, window: &mut Window, cx: &mut App) {
+    let content = cx.new(|cx| SearchEverywhere::new(tab, root, open_file, perform, cx));
     let size = SearchEverywhere::compact_size(cx);
     let frame = window.bounds();
     let (frame_width, frame_height) = (f32::from(frame.size.width) as i32, f32::from(frame.size.height) as i32);

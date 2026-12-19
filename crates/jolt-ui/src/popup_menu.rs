@@ -125,6 +125,20 @@ impl ActionGroups {
     }
 }
 
+/// Whether an action can run now, as the main menu presents it (`AnAction.update` through
+/// `Presentation.isEnabled`): its id and text.
+#[derive(Clone)]
+pub struct ActionAvailability(pub std::rc::Rc<dyn Fn(&str, &str, &App) -> bool>);
+
+impl gpui::Global for ActionAvailability {}
+
+impl ActionAvailability {
+    /// Whether the action is enabled; false when the app has not said.
+    pub fn enabled(id: &str, text: &str, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|availability| (availability.0)(id, text, cx))
+    }
+}
+
 /// The keymap's first shortcut of an action as popups show it on macOS
 /// (`KeymapUtil.getFirstKeyboardShortcutText`), for lists built outside the action groups.
 #[derive(Clone)]
