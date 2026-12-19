@@ -112,6 +112,27 @@ impl RefColor {
     }
 }
 
+gpui::actions!(git_log, [SelectPreviousCommit, SelectNextCommit]);
+
+const TABLE_KEY_CONTEXT: &str = "GitLogTable";
+
+/// The commits table's keys (`JTable`'s `selectPreviousRow`, `selectNextRow`).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("up", SelectPreviousCommit, Some(TABLE_KEY_CONTEXT)),
+        gpui::KeyBinding::new("down", SelectNextCommit, Some(TABLE_KEY_CONTEXT)),
+    ]);
+}
+
+/// What the log asks of the workbench: its context menu at a window position, or a commit to
+/// cherry-pick (`VcsCherryPickAction`).
+pub enum LogRequest {
+    ContextMenu(gpui::Point<Pixels>),
+    CherryPick,
+}
+
+impl gpui::EventEmitter<LogRequest> for GitLogView {}
+
 pub struct GitLogView {
     repository: Option<Repository>,
     commits: Vec<Commit>,
@@ -143,6 +164,12 @@ pub struct GitLogView {
     selected_changes: Option<Vec<stage_tree::Node>>,
     /// The selected commit's changes as git lists them, for their comparisons.
     commit_changes: Vec<jolt_git::Change>,
+    /// Every loaded commit; `commits` holds those the filters keep.
+    all_commits: Vec<Commit>,
+    /// The text filter (`VcsLogTextFilter`) and its regex and match case options.
+    text_filter: Entity<jolt_ui::text_field::TextField>,
+    regex: bool,
+    match_case: bool,
     error: Option<SharedString>,
     root_name: String,
     /// The project's folder in the repository, for the changes' module node.
@@ -225,6 +252,14 @@ impl GitLogView {
             fetching: false,
             selected_changes: None,
             commit_changes: Vec::new(),
+            all_commits: Vec::new(),
+            text_filter: {
+                let field = cx.new(jolt_ui::text_field::TextField::new);
+                cx.subscribe(&field, |this, _, _: &jolt_ui::text_field::TextFieldEvent, cx| this.apply_filters(cx)).detach();
+                field
+            },
+            regex: false,
+            match_case: false,
             repository,
             commits: Vec::new(),
             refs: Vec::new(),
@@ -275,6 +310,7 @@ impl GitLogView {
             this.update(cx, |this, cx| {
                 match result {
                     Ok((commits, refs, remotes, head, branch, me)) => {
+                        this.all_commits = commits.clone();
                         this.commits = commits;
                         this.refs = refs;
                         this.remotes = remotes;
@@ -282,8 +318,8 @@ impl GitLogView {
                         this.current_branch = branch;
                         this.single_user = this.me_is_everyone(&me);
                         this.me = me;
-                        this.build_graph();
                         this.rebuild_branches(cx);
+                        this.apply_filters(cx);
                         this.error = None;
                     }
                     Err(error) => this.error = Some(error.to_string().into()),
@@ -427,6 +463,68 @@ impl GitLogView {
     }
 
     /// Selects a commit and reads its changes (`VcsLogChangesBrowser`).
+    /// `VcsLogTextFilterImpl.matches` and the hash filter (`VcsLogHashFilter`): the commits
+    /// whose message has the text (a regular expression with the option, case ignored unless
+    /// matched), or whose hash starts with it.
+    fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        let text = self.text_filter.read(cx).text().trim().to_owned();
+        let selected = self.selected.and_then(|row| self.commits.get(row)).map(|commit| commit.hash.clone());
+        self.commits = if text.is_empty() {
+            self.all_commits.clone()
+        } else {
+            let pattern = regex::RegexBuilder::new(&if self.regex { text.clone() } else { regex::escape(&text) })
+                .case_insensitive(!self.match_case)
+                .build()
+                .ok();
+            let looks_like_hash = text.len() >= 4 && text.chars().all(|c| c.is_ascii_hexdigit());
+            self.all_commits
+                .iter()
+                .filter(|commit| {
+                    pattern.as_ref().is_some_and(|pattern| pattern.is_match(&commit.subject))
+                        || (looks_like_hash && commit.hash.starts_with(&text.to_ascii_lowercase()))
+                })
+                .cloned()
+                .collect()
+        };
+        self.build_graph();
+        // The selection follows its commit while the filter keeps it.
+        self.selected = selected.and_then(|hash| self.commits.iter().position(|commit| commit.hash == hash));
+        cx.notify();
+    }
+
+    /// The selected commit, for the context menu's actions.
+    pub fn selected_commit(&self) -> Option<&Commit> {
+        self.selected.and_then(|row| self.commits.get(row))
+    }
+
+    /// `Vcs.Log.GoToParent` and `GoToChild`: the selected commit's first parent, or its first
+    /// child among the shown commits.
+    pub fn go_to_relative(&mut self, parent: bool, cx: &mut Context<Self>) {
+        let Some(commit) = self.selected_commit().cloned() else { return };
+        let target = if parent {
+            commit.parents.first().and_then(|hash| self.commits.iter().position(|c| &c.hash == hash))
+        } else {
+            self.commits.iter().rposition(|c| c.parents.iter().any(|p| *p == commit.hash))
+        };
+        if let Some(row) = target {
+            self.select(row, cx);
+            self.table_scroll.scroll_to_item(row, jolt_ui::uniform_list::ScrollStrategy::Center);
+        }
+    }
+
+    fn step_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.commits.is_empty() {
+            return;
+        }
+        let row = match self.selected {
+            Some(row) if down => (row + 1).min(self.commits.len() - 1),
+            Some(row) => row.saturating_sub(1),
+            None => 0,
+        };
+        self.select(row, cx);
+        self.table_scroll.scroll_to_item(row, jolt_ui::uniform_list::ScrollStrategy::Top);
+    }
+
     fn select(&mut self, row: usize, cx: &mut Context<Self>) {
         self.selected = Some(row);
         self.selected_changes = None;
@@ -692,11 +790,26 @@ impl GitLogView {
             .flex_basis(px(text_filter_width))
             .min_w(px(2. * search_field::BORDER_INSET + 2. * search_field::CONTENT_INSET + options))
             .h(px(TOOLBAR_ROW_HEIGHT))
-            .child(SearchFieldWithExtension::new("Text or hash").history(true).extension(div().flex().children(
-                TEXT_FILTER_OPTIONS.iter().map(|(id, icon_path)| {
-                    div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(ActionButton::new(*id, *icon_path))
-                }),
-            )));
+            .child(SearchFieldWithExtension::new("Text or hash").editor(self.text_filter.clone()).history(true).extension(
+                div().flex().children(TEXT_FILTER_OPTIONS.iter().enumerate().map(|(index, (id, icon_path))| {
+                    let on = if index == 0 { self.regex } else { self.match_case };
+                    // The options' selected look, as the find bar's (`SearchOption.selectedBackground`).
+                    let selected_background = cx.theme().color_or("SearchOption.selectedBackground", 0x2E4D89);
+                    let selected_foreground = cx.theme().color_or("Label.foreground", 0xDFE1E5);
+                    div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(
+                        ActionButton::new(*id, *icon_path).selected(on, selected_background, selected_foreground).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if index == 0 {
+                                    this.regex = !this.regex;
+                                } else {
+                                    this.match_case = !this.match_case;
+                                }
+                                this.apply_filters(cx);
+                            },
+                        )),
+                    )
+                })),
+            ));
 
         // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
         // The toolbar is as tall as its tallest item, a filter, and its insets.
@@ -724,10 +837,17 @@ impl GitLogView {
                 continue;
             }
             let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
+            let id = item.id.clone();
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path)
                 .dropdown(item.submenu.is_some())
                 // `VcsCherryPickAction`: with commits selected.
-                .disabled(item.id == "Vcs.CherryPick" && self.selected.is_none());
+                .disabled(item.id == "Vcs.CherryPick" && self.selected.is_none())
+                .on_click(cx.listener(move |this, _, _, cx| match id.as_ref() {
+                    // `RefreshLogAction`.
+                    "Vcs.Log.Refresh" => this.refresh(cx),
+                    "Vcs.CherryPick" => cx.emit(LogRequest::CherryPick),
+                    _ => {}
+                }));
             corner = corner.button(button);
         }
 
@@ -921,6 +1041,17 @@ impl GitLogView {
                         window.focus(&this.table_focus, cx);
                         this.select(index, cx);
                     }))
+                    // `VcsLogGraphTable`'s popup (`Vcs.Log.ContextMenu`) on the row it selects.
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            window.focus(&this.table_focus, cx);
+                            if this.selected != Some(index) {
+                                this.select(index, cx);
+                            }
+                            cx.emit(LogRequest::ContextMenu(event.position));
+                        }),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -944,7 +1075,10 @@ impl GitLogView {
                 .pr(room);
         let table = div()
             .id("log-table-focus")
+            .key_context(TABLE_KEY_CONTEXT)
             .track_focus(&self.table_focus)
+            .on_action(cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.step_selection(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.step_selection(true, cx)))
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .size_full()
             .child(table);

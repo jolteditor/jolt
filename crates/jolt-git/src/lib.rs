@@ -1162,6 +1162,34 @@ impl Repository {
         update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
     }
 
+    /// `CherryPickProcess` through `GitImpl.cherryPick`: `git cherry-pick`, with `-x` for the
+    /// "cherry picked from" line the settings ask for. It stops at conflicts
+    /// (`GitSimpleEventDetector.Event.CHERRY_PICK_CONFLICT`).
+    pub fn cherry_pick(&self, hash: &str, add_suffix: bool) -> std::result::Result<(), UpdateFailure> {
+        let mut command = self.git();
+        command.arg("cherry-pick");
+        if add_suffix {
+            command.arg("-x");
+        }
+        command.arg(hash);
+        update_outcome(command.output(), &["after resolving the conflicts", "CONFLICT ("])
+    }
+
+    /// Whether a commit is published (`GitCherryPicker.shouldAddSuffix`'s check): a remote branch
+    /// contains it.
+    pub fn is_published(&self, hash: &str) -> bool {
+        self.run(self.git().args(["branch", "-r", "--contains", hash]))
+            .is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    }
+
+    /// `GitRevertOperation` through `GitImpl.revert`: `git revert --no-edit`, committing the
+    /// reverse change with git's message. It stops at conflicts.
+    pub fn revert_commit(&self, hash: &str) -> std::result::Result<(), UpdateFailure> {
+        let mut command = self.git();
+        command.args(["revert", "--no-edit", hash]);
+        update_outcome(command.output(), &["after resolving the conflicts", "CONFLICT ("])
+    }
+
     /// `collectRecentCheckoutBranches`: the branches the last 50 checkouts in the reflog moved to,
     /// newest first, each once, that still exist (`branch` tells which do).
     pub fn recent_checkouts(&self, exists: impl Fn(&str) -> bool) -> Vec<String> {
