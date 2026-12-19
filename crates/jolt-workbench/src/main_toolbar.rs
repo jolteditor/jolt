@@ -14,8 +14,8 @@
 //! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
 
 use gpui::{
-    AnyElement, App, Div, Edges, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
+    AnyElement, App, Div, Edges, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
@@ -187,7 +187,7 @@ pub fn project_icon_center(theme: &Theme) -> Pixels {
 pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyElement> {
     let center = theme.color_opt(&format!("RecentProject.Color{}.MainToolbarGradientStart", model.color_index()))?;
     let main = window_theme::background(theme);
-    let blended = blend(main, center, 0.85 * center.a);
+    let blended = jolt_ui::color_util::blend_colors_in_rgb(main, center, 0.85 * f64::from(center.a));
     let center_x = project_icon_center(theme);
     let length = px(theme.int("RecentProject.MainToolbarGradient.width", 700) as f32);
     let height = px(theme.int("RecentProject.MainToolbarGradient.height", 200) as f32);
@@ -208,13 +208,6 @@ pub fn project_gradient(model: &MainToolbarModel, theme: &Theme) -> Option<AnyEl
             )))
             .into_any_element(),
     )
-}
-
-/// `ColorUtil.blendColorsInRgb`: `from` moved `ratio` of the way to `to`, opaque.
-fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
-    let (a, b) = (from.to_rgb(), to.to_rgb());
-    let mix = |x: f32, y: f32| x + (y - x) * ratio;
-    Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
 }
 
 /// The texts the combo widgets show once the toolbar is fitted to the window.

@@ -10,6 +10,7 @@ pub mod animator;
 pub mod button;
 pub mod checkbox;
 pub mod clipboard;
+pub mod color_util;
 pub mod colored_text;
 pub mod combo_box;
 pub mod content_tab;

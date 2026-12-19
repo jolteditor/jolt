@@ -6,6 +6,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt
 // - platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt
+// - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SplitAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseEditorsActionBase.java
@@ -174,9 +175,10 @@ fn thumbnail_size(size: gpui::Size<Pixels>) -> (gpui::Size<Pixels>, f32) {
 struct DragLabel {
     thumbnail: Option<jolt_editor::EditorThumbnail>,
     outside: bool,
-    owner: gpui::WeakEntity<EditorArea>,
-    drag: DragTab,
-    size: gpui::Size<Pixels>,
+    name: SharedString,
+    file: &'static str,
+    geometry: TabGeometry,
+    source: gpui::AnyWindowHandle,
 }
 impl DragLabel {
     fn image_size(&self) -> gpui::Size<Pixels> {
@@ -185,35 +187,35 @@ impl DragLabel {
         {
             thumbnail_size(snapshot.size()).0
         } else {
-            self.size
+            gpui::size(self.geometry.width, self.geometry.height)
         }
     }
 }
 impl Render for DragLabel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().overflow_hidden().opacity(1. - 0.1);
+        let inline = window.window_handle() == self.source;
+        // IslandsUICustomization.isRoundedTabDuringDrag and WindowRoundedCornersManager.
+        let rounded = cx.theme().is_islands() && (inline || cfg!(target_os = "windows"));
+        let root = div()
+            .overflow_hidden()
+            .when(rounded, |d| d.rounded(jolt_ui::popup_menu::window_corner_radius(cx.theme())))
+            .when(!cfg!(target_os = "macos") || inline, |d| d.opacity(jolt_ui::drag_image::DIALOG_OPACITY));
         if self.outside
             && let Some(snapshot) = &self.thumbnail
         {
             let (size, ratio) = thumbnail_size(snapshot.size());
             return root.w(size.width).h(size.height).bg(editor::background(cx.theme())).child(snapshot.render(ratio, cx));
         }
-        let DragTab(index, side) = self.drag;
-        let tab = self
-            .owner
-            .update(cx, |area, cx| area.tabs.get(index).map(|_| area.render_tab(index, side, true, true, window, cx)))
-            .ok()
-            .flatten();
-        // DockManagerImpl.DragImageDialog uses 10% transparency. Like
-        // JBTabsImpl.startDropOver, paint the real tab with its own UI font.
+        // DockableEditorTabbedContainer.processDropOver creates a fresh
+        // TabInfo with only Presentation.text and icon, without tab actions.
+        // DragImageDialog's non-opaque JLabel exposes JDialog's control color.
         let theme = cx.theme();
-        root.w(self.size.width)
-            .h(self.size.height)
-            .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+        root.w(self.geometry.width)
+            .h(self.geometry.height)
+            .font(jolt_ui::fonts::image_text_font(jolt_ui::fonts::ui_font(&theme.ui_font_family)))
             .text_size(theme.ui_font_size)
-            .text_color(editor_tabs::foreground(theme))
-            .bg(editor_tabs::background(theme))
-            .children(tab)
+            .bg(theme.color_or("control", if theme.is_dark() { 0x3c3f41 } else { 0xdfdfdf }))
+            .child(self.geometry.content(self.name.clone(), self.file, editor_tabs::foreground(theme), None, cx))
     }
 }
 
@@ -228,7 +230,8 @@ impl DragImage {
     pub fn start(
         owner: gpui::WeakEntity<EditorArea>,
         drag: DragTab,
-        size: gpui::Size<Pixels>,
+        name: SharedString,
+        file: &'static str,
         offset: gpui::Point<Pixels>,
         window: &Window,
         cx: &mut App,
@@ -249,9 +252,10 @@ impl DragImage {
         // GPUI only sends DragMoveEvent after the move that starts a drag.
         let outside =
             owner.read_with(cx, |area, cx| Self::outside(window.mouse_position(), area.groups.area.get(), window, cx)).unwrap_or_default();
-        let label = cx.new(|_| DragLabel { owner, drag, size, thumbnail, outside });
-        let size = label.read(cx).image_size();
         let source = window.window_handle();
+        let geometry = TabGeometry::new(&name, TabKind::Drop, window, cx);
+        let label = cx.new(|_| DragLabel { name, file, geometry, thumbnail, outside, source });
+        let size = label.read(cx).image_size();
         cx.new(|cx| {
             let popup = jolt_ui::drag_image::DragWindow::open(label.clone(), size, window, cx);
             Self { label, popup, size, offset, source }

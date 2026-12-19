@@ -7,6 +7,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileEditorManagerImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorTabbedContainer.kt (EditorTabLabel)
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/SingleHeightTabs.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/TabLabel.kt
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (layoutComp, entry point position)
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowLayout.java
@@ -832,15 +833,7 @@ impl EditorArea {
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
-    fn render_tab(
-        &self,
-        index: usize,
-        side: usize,
-        active: bool,
-        dragging: bool,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_tab(&self, index: usize, side: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let options = TabOptions::get(cx);
@@ -853,11 +846,10 @@ impl EditorArea {
         } else {
             SharedString::from(Path::new(original.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned())
         };
-        let selected =
-            dragging || if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
+        let selected = if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
         let group = SharedString::from(format!("editor-tab-{side}-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
-        let geometry = TabGeometry::new(&name, preview, tab.is_some_and(|t| t.pinned || t.dirty()), window, cx);
+        let geometry = TabGeometry::new(&name, TabKind::Strip { preview, badge: tab.is_some_and(|t| t.pinned || t.dirty()) }, window, cx);
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
         // `EditorTabPresentationUtil.getFileForegroundColor`: the file's status color, if changed.
@@ -865,9 +857,8 @@ impl EditorArea {
             Some(status) => crate::commit_view::status_color(status, theme),
             None => text,
         };
-        // Tabs that are neither selected nor hovered are dimmed (`EditorTabLabel.paintDimmed`).
-        let dimmed = blend(editor_tabs::background(theme), text, editor_tabs::unselected_blend(theme));
-        let alpha = editor_tabs::unselected_alpha(theme);
+        let file = if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&original) };
+        let label = geometry.content(name.clone(), file, text, (!selected).then_some(group.clone()), cx);
         let pill = jolt_ui::islands_tab::pill(editor_tabs::row_height(theme), active, selected, group.clone(), theme);
 
         let pinned = tab.is_some_and(|t| t.pinned);
@@ -906,12 +897,14 @@ impl EditorArea {
 
         div()
             .id(("editor-tab", index))
-            .when(tab.is_some() && !dragging, |d| {
+            .when(tab.is_some(), |d| {
+                // GPUI copies the source cursor onto the active drag. Keep the
+                // dialog's default arrow even over the editor's I-beam.
+                let d = d.cursor_default();
                 let d = d.drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)));
-                let size = gpui::size(geometry.width, editor_tabs::row_height(theme));
                 let owner = cx.weak_entity();
                 d.on_drag(groups::DragTab(index, side), move |drag, offset, window, cx| {
-                    let image = groups::DragImage::start(owner.clone(), *drag, size, offset, window, cx);
+                    let image = groups::DragImage::start(owner.clone(), *drag, name.clone(), file, offset, window, cx);
                     let _ = owner.update(cx, |area, _| {
                         area.groups.image = Some(image.downgrade());
                         area.groups.drag = Some(*drag);
@@ -930,27 +923,7 @@ impl EditorArea {
             .w(geometry.width)
             .h(editor_tabs::row_height(theme))
             .child(pill)
-            .child(
-                div()
-                    .absolute()
-                    .when(!options.icons, |d| d.invisible())
-                    .left(geometry.icon_x)
-                    .top(geometry.icon_y)
-                    .when(!selected, |d| d.opacity(alpha).group_hover(group.clone(), |s| s.opacity(1.)))
-                    .child(icon(if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&original) })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(geometry.text_x)
-                    .top(geometry.text_top)
-                    .when(preview, |label| label.italic())
-                    .line_height(geometry.text_line_height)
-                    .whitespace_nowrap()
-                    .text_color(if selected { text } else { dimmed })
-                    .when(!selected, |d| d.group_hover(group, move |s| s.text_color(text)))
-                    .child(name),
-            )
+            .child(label)
             .when(options.close != 2 || pinned || dirty, |d| d.child(close))
             .on_mouse_down(
                 MouseButton::Middle,
@@ -997,7 +970,7 @@ impl EditorArea {
         let vertical = TabOptions::get(cx).vertical();
         let tabs: Vec<_> = (0..self.tabs.len() + usize::from(self.comparison.is_some()))
             .filter(|&i| self.tabs.get(i).map_or(self.side() == side, |t| t.in_side(side)))
-            .map(|index| self.render_tab(index, side, active, false, window, cx))
+            .map(|index| self.render_tab(index, side, active, window, cx))
             .collect();
         div()
             .id("editor-tabs")
@@ -1241,8 +1214,16 @@ impl EmptyTextStyle {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TabKind {
+    Strip { preview: bool, badge: bool },
+    Drop,
+}
+
 /// Where the parts of a tab label go, from its top-left corner.
 struct TabGeometry {
+    kind: TabKind,
+    height: Pixels,
     width: Pixels,
     icon_x: Pixels,
     icon_y: Pixels,
@@ -1253,12 +1234,21 @@ struct TabGeometry {
 }
 
 impl TabGeometry {
-    fn new(name: &SharedString, preview: bool, badge: bool, window: &Window, cx: &App) -> Self {
+    fn new(name: &SharedString, kind: TabKind, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let row_height = editor_tabs::row_height(theme);
-        let insets = editor_tabs::tab_insets(theme);
-        let content = editor_tabs::content_insets(theme);
+        let options = TabOptions::get(cx);
+        let drop = matches!(kind, TabKind::Drop);
+        let insets = if drop && options.vertical() { editor_tabs::vertical_tab_insets(theme) } else { editor_tabs::tab_insets(theme) };
+        // JBTabsImpl.startDropOver paints at EditorTabLabel.getPreferredHeight,
+        // before the strip layout stretches the label to the header height.
+        let row_height = if drop {
+            const UNSCALED_PREF_HEIGHT: Pixels = px(28.);
+            UNSCALED_PREF_HEIGHT - insets.top - insets.bottom - editor_tabs::TOP_BORDER
+        } else {
+            editor_tabs::row_height(theme)
+        };
+        let content = if drop { editor_tabs::no_action_insets(theme) } else { editor_tabs::content_insets(theme) };
         let icon_size = px(16.);
 
         // The label content (`SimpleColoredComponent`, no ipad) is as tall as the text or the
@@ -1273,24 +1263,26 @@ impl TabGeometry {
         // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up; the
         // text's width comes from integer metrics.
         let mut font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        if preview {
+        if matches!(kind, TabKind::Strip { preview: true, .. }) {
             font.style = gpui::FontStyle::Italic;
         }
         let text_width = jolt_ui::text_metrics::java_string_width(name, &font, theme.ui_font_size, window);
 
         // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,
         // which `label.border = null` leaves alone) adds a pixel on each side of the text.
-        let options = TabOptions::get(cx);
+        let badge = matches!(kind, TabKind::Strip { badge: true, .. });
         let start = insets.left + content.left;
-        let leading = if options.close == 1 { icon_size } else { px(0.) };
+        let leading = if !drop && options.close == 1 { icon_size } else { px(0.) };
         let icon_x = start + leading;
         let text_x = icon_x + if options.icons { icon_size + editor_tabs::ICON_TEXT_GAP } else { px(0.) } + px(1.);
         let end = text_x + text_width + px(1.) + content.right;
         let close_x = if options.close == 1 { start } else { end };
-        let trailing = if options.close == 0 || (options.close == 2 && badge) { icon_size } else { px(0.) };
+        let trailing = if !drop && (options.close == 0 || (options.close == 2 && badge)) { icon_size } else { px(0.) };
         let width = end + trailing + insets.right;
 
         Self {
+            kind,
+            height: row_height,
             width,
             icon_x,
             icon_y: px(icon_y as f32),
@@ -1300,13 +1292,44 @@ impl TabGeometry {
             close_x,
         }
     }
-}
 
-/// `ColorUtil.blendColorsInRgb`: `ratio` of the way from `from` to `to`.
-pub(crate) fn blend(from: Hsla, to: Hsla, ratio: f32) -> Hsla {
-    let (a, b) = (from.to_rgb(), to.to_rgb());
-    let mix = |x: f32, y: f32| x + (y - x) * ratio;
-    gpui::Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
+    fn content(&self, name: SharedString, file: &'static str, text: Hsla, hover: Option<SharedString>, cx: &App) -> gpui::Div {
+        let theme = cx.theme();
+        // EditorTabLabel.paintDimmed also applies to the temporary TabInfo.
+        // It is never hovered, even when GPUI paints it under the pointer.
+        let dim = hover.is_some() || matches!(self.kind, TabKind::Drop);
+        let color = if dim {
+            jolt_ui::color_util::blend_colors_in_rgb(editor_tabs::background(theme), text, editor_tabs::unselected_blend(theme).into())
+        } else {
+            text
+        };
+        div()
+            .absolute()
+            .size_full()
+            .when(TabOptions::get(cx).icons, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(self.icon_x)
+                        .top(self.icon_y)
+                        .when(dim, |d| d.opacity(editor_tabs::unselected_alpha(theme)))
+                        .when_some(hover.clone(), |d, g| d.group_hover(g, |s| s.opacity(1.)))
+                        .child(icon(file)),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(self.text_x)
+                    .top(self.text_top)
+                    .when(matches!(self.kind, TabKind::Strip { preview: true, .. }), |d| d.italic())
+                    .line_height(self.text_line_height)
+                    .whitespace_nowrap()
+                    .text_color(color)
+                    .when_some(hover, |d, g| d.group_hover(g, move |s| s.text_color(text)))
+                    .child(name),
+            )
+    }
 }
 
 /// A file's modification time and size, which change as it is written.

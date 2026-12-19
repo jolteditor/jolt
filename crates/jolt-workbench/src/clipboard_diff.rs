@@ -308,7 +308,7 @@ impl Render for ClipboardDiff {
                             t.scheme_attributes(key)
                                 .and_then(|a| a.foreground)
                                 .map(jolt_ui::hsla)
-                                .unwrap_or_else(|| crate::editor_area::blend(color, background, 0.6))
+                                .unwrap_or_else(|| mix(color, background, 0.6))
                         } else {
                             color
                         };
@@ -480,4 +480,11 @@ mod tests {
         assert!(Comparison::new("a\r\n".into(), "a\n".into()).changes.is_empty());
         assert_eq!(Comparison::new(String::new(), "abc".into()).changes, [0]);
     }
+}
+
+// TextDiffTypeFactory uses ColorUtil.mix, which interpolates channels linearly.
+fn mix(from: gpui::Hsla, to: gpui::Hsla, ratio: f32) -> gpui::Hsla {
+    let (a, b) = (from.to_rgb(), to.to_rgb());
+    let mix = |x: f32, y: f32| x + (y - x) * ratio;
+    gpui::Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: 1. }.into()
 }

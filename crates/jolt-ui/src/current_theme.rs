@@ -349,6 +349,15 @@ pub mod editor_tabs {
     /// `EditorTabbedContainer`'s `iconTextGap`.
     pub const ICON_TEXT_GAP: Pixels = px(4.);
 
+    /// JBUI.CurrentTheme.EditorTabs.tabContentInsets(null) for a label without an action panel.
+    pub fn no_action_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("EditorTabs.tabContentActionsNoneInsets", Insets::new(0, 4, 0, 0))
+    }
+
+    pub fn vertical_tab_insets(t: &Theme) -> Edges<Pixels> {
+        t.insets("EditorTabs.verticalTabInsets", Insets::new(-2, 8, -2, 8))
+    }
+
     /// The text of tabs other than the selected one.
     pub fn foreground(t: &Theme) -> Hsla {
         t.color_chain(&["Label.foreground", "*.foreground"], 0xDFE1E5)

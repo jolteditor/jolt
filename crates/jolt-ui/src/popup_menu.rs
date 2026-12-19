@@ -36,6 +36,11 @@ const POPUP_INSET_Y: f32 = 6.;
 const POPUP_INSET_X: f32 = 1.;
 /// `PopupMenu.borderCornerRadius`, the window's rounded corners (`WindowRoundedCornersManager`).
 const CORNER_RADIUS: f32 = 8.;
+
+/// WindowRoundedCornersManager.cornerRadius(RoundedWindow) uses IdeaPopupMenuUI.CORNER_RADIUS.
+pub fn window_corner_radius(theme: &crate::Theme) -> gpui::Pixels {
+    gpui::px(theme.int("PopupMenu.borderCornerRadius", CORNER_RADIUS as i32) as f32)
+}
 /// An item's height (`IdeaMenuUI.patchPreferredSize`: `List.rowHeight` and the selection's
 /// outer insets) and its insets (`DarculaMenuItemBorder`: the selection's inner insets, 0 and 6,
 /// with its outer insets, 1 and 7).

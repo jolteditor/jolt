@@ -156,6 +156,11 @@ impl State {
             return "error: no window".into();
         };
         if command == "cursor" {
+            // Mirror Window::reset_cursor_style. The active drag takes
+            // precedence over the underlying hitbox in the rendered frame.
+            if let Some(style) = cx.active_drag_cursor_style() {
+                return format!("{style:?}");
+            }
             // Read outside window.update, where the target would only be listed as "updating".
             let state = cx.debug_state();
             let id = window.window_id().as_u64();

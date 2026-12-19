@@ -99,6 +99,9 @@ pub fn detached_bounds(
     (Some(display.id()), fit_drop(position, preferred, display.visible_bounds(), decoration))
 }
 
+/// DockManagerImpl.DragImageDialog sets a transparency ratio of 0.1.
+pub const DIALOG_OPACITY: f32 = 1. - 0.1;
+
 pub struct DragWindow {
     handle: Cell<Option<AnyWindowHandle>>,
     position: Cell<Bounds<Pixels>>,
@@ -164,7 +167,21 @@ impl DragWindow {
             ..Default::default()
         };
         let weak = Rc::downgrade(&image);
+        #[cfg(target_os = "macos")]
+        let radius = {
+            use crate::ActiveTheme;
+            cx.theme().is_islands().then(|| crate::popup_menu::window_corner_radius(cx.theme()))
+        };
         let task = cx.open_window(options, move |window, _| {
+            // WindowRoundedCornersManager rounds the entire dialog, including
+            // any image that paints all the way into its corners.
+            #[cfg(target_os = "macos")]
+            if let Some(radius) = radius
+                && let Some(layer) = Platform::view(window).and_then(|v| v.layer())
+            {
+                layer.setCornerRadius(f64::from(f32::from(radius)));
+                layer.setMasksToBounds(true);
+            }
             if let Some(image) = weak.upgrade() {
                 image.platform.place(window, image.position.get(), true);
             }
@@ -234,10 +251,19 @@ impl Platform {
         let Some(native) = Self::view(window).and_then(|v| v.window()) else { return };
         if init {
             native.setIgnoresMouseEvents(true);
-            native.setHasShadow(false);
+            // Apply the alpha once to the composited image, including text.
+            native.setAlphaValue(DIALOG_OPACITY.into());
         }
         self.queue_move(bounds, move |bounds| {
             use objc2_foundation::{NSPoint, NSRect, NSSize};
+            if init {
+                // DragImageDialog is undecorated. GPUI uses Titled even for
+                // titlebar: None, so AppKit otherwise clips the themed corners
+                // again with its larger panel radius.
+                use objc2_app_kit::NSWindowStyleMask;
+                native.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+                native.setHasShadow(false);
+            }
             let top = NSPoint::new(f32::from(bounds.origin.x) as f64, f32::from(bounds.origin.y) as f64);
             let size = NSSize::new(f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64);
             if native.frame().size == size {
