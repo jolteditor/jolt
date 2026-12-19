@@ -397,7 +397,9 @@ fn containing_row(
                     .flex()
                     .text_color(foreground)
                     .child(containing)
-                    .children(show_all.map(|show_all| div().text_color(link).child(show_all))),
+                    .children(
+                        show_all.map(|show_all| jolt_ui::unported::Unported::unported(div().relative().text_color(link).child(show_all))),
+                    ),
             ),
         )
         .into_any_element();

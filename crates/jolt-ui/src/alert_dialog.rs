@@ -305,7 +305,7 @@ impl Render for AlertDialog {
                 .absolute()
                 .left(px(LEFT + (ICON_SIZE - help_size) / 2.))
                 .top(px(buttons_top + ((button::HEIGHT - help_size) / 2.).trunc()))
-                .child(crate::button::HelpButton::new("alert-help"))
+                .child(crate::unported::wrap(crate::button::HelpButton::new("alert-help"), true))
         });
         // `sortActionsOnMac` reverses the options; the buttons sit at the right.
         let mut order: Vec<usize> = (0..self.options.len()).collect();

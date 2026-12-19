@@ -12,8 +12,10 @@ Status values:
 - **Unsupported:** deliberately left out; the notes say why (see also [deferred features](deferred.md)).
 
 In the app, controls that show but don't work yet carry a dashed purple outline (the unported mark,
-see [CONTRIBUTING.md](../CONTRIBUTING.md#mark-what-doesnt-work-yet)). Not every dead control has
-one yet; the rows below list what doesn't work.
+see [CONTRIBUTING.md](../CONTRIBUTING.md#mark-what-doesnt-work-yet)), including tool windows and
+Settings pages without content; the rows below list what doesn't work.
+Still without a mark: the log filter's history arrow, the Push dialog's Define remote link, the
+email links in commit details, and the menu bar's native items.
 
 ## Platform
 

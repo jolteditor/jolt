@@ -767,7 +767,9 @@ impl GitLogView {
             .flex()
             .flex_col()
             // The search field (`BranchesTreeSearchField`).
-            .child(div().flex_none().h(px(search_field::HEIGHT)).child(SearchFieldWithExtension::new("Branch or tag")))
+            .child(jolt_ui::unported::Unported::unported(
+                div().relative().flex_none().h(px(search_field::HEIGHT)).child(SearchFieldWithExtension::new("Branch or tag")),
+            ))
             .child(div().flex_1().min_h_0().child(self.branches_tree.clone()))
             .into_any_element()
     }

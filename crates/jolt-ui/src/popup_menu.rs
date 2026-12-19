@@ -87,11 +87,13 @@ pub struct MenuItem {
     pub enabled: bool,
     pub icon: MenuIcon,
     pub submenu: Option<Vec<MenuEntry>>,
+    /// Shown but not working yet (`crate::unported`): the row carries the unported mark.
+    pub unported: bool,
 }
 
 impl MenuItem {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), shortcut: None, enabled: true, icon: MenuIcon::None, submenu: None }
+        Self { id: id.into(), text: text.into(), shortcut: None, enabled: true, icon: MenuIcon::None, submenu: None, unported: false }
     }
 }
 
@@ -397,6 +399,7 @@ impl PopupMenu {
                     let mut row = div()
                         .id(("popup-menu-item", level * 1000 + index))
                         .relative()
+                        .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
                         .h(px(ITEM_HEIGHT))
                         .w(px(width))
                         .when(selected, |row| {

@@ -224,7 +224,12 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
             item.enabled = true;
             item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };
         }
-        "ShowIntentionActions" | "Generate" | "CompareClipboardWithSelection" => item.enabled = true,
+        "ShowIntentionActions" | "CompareClipboardWithSelection" => item.enabled = true,
+        // `GenerateAction`'s popup has no generators without language support.
+        "Generate" => {
+            item.enabled = true;
+            item.unported = true;
+        }
         "PasteMultiple" => item.enabled = true,
         "RenameElement" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.enabled = true,
@@ -770,6 +775,7 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
             MenuEntry::Separator => Some(ListEntry::Separator),
             MenuEntry::Item(item) => match item.id.as_ref() {
                 "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => Some(ListEntry::Item(ListItem {
+                    unported: false,
                     id: item.id,
                     text: item.text,
                     shortcut: item.shortcut,
@@ -781,6 +787,7 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
                     submenu: false,
                 })),
                 "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => Some(ListEntry::Item(ListItem {
+                    unported: false,
                     id: item.id,
                     text: item.text,
                     shortcut: item.shortcut,

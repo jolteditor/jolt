@@ -81,6 +81,11 @@ impl ToolWindowInfo {
 
 pub const PROJECT: &str = "Project";
 
+/// Whether Jolt has a tool window's content; the others show their empty text.
+pub fn has_content(id: &str) -> bool {
+    matches!(id, PROJECT | "Commit" | "Version Control")
+}
+
 /// The default New UI layout (`addPlatformDefaultsV2`), limited to the tool windows that ship
 /// with the platform.
 pub fn default_layout() -> Vec<ToolWindowInfo> {

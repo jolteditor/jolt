@@ -476,17 +476,22 @@ impl SearchEverywhere {
                     .top(px(toolbar_y + f32::from(toolbar.top)))
                     .flex()
                     .h(px(button_height))
-                    .when(scope, |toolbar| toolbar.child(jolt_ui::ActionButtonWithText::new("se-scope", scope_text).mnemonic(0)))
+                    .when(scope, |toolbar| {
+                        toolbar.child(jolt_ui::unported::wrap(jolt_ui::ActionButtonWithText::new("se-scope", scope_text).mnemonic(0), true))
+                    })
                     // The check box laid out in the button height from its top (its icon as tall).
                     .when(!scope, |toolbar| {
                         toolbar.child(div().w(px(checkbox_width)).h(px(button_height)).child(
-                            CheckBox::new("se-everywhere", checkbox_label, self.include_non_project).on_toggle(move |checked, _, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.include_non_project = checked;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }),
+                            // The search doesn't read it yet.
+                            CheckBox::new("se-everywhere", checkbox_label, self.include_non_project).unported().on_toggle(
+                                move |checked, _, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.include_non_project = checked;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                },
+                            ),
                         ))
                     })
                     .child(ActionButton::new("se-preview", "expui/general/previewHorizontally.svg").unported())

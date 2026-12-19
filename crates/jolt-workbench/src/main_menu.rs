@@ -56,6 +56,7 @@ pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         enabled: false,
         icon: MenuIcon::None,
         submenu: None,
+        unported: false,
     };
     let visible = crate::context_menus::present_main_menu(&mut item, context)?;
     Some(MenuPresentation { checked: false, visible, enabled: item.enabled, text: item.text.to_string() })

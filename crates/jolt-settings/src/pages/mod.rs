@@ -57,6 +57,19 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     index
 }
 
+/// Whether Jolt has ported the page of a configurable id (`Page::create` has it).
+pub fn is_ported(id: &str) -> bool {
+    matches!(
+        id,
+        "preferences.keymap"
+            | "preferences.lookFeel"
+            | "editor.preferences.tabs"
+            | "editor.preferences.appearance"
+            | "editor.preferences.fonts.default"
+            | "vcs.Git"
+    )
+}
+
 impl Page {
     /// The page for a configurable id, if Jolt has ported it.
     pub fn create(id: &str, cx: &mut App) -> Option<Self> {

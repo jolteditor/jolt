@@ -559,7 +559,9 @@ impl Render for DialogWrapper {
                     .pt(px(SOUTH_TOP))
                     .pb(px(INSET_Y))
                     .px(px(INSET_X))
-                    .children(self.help.then(|| div().pt(px((button::HEIGHT - HELP_WIDTH) / 2.)).child(HelpButton::new("dialog-help"))))
+                    .children(self.help.then(|| {
+                        div().pt(px((button::HEIGHT - HELP_WIDTH) / 2.)).child(crate::unported::wrap(HelpButton::new("dialog-help"), true))
+                    }))
                     .children(do_not_ask)
                     .children(south_additional)
                     .children(left_buttons)

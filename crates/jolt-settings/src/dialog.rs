@@ -570,8 +570,10 @@ fn render_row(
                 .child(icon("expui/general/projectConfigurable.svg").size(px(9.))),
         );
     }
-    item.child(text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, node.name.clone(), weight, text, &metrics, cx))
-        .into_any_element()
+    let label = text_at(x + RENDERER_INSET + 16. + ICON_GAP + 1., baseline, node.name.clone(), weight, text, &metrics, cx);
+    // A page Jolt hasn't ported shows empty.
+    let label = if !node.is_group && !crate::pages::is_ported(node.id) { jolt_ui::unported::Unported::unported(label) } else { label };
+    item.child(label).into_any_element()
 }
 
 /// Text placed by its baseline, in the UI font.
@@ -962,7 +964,7 @@ impl SettingsDialog {
             .flex()
             .pt(px(8.))
             .px(px(12.))
-            .child(div().pt(px(3.)).child(HelpButton::new("help")))
+            .child(div().pt(px(3.)).child(jolt_ui::unported::wrap(HelpButton::new("help"), true)))
             .child(div().flex_1())
             .child(Button::new("cancel", "Cancel").on_click(|_, window, _| window.remove_window()))
             .child(div().w(px(6.)))

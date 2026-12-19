@@ -86,6 +86,8 @@ pub struct ListItem {
     pub custom: Option<CustomRow>,
     /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
     pub submenu: bool,
+    /// Shown but not working yet (`crate::unported`): the row carries the unported mark.
+    pub unported: bool,
 }
 
 /// A popup's entries from a group's menu entries (`ActionGroupPopup`'s list): each item with its
@@ -97,6 +99,7 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
+                unported: item.unported,
                 submenu: item.submenu.is_some(),
                 icon: match item.icon {
                     MenuIcon::Path(path) => Some(path),
@@ -142,6 +145,7 @@ impl ListItem {
             shortcut: None,
             icon: None,
             enabled: true,
+            unported: false,
             column: None,
             selected_icon: None,
             custom: None,
@@ -655,6 +659,7 @@ impl Render for ListPopup {
                     div()
                         .id(("list-popup-item", index))
                         .relative()
+                        .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
                         .h(px(custom.height))
                         .w(px(width))
                         .when(selected, |row| {
@@ -695,6 +700,7 @@ impl Render for ListPopup {
                     div()
                         .id(("list-popup-item", index))
                         .relative()
+                        .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
                         .h(px(ROW_HEIGHT))
                         .w(px(width))
                         .when(selected, |row| {

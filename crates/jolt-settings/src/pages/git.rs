@@ -368,7 +368,7 @@ impl GitPage {
                     .top_0()
                     .child(BorderedField::new(self.executable.clone(), field_width).extension("expui/inline/browse.svg")),
             )
-            .child(div().absolute().left(px(width - test_width)).top_0().child(Button::new("git-test", test.clone())))
+            .child(div().absolute().left(px(width - test_width)).top_0().child(Button::new("git-test", test.clone()).unported()))
             .child(div().absolute().left(px(field_x)).top(px(FIELD_HEIGHT)).child(check.element));
         let mut cell = Cell::new(element, width, height, Padding::default(), None);
         cell.is_panel = true;
@@ -462,8 +462,11 @@ impl Render for GitPage {
                 cx,
             )])
             .indent(1),
-            Row::new(vec![Cell::field(Button::new("git-gpg", gpg_button.clone()), gpg_button_width).searchable(gpg_button), status_label])
-                .indent(1),
+            Row::new(vec![
+                Cell::field(Button::new("git-gpg", gpg_button.clone()).unported(), gpg_button_width).searchable(gpg_button),
+                status_label,
+            ])
+            .indent(1),
             Row::group(message(GIT, "settings.push.group.title", cx)),
             Row::new(vec![self.checkbox(
                 "git-auto-update",
@@ -490,7 +493,8 @@ impl Render for GitPage {
                         message(GIT, "settings.push.dialog.for.protected.branches", cx),
                         o.push_dialog_protected_only,
                     )
-                    .enabled(o.push_dialog),
+                    .enabled(o.push_dialog)
+                    .unported(),
                     message(GIT, "settings.push.dialog.for.protected.branches", cx),
                     |o, v| o.push_dialog_protected_only = v,
                     window,
@@ -577,7 +581,8 @@ impl Render for GitPage {
             Row::new(vec![
                 self.toggle(
                     CheckBox::new("git-check-remote", message(GIT, "settings.git.check.remote.text", cx), o.check_remote)
-                        .enabled(!o.auto_fetch),
+                        .enabled(!o.auto_fetch)
+                        .unported(),
                     message(GIT, "settings.git.check.remote.text", cx),
                     |o, v| o.check_remote = v,
                     window,

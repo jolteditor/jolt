@@ -402,7 +402,8 @@ impl FontPage {
             Row::labeled(
                 "Letter spacing:",
                 vec![
-                    Cell::field(BorderedField::new(self.letter_spacing.clone(), letter_width), letter_width).gap(SMALL_GAP),
+                    Cell::field(jolt_ui::unported::wrap(BorderedField::new(self.letter_spacing.clone(), letter_width), true), letter_width)
+                        .gap(SMALL_GAP),
                     Cell::icon(context_help()),
                 ],
             )

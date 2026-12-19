@@ -695,7 +695,7 @@ impl Render for AppearancePage {
             Row::group(message(IDE, "group.presentation.mode", cx)),
             Row::labeled(
                 message(IDE, "presentation.mode.ide.scale", cx),
-                vec![Cell::combo(self.zoom.clone(), zoom_width).searchable_items(items(&self.zoom, cx))],
+                vec![Cell::combo(self.zoom.clone(), zoom_width).unported().searchable_items(items(&self.zoom, cx))],
             )
             .indent(1),
             Row::group(message(IDE, "group.antialiasing.mode", cx)),
@@ -703,10 +703,13 @@ impl Render for AppearancePage {
                 message(IDE, "label.text.antialiasing.scope.ide", cx),
                 vec![
                     Cell::combo(self.antialiasing_ide.clone(), aa_width)
+                        .unported()
                         .gap(COLUMNS_GAP)
                         .searchable_items(items(&self.antialiasing_ide, cx)),
                     Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
-                    Cell::combo(self.antialiasing_editor.clone(), aa_width).searchable_items(items(&self.antialiasing_editor, cx)),
+                    Cell::combo(self.antialiasing_editor.clone(), aa_width)
+                        .unported()
+                        .searchable_items(items(&self.antialiasing_editor, cx)),
                 ],
             )
             .indent(1),

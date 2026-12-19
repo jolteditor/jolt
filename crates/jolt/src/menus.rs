@@ -191,10 +191,19 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
                     .and_then(|def| def.icon.as_deref())
                     .and_then(jolt_icons::action_icon)
                     .map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
-                Entry::Item(MenuItem { id: id.clone().into(), text: text.clone().into(), shortcut, enabled: false, icon, submenu: None })
+                Entry::Item(MenuItem {
+                    id: id.clone().into(),
+                    text: text.clone().into(),
+                    shortcut,
+                    enabled: false,
+                    icon,
+                    submenu: None,
+                    unported: false,
+                })
             }
             // `ActionMenu.updateIcon`: a group's own icon, where it has one.
             MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
+                unported: false,
                 id: id.clone().into(),
                 text: text.clone().into(),
                 shortcut: None,

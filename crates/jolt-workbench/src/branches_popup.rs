@@ -1649,6 +1649,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
+                unported: false,
                 submenu: item.id.as_ref() == TRACKED_BRANCH,
                 id: item.id,
                 text: item.text,

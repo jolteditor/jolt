@@ -38,6 +38,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
 use jolt_ui::current_theme::{action_button, tree, window as window_theme};
 use jolt_ui::icons::general;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::changes_comparator::compare_paths;
@@ -954,7 +955,8 @@ impl CommitView {
                                     .top(link_metrics.top_for_baseline(link_metrics.label_baseline(0, height as i32)))
                                     .line_height(link_metrics.line_height())
                                     .whitespace_nowrap()
-                                    .child(AMEND_LINK),
+                                    .child(AMEND_LINK)
+                                    .unported(),
                             )
                             .child(
                                 div()

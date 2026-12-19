@@ -68,7 +68,8 @@ pub(crate) fn render(
         .pl(px(HORIZONTAL_PADDING))
         .pr(px(HORIZONTAL_PADDING))
         .text_size(font_size)
-        .child(breadcrumbs(crumbs, &metrics, theme))
+        // `NavBarIdeView`'s crumbs navigate and open popups; these only show the path.
+        .child(jolt_ui::unported::Unported::unported(breadcrumbs(crumbs, &metrics, theme).relative()))
         .child(div().flex_1())
         // `rightPanel.border = JBUI.Borders.emptyLeft(1)`.
         .child(div().flex().pl(px(1.)).children(
@@ -163,7 +164,10 @@ fn widget(
                     editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
                 });
             }
-            (item.id(id), text_at_baseline(text.into(), metrics.string_y(height), metrics).into_any_element())
+            let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
+            // `IndentStatusBarWidget`'s popup and the file's detected indent aren't ported.
+            let unported = matches!(widget, Widget::Indent(_));
+            (item.id(id), jolt_ui::unported::wrap(label, unported))
         }
     };
     item.group(group.clone())

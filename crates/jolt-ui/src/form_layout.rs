@@ -141,6 +141,12 @@ impl Cell {
     /// A combo box with a plain text renderer: its baseline is a pixel lower than a text field's,
     /// as `BasicComboBoxUI` places the renderer's text (IntelliJ's theme and caret combos sit at
     /// 22).
+    /// Marks the cell's control as shown but not working yet (`crate::unported`).
+    pub fn unported(mut self) -> Self {
+        self.element = crate::unported::wrap(self.element, true);
+        self
+    }
+
     pub fn combo(element: impl IntoElement, width: f32) -> Self {
         Self::new(element, width, 34., Padding::all(3.), Some(22))
     }

@@ -659,7 +659,8 @@ impl Workbench {
     fn show_run_configurations(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use jolt_ui::list_popup::{ListEntry, ListItem};
         let entries = vec![
-            ListEntry::Item(ListItem::new("RunConfiguration.CurrentFile", "Current File")),
+            // Running isn't ported.
+            ListEntry::Item(ListItem { unported: true, ..ListItem::new("RunConfiguration.CurrentFile", "Current File") }),
             ListEntry::Separator,
             ListEntry::Item(ListItem { enabled: false, ..ListItem::new("editRunConfigurations", "Edit Configurations\u{2026}") }),
         ];
@@ -2798,7 +2799,13 @@ impl Workbench {
 
     /// A tool window's stripe button (`SquareStripeButtonLook`): selected while the tool window is
     /// active, pushed while it is visible without focus.
-    fn stripe_button(&self, tw: &ToolWindowInfo, left: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// A stripe button, marked as unported while its tool window has no content.
+    fn stripe_button(&self, tw: &ToolWindowInfo, left: bool, window: &Window, cx: &Context<Self>) -> gpui::AnyElement {
+        let unported = !crate::tool_window::has_content(tw.id);
+        jolt_ui::unported::wrap(self.stripe_button_inner(tw, left, window, cx), unported)
+    }
+
+    fn stripe_button_inner(&self, tw: &ToolWindowInfo, left: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let id = tw.id;
         let active = tw.visible && self.is_active(id, window, cx);
