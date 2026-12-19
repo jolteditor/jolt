@@ -247,8 +247,8 @@ impl Workbench {
             this.show_stage_menu(event.position, window, cx);
         });
         let commit_diff = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
-            let request = event.0.clone();
-            this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+            let (chain, index) = (event.0.clone(), event.1);
+            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
         });
         let commit_rollback = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::Rollback, window, cx| {
             let repository = jolt_git::Repository::discover(&this.root);
@@ -260,8 +260,8 @@ impl Workbench {
             this.push(window, cx);
         });
         let log_diff = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
-            let request = event.0.clone();
-            this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+            let (chain, index) = (event.0.clone(), event.1);
+            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::Saved => {
@@ -1843,11 +1843,12 @@ impl Workbench {
                 "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
                     let view = this.commit_view.read(cx);
                     let root = context.file.vcs.as_ref().map(|vcs| vcs.repository.root().to_path_buf());
-                    let request = root.and_then(|root| {
-                        context.files.iter().find_map(|file| file.strip_prefix(&root).ok().and_then(|path| view.change_request(path)))
-                    });
-                    if let Some(request) = request {
-                        this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+                    let selected: Vec<PathBuf> = root
+                        .map(|root| context.files.iter().filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf)).collect())
+                        .unwrap_or_default();
+                    let (chain, index) = view.diff_chain(&selected);
+                    if !chain.is_empty() {
+                        this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
                     }
                 }
                 // `ChangesViewPopupJumpToSourceAction`: the file in the editor.
@@ -1925,8 +1926,10 @@ impl Workbench {
                     // `GitStageShowDiffAction`: the first selected file's two-sided comparison.
                     "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
                         let view = this.commit_view.read(cx);
-                        if let Some(request) = files.iter().find_map(|(kind, status, path)| view.stage_request(*kind, *status, path)) {
-                            this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+                        let chain: Vec<_> =
+                            files.iter().filter_map(|(kind, status, path)| view.stage_request(*kind, *status, path)).collect();
+                        if !chain.is_empty() {
+                            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, 0, window, cx));
                         }
                     }
                     _ => log::info!("action {id} is not ported yet"),
@@ -2082,7 +2085,7 @@ impl Workbench {
                     && let Some(head) = vcs.repository.head()
                 {
                     let request = crate::change_diff::ChangeRequest::same_version(vcs.repository.root(), &vcs.relative, &head);
-                    self.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+                    self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, window, cx));
                 }
             }
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.

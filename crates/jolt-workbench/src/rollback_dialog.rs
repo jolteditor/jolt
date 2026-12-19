@@ -51,6 +51,20 @@ pub(crate) struct RollbackDialog {
 }
 
 impl RollbackDialog {
+    /// `ShowDiffAction` in the dialog's changes: every change against `HEAD` in a diff window,
+    /// from the selected file.
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let selected = match self.tree.read(cx).selected() {
+            Some(NodeId::File(_, _, path)) => Some(path.clone()),
+            _ => None,
+        };
+        let index = selected.and_then(|path| self.changes.iter().position(|change| change.path == path)).unwrap_or(0);
+        let head = self.repository.head();
+        let root = self.repository.root().to_path_buf();
+        let chain = self.changes.iter().map(|change| crate::change_diff::ChangeRequest::local(&root, change, head.as_deref())).collect();
+        crate::diff_window::open(chain, index, cx);
+    }
+
     /// The dialog over the repository's changes, `include` checked (`setIncludedChangesBy`), the
     /// tree open down to them and the first selected (`resetTreeState`).
     pub fn new(repository: Repository, project_root: &Path, include: &[PathBuf], cx: &mut Context<Self>) -> Self {
@@ -187,7 +201,11 @@ impl Render for RollbackDialog {
         let expand = self.tree.downgrade();
         let collapse = self.tree.downgrade();
         let toolbar = ActionToolbar::new("rollback-toolbar")
-            .button(ActionButton::new("rollback-diff", "expui/vcs/diff.svg").disabled(true))
+            .button(
+                ActionButton::new("rollback-diff", "expui/vcs/diff.svg")
+                    .disabled(self.changes.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
+            )
             .separator()
             .button(ActionButton::new("rollback-view-options", "expui/general/show.svg").dropdown(true))
             .spacer()

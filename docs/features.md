@@ -26,7 +26,7 @@ Status values:
 | Status bar | Widgets, breadcrumbs, encoding and line separator | Partial | Position (opens Go to Line), line separator, encoding and read-only (toggles the lock) work, in detached windows too. The indent widget always shows 4 spaces and can't be clicked. Breadcrumbs can't be clicked. No background progress or widget menu |
 | Notifications | Balloons for events and errors | Partial | Balloons work, raised only by Git. Balloons past the visible maximum are dropped. The Notifications tool window is empty and the balloon's Settings opens an empty page |
 | Recent projects | Opening and switching projects | Partial | Recorded and listed in the project widget. The last project isn't reopened at startup. No recent projects in the File menu, Close Project, Manage Projects or removing entries |
-| Compact mode | Denser toolbars, tabs and tool windows | Partial | Applied with the theme's compact values and the main toolbar's height. Stripe button text padding and the Islands tab and stripe offsets don't follow it yet |
+| Compact mode | Denser toolbars, tabs and tool windows | Partial | Applied with the theme's compact values, the main toolbar's height and the Islands tab offsets, including tabs at a side. Not yet where Jolt lacks the component: tool window names on stripes, update badges, editor notification panels |
 | UI font | Custom UI font and size | Ported | |
 | Sync theme with OS | Switching between light and dark with the system | Partial | Syncing works, but the preferred light and dark themes can't be chosen |
 | Tree indent guides and smaller indents | Tree appearance options | Ported | |
@@ -95,7 +95,7 @@ Status values:
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| Diff | File, folder, clipboard, selection and VCS comparison | Partial | Side-by-side, with previous and next difference and per-change arrows toward a side that can be edited. Show Diff works from the Commit window, the staging area, the Git Log and the Git submenu, one file at a time: no moving to the next file. The Push and Rollback dialogs' Diff still do nothing, as IntelliJ shows those in a separate window. No unified view, whitespace or highlighting options, settings or editing. The folder comparison is a list, not a diff panel |
+| Diff | File, folder, clipboard, selection and VCS comparison | Partial | Side-by-side, with previous and next difference and per-change arrows toward a side that can be edited. Show Diff works from the Commit window, the staging area, the Git Log, the Git submenu and, in a window of its own, the Push and Rollback dialogs. Compare Previous and Next File move between the changes, with a file counter; Next Difference doesn't go on to the next file. No Go to Changed File popup, unified view, whitespace or highlighting options, settings or editing. The folder comparison is a list, not a diff panel |
 | Annotate | Blame in the editor gutter | Partial | Toggling and the gutter work. No hover tooltip, no click to open the commit and no annotation popup (close, options, Show Diff, Annotate Revision) |
 | Gutter change markers | Changed-line markers and rollback in the gutter | Todo | |
 | Merge conflicts | Three-way merge tool | Todo | Merges and rebases stop at conflicts |
@@ -136,7 +136,7 @@ Apache 2.0.
 | Commit | Commit tool window, with or without the staging area | Partial | Commit, Commit and Push, Stage, Unstage, Rollback, Show Diff and Jump to Source work. Shelve and View Options in the Changes toolbar do nothing. The commit options gear, the amend commit link and message history do nothing or are disabled. No Stash tab, partial staging or before-commit checks. An empty commit gives no feedback |
 | Log | Git log with graph and commit details | Partial | Show Diff works in the commit's changes. Refresh, Cherry-pick, Presentation Settings, Go to Ref and graph options do nothing. The text filter can't be typed in; the branch, user, date and path filters are labels. Clicking a branch in the branches panel does nothing. No context menu, multiple selection or keyboard navigation. Capped at 1000 commits |
 | Branches | Branches popup and branch actions | Partial | Most actions work. Compare With, Show Diff with Working Tree, New Worktree, deleting and pushing tags are disabled. No smart checkout when local changes block it |
-| Push, pull and update | Syncing with remotes | Partial | Push works, but its Diff, Edit Source and Group By do nothing, and the target can't be edited. Automatic fetch is saved but never runs. Update always stashes and shows no updated files |
+| Push, pull and update | Syncing with remotes | Partial | Push works, and its Diff opens a diff window, but Edit Source and Group By do nothing, and the target can't be edited. Automatic fetch is saved but never runs. Update always stashes and shows no updated files |
 | Merge and rebase | Merge and rebase dialogs and processes | Partial | No conflicts dialog or merge tool: conflicts stay unresolved. No interactive rebase editor |
 | Stash | Stashing changes | Partial | Creating a stash works. No Unstash dialog, though `jolt-git` can already list, apply and drop stashes |
 | Reset, tags and remotes | Other Git operations | Ported | The dialogs are complete; deleting and pushing tags is under Branches |

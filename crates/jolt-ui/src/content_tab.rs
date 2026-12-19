@@ -75,7 +75,7 @@ impl RenderOnce for ContentTab {
             .items_center()
             .pl(insets.left)
             .pr(insets.right)
-            .child(islands_tab::pill(height, self.active, self.selected, group, theme))
+            .child(islands_tab::pill(height, false, self.active, self.selected, group, theme))
             .child(div().relative().whitespace_nowrap().text_color(foreground).child(self.title))
             .when_some(self.on_click, |d, handler| d.on_click(handler))
     }

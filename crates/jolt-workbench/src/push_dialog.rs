@@ -174,6 +174,10 @@ pub(crate) struct PushDialog {
     changes_tree: Entity<Tree<NodeId>>,
     changes: Option<Vec<stage_tree::Node>>,
     commit_changes: HashMap<String, Vec<Change>>,
+    /// The shown changes, merged over the selected commits (`zip_changes`), and the revisions they
+    /// span: the newest commit and the oldest one's parent.
+    shown_changes: Vec<Change>,
+    shown_range: Option<(String, Option<String>)>,
     selection: u64,
     push_tags: bool,
     tag_mode: Entity<ComboBox>,
@@ -279,6 +283,8 @@ impl PushDialog {
             changes_tree,
             changes: None,
             commit_changes: HashMap::new(),
+            shown_changes: Vec::new(),
+            shown_range: None,
             selection: 0,
             push_tags,
             tag_mode,
@@ -424,7 +430,12 @@ impl PushDialog {
                 }
                 let changes: Vec<Change> =
                     selected.iter().flat_map(|commit| this.commit_changes.get(&commit.hash).cloned().unwrap_or_default()).collect();
-                this.show_changes(Some(zip_changes(changes)), cx);
+                let zipped = zip_changes(changes);
+                this.shown_changes = zipped.clone();
+                this.shown_range = selected
+                    .last()
+                    .map(|newest| (newest.hash.clone(), selected.first().and_then(|oldest| oldest.parents.first().cloned())));
+                this.show_changes(Some(zipped), cx);
             })
             .ok();
         })
@@ -507,6 +518,24 @@ impl PushDialog {
 
     /// The browser's tree of `changes`, or its empty text without commits: "No commits selected",
     /// or "No differences" when they change nothing.
+    /// `ShowDiffAction` in the changes browser: the shown changes in a diff window, from the
+    /// selected file (`ChangesBrowserBase.canShowDiff`).
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let Some((after, before)) = self.shown_range.clone() else { return };
+        let selected = match self.changes_tree.read(cx).selected() {
+            Some(NodeId::File(_, _, path)) => Some(path.clone()),
+            _ => None,
+        };
+        let index = selected.and_then(|path| self.shown_changes.iter().position(|change| change.path == path)).unwrap_or(0);
+        let root = self.repository.root().to_path_buf();
+        let chain = self
+            .shown_changes
+            .iter()
+            .map(|change| crate::change_diff::ChangeRequest::committed(&root, change, &after, before.as_deref()))
+            .collect();
+        crate::diff_window::open(chain, index, cx);
+    }
+
     fn show_changes(&mut self, changes: Option<Vec<Change>>, cx: &mut Context<Self>) {
         let nodes = changes.as_ref().map(|changes| stage_tree::commit_changes(changes, &self.module, &self.root_name));
         let roots = nodes.as_deref().map(stage_tree::tree_nodes).unwrap_or_default();
@@ -638,7 +667,11 @@ impl PushDialog {
         let toggle = cx.weak_entity();
         let toolbar = ActionToolbar::new("push-changes-toolbar")
             .height(TOOLBAR_HEIGHT)
-            .button(ActionButton::new("push-diff", "expui/vcs/diff.svg").disabled(!(change_selected || has_changes)))
+            .button(
+                ActionButton::new("push-diff", "expui/vcs/diff.svg")
+                    .disabled(!(change_selected || has_changes))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
+            )
             .separator()
             // `ChangesView.GroupBy`, a popup group.
             .button(ActionButton::new("push-group-by", "expui/general/show.svg").dropdown(true))

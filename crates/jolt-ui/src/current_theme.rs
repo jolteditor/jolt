@@ -414,14 +414,33 @@ pub mod editor_tabs {
         px(if t.is_compact() { 24. } else { 28. })
     }
 
-    /// ...leaves at least this much of the label above and below it...
-    pub fn pill_min_v_offset(t: &Theme) -> Pixels {
-        px(if t.is_compact() { 4. } else { 8. })
+    /// ...leaves at least this much of the label above and below it, less for tabs at a side
+    /// (`JBTabsPosition.isSide`)...
+    pub fn pill_min_v_offset(t: &Theme, side: bool) -> Pixels {
+        px(if t.is_compact() {
+            4.
+        } else if side {
+            6.
+        } else {
+            8.
+        })
     }
 
     /// ...and is this far in from the label's sides (`getHOffsetUnscaled`).
-    pub fn pill_h_offset(t: &Theme) -> Pixels {
-        px(if t.is_compact() { 2. } else { 4. })
+    pub fn pill_h_offset(t: &Theme, side: bool) -> Pixels {
+        px(if side {
+            6.
+        } else if t.is_compact() {
+            2.
+        } else {
+            4.
+        })
+    }
+
+    /// `IslandsUICustomization.getSingleRowTabInsets`: tabs at a side in compact mode start this
+    /// far down.
+    pub fn side_tabs_top_inset(t: &Theme) -> Pixels {
+        px(if t.is_compact() { 3. } else { 0. })
     }
 
     /// Its arc is the main toolbar button's.

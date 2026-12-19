@@ -145,8 +145,9 @@ pub struct ShowStageMenu {
 
 impl EventEmitter<ShowStageMenu> for CommitView {}
 
-/// Emitted to compare a change's revisions in the editor (`ShowDiffAction`).
-pub struct ShowDiff(pub crate::change_diff::ChangeRequest);
+/// Emitted to compare changes' revisions in the editor (`ShowDiffAction`): the chain of changes
+/// and the one to show first.
+pub struct ShowDiff(pub Vec<crate::change_diff::ChangeRequest>, pub usize);
 
 impl EventEmitter<ShowDiff> for CommitView {}
 
@@ -523,16 +524,32 @@ impl CommitView {
         cx.emit(Rollback(files));
     }
 
-    /// `ShowDiffAction` from the Changes toolbar: the first selected change, or the first change
-    /// when nothing is selected.
+    /// `ShowDiffAction` from the Changes toolbar, on the selected node's files.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
-        let files = match self.changes_tree.read(cx).selected() {
-            Some(node) => self.files(node),
-            None => self.status.changes.iter().map(|change| change.path.clone()).collect(),
-        };
-        if let Some(request) = files.iter().find_map(|path| self.change_request(path)) {
-            cx.emit(ShowDiff(request));
+        let files = self.changes_tree.read(cx).selected().map(|node| self.files(node)).unwrap_or_default();
+        let (chain, index) = self.diff_chain(&files);
+        if !chain.is_empty() {
+            cx.emit(ShowDiff(chain, index));
         }
+    }
+
+    /// The changes Show Diff moves between (`VcsTreeModelData`): with one file selected, every
+    /// file of its kind (changes or unversioned files) with that one shown first; with several,
+    /// those; with none, every change.
+    pub(crate) fn diff_chain(&self, selected: &[PathBuf]) -> (Vec<crate::change_diff::ChangeRequest>, usize) {
+        let all_changes: Vec<PathBuf> = self.status.changes.iter().map(|change| change.path.clone()).collect();
+        let (files, index) = match selected {
+            [] => (all_changes, 0),
+            [one] => {
+                let siblings = if self.status.unversioned.contains(one) { self.status.unversioned.clone() } else { all_changes };
+                let index = siblings.iter().position(|path| path == one).unwrap_or(0);
+                (siblings, index)
+            }
+            many => (many.to_vec(), 0),
+        };
+        let chain: Vec<_> = files.iter().filter_map(|path| self.change_request(path)).collect();
+        let index = index.min(chain.len().saturating_sub(1));
+        (chain, index)
     }
 
     /// A path from the repository root as an absolute path.

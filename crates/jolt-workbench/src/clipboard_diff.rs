@@ -7,6 +7,8 @@
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/ChangeDiffRequestProducer.java
+// - platform/diff-impl/src/com/intellij/diff/impl/DiffRequestProcessor.java (getNavigationActions)
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/DiffFilesCounterAction.kt
 
 //! A snapshot comparison. Aligned rows give the two sides a shared scroll position.
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
@@ -70,8 +72,15 @@ impl Comparison {
     }
 }
 
+/// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`).
+pub(super) struct GoToChange(pub usize);
+
+impl gpui::EventEmitter<GoToChange> for ClipboardDiff {}
+
 pub(super) struct ClipboardDiff {
     pub title: SharedString,
+    /// The shown change's place in its chain and the chain's length (`DiffRequestChain`).
+    chain: Option<(usize, usize)>,
     left: String,
     source: Option<(gpui::WeakEntity<jolt_editor::Editor>, Arc<jolt_editor::Document>)>,
     right: String,
@@ -127,6 +136,7 @@ impl ClipboardDiff {
         [left_title, right_title]: [String; 2],
         [left, right]: [String; 2],
         editor: Option<&gpui::Entity<jolt_editor::Editor>>,
+        chain: (usize, usize),
         cx: &mut Context<Self>,
     ) -> Self {
         let (target, snapshot, right, span) = match editor {
@@ -153,6 +163,7 @@ impl ClipboardDiff {
         .detach();
         Self {
             title: crate::change_diff::tab_title(&title).into(),
+            chain: Some(chain),
             left: left_title,
             source: None,
             right: right_title,
@@ -217,6 +228,7 @@ impl ClipboardDiff {
             span,
             can_apply,
             stale: false,
+            chain: None,
             title: format!("Clipboard vs {name}").into(),
             right: format!("{prefix}{name} ({})", path.parent().unwrap_or(path).display()),
             data: None,
@@ -315,7 +327,7 @@ impl ClipboardDiff {
 }
 
 impl Render for ClipboardDiff {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let background = jolt_ui::current_theme::editor::background(theme);
         let fg = jolt_ui::current_theme::editor::foreground(theme);
@@ -339,6 +351,48 @@ impl Render for ClipboardDiff {
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
             );
+        // `DiffRequestProcessor.getNavigationActions`: Compare Previous File, the files counter
+        // (`DiffFilesCounterAction`) and Compare Next File, for a chain of changes.
+        let toolbar = match self.chain {
+            Some((index, count)) => {
+                let back = jolt_icons::action_icon("AllIcons.Actions.Back").unwrap_or("expui/general/left.svg");
+                let forward = jolt_icons::action_icon("AllIcons.Actions.Forward").unwrap_or("expui/general/right.svg");
+                // DiffBundle `diff.files.count.progress`.
+                let counter: SharedString = match count {
+                    0 => "No files".into(),
+                    1 => "1 file".into(),
+                    _ => format!("{}/{count} files", index + 1).into(),
+                };
+                // `ToolbarLabelAction`: `JBUI.Fonts.label()` inside `JBUI.Borders.empty(0, 6, 0, 5)`.
+                let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+                let width = f32::from(jolt_ui::text_metrics::java_string_width(&counter, &font, theme.ui_font_size, window)) + 6. + 5.;
+                let color = if count > 0 { fg } else { theme.color_or("Label.disabledForeground", 0x6F737A) };
+                toolbar
+                    .separator()
+                    .button(
+                        ActionButton::new("previous-file", back)
+                            .disabled(index == 0)
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1)))),
+                    )
+                    .custom(width, move |_, _| {
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .pl(px(6.))
+                            .pr(px(5.))
+                            .text_color(color)
+                            .child(counter.clone())
+                            .into_any_element()
+                    })
+                    .button(
+                        ActionButton::new("next-file", forward)
+                            .disabled(index + 1 >= count)
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1)))),
+                    )
+            }
+            None => toolbar,
+        };
         let owner = cx.entity().downgrade();
         let can_apply = self.can_apply && !self.stale;
         // SimpleDiffViewer shows a change's arrow only toward a side that can be edited.

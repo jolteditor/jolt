@@ -146,6 +146,9 @@ pub struct EditorArea {
     focus_handle: FocusHandle,
     /// The text or gutter popup while it shows.
     comparison: Option<Entity<crate::clipboard_diff::ClipboardDiff>>,
+    /// The changes the comparison moves between (`ChangeDiffRequestChain`), and its subscription.
+    change_chain: Vec<crate::change_diff::ChangeRequest>,
+    _chain_subscription: Option<gpui::Subscription>,
     comparison_active: bool,
     context_menu: ContextMenu,
     find_files: Option<Entity<crate::find_files::FindFiles>>,
@@ -189,6 +192,8 @@ impl EditorArea {
             active: None,
             focus_handle: cx.focus_handle(),
             comparison: None,
+            change_chain: Vec::new(),
+            _chain_subscription: None,
             comparison_active: false,
             context_menu: ContextMenu::default(),
             find_files: None,
@@ -199,9 +204,19 @@ impl EditorArea {
         }
     }
 
-    /// Shows a change's revisions in the comparison tab (`ShowDiffAction`). The local side follows
+    /// Shows the change at `index` of `chain` in the comparison tab (`ShowDiffAction` with
+    /// `ChangeDiffRequestChain`): its toolbar moves to the other changes. The local side follows
     /// the file's open editor, if it has one.
-    pub(crate) fn show_change_diff(&mut self, request: crate::change_diff::ChangeRequest, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_change_diff(
+        &mut self,
+        chain: Vec<crate::change_diff::ChangeRequest>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = chain.get(index).cloned() else { return };
+        let count = chain.len();
+        self.change_chain = chain;
         let local =
             request.after.as_ref().filter(|(revision, _)| *revision == crate::change_diff::Revision::Local).and_then(|(_, path)| {
                 self.tabs.iter().find_map(|tab| match &tab.content {
@@ -220,8 +235,14 @@ impl EditorArea {
                 Ok(texts) => {
                     let titles = request.side_titles();
                     let title = request.title();
-                    this.comparison =
-                        Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), cx)));
+                    let diff =
+                        cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), (index, count), cx));
+                    this._chain_subscription =
+                        Some(cx.subscribe_in(&diff, window, |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
+                            let chain = std::mem::take(&mut this.change_chain);
+                            this.show_change_diff(chain, event.0, window, cx);
+                        }));
+                    this.comparison = Some(diff);
                     this.activate(this.tabs.len(), window, cx);
                 }
                 // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
@@ -949,7 +970,14 @@ impl EditorArea {
         };
         let file = if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&original) };
         let label = geometry.content(name.clone(), file, text, (!selected).then_some(group.clone()), cx);
-        let pill = jolt_ui::islands_tab::pill(editor_tabs::row_height(theme), active, selected, group.clone(), theme);
+        let pill = jolt_ui::islands_tab::pill(
+            editor_tabs::row_height(theme),
+            TabOptions::get(cx).vertical(),
+            active,
+            selected,
+            group.clone(),
+            theme,
+        );
 
         let pinned = tab.is_some_and(|t| t.pinned);
         let dirty = tab.is_some_and(EditorTab::dirty);
@@ -1097,7 +1125,7 @@ impl EditorArea {
                             .h(row_height)
                             .overflow_x_scroll()
                     })
-                    .when(vertical, |d| d.flex_col().h_full().overflow_y_scroll())
+                    .when(vertical, |d| d.flex_col().h_full().overflow_y_scroll().pt(editor_tabs::side_tabs_top_inset(theme)))
                     .flex()
                     .gap(-editor_tabs::TOP_BORDER)
                     .when_some(self.groups.scroll.get(&side), |d, h| d.track_scroll(h))

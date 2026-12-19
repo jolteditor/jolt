@@ -988,18 +988,16 @@ impl GitLogView {
             Some(NodeId::File(_, _, path)) => Some(path.clone()),
             _ => None,
         };
-        let change = match selected {
-            Some(path) => self.commit_changes.iter().find(|change| change.path == path),
-            None => self.commit_changes.first(),
-        };
-        if let Some(change) = change {
-            let parent = commit.parents.first().map(String::as_str);
-            cx.emit(crate::commit_view::ShowDiff(crate::change_diff::ChangeRequest::committed(
-                repository.root(),
-                change,
-                &commit.hash,
-                parent,
-            )));
+        // The chain is the commit's changes, from the selected file.
+        let index = selected.and_then(|path| self.commit_changes.iter().position(|change| change.path == path)).unwrap_or(0);
+        let parent = commit.parents.first().map(String::as_str);
+        let chain: Vec<_> = self
+            .commit_changes
+            .iter()
+            .map(|change| crate::change_diff::ChangeRequest::committed(repository.root(), change, &commit.hash, parent))
+            .collect();
+        if !chain.is_empty() {
+            cx.emit(crate::commit_view::ShowDiff(chain, index));
         }
     }
 
