@@ -138,7 +138,7 @@ Apache 2.0.
 | Branches | Branches popup and branch actions | Partial | Most actions work. Compare With, Show Diff with Working Tree, New Worktree, deleting and pushing tags are disabled. No smart checkout when local changes block it |
 | Push, pull and update | Syncing with remotes | Partial | Push works, and its Diff opens a diff window, but Edit Source and Group By do nothing, and the target can't be edited. Automatic fetch is saved but never runs. Update always stashes and shows no updated files |
 | Merge and rebase | Merge and rebase dialogs and processes | Partial | No conflicts dialog or merge tool: conflicts stay unresolved. No interactive rebase editor |
-| Stash | Stashing changes | Partial | Creating a stash works. No Unstash dialog, though `jolt-git` can already list, apply and drop stashes |
+| Stash | Stashing and unstashing changes | Partial | Stash and the Unstash dialog work: apply, pop, reinstate the index, unstash as a branch, drop and clear. View opens the stash's changes in a diff window rather than IntelliJ's Paths Affected dialog. Unstash conflicts stay unresolved, as the merge tool isn't ported. No Stash tab in the Commit window |
 | Reset, tags and remotes | Other Git operations | Ported | The dialogs are complete; deleting and pushing tags is under Branches |
 | Cherry-pick | Applying commits from another branch | Todo | |
 | Git settings | The Git settings page | Partial | The Git executable path is applied. Saved but not applied: the CRLF, detached HEAD, large file and file name warnings, cherry-pick suffix, push dialog options, protected branch rules, remote check, credential helper and stash options |

@@ -454,7 +454,8 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Configure.Remotes" => item.enabled = true,
         "Git.Clone" => {}
         "Git.Fetch" => {}
-        "Git.Unstash" => {}
+        // `GitUnstash` (`GitRepositoryAction`): any repository.
+        "Git.Unstash" => item.enabled = true,
         // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
         "Git.Merge.Commit" => {
             item.enabled = true;
@@ -705,6 +706,7 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         | "Git.Merge.Commit"
         | "Git.CreateNewBranch"
         | "Git.Stash"
+        | "Git.Unstash"
         | "Vcs.Push"
         | "Git.Pull"
         | "Git.Merge"

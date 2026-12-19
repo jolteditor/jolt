@@ -1,0 +1,385 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/git4idea/backend/src/ui/GitUnstashDialog.java
+// - plugins/git4idea/backend/src/ui/GitUnstashDialog.form
+// - plugins/git4idea/backend/src/ui/StashInfo.kt
+// - plugins/git4idea/backend/src/branch/GitBranchValidator.kt (validateName)
+
+//! The Unstash Changes dialog (`GitUnstashDialog`), a GUI Designer form: the repository and its
+//! current branch, the stashes with View, Drop and Clear, whether to pop the stash and reinstate
+//! the index, and a branch to unstash as.
+
+use gpui::{
+    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, size,
+};
+use jolt_git::{RefKind, Repository, StashInfo};
+use jolt_ui::button::Button;
+use jolt_ui::checkbox::CheckBox;
+use jolt_ui::combo_box::ComboBox;
+use jolt_ui::form::BorderedField;
+use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item, Layout};
+use jolt_ui::gui_form::{bounds, label, label_item, label_size, nested_bounds, place};
+use jolt_ui::jb_list::{CELL_BORDER, JbList, ListSelectionChanged};
+use jolt_ui::text_field::{TextField, TextFieldEvent};
+use jolt_ui::{ActiveTheme as _, Insets};
+
+// GitBundle `common.git.root`, `common.current.branch`, `unstash.stashes`, `unstash.branch.label`,
+// `unstash.view`, `unstash.drop`, `unstash.clear`, `unstash.pop.stash`, `unstash.reinstate.index`,
+// their mnemonics dropped.
+const ROOT_LABEL: &str = "Git Root:";
+const BRANCH_LABEL: &str = "Current Branch:";
+const STASHES_LABEL: &str = "Stashes:";
+const NEW_BRANCH_LABEL: &str = "As new branch:";
+const VIEW: &str = "View";
+const DROP: &str = "Drop";
+const CLEAR: &str = "Clear";
+const POP: &str = "Pop stash";
+const REINSTATE: &str = "Reinstate index";
+/// The branch field's preferred width from the form (`new Dimension(150, -1)`).
+const FIELD_PREFERRED_WIDTH: i32 = 150;
+/// `JList.getPreferredScrollableViewportSize` with no rows: 256 wide.
+const EMPTY_LIST_WIDTH: f32 = 256.;
+
+/// What the dialog asks the workbench to do for one of its buttons.
+pub(crate) enum UnstashRequest {
+    View(StashInfo),
+    Drop(StashInfo),
+    Clear,
+}
+
+impl gpui::EventEmitter<UnstashRequest> for UnstashDialog {}
+
+pub(crate) struct UnstashDialog {
+    repository: Repository,
+    root: Entity<ComboBox>,
+    current_branch: SharedString,
+    stashes: Vec<StashInfo>,
+    list: Entity<JbList>,
+    pop: bool,
+    reinstate_index: bool,
+    branch: Entity<TextField>,
+    /// Whether a branch name has fixed the check boxes, which then come back unchecked.
+    forced: bool,
+    local_branches: Vec<String>,
+    remote_branches: Vec<String>,
+}
+
+impl UnstashDialog {
+    pub fn new(repository: &Repository, cx: &mut Context<Self>) -> Self {
+        let root_path: SharedString = repository.root().display().to_string().into();
+        let root = cx.new(|cx| {
+            // `GitUIUtil.setupRootChooser`: `SimpleListCellRenderer.create`.
+            let mut combo = ComboBox::new(vec![root_path], 0, cx);
+            combo.set_simple_renderer();
+            combo
+        });
+        let current_branch = repository.current_branch().unwrap_or_else(|| "(no branch)".to_owned()).into();
+        let this = cx.weak_entity();
+        let list = cx.new(|cx| {
+            let row_height = Self::row_height(cx);
+            JbList::new(
+                0,
+                row_height,
+                move |row, selected, focused, _, cx| {
+                    this.upgrade()
+                        .map_or_else(|| div().into_any_element(), |dialog| dialog.read(cx).render_stash(row, selected, focused, cx))
+                },
+                cx,
+            )
+        });
+        cx.subscribe(&list, |_, _, _: &ListSelectionChanged, cx| cx.notify()).detach();
+        let branch = cx.new(TextField::new);
+        cx.subscribe(&branch, |this, _, _: &TextFieldEvent, cx| this.update_state(cx)).detach();
+        let refs = repository.refs().unwrap_or_default();
+        let names = |kind: RefKind| refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect();
+        let mut dialog = Self {
+            repository: repository.clone(),
+            root,
+            current_branch,
+            stashes: Vec::new(),
+            list,
+            pop: false,
+            reinstate_index: false,
+            branch,
+            forced: false,
+            local_branches: names(RefKind::LocalBranch),
+            remote_branches: names(RefKind::RemoteBranch),
+        };
+        dialog.refresh_stash_list(cx);
+        dialog
+    }
+
+    /// `getPreferredFocusedComponent`: the stash list.
+    pub fn focus(&self, cx: &App) -> gpui::FocusHandle {
+        gpui::Focusable::focus_handle(self.list.read(cx), cx)
+    }
+
+    /// `refreshStashList`: the stashes, the first selected.
+    pub fn refresh_stash_list(&mut self, cx: &mut Context<Self>) {
+        self.stashes = self.repository.stash_list().unwrap_or_default();
+        let count = self.stashes.len();
+        self.list.update(cx, |list, cx| {
+            list.set_rows(count, cx);
+            list.select(Some(0), cx);
+        });
+        cx.notify();
+    }
+
+    pub fn selected_stash(&self, cx: &App) -> Option<StashInfo> {
+        self.list.read(cx).selected().and_then(|row| self.stashes.get(row)).cloned()
+    }
+
+    pub fn branch_text(&self, cx: &App) -> String {
+        self.branch.read(cx).text().to_owned()
+    }
+
+    pub fn pop(&self) -> bool {
+        self.pop
+    }
+
+    pub fn reinstate_index(&self) -> bool {
+        self.reinstate_index
+    }
+
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    pub fn has_stashes(&self) -> bool {
+        !self.stashes.is_empty()
+    }
+
+    /// `updateDialogState`: a branch name pops the stash with its index, fixed; without one, the
+    /// check boxes come back unchecked.
+    fn update_state(&mut self, cx: &mut Context<Self>) {
+        if !self.branch_text(cx).is_empty() {
+            self.pop = true;
+            self.reinstate_index = true;
+            self.forced = true;
+        } else if self.forced {
+            self.pop = false;
+            self.reinstate_index = false;
+            self.forced = false;
+        }
+        cx.notify();
+    }
+
+    /// The OK button's text (`setOKButtonText`): GitBundle `unstash.button.branch`,
+    /// `unstash.button.pop` or `unstash.button.apply`.
+    pub fn ok_text(&self, cx: &App) -> SharedString {
+        if !self.branch_text(cx).is_empty() {
+            "Branch".into()
+        } else if self.pop {
+            "Pop Stash".into()
+        } else {
+            "Apply Stash".into()
+        }
+    }
+
+    /// `GitBranchValidatorKt.validateName` for the branch, as the dialog's error text.
+    pub fn error(&self, cx: &App) -> Option<SharedString> {
+        let name = self.branch_text(cx);
+        if name.is_empty() {
+            return None;
+        }
+        // GitBundle `new.branch.dialog.error.branch.name.*`, `...already.exists`,
+        // `...clashes.with.remote`.
+        if name.trim().is_empty() {
+            return Some("Specify name for the new branch".into());
+        }
+        if name.eq_ignore_ascii_case("HEAD") {
+            return Some("HEAD is a reserved keyword".into());
+        }
+        if !jolt_git::ref_name::is_valid(&name) {
+            return Some(format!("Branch name {name} is not valid").into());
+        }
+        if self.local_branches.iter().any(|branch| *branch == name) {
+            return Some(format!("Branch name {name} already exists").into());
+        }
+        if self.remote_branches.iter().any(|branch| branch.split_once('/').is_some_and(|(_, short)| short == name)) {
+            return Some(format!("Branch name {name} conflicts with remote branch with the same name").into());
+        }
+        None
+    }
+
+    /// `setOKActionEnabled`: a stash selected and the branch valid.
+    pub fn can_apply(&self, cx: &App) -> bool {
+        self.selected_stash(cx).is_some() && self.error(cx).is_none()
+    }
+
+    /// `DefaultListCellRenderer`'s label: one line of the UI font inside its border.
+    fn row_height(cx: &App) -> f32 {
+        let theme = cx.theme();
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        metrics.height as f32 + 2. * CELL_BORDER
+    }
+
+    /// `StashInfo.text`: `<b><tt>stash</tt></b>: <i>branch</i>: message`.
+    fn render_stash(&self, row: usize, selected: bool, focused: bool, cx: &App) -> gpui::AnyElement {
+        let Some(stash) = self.stashes.get(row) else { return div().into_any_element() };
+        let theme = cx.theme();
+        let color =
+            if selected { jolt_ui::jb_list::selection_foreground(theme, focused) } else { theme.color_or("List.foreground", 0xDFE1E5) };
+        div()
+            .px(gpui::px(CELL_BORDER))
+            .flex()
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(div().font_family(jolt_ui::fonts::EDITOR_FONT_FAMILY).font_weight(FontWeight::BOLD).child(stash.stash.clone()))
+            .child(": ")
+            .children(stash.branch.clone().map(|branch| div().italic().child(branch)))
+            .children(stash.branch.is_some().then_some(": "))
+            .child(stash.message.clone())
+            .into_any_element()
+    }
+
+    /// The list's preferred size in its scroll pane: `getPreferredScrollableViewportSize` and the
+    /// one-pixel border.
+    fn list_size(&self, window: &Window, cx: &App) -> jolt_ui::Size {
+        let width = if self.stashes.is_empty() {
+            EMPTY_LIST_WIDTH
+        } else {
+            self.stashes
+                .iter()
+                .map(|s| {
+                    let text = match &s.branch {
+                        Some(branch) => format!("{}: {branch}: {}", s.stash, s.message),
+                        None => format!("{}: {}", s.stash, s.message),
+                    };
+                    label_size(&text, window, cx).width as f32 + 2. * CELL_BORDER
+                })
+                .fold(0., f32::max)
+        };
+        let height = self.list.read(cx).preferred_viewport_height();
+        jolt_ui::Size::new(width as i32 + 2, height as i32 + 2)
+    }
+
+    /// The form's grid (`GridLayoutManager(5, 3)`).
+    fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
+        let field_height = jolt_ui::form::FIELD_HEIGHT as i32;
+        let root = jolt_ui::Size::new(self.root.read(cx).preferred_width(window, cx) as i32, field_height);
+        let branch = label_size(&self.current_branch, window, cx);
+        let button = |text: &str| jolt_ui::Size::new(Button::width(text, window, cx) as i32, jolt_ui::button::HEIGHT as i32);
+        let check = |text: &str| jolt_ui::Size::new(CheckBox::width(text, window, cx) as i32, CheckBox::height(1, cx) as i32);
+        let field = jolt_ui::Size::new(49, field_height);
+        let list = self.list_size(window, cx);
+        let shrink_grow = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_CAN_GROW;
+        let shrink_want = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_WANT_GROW;
+        let buttons = GridPanel {
+            layout: GridLayoutManager::with_margin_and_gaps(4, 1, Insets::all(0), -1, -1),
+            insets: Insets::all(0),
+            items: [VIEW, DROP, CLEAR]
+                .iter()
+                .enumerate()
+                .map(|(row, text)| {
+                    Item::new(
+                        C::new(row, 0, 1, 1, C::ANCHOR_CENTER, C::FILL_HORIZONTAL, shrink_grow, C::SIZEPOLICY_FIXED),
+                        button(text),
+                        button(text),
+                    )
+                })
+                .chain(std::iter::once(Item::spacer(C::new(3, 0, 1, 1, C::ANCHOR_CENTER, C::FILL_VERTICAL, 1, C::SIZEPOLICY_WANT_GROW))))
+                .collect(),
+        };
+        let checks = GridPanel {
+            layout: GridLayoutManager::with_margin_and_gaps(1, 3, Insets::all(0), -1, -1),
+            insets: Insets::all(0),
+            items: vec![
+                Item::new(C::new(0, 0, 1, 1, C::ANCHOR_WEST, C::FILL_NONE, shrink_grow, C::SIZEPOLICY_FIXED), check(POP), check(POP)),
+                Item::new(
+                    C::new(0, 1, 1, 1, C::ANCHOR_WEST, C::FILL_NONE, shrink_grow, C::SIZEPOLICY_FIXED),
+                    check(REINSTATE),
+                    check(REINSTATE),
+                ),
+                Item::spacer(C::new(0, 2, 1, 1, C::ANCHOR_CENTER, C::FILL_HORIZONTAL, C::SIZEPOLICY_WANT_GROW, 1)),
+            ],
+        };
+        let items = vec![
+            label_item(0, C::ANCHOR_WEST, ROOT_LABEL, window, cx),
+            Item::new(C::new(0, 1, 1, 2, C::ANCHOR_WEST, C::FILL_HORIZONTAL, C::SIZEPOLICY_CAN_GROW, C::SIZEPOLICY_FIXED), root, root),
+            label_item(1, C::ANCHOR_WEST, BRANCH_LABEL, window, cx),
+            Item::new(C::new(1, 1, 1, 2, C::ANCHOR_CENTER, C::FILL_HORIZONTAL, C::SIZEPOLICY_FIXED, C::SIZEPOLICY_FIXED), branch, branch),
+            label_item(2, C::ANCHOR_NORTHWEST, STASHES_LABEL, window, cx),
+            Item::grid(C::new(2, 2, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_grow, shrink_grow), buttons),
+            label_item(4, C::ANCHOR_WEST, NEW_BRANCH_LABEL, window, cx),
+            Item::new(
+                C::new(4, 1, 1, 2, C::ANCHOR_WEST, C::FILL_HORIZONTAL, C::SIZEPOLICY_WANT_GROW, C::SIZEPOLICY_FIXED)
+                    .with_preferred_size(jolt_ui::Size::new(FIELD_PREFERRED_WIDTH, -1)),
+                field,
+                field,
+            ),
+            Item::new(C::new(2, 1, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_want, shrink_want), list, list),
+            Item::grid(C::new(3, 1, 1, 2, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_grow, shrink_grow), checks),
+        ];
+        (GridLayoutManager::with_margin_and_gaps(5, 3, Insets::all(0), -1, -1), items)
+    }
+
+    pub fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
+        let (layout, items) = self.grid(window, cx);
+        let preferred = layout.preferred_size(&items, Insets::all(0));
+        size(preferred.width as f32, preferred.height as f32)
+    }
+
+    fn layout(&self, window: &Window, cx: &App) -> Layout {
+        let (layout, items) = self.grid(window, cx);
+        let preferred = layout.preferred_size(&items, Insets::all(0));
+        layout.layout(&items, Insets::all(0), preferred)
+    }
+}
+
+impl Render for UnstashDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = self.layout(window, cx);
+        let b = |index: usize| bounds(&layout, index);
+        let has_stashes = self.has_stashes();
+        let selected = self.selected_stash(cx);
+        let has_branch = !self.branch_text(cx).is_empty();
+        let request = |make: fn(Option<StashInfo>) -> Option<UnstashRequest>| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                if let Some(request) = make(this.selected_stash(cx)) {
+                    cx.emit(request);
+                }
+            })
+        };
+        let view = Button::new("unstash-view", VIEW).enabled(selected.is_some()).on_click(request(|s| s.map(UnstashRequest::View)));
+        let drop = Button::new("unstash-drop", DROP).enabled(selected.is_some()).on_click(request(|s| s.map(UnstashRequest::Drop)));
+        let clear = Button::new("unstash-clear", CLEAR).enabled(has_stashes).on_click(request(|_| Some(UnstashRequest::Clear)));
+        let pop = CheckBox::new("unstash-pop", POP, self.pop).enabled(!has_branch).on_toggle({
+            let this = cx.weak_entity();
+            move |checked, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.pop = checked;
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        let reinstate = CheckBox::new("unstash-reinstate", REINSTATE, self.reinstate_index).enabled(!has_branch).on_toggle({
+            let this = cx.weak_entity();
+            move |checked, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.reinstate_index = checked;
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        let field_bounds = b(7);
+        div()
+            .relative()
+            .size_full()
+            .children(label(ROOT_LABEL, b(0), cx))
+            .children(place(b(1), self.root.clone()))
+            .children(label(BRANCH_LABEL, b(2), cx))
+            .children(label(self.current_branch.clone(), b(3), cx))
+            .children(label(STASHES_LABEL, b(4), cx))
+            .children(place(nested_bounds(&layout, 5, 0), view))
+            .children(place(nested_bounds(&layout, 5, 1), drop))
+            .children(place(nested_bounds(&layout, 5, 2), clear))
+            .children(label(NEW_BRANCH_LABEL, b(6), cx))
+            .children(place(field_bounds, BorderedField::new(self.branch.clone(), field_bounds.map_or(0., |b| b.width as f32))))
+            .children(place(b(8), self.list.clone()))
+            .children(place(nested_bounds(&layout, 9, 0), pop))
+            .children(place(nested_bounds(&layout, 9, 1), reinstate))
+    }
+}

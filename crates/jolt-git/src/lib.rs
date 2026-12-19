@@ -1522,6 +1522,13 @@ impl Repository {
         Ok(self.run(self.git().args(["cat-file", "--filters"]).arg(spec))?.stdout)
     }
 
+    /// The commit a revision names (`git rev-parse --verify`), if it names one.
+    pub fn resolve(&self, revision: &str) -> Option<String> {
+        let output = self.run(self.git().args(["rev-parse", "--verify", "-q", &format!("{revision}^{{commit}}")])).ok()?;
+        let hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!hash.is_empty()).then_some(hash)
+    }
+
     /// The commit `HEAD` points to.
     pub fn head(&self) -> Option<String> {
         let output = self.run(self.git().args(["rev-parse", "--verify", "-q", "HEAD"])).ok()?;

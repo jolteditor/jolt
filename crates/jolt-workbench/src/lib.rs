@@ -42,6 +42,7 @@ mod stash_dialog;
 mod status_bar;
 mod tag_dialog;
 mod tool_window;
+mod unstash_dialog;
 mod update_process;
 mod update_project;
 mod workbench;
@@ -80,6 +81,7 @@ impl OpenProjects {
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
+    jolt_ui::jb_list::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
     search_everywhere::bind_keys(cx);
 }

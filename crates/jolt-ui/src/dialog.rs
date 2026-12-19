@@ -62,7 +62,11 @@ pub struct DialogButton {
     enabled: Option<std::rc::Rc<EnabledCheck>>,
     /// The options of an `OptionAction`, which make the button a `JBOptionButton`.
     options: Vec<DialogButtonOption>,
+    /// The text as the content's state sets it (`setOKButtonText`), over `label`.
+    text: Option<std::rc::Rc<LabelCheck>>,
 }
+
+type LabelCheck = dyn Fn(&App) -> SharedString;
 
 /// One of an option button's options: its text and whether it is enabled.
 #[derive(Clone)]
@@ -82,11 +86,11 @@ pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: false, enabled: None, options: Vec::new() }
+        Self { label: label.into(), default: false, enabled: None, options: Vec::new(), text: None }
     }
 
     pub fn default(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: true, enabled: None, options: Vec::new() }
+        Self { label: label.into(), default: true, enabled: None, options: Vec::new(), text: None }
     }
 
     /// Adds an option, chosen from the popup under the button's arrow (`OptionAction.getOptions`),
@@ -100,6 +104,17 @@ impl DialogButton {
     pub fn enabled_when(mut self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         self.enabled = Some(std::rc::Rc::new(enabled));
         self
+    }
+
+    /// Takes its text from `text` as the content's state changes (`setOKButtonText`).
+    pub fn label_when(mut self, text: impl Fn(&App) -> SharedString + 'static) -> Self {
+        self.text = Some(std::rc::Rc::new(text));
+        self
+    }
+
+    /// The text shown now.
+    pub fn text(&self, cx: &App) -> SharedString {
+        self.text.as_ref().map_or_else(|| self.label.clone(), |text| text(cx))
     }
 
     fn is_enabled(&self, cx: &App) -> bool {
@@ -461,7 +476,7 @@ impl Render for DialogWrapper {
             .enumerate()
             .flat_map(|(index, button)| {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
-                let element = Button::new(("dialog-left-button", index), button.label.clone())
+                let element = Button::new(("dialog-left-button", index), button.text(cx))
                     .enabled(button.is_enabled(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)))
                     .into_any_element();
@@ -480,13 +495,13 @@ impl Render for DialogWrapper {
             .flat_map(|(index, button)| {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
                 let element = if button.options.is_empty() {
-                    Button::new(("dialog-button", index), button.label.clone())
+                    Button::new(("dialog-button", index), button.text(cx))
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
                         .into_any_element()
                 } else {
-                    crate::button::OptionButton::new(("dialog-button", index), button.label.clone())
+                    crate::button::OptionButton::new(("dialog-button", index), button.text(cx))
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
@@ -558,8 +573,8 @@ impl Render for DialogWrapper {
 /// A button's preferred width: an option button's with its arrow.
 fn button_width(button: &DialogButton, window: &Window, cx: &App) -> f32 {
     if button.options.is_empty() {
-        Button::width(&button.label, window, cx)
+        Button::width(&button.text(cx), window, cx)
     } else {
-        crate::button::OptionButton::width(&button.label, window, cx)
+        crate::button::OptionButton::width(&button.text(cx), window, cx)
     }
 }

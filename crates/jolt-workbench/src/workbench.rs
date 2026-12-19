@@ -1949,6 +1949,7 @@ impl Workbench {
             "Git.Merge.Commit" => self.merge_commit(window, cx),
             "Git.CreateNewBranch" => self.create_new_branch(window, cx),
             "Git.Stash" => self.stash(window, cx),
+            "Git.Unstash" => self.unstash(window, cx),
             "Vcs.Push" => self.push(window, cx),
             "Vcs.UpdateProject" => self.update_project(window, cx),
             "Git.Pull" => self.pull(window, cx),
@@ -2298,6 +2299,175 @@ impl Workbench {
                 if let Err(error) = result_content.read(cx).rollback() {
                     log::error!("cannot roll back: {error}");
                 }
+                workbench
+                    .update(cx, |this, cx| {
+                        this.commit_view.update(cx, |view, cx| view.refresh(cx));
+                        this.project_view.update(cx, |view, cx| view.refresh(cx));
+                    })
+                    .ok();
+            },
+            cx,
+        );
+    }
+
+    /// `GitUnstash`: the Unstash Changes dialog (`GitUnstashDialog`); Apply Stash, Pop Stash or
+    /// Branch runs `GitStashOperations.unstash`.
+    fn unstash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::unstash_dialog::{UnstashDialog, UnstashRequest};
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let content = cx.new(|cx| UnstashDialog::new(&repository, cx));
+        cx.subscribe_in(&content, window, |_, dialog, request: &UnstashRequest, window, cx| {
+            let repository = dialog.read(cx).repository().clone();
+            let dialog = dialog.downgrade();
+            let refresh = move |cx: &mut App| {
+                dialog.update(cx, |dialog, cx| dialog.refresh_stash_list(cx)).ok();
+            };
+            let ask = |title: String, message: String, icon| jolt_ui::alert_dialog::AlertOptions {
+                title: title.into(),
+                message: message.into(),
+                options: vec!["Yes".into(), "No".into()],
+                default: 0,
+                icon,
+                do_not_ask: None,
+                help: false,
+            };
+            match request {
+                // `GitStashOperations.viewStash`: the stash's changes against its first parent.
+                UnstashRequest::View(stash) => {
+                    let root = repository.root().to_path_buf();
+                    let parent = repository.resolve(&format!("{}^1", stash.hash));
+                    let chain = repository
+                        .commit_changes(&stash.hash)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|change| crate::change_diff::ChangeRequest::committed(&root, change, &stash.hash, parent.as_deref()))
+                        .collect();
+                    crate::diff_window::open(chain, 0, cx);
+                }
+                // `dropStashWithConfirmation`: GitBundle `unstash.drop.confirmation.*`.
+                UnstashRequest::Drop(stash) => {
+                    let options = ask(
+                        format!("Remove Stash {}?", stash.stash),
+                        format!("Do you want to remove {}?\n\"{}\"", stash.stash, stash.message),
+                        jolt_ui::alert_dialog::AlertIcon::Question,
+                    );
+                    let name = stash.stash.clone();
+                    jolt_ui::alert_dialog::AlertDialog::show(
+                        options,
+                        window,
+                        move |choice, cx| {
+                            if choice == Some(0) {
+                                if let Err(error) = repository.stash_drop(&name) {
+                                    log::error!("cannot drop {name}: {error}");
+                                }
+                                refresh(cx);
+                            }
+                        },
+                        cx,
+                    );
+                }
+                // `clearStashesWithConfirmation`: GitBundle `unstash.clear.confirmation.*`.
+                UnstashRequest::Clear => {
+                    let options = ask(
+                        "Remove All Stashes?".into(),
+                        "Remove all stashes? This cannot be undone.".into(),
+                        jolt_ui::alert_dialog::AlertIcon::Warning,
+                    );
+                    jolt_ui::alert_dialog::AlertDialog::show(
+                        options,
+                        window,
+                        move |choice, cx| {
+                            if choice == Some(0) {
+                                if let Err(error) = repository.stash_clear() {
+                                    log::error!("cannot clear stashes: {error}");
+                                }
+                                refresh(cx);
+                            }
+                        },
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+        let focus = content.read(cx).focus(cx);
+        let size = content.read(cx).preferred_size(window, cx);
+        let text = content.downgrade();
+        let enabled = content.downgrade();
+        let error = content.downgrade();
+        let result_content = content.clone();
+        let workbench = cx.weak_entity();
+        let handle = window.window_handle();
+        let options = jolt_ui::dialog::DialogOptions {
+            content_border: false,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            // GitBundle `unstash.title`.
+            title: "Unstash Changes".into(),
+            content: content.into(),
+            content_size: size,
+            buttons: vec![
+                // `CommonBundle.getCloseButtonText`.
+                jolt_ui::dialog::DialogButton::new("Close"),
+                jolt_ui::dialog::DialogButton::default("Apply Stash")
+                    .label_when(move |cx| text.upgrade().map_or_else(|| "Apply Stash".into(), |content| content.read(cx).ok_text(cx)))
+                    .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).can_apply(cx))),
+            ],
+            help: false,
+            focus: Some(focus),
+            error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|content| content.read(cx).error(cx)))),
+            before_close: None,
+        };
+        jolt_ui::dialog::DialogWrapper::open(
+            options,
+            window,
+            move |result, cx| {
+                if result != jolt_ui::dialog::DialogResult::Button(1) {
+                    return;
+                }
+                let dialog = result_content.read(cx);
+                let Some(stash) = dialog.selected_stash(cx) else { return };
+                let repository = dialog.repository().clone();
+                let branch = dialog.branch_text(cx);
+                let (pop, reinstate) = (dialog.pop(), dialog.reinstate_index());
+                // `GitStashOperations.unstash`: `git stash branch`, or apply or pop.
+                let result = if branch.is_empty() {
+                    repository.unstash(Some(&stash.stash), pop, reinstate)
+                } else {
+                    repository.stash_branch(&branch, &stash.stash).map_err(|error| jolt_git::StashPopFailure::Error(error.0))
+                };
+                handle
+                    .update(cx, |_, window, cx| match result {
+                        // GitBundle `unstash.stash.applied`.
+                        Ok(()) => notify_success(window, "git.unstash.patch.applied", "", "Stash successfully applied", cx),
+                        // GitBundle `unstash.dialog.unresolved.conflict.warning.notification.*`:
+                        // the merge dialog isn't ported, so the conflicts stay.
+                        Err(jolt_git::StashPopFailure::Conflicts) => notify_error(
+                            window,
+                            "git.unstash.unresolved.conflicts",
+                            "Conflicts were not resolved during unstash",
+                            "Unstash is not complete, you have unresolved merges in your working tree.",
+                            cx,
+                        ),
+                        // GitBundle `notification.title.unstash.failed.index.conflict`.
+                        Err(jolt_git::StashPopFailure::IndexConflict(message)) => {
+                            notify_error(window, "git.unstash.failed", "Unstash failed due to an index conflict", &message, cx)
+                        }
+                        // GitBundle `notification.title.unstash.failed`.
+                        Err(jolt_git::StashPopFailure::Error(message)) => {
+                            notify_error(window, "git.unstash.failed", "Unstash failed", &message, cx)
+                        }
+                        Err(_) => notify_error(
+                            window,
+                            "git.unstash.failed",
+                            "Unstash failed",
+                            "Your local changes would be overwritten by unstash.",
+                            cx,
+                        ),
+                    })
+                    .ok();
                 workbench
                     .update(cx, |this, cx| {
                         this.commit_view.update(cx, |view, cx| view.refresh(cx));

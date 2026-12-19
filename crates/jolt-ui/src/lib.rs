@@ -30,6 +30,7 @@ pub mod input_popup;
 pub mod integer_metrics;
 pub mod islands_tab;
 pub mod java2d;
+pub mod jb_list;
 pub mod link_label;
 pub mod list_popup;
 pub mod name_matcher;
