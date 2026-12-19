@@ -98,9 +98,13 @@ pub mod main_toolbar {
         t.color_chain(&["MainToolbar.borderColor", "Borders.color"], 0x393B40)
     }
 
-    /// The toolbar height: the height of a title pane button (`TitlePane.Button.preferredSize`).
+    /// The toolbar height: the window header's (`CustomWindowHeaderUtil.getPreferredWindowHeaderHeight`,
+    /// which `MacToolbarFrameHeader` uses too): `HEADER_HEIGHT_NORMAL`, or `HEADER_HEIGHT_COMPACT`
+    /// in compact mode.
     pub fn height(t: &Theme) -> Pixels {
-        t.size("TitlePane.Button.preferredSize", Size::new(40, 40)).height
+        const HEADER_HEIGHT_NORMAL: f32 = 40.;
+        const HEADER_HEIGHT_COMPACT: f32 = 32.;
+        px(if t.is_compact() { HEADER_HEIGHT_COMPACT } else { HEADER_HEIGHT_NORMAL })
     }
 
     /// `MainToolbar.Button.size`.

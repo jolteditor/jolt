@@ -25,6 +25,7 @@
 // - platform/vcs-impl/src/com/intellij/vcs/VcsLocaleHelper.kt
 // - plugins/git4idea/backend/src/repo/GitRecentCheckoutBranches.kt
 // - plugins/git4idea/backend/src/commands/GitImplBase.java (looksLikeProgress)
+// - plugins/git4idea/backend/src/config/GitExecutableManager.kt
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).
@@ -34,6 +35,22 @@ pub mod ref_name;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::RwLock;
+
+/// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
+/// from the `PATH`, as the detected default does.
+static EXECUTABLE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Sets the git executable every command runs: the Version Control > Git page's path, or `None`
+/// for the one on the `PATH`.
+pub fn set_executable(path: Option<PathBuf>) {
+    *EXECUTABLE.write().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+/// The git executable commands run (`GitExecutableManager.getPathToGit`).
+pub fn executable() -> PathBuf {
+    EXECUTABLE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| PathBuf::from("git"))
+}
 
 /// A Git repository: its working tree root and its `.git` directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -541,7 +558,7 @@ impl Repository {
     /// no signatures in logs, and no optional locks so it does not contend with other git
     /// processes.
     fn git(&self) -> Command {
-        let mut command = Command::new("git");
+        let mut command = Command::new(executable());
         command
             .current_dir(&self.root)
             .args(["-c", "core.quotepath=false", "-c", "log.showSignature=false"])
@@ -1495,6 +1512,16 @@ impl Repository {
         (!name.is_empty()).then_some(name)
     }
 
+    /// A file's content at `revision`, or in the index when `revision` is empty
+    /// (`GitFileUtils.getFileContent`). `git.read.content.with` defaults to
+    /// `GitTextConvMode.FILTERS`, so the content goes through the work tree's filters and line
+    /// endings, as a checkout would write it.
+    pub fn file_content(&self, revision: &str, path: &Path) -> Result<Vec<u8>> {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let spec = format!("{revision}:{}", relative.to_string_lossy().replace('\\', "/"));
+        Ok(self.run(self.git().args(["cat-file", "--filters"]).arg(spec))?.stdout)
+    }
+
     /// The commit `HEAD` points to.
     pub fn head(&self) -> Option<String> {
         let output = self.run(self.git().args(["rev-parse", "--verify", "-q", "HEAD"])).ok()?;
@@ -1755,6 +1782,10 @@ mod tests {
         changes.sort();
         assert_eq!(changes, [("a.txt".into(), FileStatus::Modified), ("b.txt".into(), FileStatus::Deleted)]);
         assert_eq!(status.unversioned, [PathBuf::from("c.txt")]);
+        git(&["add", "c.txt"]);
+        assert_eq!(repository.file_content("HEAD", &dir.join("a.txt")).unwrap(), b"a\n");
+        assert_eq!(repository.file_content("", &dir.join("c.txt")).unwrap(), b"c\n");
+        assert!(repository.file_content("HEAD", &dir.join("c.txt")).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

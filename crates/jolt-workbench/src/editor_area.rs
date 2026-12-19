@@ -199,6 +199,39 @@ impl EditorArea {
         }
     }
 
+    /// Shows a change's revisions in the comparison tab (`ShowDiffAction`). The local side follows
+    /// the file's open editor, if it has one.
+    pub(crate) fn show_change_diff(&mut self, request: crate::change_diff::ChangeRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let local =
+            request.after.as_ref().filter(|(revision, _)| *revision == crate::change_diff::Revision::Local).and_then(|(_, path)| {
+                self.tabs.iter().find_map(|tab| match &tab.content {
+                    TabContent::Editor(editor) if &tab.path == path => Some(editor.clone()),
+                    _ => None,
+                })
+            });
+        let text = local.as_ref().map(|editor| editor.read(cx).text());
+        let task = {
+            let request = request.clone();
+            cx.background_spawn(async move { request.load(text) })
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = task.await;
+            this.update_in(cx, |this, window, cx| match loaded {
+                Ok(texts) => {
+                    let titles = request.side_titles();
+                    let title = request.title();
+                    this.comparison =
+                        Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), cx)));
+                    this.activate(this.tabs.len(), window, cx);
+                }
+                // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
+                Err(error) => log::error!("Can't load revision content: {error}"),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn compare(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if left.canonicalize().ok() == right.canonicalize().ok() {
             return;

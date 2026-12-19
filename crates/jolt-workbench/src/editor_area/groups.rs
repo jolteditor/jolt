@@ -469,6 +469,19 @@ impl EditorArea {
             }
             "KeepTabOpen" => self.tabs[i].preview = false,
             "CloseAllUnpinnedEditors" => self.close_where(side, |_, _| true, window, cx),
+            // `CloseEditorsActionBase` and its subclasses, on the tab's group: from the tab's
+            // menu, the Window > Editor Tabs menu or a shortcut.
+            "CloseContent" => self.close_tab(i, window, cx),
+            "CloseAllEditorsButActive" => self.close_where(side, |other, _| other != i, window, cx),
+            "CloseAllEditors" => self.close_where(side, |_, _| true, window, cx),
+            "CloseAllToTheLeft" => self.close_where(side, |other, _| other < i, window, cx),
+            "CloseAllToTheRight" => self.close_where(side, |other, _| other > i, window, cx),
+            "CloseAllReadonly" => self.close_where(
+                side,
+                |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
+                window,
+                cx,
+            ),
             "SplitVertically"
             | "SplitHorizontally"
             | "OpenEditorInOppositeTabGroup"
@@ -585,7 +598,7 @@ impl EditorArea {
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
-                .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tab_row(side, window, cx)))
+                .when(!options.hidden() && (selected.is_some() || diff.is_some()), |d| d.child(self.render_tab_row(side, window, cx)))
                 .child(
                     div()
                         .flex_1()

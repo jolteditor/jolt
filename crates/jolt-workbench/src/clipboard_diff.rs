@@ -6,6 +6,7 @@
 // - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/ChangeDiffRequestProducer.java
 
 //! A snapshot comparison. Aligned rows give the two sides a shared scroll position.
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
@@ -74,8 +75,12 @@ pub(super) struct ClipboardDiff {
     left: String,
     source: Option<(gpui::WeakEntity<jolt_editor::Editor>, Arc<jolt_editor::Document>)>,
     right: String,
-    target: gpui::WeakEntity<jolt_editor::Editor>,
-    snapshot: Arc<jolt_editor::Document>,
+    /// The editor the right side shows, which the left side's arrows change; none for a revision.
+    target: Option<gpui::WeakEntity<jolt_editor::Editor>>,
+    snapshot: Option<Arc<jolt_editor::Document>>,
+    /// Whether the right side's arrows may change the left side: the clipboard's scratch text
+    /// or a compared file, not a revision.
+    left_editable: bool,
     span: std::ops::Range<usize>,
     can_apply: bool,
     stale: bool,
@@ -114,6 +119,55 @@ impl ClipboardDiff {
         .into();
         diff
     }
+    /// A change's revisions (`ChangeDiffRequestProducer.createRequest`): `title` and each side's
+    /// title, and their text. When `editor` shows the right side's file, the comparison follows
+    /// its document and the arrows change it; a revision can't be changed.
+    pub fn change(
+        title: String,
+        [left_title, right_title]: [String; 2],
+        [left, right]: [String; 2],
+        editor: Option<&gpui::Entity<jolt_editor::Editor>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (target, snapshot, right, span) = match editor {
+            Some(editor) => {
+                let document = editor.read(cx).document().clone();
+                let span = 0..document.len_chars();
+                (Some(editor.downgrade()), Some(document), editor.read(cx).text(), span)
+            }
+            None => (None, None, right, 0..0),
+        };
+        let task = cx.background_spawn(async move { Comparison::new(left, right) });
+        cx.spawn(async move |this, cx| {
+            let data = task.await;
+            this.update(cx, |this, cx| {
+                // `SimpleDiffViewer` scrolls to the first change when it opens.
+                if let Some(&row) = data.changes.first() {
+                    this.scroll.scroll_to_item(row, ScrollStrategy::Center);
+                }
+                this.data = Some(Arc::new(data));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Self {
+            title: crate::change_diff::tab_title(&title).into(),
+            left: left_title,
+            source: None,
+            right: right_title,
+            can_apply: target.is_some(),
+            target,
+            snapshot,
+            left_editable: false,
+            span,
+            stale: false,
+            data: None,
+            selected: 0,
+            scroll: Default::default(),
+        }
+    }
+
     fn build(
         name: &str,
         path: &std::path::Path,
@@ -123,7 +177,7 @@ impl ClipboardDiff {
         source: Option<(gpui::WeakEntity<jolt_editor::Editor>, Arc<jolt_editor::Document>)>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let target = editor.downgrade();
+        let target = Some(editor.downgrade());
         let editor = editor.read(cx);
         let snapshot = editor.document().clone();
         let mut span = editor
@@ -158,7 +212,8 @@ impl ClipboardDiff {
             left: label,
             source,
             target,
-            snapshot,
+            snapshot: Some(snapshot),
+            left_editable: true,
             span,
             can_apply,
             stale: false,
@@ -177,9 +232,11 @@ impl ClipboardDiff {
         let mut sides = data.text.clone();
         sides[to] = data.patched(index, to);
         if let Some((left, snapshot)) = &mut self.source {
-            if !left.upgrade().is_some_and(|ed| Arc::ptr_eq(ed.read(cx).document(), snapshot))
-                || !self.target.upgrade().is_some_and(|ed| Arc::ptr_eq(ed.read(cx).document(), &self.snapshot))
-            {
+            let target_current = match (&self.target, &self.snapshot) {
+                (Some(target), Some(current)) => target.upgrade().is_some_and(|ed| Arc::ptr_eq(ed.read(cx).document(), current)),
+                _ => true,
+            };
+            if !left.upgrade().is_some_and(|ed| Arc::ptr_eq(ed.read(cx).document(), snapshot)) || !target_current {
                 self.stale = true;
                 cx.notify();
                 return;
@@ -191,17 +248,20 @@ impl ClipboardDiff {
                 });
             }
         }
+        if to == 0 && !self.left_editable {
+            return;
+        }
         if to == 1 {
+            let (Some(target), Some(current)) = (self.target.clone(), self.snapshot.clone()) else { return };
             if !self.can_apply {
                 return;
             }
-            let result = self
-                .target
+            let result = target
                 .update(cx, |editor, cx| {
-                    if !Arc::ptr_eq(editor.document(), &self.snapshot) {
+                    if !Arc::ptr_eq(editor.document(), &current) {
                         return false;
                     }
-                    let original = self.snapshot.text(self.span.start, self.span.end);
+                    let original = current.text(self.span.start, self.span.end);
                     let value = if original.contains("\r\n") { sides[1].replace('\n', "\r\n") } else { sides[1].clone() };
                     // Narrow to the hunk so markers elsewhere in a large file survive.
                     let prefix = original.chars().zip(value.chars()).take_while(|(a, b)| a == b).count();
@@ -216,7 +276,7 @@ impl ClipboardDiff {
                     let insert: String = value.chars().skip(prefix).take(len - prefix - suffix).collect();
                     editor.replace_range(self.span.start + prefix, self.span.end - suffix, &insert, cx);
                     self.span.end = self.span.start + len;
-                    self.snapshot = editor.document().clone();
+                    self.snapshot = Some(editor.document().clone());
                     true
                 })
                 .unwrap_or(false);
@@ -281,6 +341,8 @@ impl Render for ClipboardDiff {
             );
         let owner = cx.entity().downgrade();
         let can_apply = self.can_apply && !self.stale;
+        // SimpleDiffViewer shows a change's arrow only toward a side that can be edited.
+        let editable = [self.left_editable, self.target.is_some()];
         let rows = self.data.clone().map(|data| {
             uniform_list("diff-rows", data.rows.len(), move |range, _, cx| {
                 let t = cx.theme();
@@ -328,7 +390,7 @@ impl Render for ClipboardDiff {
                             .text_size(t.editor_font_size)
                             .text_color(fg)
                             .children(row.sides.into_iter().enumerate().flat_map(|(side, line)| {
-                                let arrow = change.map(|i| {
+                                let arrow = change.filter(|_| editable[1 - side]).map(|i| {
                                     let owner = owner.clone();
                                     let icon = if side == 0 { "expui/vcs/arrowRight.svg" } else { "expui/vcs/arrowLeft.svg" };
                                     ActionButton::new(("apply-diff", idx * 2 + side), icon).disabled(side == 0 && !can_apply).on_click(

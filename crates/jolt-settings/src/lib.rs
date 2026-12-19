@@ -51,6 +51,7 @@ pub fn init(cx: &mut App) {
     fn sync_tree(cx: &mut App) {
         let options = cx.try_global::<pages::AppearanceOptions>().cloned().unwrap_or_default();
         cx.set_global(jolt_ui::tree::TreeAppearance { guides: options.indent_guides, compact: options.smaller_indents });
+        jolt_ui::Theme::set_compact(options.compact_mode, cx);
     }
     sync_tree(cx);
     cx.observe_global::<pages::AppearanceOptions>(sync_tree).detach();

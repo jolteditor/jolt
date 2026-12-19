@@ -121,7 +121,6 @@ pub struct SearchBar {
     replace: Entity<TextField>,
     replace_mode: bool,
     options: SearchOptions,
-    preserve_case: bool,
     /// The search's error: a regular expression that does not compile.
     error: Option<String>,
     search_epoch: usize,
@@ -152,7 +151,6 @@ impl SearchBar {
             replace,
             replace_mode,
             options,
-            preserve_case: false,
             error: None,
             search_epoch: 0,
             clear_hovered: [false; 2],
@@ -546,12 +544,8 @@ impl Render for SearchBar {
                 }
             } else {
                 field_box = field_box.child(
-                    field_button("preserve-case", x, 6., "expui/inline/preserveCase.svg", self.preserve_case, &colors).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.preserve_case = !this.preserve_case;
-                            cx.notify();
-                        }),
-                    ),
+                    field_button("preserve-case", x, 6., "expui/inline/preserveCase.svg", self.options.preserve_case, &colors)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_option(|o| &mut o.preserve_case, cx))),
                 );
             }
             bar = bar.child(field_box);

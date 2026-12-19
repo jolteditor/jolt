@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/LivePreviewController.java (MATCHES_LIMIT)
 // - platform/lang-impl/src/com/intellij/find/FindModel.java (the options)
+// - platform/lang-impl/src/com/intellij/find/impl/FindManagerBase.java (getStringToReplace)
+// - platform/lang-impl/src/com/intellij/find/impl/PreserveCaseUtil.java
 
 //! Searching a document as the editor's find bar does: plain text or a regular expression, with or
 //! without case, optionally whole words only.
@@ -18,6 +20,8 @@ pub struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_words: bool,
     pub regex: bool,
+    /// Replacements take the case of the text they replace (`FindModel.isPreserveCase`).
+    pub preserve_case: bool,
 }
 
 /// A compiled search.
@@ -58,17 +62,113 @@ impl Search {
     /// The replacement for the match at `start..end` (characters): the replace text, with `$1`
     /// style groups expanded for a regular expression.
     pub fn replacement(&self, document: &Document, start: usize, end: usize, replace: &str) -> String {
-        if !self.options.regex {
-            return replace.to_owned();
-        }
         let matched = document.text(start, end);
-        match self.regex.captures(&matched) {
+        let replacement = match self.regex.captures(&matched).filter(|_| self.options.regex) {
             Some(captures) => {
                 let mut out = String::new();
                 captures.expand(replace, &mut out);
                 out
             }
             None => replace.to_owned(),
+        };
+        // `FindManagerBase.getStringToReplace`: `ide.find.word.based.preserve.case` is on by
+        // default, so `PreserveCaseUtil.applyCase`.
+        if self.options.preserve_case { apply_case(&matched, &replacement) } else { replacement }
+    }
+}
+
+/// `PreserveCaseUtil.applyCase`: each word of `replacement` takes the case of the word of `found`
+/// at the same place, the last one for any words beyond.
+pub fn apply_case(found: &str, replacement: &str) -> String {
+    if found.is_empty() || replacement.is_empty() {
+        return replacement.to_owned();
+    }
+    let words = collect_words(found);
+    if words.is_empty() {
+        return replacement.to_owned();
+    }
+    let mut result = String::new();
+    let mut index = 0;
+    let mut word = String::new();
+    for c in replacement.chars() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else {
+            if !word.is_empty() {
+                build_word(&word, analyze(&words[index]), &mut result);
+                word.clear();
+                if index < words.len() - 1 {
+                    index += 1;
+                }
+            }
+            result.push(c);
+        }
+    }
+    if !word.is_empty() {
+        build_word(&word, analyze(&words[index]), &mut result);
+    }
+    result
+}
+
+/// `PreserveCaseUtil.WordCase`: all letters upper case, all lower case, and whether the first is
+/// upper case. With no letters, both of the first two hold.
+#[derive(Clone, Copy)]
+struct WordCase {
+    upper: bool,
+    lower: bool,
+    capitalized: bool,
+}
+
+fn analyze(word: &str) -> WordCase {
+    let mut case = WordCase { upper: true, lower: true, capitalized: true };
+    for c in word.chars().filter(|c| c.is_alphabetic()) {
+        let (u, l) = (c.is_uppercase(), c.is_lowercase());
+        if case.upper && case.lower {
+            case.capitalized = u;
+        }
+        case.upper &= u;
+        case.lower &= l;
+    }
+    case
+}
+
+fn collect_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+}
+
+fn build_word(word: &str, found: WordCase, result: &mut String) {
+    if found.upper && found.lower {
+        // No letters seen.
+        result.push_str(word);
+        return;
+    }
+    let replacement = analyze(word);
+    if found.upper {
+        if replacement.upper {
+            result.push_str(word);
+        } else {
+            result.push_str(&word.to_uppercase());
+        }
+        return;
+    }
+    let mut prev_is_word_char = false;
+    for c in word.chars() {
+        if c.is_alphabetic() {
+            if !prev_is_word_char {
+                if found.lower || !found.capitalized {
+                    result.extend(c.to_lowercase());
+                } else {
+                    result.extend(c.to_uppercase());
+                }
+                prev_is_word_char = true;
+            } else if replacement.upper {
+                result.extend(c.to_lowercase());
+            } else {
+                result.push(c);
+            }
+        } else {
+            prev_is_word_char = c.is_numeric();
+            result.push(c);
         }
     }
 }
@@ -117,6 +217,17 @@ mod tests {
         let document = Document::from_text("key = value");
         let search = Search::new(r"(\w+) = (\w+)", SearchOptions { regex: true, ..Default::default() }).unwrap().unwrap();
         assert_eq!(search.replacement(&document, 0, 11, "$2 = $1"), "value = key");
+    }
+
+    #[test]
+    fn preserves_case_word_by_word() {
+        assert_eq!(apply_case("Foo", "bar"), "Bar");
+        assert_eq!(apply_case("FOO", "bar"), "BAR");
+        assert_eq!(apply_case("foo", "BAR"), "bar");
+        assert_eq!(apply_case("fooBar", "bazQux"), "bazQux");
+        assert_eq!(apply_case("Foo_BAR", "one_two"), "One_TWO");
+        assert_eq!(apply_case("Foo", "one two"), "One Two");
+        assert_eq!(apply_case("123", "abc"), "abc");
     }
 
     #[test]

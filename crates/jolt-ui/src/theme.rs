@@ -73,8 +73,24 @@ impl Theme {
 
     /// Loads the theme with `id` and makes it the active one.
     pub fn set(id: &str, cx: &mut App) -> Result<(), ThemeError> {
+        let compact = cx.try_global::<Theme>().is_some_and(|current| current.compact);
+        Self::set_with(id, compact, cx)
+    }
+
+    /// Turns compact mode on or off (`UISettings.compactMode`): the theme's values for it and the
+    /// metrics that depend on [`Theme::is_compact`].
+    pub fn set_compact(compact: bool, cx: &mut App) {
+        let Some(id) = cx.try_global::<Theme>().filter(|current| current.compact != compact).map(|current| current.id().to_owned()) else {
+            return;
+        };
+        if let Err(error) = Self::set_with(&id, compact, cx) {
+            log::error!("cannot reload theme {id:?}: {error}");
+        }
+    }
+
+    fn set_with(id: &str, compact: bool, cx: &mut App) -> Result<(), ThemeError> {
         let theme = jolt_theme::load_theme(id, Os::current())?;
-        let (compact, generation) = cx.try_global::<Theme>().map(|current| (current.compact, current.generation + 1)).unwrap_or((false, 0));
+        let generation = cx.try_global::<Theme>().map_or(0, |current| current.generation + 1);
         let mut next = Self::new(theme, compact, generation);
         if let Some(current) = cx.try_global::<Theme>() {
             next.ui_font_family = current.ui_font_family.clone();

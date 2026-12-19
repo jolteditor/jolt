@@ -598,7 +598,7 @@ impl SearchEverywhere {
 /// The project's files from `root`: what git tracks and what it doesn't ignore, or, outside a
 /// repository, every file under the root but hidden folders.
 pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
-    let output = std::process::Command::new("git")
+    let output = std::process::Command::new(jolt_git::executable())
         .args(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
         .current_dir(root)
         .output();

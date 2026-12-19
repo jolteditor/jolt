@@ -145,6 +145,22 @@ pub struct ShowStageMenu {
 
 impl EventEmitter<ShowStageMenu> for CommitView {}
 
+/// Emitted to compare a change's revisions in the editor (`ShowDiffAction`).
+pub struct ShowDiff(pub crate::change_diff::ChangeRequest);
+
+impl EventEmitter<ShowDiff> for CommitView {}
+
+/// Emitted to roll back changes (`RollbackAction`): the files from the repository root that the
+/// Rollback Changes dialog includes.
+pub struct Rollback(pub Vec<PathBuf>);
+
+impl EventEmitter<Rollback> for CommitView {}
+
+/// Emitted after Commit and Push committed (`GitCommitAndPushExecutor`): the push dialog opens.
+pub struct PushAfterCommit;
+
+impl EventEmitter<PushAfterCommit> for CommitView {}
+
 impl gpui::Focusable for CommitView {
     /// The tree shown (`ChangesViewPanel.getPreferredFocusableComponent`).
     fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
@@ -470,6 +486,55 @@ impl CommitView {
         self.perform(operation, paths, cx);
     }
 
+    /// The comparison of a file in the changes tree, from the repository root
+    /// (`ChangeDiffRequestProducer`): its change against `HEAD`, or its unversioned content.
+    pub(crate) fn change_request(&self, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
+        let repository = self.repository.as_ref()?;
+        if let Some(change) = self.status.changes.iter().find(|change| change.path == path) {
+            return Some(crate::change_diff::ChangeRequest::local(repository.root(), change, repository.head().as_deref()));
+        }
+        self.status.unversioned.iter().any(|p| p == path).then(|| crate::change_diff::ChangeRequest::unversioned(repository.root(), path))
+    }
+
+    /// The comparison of a file in the staging tree (`createTwoSidesDiffRequestProducer`):
+    /// staged against `HEAD`, unstaged against the index, or an untracked file's content.
+    pub(crate) fn stage_request(&self, kind: Kind, status: Option<FileStatus>, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
+        let repository = self.repository.as_ref()?;
+        let root = repository.root();
+        let added = status == Some(FileStatus::Added);
+        let deleted = status == Some(FileStatus::Deleted);
+        match kind {
+            Kind::Staged => Some(crate::change_diff::ChangeRequest::stage(root, path, true, repository.head().as_deref(), added, deleted)),
+            Kind::Unstaged => Some(crate::change_diff::ChangeRequest::stage(root, path, false, None, added, deleted)),
+            Kind::Untracked => Some(crate::change_diff::ChangeRequest::unversioned(root, path)),
+            // `MergedProducer` shows a three-way merge, which isn't ported.
+            _ => None,
+        }
+    }
+
+    /// `RollbackAction` from the Changes toolbar: the selected changes, or all of them when
+    /// nothing is selected (`RollbackChangesDialog.rollbackChanges`).
+    fn rollback(&mut self, cx: &mut Context<Self>) {
+        let files = match self.changes_tree.read(cx).selected() {
+            Some(node) => self.files(node).into_iter().filter(|path| self.status.changes.iter().any(|c| &c.path == path)).collect(),
+            None => Vec::new(),
+        };
+        let files = if files.is_empty() { self.status.changes.iter().map(|change| change.path.clone()).collect() } else { files };
+        cx.emit(Rollback(files));
+    }
+
+    /// `ShowDiffAction` from the Changes toolbar: the first selected change, or the first change
+    /// when nothing is selected.
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let files = match self.changes_tree.read(cx).selected() {
+            Some(node) => self.files(node),
+            None => self.status.changes.iter().map(|change| change.path.clone()).collect(),
+        };
+        if let Some(request) = files.iter().find_map(|path| self.change_request(path)) {
+            cx.emit(ShowDiff(request));
+        }
+    }
+
     /// A path from the repository root as an absolute path.
     pub(crate) fn absolute_path(&self, path: &Path) -> PathBuf {
         self.absolute(path)
@@ -547,25 +612,27 @@ impl CommitView {
 
     /// Commits the included files with the message (`GitCheckinEnvironment.commit`): unversioned
     /// ones are added first.
-    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.repository.clone() else { return };
+    /// Commits; true when it did.
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(repository) = self.repository.clone() else { return false };
         let message = self.message.read(cx).text();
         let amend = self.amend;
         let result = if self.staging {
             // `GitStageCommitWorkflow`: the commit takes what is staged.
             let staged = self.stage.records.iter().any(|record| record.staged_status().is_some());
             if !staged || message.trim().is_empty() {
-                return;
+                return false;
             }
             repository.commit_staged(&message, amend)
         } else {
             if self.included.is_empty() || message.trim().is_empty() {
-                return;
+                return false;
             }
             let unversioned: Vec<PathBuf> = self.status.unversioned.iter().filter(|path| self.included.contains(*path)).cloned().collect();
             let paths: Vec<PathBuf> = self.included.iter().cloned().collect();
             repository.add(&unversioned).and_then(|_| repository.commit(&message, &paths, amend))
         };
+        let committed = result.is_ok();
         match result {
             Ok(()) => {
                 self.included.clear();
@@ -577,6 +644,14 @@ impl CommitView {
         }
         self.refresh(cx);
         cx.notify();
+        committed
+    }
+
+    /// `GitCommitAndPushExecutor`: the commit, then the push dialog for the repository.
+    fn commit_and_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commit(window, cx) {
+            cx.emit(PushAfterCommit);
+        }
     }
 
     /// The staging area's toolbar (`Git.Stage.Toolbar` and the tree actions): refresh, stage the
@@ -684,8 +759,16 @@ impl CommitView {
             .button(ActionButton::new("changes-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
             // `RollbackAction`: while the project has changes. Diff and `ShelveSilentlyAction`: with
             // changes to act on, under the selection or else all of them.
-            .button(ActionButton::new("changes-revert", "expui/vcs/revert.svg").disabled(self.status.changes.is_empty()))
-            .button(ActionButton::new("changes-diff", "expui/vcs/diff.svg").disabled(!has_selected_changes))
+            .button(
+                ActionButton::new("changes-revert", "expui/vcs/revert.svg")
+                    .disabled(self.status.changes.is_empty())
+                    .on_click(action(|view, cx| view.rollback(cx))),
+            )
+            .button(
+                ActionButton::new("changes-diff", "expui/vcs/diff.svg")
+                    .disabled(!has_selected_changes)
+                    .on_click(action(|view, cx| view.show_diff(cx))),
+            )
             .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg").disabled(!has_selected_changes))
             // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
             .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true))
@@ -904,12 +987,15 @@ impl CommitView {
                     // `MigLayout("[left]0[left, fill]push[pref:pref, right]")`: the commit button,
                     // the primary actions shrinking (and clipped) to what is left, and the
                     // options at the right end at their own width.
+                    .child(div().flex_none().child(Button::new("commit", "Commit").on_click(cx.listener(|this, _, window, cx| {
+                        this.commit(window, cx);
+                    }))))
                     .child(
-                        div()
-                            .flex_none()
-                            .child(Button::new("commit", "Commit").on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))),
+                        div().flex_shrink(1.).min_w_0().overflow_hidden().child(
+                            Button::new("commit-and-push", "Commit and Push…")
+                                .on_click(cx.listener(|this, _, window, cx| this.commit_and_push(window, cx))),
+                        ),
                     )
-                    .child(div().flex_shrink(1.).min_w_0().overflow_hidden().child(Button::new("commit-and-push", "Commit and Push…")))
                     .child(div().flex_1())
                     .child(
                         div()

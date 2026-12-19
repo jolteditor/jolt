@@ -141,6 +141,8 @@ pub struct GitLogView {
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
+    /// The selected commit's changes as git lists them, for their comparisons.
+    commit_changes: Vec<jolt_git::Change>,
     error: Option<SharedString>,
     root_name: String,
     /// The project's folder in the repository, for the changes' module node.
@@ -157,6 +159,8 @@ pub struct GitLogView {
     /// A fetch runs, which disables Fetch (`GitFetch.update`).
     fetching: bool,
 }
+
+impl gpui::EventEmitter<crate::commit_view::ShowDiff> for GitLogView {}
 
 impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -220,6 +224,7 @@ impl GitLogView {
             measured_columns: Default::default(),
             fetching: false,
             selected_changes: None,
+            commit_changes: Vec::new(),
             repository,
             commits: Vec::new(),
             refs: Vec::new(),
@@ -458,6 +463,7 @@ impl GitLogView {
                     let nodes = stage_tree::commit_changes(&changes, &this.module, &this.root_name);
                     let roots = stage_tree::tree_nodes(&nodes);
                     this.selected_changes = Some(nodes);
+                    this.commit_changes = changes;
                     this.changes_tree.update(cx, |tree, cx| {
                         tree.set_roots(roots, cx);
                         tree.expand_all(cx);
@@ -974,6 +980,29 @@ impl GitLogView {
         jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().into_any_element()
     }
 
+    /// `ShowDiffAction` in the commit's changes: the selected file against the commit's first
+    /// parent, or the first change with no file selected (`ChangesBrowserBase.canShowDiff`).
+    fn show_diff(&mut self, cx: &mut Context<Self>) {
+        let (Some(repository), Some(commit)) = (&self.repository, self.selected.and_then(|row| self.commits.get(row))) else { return };
+        let selected = match self.changes_tree.read(cx).selected() {
+            Some(NodeId::File(_, _, path)) => Some(path.clone()),
+            _ => None,
+        };
+        let change = match selected {
+            Some(path) => self.commit_changes.iter().find(|change| change.path == path),
+            None => self.commit_changes.first(),
+        };
+        if let Some(change) = change {
+            let parent = commit.parents.first().map(String::as_str);
+            cx.emit(crate::commit_view::ShowDiff(crate::change_diff::ChangeRequest::committed(
+                repository.root(),
+                change,
+                &commit.hash,
+                parent,
+            )));
+        }
+    }
+
     fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {
         let changes = self.changes_tree.clone();
         // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert,
@@ -991,7 +1020,11 @@ impl GitLogView {
         let has_changes = self.selected_changes.as_ref().is_some_and(|nodes| !nodes.is_empty());
         let toolbar = ActionToolbar::new("log-changes-toolbar")
             .height(36.)
-            .button(ActionButton::new("log-diff", "expui/vcs/diff.svg").disabled(!(change_selected || has_changes)))
+            .button(
+                ActionButton::new("log-diff", "expui/vcs/diff.svg")
+                    .disabled(!(change_selected || has_changes))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
+            )
             .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected))
             // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
             // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's

@@ -1,0 +1,205 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/ChangeDiffRequestProducer.java
+// - platform/diff-impl/src/com/intellij/diff/DiffRequestFactoryImpl.java
+// - platform/diff-impl/src/com/intellij/diff/editor/DiffEditorTabTitleProvider.kt
+// - plugins/git4idea/backend/src/index/GitStageDiffUtil.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/DiffActionExecutor.java
+
+//! A change's two revisions, compared in an editor tab (`ChangeDiffRequestProducer`).
+
+use std::path::{Path, PathBuf};
+
+/// Where one side of a change comes from (`ContentRevision`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Revision {
+    /// A commit, by hash (`GitContentRevision`).
+    Commit(String),
+    /// The index (`GitIndexVirtualFile`).
+    Staged,
+    /// The file in the work tree (`CurrentContentRevision`).
+    Local,
+}
+
+/// A change to compare (`Change`): each side's revision and absolute path, `None` where the file
+/// doesn't exist.
+#[derive(Clone, Debug)]
+pub(crate) struct ChangeRequest {
+    pub root: PathBuf,
+    pub before: Option<(Revision, PathBuf)>,
+    pub after: Option<(Revision, PathBuf)>,
+    /// The staging area's titles (`GitStageDiffUtil`): Staged and Local rather than the base and
+    /// current versions.
+    pub staging: bool,
+    /// Titles that replace the revisions' (`DiffActionExecutor`'s).
+    pub titles: Option<[String; 2]>,
+}
+
+impl ChangeRequest {
+    /// A change in the work tree against `HEAD` (`GitChangeProvider`'s changes): none before for
+    /// an added file, none after for a deleted one.
+    pub(crate) fn local(root: &Path, change: &jolt_git::Change, head: Option<&str>) -> Self {
+        let before = head
+            .filter(|_| change.status != jolt_git::FileStatus::Added)
+            .map(|head| (Revision::Commit(head.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
+        let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Local, root.join(&change.path)));
+        Self { root: root.to_path_buf(), before, after, staging: false, titles: None }
+    }
+
+    /// An unversioned file (`UnversionedDiffRequestProducer`): nothing before it.
+    pub(crate) fn unversioned(root: &Path, path: &Path) -> Self {
+        Self { root: root.to_path_buf(), before: None, after: Some((Revision::Local, root.join(path))), staging: false, titles: None }
+    }
+
+    /// The staging area's staged (`compareHeadWithStaged`) or unstaged (`compareStagedWithLocal`)
+    /// change of a file; `added` and `deleted` say which side is missing.
+    pub(crate) fn stage(root: &Path, path: &Path, staged: bool, head: Option<&str>, added: bool, deleted: bool) -> Self {
+        let file = root.join(path);
+        let (before, after) = if staged {
+            let before = head.filter(|_| !added).map(|head| (Revision::Commit(head.to_owned()), file.clone()));
+            (before, (!deleted).then(|| (Revision::Staged, file)))
+        } else {
+            (Some((Revision::Staged, file.clone())), (!deleted).then(|| (Revision::Local, file)))
+        };
+        Self { root: root.to_path_buf(), before, after, staging: true, titles: None }
+    }
+
+    /// A file against its `HEAD` revision (`DiffActionExecutor.CompareToCurrentExecutor`): the
+    /// full hash on the left and VcsBundle `diff.title.local` on the right.
+    pub(crate) fn same_version(root: &Path, path: &Path, head: &str) -> Self {
+        let file = root.join(path);
+        Self {
+            root: root.to_path_buf(),
+            before: Some((Revision::Commit(head.to_owned()), file.clone())),
+            after: Some((Revision::Local, file)),
+            staging: false,
+            titles: Some([head.to_owned(), "Local".to_owned()]),
+        }
+    }
+
+    /// A committed change against the commit's first parent (`GitCommittedChangeList`).
+    pub(crate) fn committed(root: &Path, change: &jolt_git::Change, hash: &str, parent: Option<&str>) -> Self {
+        let before = parent
+            .filter(|_| change.status != jolt_git::FileStatus::Added)
+            .map(|parent| (Revision::Commit(parent.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
+        let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Commit(hash.to_owned()), root.join(&change.path)));
+        Self { root: root.to_path_buf(), before, after, staging: false, titles: None }
+    }
+
+    /// `ChangeDiffRequestProducer.getRequestTitle`: `DiffRequestFactoryImpl.getTitleForModification`.
+    pub(crate) fn title(&self) -> String {
+        let paths = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));
+        modification_title(paths[0], paths[1])
+    }
+
+    /// Each side's title: `getRevisionTitle` with the base and your version for a missing side,
+    /// or the staging area's.
+    pub(crate) fn side_titles(&self) -> [String; 2] {
+        if let Some(titles) = &self.titles {
+            return titles.clone();
+        }
+        let title = |side: &Option<(Revision, PathBuf)>, default: &str| match side.as_ref().map(|(revision, _)| revision) {
+            None => default.to_owned(),
+            // `VcsUtil.getShortRevisionString`: `DvcsUtil.getShortHash`.
+            Some(Revision::Commit(hash)) => short_hash(hash).to_owned(),
+            // GitBundle `stage.content.staged`.
+            Some(Revision::Staged) => "Staged".to_owned(),
+            // GitBundle `stage.content.local`, DiffBundle `merge.version.title.current`.
+            Some(Revision::Local) => if self.staging { "Local" } else { "Current version" }.to_owned(),
+        };
+        // DiffBundle `merge.version.title.base` and `merge.version.title.our`.
+        [title(&self.before, "Base version"), title(&self.after, "Your version")]
+    }
+
+    /// Reads each side's text, an empty one for a missing side (`createContent`'s `createEmpty`).
+    /// The local side is read only when `local` doesn't have it already.
+    pub(crate) fn load(&self, local: Option<String>) -> Result<[String; 2], String> {
+        let repository = jolt_git::Repository::discover(&self.root).ok_or_else(|| "Not a Git repository".to_owned())?;
+        let read = |side: &Option<(Revision, PathBuf)>, local: Option<String>| -> Result<String, String> {
+            let Some((revision, path)) = side else { return Ok(String::new()) };
+            let bytes = match revision {
+                Revision::Commit(hash) => repository.file_content(hash, path).map_err(|e| e.0)?,
+                Revision::Staged => repository.file_content("", path).map_err(|e| e.0)?,
+                Revision::Local => match local {
+                    Some(text) => return Ok(text),
+                    None => std::fs::read(path).map_err(|e| e.to_string())?,
+                },
+            };
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        Ok([read(&self.before, None)?, read(&self.after, local)?])
+    }
+}
+
+/// `VcsUtil.SHORT_HASH_LENGTH`: the first 8 characters.
+pub(crate) fn short_hash(hash: &str) -> &str {
+    &hash[..hash.len().min(8)]
+}
+
+/// `DiffRequestFactoryImpl.getTitle` with `DIFF_TITLE_RENAME_SEPARATOR`.
+fn modification_title(before: Option<&Path>, after: Option<&Path>) -> String {
+    let name = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    let parent = |path: &Path| path.parent().map(|p| p.display().to_string());
+    // `getContentTitle`: the name and its parent folder.
+    let content = |path: &Path| match parent(path) {
+        Some(parent) => format!("{} ({parent})", name(path)),
+        None => path.display().to_string(),
+    };
+    const SEPARATOR: &str = " -> ";
+    match (before, after) {
+        // DiffBundle `diff.files.dialog.title`.
+        (None, None) => "Diff".to_owned(),
+        (Some(path), None) | (None, Some(path)) => content(path),
+        (Some(a), Some(b)) if a == b => content(a),
+        (Some(a), Some(b)) => match (parent(a), parent(b)) {
+            (Some(pa), Some(pb)) if pa == pb => format!("{}{SEPARATOR}{} ({pa})", name(a), name(b)),
+            (Some(pa), Some(pb)) if name(a) == name(b) => format!("{} ({pa}{SEPARATOR}{pb})", name(a)),
+            _ => format!("{}{SEPARATOR}{}", content(a), content(b)),
+        },
+    }
+}
+
+/// `DiffEditorTabTitleProvider.shorten`: titles of 30 characters or more are cut before their
+/// parenthesis, or else shortened with an ellipsis.
+pub(crate) fn tab_title(title: &str) -> String {
+    const MAX_LENGTH: usize = 30;
+    let length = title.chars().count();
+    if length < MAX_LENGTH {
+        return title.to_owned();
+    }
+    if let Some(index) = title.chars().position(|c| c == '(')
+        && (1..MAX_LENGTH).contains(&index)
+    {
+        return title.chars().take(index).collect();
+    }
+    // `StringUtil.shortenTextWithEllipsis(text, 30, 0)`: the start, then the ellipsis.
+    title.chars().take(MAX_LENGTH - 1).chain(std::iter::once('\u{2026}')).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_follow_the_diff_request_factory() {
+        let a = Path::new("/p/src/a.rs");
+        assert_eq!(modification_title(Some(a), Some(a)), "a.rs (/p/src)");
+        assert_eq!(modification_title(Some(a), Some(Path::new("/p/src/b.rs"))), "a.rs -> b.rs (/p/src)");
+        assert_eq!(modification_title(Some(a), Some(Path::new("/p/lib/a.rs"))), "a.rs (/p/src -> /p/lib)");
+        assert_eq!(modification_title(None, Some(a)), "a.rs (/p/src)");
+        assert_eq!(tab_title("a.rs (/p/src)"), "a.rs (/p/src)");
+        assert_eq!(tab_title("main.rs (/Users/someone/Projects/x/src)"), "main.rs ");
+        assert_eq!(short_hash("0123456789abcdef"), "01234567");
+    }
+
+    #[test]
+    fn sides_are_titled_by_revision() {
+        let change = jolt_git::Change { path: "a.rs".into(), status: jolt_git::FileStatus::Modified, old_path: None };
+        let request = ChangeRequest::local(Path::new("/p"), &change, Some("0123456789"));
+        assert_eq!(request.side_titles(), ["01234567", "Current version"]);
+        let added = jolt_git::Change { status: jolt_git::FileStatus::Added, ..change };
+        assert_eq!(ChangeRequest::local(Path::new("/p"), &added, Some("0123456789")).side_titles(), ["Base version", "Current version"]);
+        let staged = ChangeRequest::stage(Path::new("/p"), Path::new("a.rs"), false, None, false, false);
+        assert_eq!(staged.side_titles(), ["Staged", "Local"]);
+    }
+}

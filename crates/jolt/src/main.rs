@@ -65,8 +65,10 @@ fn main() {
 }
 
 /// The workbench follows the Git settings: the Commit tool window shows the staging area when it
-/// is enabled.
+/// is enabled. Git runs the executable the settings name, or the one on the `PATH`.
 fn sync_vcs_settings(cx: &mut App) {
     let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
+    let executable = options.executable.trim();
+    jolt_git::set_executable((!executable.is_empty()).then(|| PathBuf::from(executable)));
     cx.set_global(jolt_workbench::VcsSettings { staging_area: options.staging_area });
 }

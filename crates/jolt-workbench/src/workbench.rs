@@ -246,6 +246,23 @@ impl Workbench {
         let stage_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowStageMenu, window, cx| {
             this.show_stage_menu(event.position, window, cx);
         });
+        let commit_diff = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
+            let request = event.0.clone();
+            this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+        });
+        let commit_rollback = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::Rollback, window, cx| {
+            let repository = jolt_git::Repository::discover(&this.root);
+            if let Some(repository) = repository {
+                this.show_rollback(repository, event.0.clone(), window, cx);
+            }
+        });
+        let commit_push = cx.subscribe_in(&commit_view, window, |this, _, _: &crate::commit_view::PushAfterCommit, window, cx| {
+            this.push(window, cx);
+        });
+        let log_diff = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
+            let request = event.0.clone();
+            this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+        });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::Saved => {
                 this.refresh_vcs(cx);
@@ -295,6 +312,10 @@ impl Workbench {
                 project_menu,
                 editors_changed,
                 commit_open,
+                commit_diff,
+                log_diff,
+                commit_rollback,
+                commit_push,
                 changes_menu,
                 stage_menu,
                 tab_menu,
@@ -1772,20 +1793,9 @@ impl Workbench {
             return;
         }
         let changed = context.changed.clone();
+        // The other close actions run in `EditorArea::tab_action` above.
         self.editors.update(cx, |editors, cx| match id {
-            "CloseContent" => editors.close_tab(index, window, cx),
-            // `CloseAllEditorsButActiveAction`: all but the tab's file.
-            "CloseAllEditorsButActive" => editors.close_where(side, |other, _| other != index, window, cx),
-            "CloseAllEditors" => editors.close_where(side, |_, _| true, window, cx),
             "CloseAllUnmodifiedEditors" => editors.close_where(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx),
-            "CloseAllToTheLeft" => editors.close_where(side, |other, _| other < index, window, cx),
-            "CloseAllToTheRight" => editors.close_where(side, |other, _| other > index, window, cx),
-            "CloseAllReadonly" => editors.close_where(
-                side,
-                |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
-                window,
-                cx,
-            ),
             "ReopenClosedTab" => editors.reopen_closed(window, cx),
             _ => {}
         });
@@ -1826,6 +1836,18 @@ impl Workbench {
                         let root = vcs.repository.root().to_path_buf();
                         let paths = context.files.iter().filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf)).collect();
                         this.show_rollback(vcs.repository.clone(), paths, window, cx);
+                    }
+                }
+                // `ShowDiffAction` and `ShowStandaloneDiffAction`: the first selected change; the
+                // comparison tab is the only one, so both open it there.
+                "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                    let view = this.commit_view.read(cx);
+                    let root = context.file.vcs.as_ref().map(|vcs| vcs.repository.root().to_path_buf());
+                    let request = root.and_then(|root| {
+                        context.files.iter().find_map(|file| file.strip_prefix(&root).ok().and_then(|path| view.change_request(path)))
+                    });
+                    if let Some(request) = request {
+                        this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
                     }
                 }
                 // `ChangesViewPopupJumpToSourceAction`: the file in the editor.
@@ -1898,6 +1920,13 @@ impl Workbench {
                     "EditSource" => {
                         if let [file] = context.on_disk.as_slice() {
                             this.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
+                        }
+                    }
+                    // `GitStageShowDiffAction`: the first selected file's two-sided comparison.
+                    "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                        let view = this.commit_view.read(cx);
+                        if let Some(request) = files.iter().find_map(|(kind, status, path)| view.stage_request(*kind, *status, path)) {
+                            this.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
                         }
                     }
                     _ => log::info!("action {id} is not ported yet"),
@@ -2047,6 +2076,15 @@ impl Workbench {
                 self.show_copy_reference(context, position, window, cx);
             }
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path),
+            // `CompareWithTheSameVersionAction`: the file against its `HEAD` revision.
+            "Compare.SameVersion" => {
+                if let Some(vcs) = &context.vcs
+                    && let Some(head) = vcs.repository.head()
+                {
+                    let request = crate::change_diff::ChangeRequest::same_version(vcs.repository.root(), &vcs.relative, &head);
+                    self.editors.update(cx, |editors, cx| editors.show_change_diff(request, window, cx));
+                }
+            }
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
             "Annotate" => {
                 let path = context.path.clone();

@@ -412,6 +412,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `CompareWithTheSameVersionAction`.
         "Compare.SameVersion" => {
             item.text = "Show Diff".into();
+            item.enabled = true;
             return file && vcs.tracked && changed;
         }
         "Compare.Selected" | "Show.Current.Revision" => return file && vcs.tracked,
@@ -520,11 +521,15 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         // `AbstractCommitChangesAction`: the commit of the selected files.
         "CheckinFiles" => item.text = if single { "Commit File\u{2026}" } else { "Commit Files\u{2026}" }.into(),
         "ChangesView.Revert" => item.enabled = true,
-        "Diff.ShowDiff" => {}
+        // `ShowDiffAction`: with changes selected.
+        "Diff.ShowDiff" => item.enabled = !context.files.is_empty(),
+        "Diff.ShowStandaloneDiff" => {
+            item.text = "Show Diff in a New Tab".into();
+            item.enabled = !context.files.is_empty();
+        }
         "ChangesView.Move" => {
             item.text = if single { "Move to Another Changelist\u{2026}" } else { "Move Files to Another Changelist\u{2026}" }.into()
         }
-        "Diff.ShowStandaloneDiff" => item.text = "Show Diff in a New Tab".into(),
         // `ChangesViewPopupJumpToSourceAction`, as `EditSource`.
         "ChangesView.EditSource" => {
             item.text = "Jump to Source".into();
@@ -632,9 +637,14 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
             return on_disk;
         }
         // `updateStageDiffAvailability`: files that are not ignored.
-        "Diff.ShowDiff" | "Git.Stage.ThreeSideDiff" => return any,
+        "Diff.ShowDiff" => {
+            item.enabled = any;
+            return any;
+        }
+        "Git.Stage.ThreeSideDiff" => return any,
         "Diff.ShowStandaloneDiff" => {
             item.text = "Show Diff in a New Tab".into();
+            item.enabled = any;
             return any;
         }
         "EditSource" => {

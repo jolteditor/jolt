@@ -68,7 +68,7 @@ impl Editor {
         let (start, end) = self.selected_chars();
         let query = self.document.text(start, end);
         let Some(Ok(search)) =
-            Search::new(&query, SearchOptions { case_sensitive: true, whole_words: self.whole_occurrence, regex: false })
+            Search::new(&query, SearchOptions { case_sensitive: true, whole_words: self.whole_occurrence, ..Default::default() })
         else {
             return;
         };
