@@ -832,7 +832,15 @@ impl EditorArea {
     /// A tab label (`EditorTabLabel`): the Islands rounded rectangle behind the file icon, name and
     /// close button. The label fills the tab row; its insets are negative vertically, and the
     /// content is centered in what they give (`Centerizer`).
-    fn render_tab(&self, index: usize, side: usize, active: bool, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab(
+        &self,
+        index: usize,
+        side: usize,
+        active: bool,
+        dragging: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let options = TabOptions::get(cx);
@@ -845,7 +853,8 @@ impl EditorArea {
         } else {
             SharedString::from(Path::new(original.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned())
         };
-        let selected = if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
+        let selected =
+            dragging || if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
         let group = SharedString::from(format!("editor-tab-{side}-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
         let geometry = TabGeometry::new(&name, preview, tab.is_some_and(|t| t.pinned || t.dirty()), window, cx);
@@ -897,16 +906,18 @@ impl EditorArea {
 
         div()
             .id(("editor-tab", index))
-            .drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)))
-            .when(tab.is_some(), |d| {
-                let label = name.clone();
+            .when(tab.is_some() && !dragging, |d| {
+                let d = d.drag_over::<groups::DragTab>(|d, _, _, cx| d.bg(cx.theme().color_or("DragAndDrop.areaBackground", 0x2E436E)));
+                let size = gpui::size(geometry.width, editor_tabs::row_height(theme));
                 let owner = cx.weak_entity();
-                d.on_drag(groups::DragTab(index, side), move |drag, _, _, cx| {
+                d.on_drag(groups::DragTab(index, side), move |drag, offset, window, cx| {
+                    let image = groups::DragImage::start(owner.clone(), *drag, size, offset, window, cx);
                     let _ = owner.update(cx, |area, _| {
+                        area.groups.image = Some(image.downgrade());
                         area.groups.drag = Some(*drag);
                         area.groups.target = None
                     });
-                    cx.new(|_| groups::DragImage(Some(label.clone())))
+                    image
                 })
                 .on_drop(cx.listener(move |this, drag: &groups::DragTab, window, cx| {
                     cx.stop_propagation();
@@ -986,7 +997,7 @@ impl EditorArea {
         let vertical = TabOptions::get(cx).vertical();
         let tabs: Vec<_> = (0..self.tabs.len() + usize::from(self.comparison.is_some()))
             .filter(|&i| self.tabs.get(i).map_or(self.side() == side, |t| t.in_side(side)))
-            .map(|index| self.render_tab(index, side, active, window, cx))
+            .map(|index| self.render_tab(index, side, active, false, window, cx))
             .collect();
         div()
             .id("editor-tabs")
@@ -1104,6 +1115,23 @@ impl Render for EditorArea {
         // header height).
         div()
             .id("editor-area")
+            .capture_key_down(cx.listener(|area, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && area.groups.image.as_ref().is_some_and(|image| image.upgrade().is_some())
+                    && cx.stop_active_drag(window)
+                {
+                    area.groups.image = None;
+                    area.groups.drag = None;
+                    area.groups.target = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_drag_move(cx.listener(|area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
+                if let Some(image) = &area.groups.image {
+                    let _ = image.update(cx, |image, cx| image.follow(event.event.position, window, cx));
+                }
+            }))
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|area, event: &gpui::MouseUpEvent, window, cx| {

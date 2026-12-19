@@ -1,0 +1,275 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt
+// - platform/platform-impl/src/com/intellij/ui/drag/DialogDragImageView.kt
+
+//! A click-through drag image which can follow a captured drag beyond the
+//! source window. Wayland uses the in-window image, like GlassPaneDragImageView.
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, Entity, Pixels, Point, Render, Size, Window, WindowBounds, WindowKind, WindowOptions, point, px,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{cell::Cell, rc::Rc};
+
+/// Offset GPUI's drag anchor so the preview stays centred on the pointer.
+/// An in-window preview follows the nearest edge once the pointer leaves.
+pub fn inline_offset(pointer: Point<Pixels>, anchor: Point<Pixels>, size: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+    let origin = pointer - center(size);
+    let x = origin.x.clamp(px(0.), (viewport.width - size.width).max(px(0.)));
+    let y = origin.y.clamp(px(0.), (viewport.height - size.height).max(px(0.)));
+    point(x, y) - (pointer - anchor)
+}
+fn center(size: Size<Pixels>) -> Point<Pixels> {
+    point((size.width / 2.).floor(), (size.height / 2.).floor())
+}
+pub struct DragWindow {
+    size: Size<Pixels>,
+    handle: Cell<Option<AnyWindowHandle>>,
+    position: Cell<Point<Pixels>>,
+    platform: Platform,
+}
+
+struct Platform {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    executor: gpui::ForegroundExecutor,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pending: Rc<Cell<Option<Point<Pixels>>>>,
+    #[cfg(target_os = "linux")]
+    connection: x11rb::rust_connection::RustConnection,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Platform {
+    // Moving a native window can synchronously invoke GPUI's on_moved
+    // callback. Release the App borrow first and coalesce queued positions.
+    fn queue_move(&self, origin: Point<Pixels>, place: impl FnOnce(Point<Pixels>) + 'static) {
+        if self.pending.replace(Some(origin)).is_some() {
+            return;
+        }
+        let pending = Rc::downgrade(&self.pending);
+        self.executor
+            .spawn(async move {
+                if let Some(pending) = pending.upgrade()
+                    && let Some(origin) = pending.take()
+                {
+                    place(origin);
+                }
+            })
+            .detach();
+    }
+}
+
+fn raw(window: &Window) -> Option<RawWindowHandle> {
+    Some(HasWindowHandle::window_handle(window).ok()?.as_raw())
+}
+
+impl DragWindow {
+    /// Bind the popup lifetime to GPUI's drag view. A drop, cancellation or
+    /// source-window teardown all release that view, even on a very short drag.
+    pub fn open<T: 'static, V: Render + 'static>(
+        content: Entity<V>,
+        size: Size<Pixels>,
+        source: &Window,
+        cx: &mut Context<T>,
+    ) -> Option<Rc<Self>> {
+        let platform = Platform::new(source, cx)?;
+        let origin = source.mouse_position() - center(size);
+        let image = Rc::new(Self { size, handle: Cell::new(None), position: Cell::new(platform.screen(source, origin)?), platform });
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(source.bounds().origin + origin, size))),
+            titlebar: None,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            focus: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            ..Default::default()
+        };
+        let weak = Rc::downgrade(&image);
+        let task = cx.open_window(options, move |window, _| {
+            if let Some(image) = weak.upgrade() {
+                image.platform.place(window, image.position.get(), true);
+            }
+            content
+        });
+        let weak = Rc::downgrade(&image);
+        cx.spawn(async move |_, cx| {
+            let Ok(handle) = task.await else { return };
+            let _ = cx.update(|cx| {
+                if let Some(image) = weak.upgrade() {
+                    image.handle.set(Some(handle.into()));
+                    let _ = handle.update(cx, |_, window, _| image.platform.place(window, image.position.get(), false));
+                } else {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        })
+        .detach();
+        let close = image.clone();
+        cx.on_release(move |_, cx| {
+            if let Some(handle) = close.handle.take() {
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+        })
+        .detach();
+        Some(image)
+    }
+    pub fn visible(&self) -> bool {
+        self.handle.get().is_some()
+    }
+    pub fn move_to(&self, source: &Window, pointer: Point<Pixels>, cx: &mut App) {
+        let origin = pointer - center(self.size);
+        let Some(position) = self.platform.screen(source, origin) else { return };
+        if self.position.replace(position) == position {
+            return;
+        }
+        if let Some(handle) = self.handle.get() {
+            let _ = handle.update(cx, |_, window, _| self.platform.place(window, position, false));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Platform {
+    fn new(source: &Window, cx: &App) -> Option<Self> {
+        matches!(raw(source)?, RawWindowHandle::AppKit(_))
+            .then(|| Self { executor: cx.foreground_executor().clone(), pending: Default::default() })
+    }
+    fn view(window: &Window) -> Option<&objc2_app_kit::NSView> {
+        let RawWindowHandle::AppKit(handle) = raw(window)? else { return None };
+        // SAFETY: GPUI owns this live NSView for the window borrow. All window
+        // callbacks run on AppKit's main thread.
+        Some(unsafe { handle.ns_view.cast().as_ref() })
+    }
+    fn screen(&self, source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+        let view = Self::view(source)?;
+        let y = f64::from(f32::from(origin.y));
+        let p =
+            objc2_foundation::NSPoint::new(f32::from(origin.x) as f64, if view.isFlipped() { y } else { view.bounds().size.height - y });
+        let p = view.window()?.convertPointToScreen(view.convertPoint_toView(p, None));
+        Some(point(px(p.x as f32), px(p.y as f32)))
+    }
+    fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
+        let Some(native) = Self::view(window).and_then(|v| v.window()) else { return };
+        if init {
+            native.setIgnoresMouseEvents(true);
+            native.setHasShadow(false);
+        }
+        self.queue_move(origin, move |origin| {
+            native.setFrameTopLeftPoint(objc2_foundation::NSPoint::new(f32::from(origin.x) as f64, f32::from(origin.y) as f64))
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Platform {
+    fn new(source: &Window, cx: &App) -> Option<Self> {
+        matches!(raw(source)?, RawWindowHandle::Win32(_))
+            .then(|| Self { executor: cx.foreground_executor().clone(), pending: Default::default() })
+    }
+    fn screen(&self, source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+        let RawWindowHandle::Win32(h) = raw(source)? else { return None };
+        let scale = source.scale_factor();
+        let mut p = windows_sys::Win32::Foundation::POINT {
+            x: (f32::from(origin.x) * scale).round() as i32,
+            y: (f32::from(origin.y) * scale).round() as i32,
+        };
+        // SAFETY: the HWND is borrowed from the live source window and p is writable.
+        let ok = unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h.hwnd.get() as _, &mut p) };
+        (ok != 0).then(|| point(px(p.x as f32), px(p.y as f32)))
+    }
+    fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let Some(RawWindowHandle::Win32(h)) = raw(window) else { return };
+        let hwnd = h.hwnd.get() as _;
+        // SAFETY: the borrowed popup HWND is valid for this UI-thread callback.
+        unsafe {
+            if init {
+                let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED) as i32);
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+        }
+        self.queue_move(origin, move |origin| {
+            // SAFETY: queued moves are discarded with the drag. Check the HWND
+            // in case the platform has already destroyed the popup.
+            unsafe {
+                if IsWindow(hwnd) != 0 {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        f32::from(origin.x) as i32,
+                        f32::from(origin.y) as i32,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE,
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Platform {
+    fn new(source: &Window, _: &App) -> Option<Self> {
+        let RawWindowHandle::Xcb(_) = raw(source)? else { return None };
+        let (connection, _) = x11rb::connect(None).ok()?;
+        Some(Self { connection })
+    }
+    fn screen(&self, source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
+        Some((source.bounds().origin + origin) * source.scale_factor())
+    }
+    fn place(&self, window: &Window, origin: Point<Pixels>, init: bool) {
+        use x11rb::{
+            connection::Connection,
+            protocol::{
+                shape::{ConnectionExt as _, SK, SO},
+                xproto::{ClipOrdering, ConfigureWindowAux, ConnectionExt as _},
+            },
+        };
+        let Some(RawWindowHandle::Xcb(h)) = raw(window) else { return };
+        let id = h.window.get();
+        if init {
+            let _ = self.connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[]);
+        }
+        let bounds = ConfigureWindowAux::new().x(f32::from(origin.x).round() as i32).y(f32::from(origin.y).round() as i32);
+        let _ = self.connection.configure_window(id, &bounds);
+        let _ = self.connection.flush();
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+impl Platform {
+    fn new(_: &Window, _: &App) -> Option<Self> {
+        None
+    }
+    fn screen(&self, _: &Window, _: Point<Pixels>) -> Option<Point<Pixels>> {
+        None
+    }
+    fn place(&self, _: &Window, _: Point<Pixels>, _: bool) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+    #[test]
+    fn inline_drag_tracks_the_cursor_and_stays_in_the_viewport() {
+        let viewport = size(px(800.), px(600.));
+        let anchor = point(px(83.), px(20.));
+        let label = size(px(113.), px(41.));
+        let position = |x, y| {
+            let p = point(px(x), px(y));
+            p - anchor + inline_offset(p, anchor, label, viewport)
+        };
+        assert_eq!(position(300., 200.), point(px(244.), px(180.)));
+        assert_eq!(position(-20., -50.), point(px(0.), px(0.)));
+        assert_eq!(position(900., 650.), point(px(687.), px(559.)));
+        assert_eq!(inline_offset(anchor, anchor, label, size(px(10.), px(10.))), point(px(0.), px(0.)));
+    }
+}

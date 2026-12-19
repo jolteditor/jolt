@@ -435,3 +435,14 @@ be rediscovered.
   for the tab scrollbar.
 - **Fork** could inset the edge next to the editor so the vertical thumb
   widens on hover just as the horizontal thumb grows taller.
+
+### Drag previews stay inside the window on Wayland
+
+- **Community** uses a separate drag dialog on most desktops. On Wayland,
+  `DockManagerImpl` in `platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt`
+  selects `GlassPaneDragImageView` so the preview is confined to the source window.
+- **Jolt** uses `jolt_ui::drag_image::DragWindow` on macOS, Windows and X11.
+  The Wayland fallback keeps the label at the nearest visible edge. GPUI's
+  Wayland file drag currently passes no icon surface to the compositor.
+- **Fork** could supply a compositor-managed drag icon when GPUI exposes
+  an internal drag session with a custom Wayland icon and cancellation events.

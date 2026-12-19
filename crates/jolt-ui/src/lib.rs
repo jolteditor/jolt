@@ -15,6 +15,7 @@ pub mod combo_box;
 pub mod content_tab;
 pub mod current_theme;
 pub mod dialog;
+pub mod drag_image;
 pub mod field_extensions;
 pub mod fonts;
 pub mod form;

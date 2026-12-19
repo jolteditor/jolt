@@ -4,6 +4,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
 // - platform/platform-api/src/com/intellij/openapi/ui/OnePixelDivider.java
 // - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt
+// - platform/platform-impl/src/com/intellij/ui/docking/impl/DockManagerImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/DockableEditorTabbedContainer.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/SplitAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/CloseEditorsActionBase.java
@@ -105,6 +107,7 @@ pub(super) struct Groups {
     pub next: usize,
     pub floating: BTreeMap<usize, gpui::AnyWindowHandle>,
     pub drag: Option<DragTab>,
+    pub image: Option<gpui::WeakEntity<DragImage>>,
     pub target: Option<(usize, Zone)>,
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
@@ -152,17 +155,77 @@ impl Zone {
 #[derive(Clone, Copy)]
 pub(super) struct DragTab(pub usize, pub usize);
 struct Resize(usize);
-pub(super) struct DragImage(pub Option<SharedString>);
+struct DividerImage;
+impl Render for DividerImage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+struct DragLabel {
+    owner: gpui::WeakEntity<EditorArea>,
+    drag: DragTab,
+    size: gpui::Size<Pixels>,
+}
+impl Render for DragLabel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let DragTab(index, side) = self.drag;
+        let tab = self
+            .owner
+            .update(cx, |area, cx| area.tabs.get(index).map(|_| area.render_tab(index, side, true, true, window, cx)))
+            .ok()
+            .flatten();
+        // DockManagerImpl.DragImageDialog uses 10% transparency. Like
+        // JBTabsImpl.startDropOver, paint the real tab with its own UI font.
+        let theme = cx.theme();
+        div()
+            .w(self.size.width)
+            .h(self.size.height)
+            .overflow_hidden()
+            .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+            .text_size(theme.ui_font_size)
+            .text_color(editor_tabs::foreground(theme))
+            .bg(editor_tabs::background(theme))
+            .opacity(1. - 0.1)
+            .children(tab)
+    }
+}
+
+pub(super) struct DragImage {
+    label: Entity<DragLabel>,
+    popup: Option<std::rc::Rc<jolt_ui::drag_image::DragWindow>>,
+    offset: gpui::Point<Pixels>,
+    size: gpui::Size<Pixels>,
+    source: gpui::AnyWindowHandle,
+}
+impl DragImage {
+    pub fn start(
+        owner: gpui::WeakEntity<EditorArea>,
+        drag: DragTab,
+        size: gpui::Size<Pixels>,
+        offset: gpui::Point<Pixels>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let label = cx.new(|_| DragLabel { owner, drag, size });
+        let source = window.window_handle();
+        cx.new(|cx| {
+            let popup = jolt_ui::drag_image::DragWindow::open(label.clone(), size, window, cx);
+            Self { label, popup, size, offset, source }
+        })
+    }
+    pub fn follow(&self, position: gpui::Point<Pixels>, window: &Window, cx: &mut App) {
+        if let Some(popup) = &self.popup {
+            popup.move_to(window, position, cx)
+        }
+    }
+}
 impl Render for DragImage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().when_some(self.0.clone(), |d, name| {
-            d.bg(editor_tabs::background(cx.theme()))
-                .h(editor_tabs::row_height(cx.theme()))
-                .flex()
-                .items_center()
-                .gap(editor_tabs::ICON_TEXT_GAP)
-                .child(icon(file_icon(&name)))
-                .child(name)
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let inline = window.window_handle() == self.source && !self.popup.as_ref().is_some_and(|p| p.visible());
+        div().when(inline, |d| {
+            let offset = jolt_ui::drag_image::inline_offset(window.mouse_position(), self.offset, self.size, window.viewport_size());
+            d.relative().left(offset.x).top(offset.y).child(self.label.clone())
         })
     }
 }
@@ -514,7 +577,7 @@ impl EditorArea {
             .absolute()
             .when(down, |d| d.top(-zone).left_0().h(zone * 2.).w_full().cursor_row_resize())
             .when(!down, |d| d.left(-zone).top_0().w(zone * 2.).h_full().cursor_col_resize())
-            .on_drag(Resize(id), |_, _, _, cx| cx.new(|_| DragImage(None)));
+            .on_drag(Resize(id), |_, _, _, cx| cx.new(|_| DividerImage));
         let divider = div()
             .relative()
             .flex_none()
