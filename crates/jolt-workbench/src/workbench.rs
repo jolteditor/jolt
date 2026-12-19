@@ -79,6 +79,8 @@ pub struct Workbench {
     bottom_weight: f32,
     /// A tool window's popup menu while it shows.
     context_menu: jolt_ui::popup_menu::ContextMenu,
+    /// The tool window whose header opened `context_menu` (`ToolWindowHeader.isPopupShowing`).
+    header_menu_tool: Option<&'static str>,
     /// The popup a main toolbar button opened.
     toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
     /// Double Shift, which opens Search Everywhere.
@@ -304,6 +306,7 @@ impl Workbench {
             right_weight: 0.25,
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
+            header_menu_tool: None,
             toolbar_popup: None,
             double_shift: Default::default(),
             hovered_tool_window: None,
@@ -1585,9 +1588,25 @@ impl Workbench {
     }
 
     fn tool_options(&mut self, tool: &'static str, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
+        let Some(items) = self.tool_options_entries(tool, cx) else { return };
+        self.header_menu_tool = Some(tool);
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.context_menu,
+            items,
+            position,
+            move |this, id, window, cx| this.tool_option_chosen(tool, &id, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// The gear menu's entries (`ToolWindowImpl.createPopupGroup`), for the docked and the
+    /// floating header alike.
+    pub(super) fn tool_options_entries(&self, tool: &'static str, cx: &App) -> Option<Vec<jolt_ui::popup_menu::MenuEntry>> {
+        use jolt_ui::popup_menu::{ActionShortcuts, MenuEntry, MenuIcon, MenuItem};
         // ToolWindowImpl.GearActionGroup adds the tool window's secondary actions first.
-        let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
+        let current = self.tool_windows.iter().find(|tw| tw.id == tool)?;
         let anchor = current.anchor;
         let mut items = if tool == layout::PROJECT { self.project_view.read(cx).options(cx) } else { vec![] };
         let moves = [
@@ -1609,19 +1628,40 @@ impl Workbench {
                 })
                 .collect(),
         );
+        // `TW.ViewModeGroup` (`ToolWindowViewModeAction.ViewMode`), ActionsBundle `action.*Mode.text`:
+        // Dock Pinned and Float work; the others are unported.
         let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
         mode.enabled = matches!(tool, layout::PROJECT | "Commit" | "Version Control");
+        let floating = self.floating.contains_key(tool);
         mode.submenu = Some(
-            ["Docked", "Float"]
-                .into_iter()
-                .map(|label| {
-                    let mut item = MenuItem::new(label, label);
-                    item.icon =
-                        if (label == "Float") == self.floating.contains_key(tool) { MenuIcon::Checked } else { MenuIcon::Unchecked };
-                    MenuEntry::Item(item)
-                })
-                .collect(),
+            [
+                ("DockPinnedMode", "Dock Pinned", !floating, true),
+                ("DockUnpinnedMode", "Dock Unpinned", false, false),
+                ("UndockMode", "Undock", false, false),
+                ("FloatMode", "Float", floating, true),
+                ("WindowMode", "Window", false, false),
+            ]
+            .into_iter()
+            .map(|(id, label, checked, ported)| {
+                let mut item = MenuItem::new(id, label);
+                item.icon = if checked { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                item.enabled = ported;
+                item.unported = !ported;
+                MenuEntry::Item(item)
+            })
+            .collect(),
         );
+        // `GearActionGroup`: Speed Search after the tool window's own actions (ActionsBundle
+        // `action.SpeedSearch.text`), unported here.
+        // The Project view's options already hold it, working.
+        let has_speed_search = items.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.text.as_ref() == "Speed Search"));
+        if !has_speed_search {
+            if !items.is_empty() {
+                items.push(MenuEntry::Separator);
+            }
+            items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("SpeedSearch", "Speed Search") }));
+        }
+        items.push(MenuEntry::Separator);
         items.push(MenuEntry::Item(mode));
         items.push(MenuEntry::Item(dock));
         let mut resize = MenuItem::new("Resize", "Resize");
@@ -1644,74 +1684,77 @@ impl Workbench {
         items.push(MenuEntry::Item(resize));
         items.push(MenuEntry::Separator);
         items.push(MenuEntry::Item(MenuItem::new("RemoveStripeButton", "Remove from Sidebar")));
-        ContextMenu::show(
-            self,
-            |this| &mut this.context_menu,
-            items,
-            position,
-            move |this, id, window, cx| {
-                if id == "Float" {
-                    this.float_tool(tool, window, cx);
-                    return;
-                }
-                if id == "Docked" {
-                    this.redock(tool, window, cx);
-                    return;
-                }
-                if let Some(&(_, side, split)) = moves.iter().find(|m| m.0 == id.as_ref()) {
-                    this.redock(tool, window, cx);
-                    this.hide_tool_window(tool, window, cx);
-                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == tool) {
-                        tw.anchor = side;
-                        tw.split = split;
-                    }
-                    this.show_tool_window(tool, window, cx);
-                } else if id == "ProjectView.CustomizeTrees" {
-                    jolt_settings::open_filtered(
-                        Some((this.toolbar.project_name.clone(), this.root.clone())),
-                        "preferences.lookFeel",
-                        "Tree Views",
-                        cx,
-                    )
-                } else if id == "RemoveStripeButton" {
-                    this.redock(tool, window, cx);
-                    this.hide_tool_window(tool, window, cx);
-                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == tool) {
-                        tw.on_stripe = false
-                    }
-                } else if id.starts_with("ResizeToolWindow") {
-                    // WindowAction.getPreferredDelta uses a JLabel("W"). hScrollChars and vScrollChars both default to five.
-                    let theme = cx.theme();
-                    let delta = if anchor == Anchor::Bottom {
-                        jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).line_height()
-                    } else {
-                        jolt_ui::text_metrics::java_string_width(
-                            "W",
-                            &jolt_ui::fonts::ui_font(&theme.ui_font_family),
-                            theme.ui_font_size,
-                            window,
-                        )
-                    };
-                    let grow = match anchor {
-                        Anchor::Left => id.ends_with("Right"),
-                        Anchor::Right => id.ends_with("Left"),
-                        Anchor::Bottom => id.ends_with("Up"),
-                    };
-                    let (left, right, bottom) = this.fitted_sizes(window, cx);
-                    let size = match anchor {
-                        Anchor::Left => left,
-                        Anchor::Right => right,
-                        Anchor::Bottom => bottom,
-                    };
-                    this.resize_docked(anchor, size + delta * if grow { 5. } else { -5. }, window, cx)
-                } else {
-                    this.activate(tool, window, cx);
-                    this.project_view.update(cx, |view, cx| view.option(&id, window, cx));
-                }
-            },
-            window,
-            cx,
-        );
+        // `ToolWindowImpl.createPopupGroup` ends with `HelpAction`, IntelliJ's web help.
+        items.push(MenuEntry::Separator);
+        items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("HelpTopics", "Help") }));
+        Some(items)
+    }
+
+    /// Runs a gear menu choice in the main window.
+    pub(super) fn tool_option_chosen(&mut self, tool: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
+        let anchor = current.anchor;
+        let moves = [
+            ("Left Top", Anchor::Left, false),
+            ("Left Bottom", Anchor::Left, true),
+            ("Bottom Left", Anchor::Bottom, false),
+            ("Bottom Right", Anchor::Bottom, true),
+            ("Right Bottom", Anchor::Right, true),
+            ("Right Top", Anchor::Right, false),
+        ];
+        if id == "FloatMode" {
+            self.float_tool(tool, window, cx);
+            return;
+        }
+        if id == "DockPinnedMode" {
+            self.redock(tool, window, cx);
+            return;
+        }
+        if let Some(&(_, side, split)) = moves.iter().find(|m| m.0 == id) {
+            self.redock(tool, window, cx);
+            self.hide_tool_window(tool, window, cx);
+            if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == tool) {
+                tw.anchor = side;
+                tw.split = split;
+            }
+            self.show_tool_window(tool, window, cx);
+        } else if id == "ProjectView.CustomizeTrees" {
+            jolt_settings::open_filtered(
+                Some((self.toolbar.project_name.clone(), self.root.clone())),
+                "preferences.lookFeel",
+                "Tree Views",
+                cx,
+            )
+        } else if id == "RemoveStripeButton" {
+            self.redock(tool, window, cx);
+            self.hide_tool_window(tool, window, cx);
+            if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == tool) {
+                tw.on_stripe = false
+            }
+        } else if id.starts_with("ResizeToolWindow") {
+            // WindowAction.getPreferredDelta uses a JLabel("W"). hScrollChars and vScrollChars both default to five.
+            let theme = cx.theme();
+            let delta = if anchor == Anchor::Bottom {
+                jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).line_height()
+            } else {
+                jolt_ui::text_metrics::java_string_width("W", &jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window)
+            };
+            let grow = match anchor {
+                Anchor::Left => id.ends_with("Right"),
+                Anchor::Right => id.ends_with("Left"),
+                Anchor::Bottom => id.ends_with("Up"),
+            };
+            let (left, right, bottom) = self.fitted_sizes(window, cx);
+            let size = match anchor {
+                Anchor::Left => left,
+                Anchor::Right => right,
+                Anchor::Bottom => bottom,
+            };
+            self.resize_docked(anchor, size + delta * if grow { 5. } else { -5. }, window, cx)
+        } else {
+            self.activate(tool, window, cx);
+            self.project_view.update(cx, |view, cx| view.option(&id, window, cx));
+        }
     }
 
     fn project_panes(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1746,6 +1789,7 @@ impl Workbench {
         let context = FileContext { path: path.to_owned(), is_directory: path.is_dir(), annotated: false, vcs: None };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
+        self.header_menu_tool = Some(layout::PROJECT);
         jolt_ui::popup_menu::ContextMenu::show_list_styled(
             self,
             |this| &mut this.context_menu,
@@ -2880,7 +2924,9 @@ impl Workbench {
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
         // toolbar show while the tool window is active or under the mouse, and always while it is
         // narrower than 120 pixels (`showsHeaderIconsAlways`).
-        let icons_visible = active || self.hovered_tool_window == Some(id) || self.decorator_width(tw.anchor, window, cx) < px(120.);
+        let popup_showing = self.header_menu_tool == Some(id) && self.context_menu.is_open();
+        let icons_visible =
+            active || self.hovered_tool_window == Some(id) || popup_showing || self.decorator_width(tw.anchor, window, cx) < px(120.);
 
         // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
         // against the right edge, overflowing past the left one when the header is narrower; the

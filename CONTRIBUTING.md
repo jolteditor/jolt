@@ -135,6 +135,10 @@ start unported: a presenter that decides an item's state calls `set_enabled`, wh
 mark, and one that only shows an item disabled leaves it. The native menu bar can't draw over its
 items, so an unported one ends with "(unported)".
 
+Don't leave out what IntelliJ shows. A menu, toolbar or dialog lists every entry IntelliJ's has, in
+its order, with the ones Jolt lacks marked, so that nothing missing goes unnoticed. Build menus from
+IntelliJ's action groups where they exist rather than by hand.
+
 ### Record fork candidates
 
 When a port reproduces something only for compatibility, add it to
