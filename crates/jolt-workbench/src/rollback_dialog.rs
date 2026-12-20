@@ -71,7 +71,7 @@ impl RollbackDialog {
         let changes = repository.status().map(|status| status.changes).unwrap_or_default();
         let module = project_root.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
         let name = project_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let nodes = stage_tree::commit_changes(&changes, &module, &name);
+        let nodes = stage_tree::commit_changes(&changes, &module, &name, Default::default());
         let included: HashSet<PathBuf> =
             changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()).collect();
         let view = cx.weak_entity();

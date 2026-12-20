@@ -289,6 +289,10 @@ pub(crate) fn describe_open(cx: &App) -> Vec<String> {
                     ListEntry::Header(text) => out.push_str(&format!("--- {text}\n")),
                     ListEntry::Item(item) => {
                         let mut flags = Vec::new();
+                        // A toggle that is on shows the check mark (`checked`).
+                        if item.icon.as_deref() == Some("darcula/checkmark.svg") {
+                            flags.push("checked");
+                        }
                         if !item.enabled {
                             flags.push("disabled");
                         }

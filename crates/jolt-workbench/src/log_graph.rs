@@ -31,6 +31,37 @@ pub struct EdgeHalf {
     pub color: i32,
 }
 
+/// `PrintElementGeneratorImpl.SAMPLE_SIZE` and `K`: the rows the recommended width looks at, and
+/// how much less the last of them weighs than the first.
+const SAMPLE_SIZE: usize = 20000;
+const K: f64 = 0.1;
+
+/// `PrintElementGeneratorImpl.calculateRecommendedWidth`: the edges crossing between rows (the
+/// more of those above and below each row), averaged over the first `SAMPLE_SIZE` rows with
+/// weights falling from the first row to `K` times as much at the last, plus their standard
+/// deviation, rounded. A sum that rounding leaves a hair below its square gives no deviation,
+/// and the width rounds from NaN to 0, as `Math.round` does.
+pub fn recommended_width(rows: &[Row]) -> usize {
+    match rows.len() {
+        0 => return 0,
+        1 => return 1,
+        _ => {}
+    }
+    let n = rows.len().min(SAMPLE_SIZE);
+    let (mut sum, mut sum_squares) = (0f64, 0f64);
+    for (i, row) in rows.iter().take(n).enumerate() {
+        let above = row.edges.iter().filter(|edge| !edge.down).count();
+        let below = row.edges.iter().filter(|edge| edge.down).count();
+        let width = above.max(below) as f64;
+        let weight = 2. / (n as f64 * (K + 1.)) * (1. + (K - 1.) * i as f64 / (n as f64 - 1.));
+        sum += width * weight;
+        sum_squares += width * width * weight;
+    }
+    let deviation = (sum_squares - sum * sum).sqrt();
+    let width = (sum + deviation + 0.5).floor();
+    if width.is_nan() { 0 } else { width as usize }
+}
+
 /// An element of a row: a node, or an edge between two rows (up above down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Element {

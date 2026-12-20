@@ -131,6 +131,23 @@ impl ChangeRequest {
         Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0 }
     }
 
+    /// A change between two commits' files (`Change` with two `GitContentRevision`s), as the log's
+    /// changes browser has them.
+    pub(crate) fn revisions(root: &Path, change: &crate::log_changes::LogChange) -> Self {
+        let side = |side: &Option<crate::log_changes::Side>| {
+            side.as_ref().map(|side| (Revision::Commit(side.hash.clone()), root.join(&side.path)))
+        };
+        Self {
+            root: root.to_path_buf(),
+            before: side(&change.before),
+            after: side(&change.after),
+            staging: false,
+            titles: None,
+            included: None,
+            group: 0,
+        }
+    }
+
     /// `ChangeDiffRequestProducer.getRequestTitle`: `DiffRequestFactoryImpl.getTitleForModification`.
     pub(crate) fn title(&self) -> String {
         let paths = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));

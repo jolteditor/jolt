@@ -140,6 +140,21 @@ fn install(cx: &mut App) {
             }
         }
     }
+    // Keymap actions a component registers on itself (`registerCustomShortcutSet`), plain keys
+    // included, bound only where that component has the focus: `ScrollingUtil`'s on tables and
+    // the log table's own.
+    for (context, ids) in jolt_workbench::component_keymap_actions() {
+        let predicate = Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse(context).expect("a valid context predicate")));
+        for id in ids {
+            for shortcut in system.keymap.shortcuts(id) {
+                let action = Box::new(PerformAction { id: id.into() });
+                match KeyBinding::load(&shortcut.to_string(), action, predicate.clone(), false, None, cx) {
+                    Ok(binding) => bindings.push(binding),
+                    Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
+                }
+            }
+        }
+    }
     cx.bind_keys(bindings);
 
     // Popup menus build their entries from the same registry and keymap.

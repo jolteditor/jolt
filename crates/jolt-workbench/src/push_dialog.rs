@@ -537,7 +537,7 @@ impl PushDialog {
     }
 
     fn show_changes(&mut self, changes: Option<Vec<Change>>, cx: &mut Context<Self>) {
-        let nodes = changes.as_ref().map(|changes| stage_tree::commit_changes(changes, &self.module, &self.root_name));
+        let nodes = changes.as_ref().map(|changes| stage_tree::commit_changes(changes, &self.module, &self.root_name, Default::default()));
         let roots = nodes.as_deref().map(stage_tree::tree_nodes).unwrap_or_default();
         let empty: SharedString = if changes.is_some() { "No differences".into() } else { "No commits selected".into() };
         self.changes = nodes;

@@ -21,7 +21,7 @@ use jolt_ui::{ActiveTheme as _, FontMetrics};
 use crate::log_view::{RefColor, label_icon_width, paint_label_icon};
 
 /// `CommitDetailsPanel.SIDE_BORDER`, `INTERNAL_BORDER` and `EXTERNAL_BORDER`.
-const SIDE_BORDER: f32 = 14.;
+pub(crate) const SIDE_BORDER: f32 = 14.;
 const INTERNAL_BORDER: f32 = 10.;
 const EXTERNAL_BORDER: f32 = 14.;
 /// `ReferencesPanel.H_GAP`: between labels, and before the first (`FlowLayout`).

@@ -20,6 +20,7 @@ mod git_operations;
 mod git_options;
 mod island;
 mod line_status_popup;
+mod log_changes;
 mod log_filter;
 mod log_graph;
 mod log_view;
@@ -81,10 +82,20 @@ impl OpenProjects {
     }
 }
 
+/// The keymap actions components register on themselves, by the key context they are bound in
+/// while the component has the focus.
+pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
+    vec![
+        (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
+        (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
+        (log_view::CHANGES_KEY_CONTEXT, log_view::CHANGES_ACTIONS.to_vec()),
+    ]
+}
+
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
-    crate::log_view::bind_keys(cx);
+    jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
     jolt_ui::text_field::bind_keys(cx);
@@ -163,6 +174,13 @@ pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Re
 
 /// The files with unsaved changes in a window's workbench, for development tools; none when the
 /// window holds no workbench.
+/// The Git log table's selection, for the debug port: the selected rows, the anchor, the lead,
+/// the rows in view and the view's offset, as the reference's `tablesel` reports a table's.
+pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
+    let workbench = window.root::<workbench::Workbench>().flatten()?;
+    Some(workbench.read(cx).log_view().read(cx).describe_selection())
+}
+
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
     Some(workbench.read(cx).unsaved_files(cx))

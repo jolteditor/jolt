@@ -827,6 +827,39 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
+    /// Selects nodes (`JTree.setSelectionPaths`, which expands their ancestors while
+    /// `expandsSelectedPaths`), the last one the lead and the anchor; nodes the tree doesn't
+    /// hold are left out.
+    pub fn select_many(&mut self, ids: Vec<T>, cx: &mut Context<Self>) {
+        fn path_to<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, path: &mut Vec<T>) -> bool {
+            for node in nodes {
+                if &node.id == id {
+                    return true;
+                }
+                path.push(node.id.clone());
+                if path_to(&node.children, id, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let mut found = Vec::new();
+        for id in ids {
+            let mut ancestors = Vec::new();
+            if path_to(&self.roots, &id, &mut ancestors) {
+                self.expanded.extend(ancestors);
+                found.push(id);
+            }
+        }
+        self.rebuild_rows();
+        self.selected = found.pop();
+        self.also_selected = found;
+        self.anchor = self.selected.clone();
+        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        cx.notify();
+    }
+
     /// Where a popup for the selection shows (`JBPopupFactory.guessBestPopupLocation`): 2 pixels
     /// into the selected row's renderer and a pixel above its bottom, in window coordinates.
     pub fn popup_location(&self) -> Option<Point<Pixels>> {
@@ -974,8 +1007,9 @@ impl<T: TreeId> Tree<T> {
         if self.is_separator(&row.id) {
             return;
         }
-        // `BasicTreeUI.selectPathForEvent`: a toggle or an extension keeps the other rows.
-        let toggle = event.modifiers.platform || event.modifiers.control;
+        // `BasicTreeUI.selectPathForEvent`: a toggle (the menu shortcut key) or an extension keeps
+        // the other rows.
+        let toggle = event.modifiers.secondary(cx);
         if self.multiple && !self.popup && (toggle || event.modifiers.shift) {
             let lead = row.id.clone();
             if event.modifiers.shift {
@@ -1059,6 +1093,11 @@ impl<T: TreeId> Tree<T> {
         }
         let custom_control = self.custom_controls.as_ref().and_then(|control| control(&row.id));
         let selected = self.is_selected(&row.id);
+        // `DefaultTreeUI.paint`: with several rows selected, a selected row's selection joins the
+        // selected rows above and below it, square on those sides.
+        let several = selected && !self.also_selected.is_empty();
+        let neighbour = |index: Option<usize>| index.and_then(|index| self.rows.get(index)).is_some_and(|row| self.is_selected(&row.id));
+        let (joined_top, joined_bottom) = (several && neighbour(index.checked_sub(1)), several && neighbour(Some(index + 1)));
         let hovered = self.hovered.as_ref() == Some(&row.id);
         let state =
             CellState { index, depth: row.depth, leaf: row.leaf, expanded: row.expanded, selected, focused, hovered, row_height: height };
@@ -1110,7 +1149,13 @@ impl<T: TreeId> Tree<T> {
                 // control or renderer offset)`).
                 TreeStyle::Default => {
                     let start = if row.leaf { layout.renderer_x(row.depth) } else { layout.control_x(row.depth) };
-                    let selection = div().absolute().top_0().bottom_0().rounded(radius).bg(background);
+                    let selection = div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .when(!joined_top, |d| d.rounded_tl(radius).rounded_tr(radius))
+                        .when(!joined_bottom, |d| d.rounded_bl(radius).rounded_br(radius))
+                        .bg(background);
                     match (view, renderer_right) {
                         (Some((view_x, view_width)), Some(renderer_right)) => {
                             let left = (view_x + HORIZONTAL_SELECTION_OFFSET).min(start);

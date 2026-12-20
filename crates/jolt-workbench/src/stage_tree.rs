@@ -116,6 +116,23 @@ pub(crate) struct Node {
     /// The files under the node, for its count (`getFileCount`).
     pub files: usize,
     pub children: Vec<Node>,
+    /// A file's folder, shown after its name while the tree doesn't group by directory
+    /// (`ChangesBrowserNode.appendParentPath`).
+    pub location: Option<String>,
+}
+
+/// The tree's grouping keys (`ChangesGroupingSupport`, both on by default): by directory
+/// (`DirectoryChangesGroupingPolicy`) and by module (`ModuleChangesGroupingPolicy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Grouping {
+    pub directory: bool,
+    pub module: bool,
+}
+
+impl Default for Grouping {
+    fn default() -> Self {
+        Self { directory: true, module: true }
+    }
 }
 
 impl Node {
@@ -178,14 +195,15 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
             file: None,
             files: untracked.len(),
             children: Vec::new(),
+            location: None,
         });
     } else if !untracked.is_empty() {
         files.entry(Kind::Unstaged).or_default().extend(untracked);
     }
     for (kind, entries) in files {
-        let children = group(kind, entries, module, name);
+        let children = group(kind, entries, module, name, Grouping::default());
         let count = children.iter().map(|child| child.files).sum();
-        nodes.push(Node { id: NodeId::Kind(kind), text: kind.text().into(), file: None, files: count, children });
+        nodes.push(Node { id: NodeId::Kind(kind), text: kind.text().into(), file: None, files: count, children, location: None });
     }
     nodes.sort_by_key(|node| node.id.kind());
     nodes
@@ -194,7 +212,7 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
 /// A commit's changes as `VcsLogChangesBrowser` shows them (`TreeModelBuilder.setChanges`): by
 /// module and directory, with no kind node above them. Their ids take `Kind::Staged`, which only
 /// keeps them apart from other trees' ids.
-pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<Node> {
+pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str, grouping: Grouping) -> Vec<Node> {
     let entries = changes
         .iter()
         .map(|change| FileEntry {
@@ -204,7 +222,7 @@ pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: 
             orig_path: change.old_path.clone(),
         })
         .collect();
-    group(Kind::Staged, entries, module, name)
+    group(Kind::Staged, entries, module, name, grouping)
 }
 
 /// A node as `ChangesBrowserNodeRenderer` draws it: a kind in bold with its count, the module
@@ -234,7 +252,12 @@ pub(crate) fn node_cell(
         }
         NodeId::File(_, _, path) => {
             let status = node.file.as_ref().and_then(|file| file.status);
-            cell.icon(file_icon(path)).append(Fragment::new(node.text.clone(), crate::commit_view::status_color(status, theme)))
+            let cell = cell.icon(file_icon(path)).append(Fragment::new(node.text.clone(), crate::commit_view::status_color(status, theme)));
+            // `GRAYED_ATTRIBUTES` after `spaceAndThinSpace`.
+            match &node.location {
+                Some(location) => cell.append(Fragment::new(format!("{thin_space}{location}"), grey)),
+                None => cell,
+            }
         }
     }
 }
@@ -270,25 +293,71 @@ impl Folder {
 
 /// The files of a kind grouped by module and directory (`ModuleChangesGroupingPolicy`,
 /// `DirectoryChangesGroupingPolicy`): files in the project go under its module node, the
-/// module's own folder merged into it; others under folders from the repository root.
-fn group(kind: Kind, entries: Vec<FileEntry>, module: &Path, name: &str) -> Vec<Node> {
-    let mut in_module = Folder::default();
-    let mut outside = Folder::default();
+/// module's own folder merged into it; others under folders from the repository root. Without
+/// the module key every file goes under folders from the repository root; without the directory
+/// key the files are listed flat, each with its folder (`VcsPresentablePath` from the single
+/// root: the repository's name for its own files).
+fn group(kind: Kind, entries: Vec<FileEntry>, module: &Path, name: &str, grouping: Grouping) -> Vec<Node> {
+    let mut in_module = Vec::new();
+    let mut outside = Vec::new();
     for entry in entries {
         let parent = entry.path.parent().unwrap_or(Path::new(""));
-        match parent.strip_prefix(module) {
-            Ok(relative) => in_module.insert(&components(relative), entry),
-            Err(_) => outside.insert(&components(parent), entry),
+        if grouping.module && parent.starts_with(module) {
+            in_module.push(entry);
+        } else {
+            outside.push(entry);
         }
     }
+    let children = |entries: Vec<FileEntry>, base: &Path| {
+        if grouping.directory {
+            let mut folder = Folder::default();
+            for entry in entries {
+                let parent = entry.path.parent().unwrap_or(Path::new(""));
+                folder.insert(&components(parent.strip_prefix(base).unwrap_or(parent)), entry);
+            }
+            folder_children(kind, folder, base)
+        } else {
+            flat_files(kind, entries, name)
+        }
+    };
     let mut nodes = Vec::new();
-    if !in_module.files.is_empty() || !in_module.folders.is_empty() {
-        let children = folder_children(kind, in_module, module);
+    if !in_module.is_empty() {
+        let children = children(in_module, module);
         let files = children.iter().map(|child| child.files).sum();
-        nodes.push(Node { id: NodeId::Module(kind), text: name.to_owned(), file: None, files, children });
+        nodes.push(Node { id: NodeId::Module(kind), text: name.to_owned(), file: None, files, children, location: None });
     }
-    nodes.extend(folder_children(kind, outside, Path::new("")));
+    nodes.extend(children(outside, Path::new("")));
     nodes
+}
+
+/// Files without directory nodes, ordered as `ChangesComparator` orders a flat list: by name,
+/// then by path.
+fn flat_files(kind: Kind, entries: Vec<FileEntry>, root_name: &str) -> Vec<Node> {
+    let mut files: Vec<Node> = entries
+        .into_iter()
+        .map(|entry| {
+            let location = match entry.path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+                Some(parent) => parent.to_string_lossy().into_owned(),
+                None => root_name.to_owned(),
+            };
+            let mut node = file_node(kind, entry);
+            node.location = Some(location);
+            node
+        })
+        .collect();
+    files.sort_by(|a, b| compare_paths(node_path(a), false, node_path(b), false, true));
+    files
+}
+
+fn file_node(kind: Kind, entry: FileEntry) -> Node {
+    Node {
+        id: NodeId::File(kind, entry.kind, entry.path.clone()),
+        text: entry.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+        file: Some(entry),
+        files: 1,
+        children: Vec::new(),
+        location: None,
+    }
 }
 
 fn components(path: &Path) -> Vec<String> {
@@ -313,21 +382,11 @@ fn folder_children(kind: Kind, folder: Folder, path: &Path) -> Vec<Node> {
             }
             let children = folder_children(kind, sub, &sub_path);
             let files = children.iter().map(|child| child.files).sum();
-            Node { id: NodeId::Directory(kind, sub_path), text, file: None, files, children }
+            Node { id: NodeId::Directory(kind, sub_path), text, file: None, files, children, location: None }
         })
         .collect();
     directories.sort_by(|a, b| compare_paths(node_path(a), true, node_path(b), true, true));
-    let mut files: Vec<Node> = folder
-        .files
-        .into_iter()
-        .map(|entry| Node {
-            id: NodeId::File(kind, entry.kind, entry.path.clone()),
-            text: entry.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            file: Some(entry),
-            files: 1,
-            children: Vec::new(),
-        })
-        .collect();
+    let mut files: Vec<Node> = folder.files.into_iter().map(|entry| file_node(kind, entry)).collect();
     files.sort_by(|a, b| compare_paths(node_path(a), false, node_path(b), false, true));
     directories.extend(files);
     directories

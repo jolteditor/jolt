@@ -34,6 +34,7 @@ pub mod java2d;
 pub mod jb_list;
 pub mod link_label;
 pub mod list_popup;
+pub mod list_selection;
 pub mod mnemonic;
 pub mod name_matcher;
 pub mod notification_balloon;

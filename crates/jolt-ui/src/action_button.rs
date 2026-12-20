@@ -38,6 +38,7 @@ fn capture_bounds(element: gpui::Div) -> (gpui::Div, std::rc::Rc<std::cell::Cell
 }
 
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement, Clone)]
 pub struct ActionButton {
@@ -61,6 +62,8 @@ pub struct ActionButton {
     /// The press reaches the parent, which drags the button (`MouseDragHelper.setComponentDraggable`).
     draggable: bool,
     on_click: Option<ClickHandler>,
+    /// A click that opens a popup underneath the button, given the button's bounds.
+    on_click_bounds: Option<BoundsHandler>,
 }
 
 impl ActionButton {
@@ -96,6 +99,7 @@ impl ActionButton {
             stroke: None,
             dropdown: false,
             on_click: None,
+            on_click_bounds: None,
         }
     }
 
@@ -175,6 +179,13 @@ impl ActionButton {
 
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(std::rc::Rc::new(handler));
+        self
+    }
+
+    /// A click given the button's window bounds, for a popup group's button, whose popup shows
+    /// underneath it (`ActionButton.showActionGroupPopup`).
+    pub fn on_click_bounds(mut self, handler: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click_bounds = Some(std::rc::Rc::new(handler));
         self
     }
 }
@@ -259,6 +270,13 @@ impl ActionButton {
         }
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        if let Some(handler) = self.on_click_bounds {
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+            let painted = bounds.clone();
+            button = button
+                .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .on_click(move |_, window, cx| handler(&bounds.get(), window, cx));
         }
         button.child(with_mark(icon))
     }

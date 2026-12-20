@@ -596,3 +596,39 @@ be rediscovered.
   kept for now, to be decided later.
 - **Fork** could keep the journal and drop the conflict dialog for a file that didn't change
   since the journal was written.
+
+## Tables and lists
+
+### Page moves and arrow moves start from different rows
+
+- **IntelliJ:** `ScrollingUtil._move` (Up, Down) steps from the selection's lead, while
+  `movePageUp` and `movePageDown` step from its first selected row and then call
+  `ensureIndexIsVisible(index, 0)`, which scrolls the selected row toward the middle of the view
+  after the page scroll put it at the top or bottom. A page move after Shift-extending upward
+  jumps from the top of the selection, not from where the user was, and the view settles at a
+  position neither page-aligned nor centered.
+- **Jolt** reproduces both in `jolt_ui::list_selection` (`move_by`, `move_page_up`,
+  `move_page_down`), with `JBViewport.scrollRectToVisible`'s cutting of the rectangle to the
+  viewport's height.
+- **Fork** could page from the lead, keep the moved-to row where the page put it, and select a
+  range when paging with Shift from the same anchor rule as the arrows.
+
+### Left and Right are registered twice on the log table
+
+- **IntelliJ:** `ScrollingUtil.installActions` registers Left and Right on every table to move to
+  its first and last rows, and the log's keymap actions Go to Child and Go to Parent take the
+  same keys; the keymap wins, so the table's registration never runs there, while plain tables
+  jump to their ends on an arrow that elsewhere moves sideways.
+- **Jolt** binds the log's keymap actions in a key context nested inside `ScrollingUtil`'s, so they
+  win the same way (`log_view::TABLE_ACTIONS`).
+- **Fork** could drop Left and Right from `ScrollingUtil` and keep Home and End for the ends.
+
+### The graph's recommended width rounds from NaN
+
+- **IntelliJ:** `PrintElementGeneratorImpl.calculateRecommendedWidth` adds the weighted standard
+  deviation, `sqrt(sumSquares - average²)`, to the average width. For a graph whose rows are all
+  as wide (a linear history), rounding leaves `sumSquares` a hair below `average²`, the square
+  root is NaN and `Math.round` turns the width into 0; the subjects then start after each row's
+  own graph only.
+- **Jolt** computes it the same way (`log_graph::recommended_width`) and keeps the NaN's 0.
+- **Fork** could clamp the variance at 0, or lay the subjects out by the widest row in view.

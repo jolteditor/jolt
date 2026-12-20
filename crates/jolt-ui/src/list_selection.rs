@@ -1,0 +1,569 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/ScrollingUtil.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogNewUiCellWrapper.kt
+
+//! A table's or list's rows selection as Swing keeps it (`ListSelectionModel` in
+//! `MULTIPLE_INTERVAL_SELECTION`: selected rows, an anchor and a lead), changed the way a `JTable`
+//! changes it on clicks (`changeSelection`) and keys (`BasicTableUI`'s actions), and by
+//! `ScrollingUtil`'s moves, which IntelliJ installs on its tables (`installActions`) with the
+//! viewport's scrolling (`JViewport.scrollRectToVisible`) that follows them.
+//!
+//! The Swing rules are those of the reference build, as its inspection port reports the
+//! selection, anchor, lead and view after each click and key.
+
+use std::collections::BTreeSet;
+
+use gpui::{App, KeyBinding, SharedString};
+
+/// The key context of a component with `ScrollingUtil`'s actions installed, where the keymap's
+/// caret moves (`ACTIONS`) and the keys `maybeInstallDefaultShortcuts` adds are bound.
+pub const SCROLLING_KEY_CONTEXT: &str = "ScrollingUtil";
+
+/// The key context of a table's own keys (`BasicTableUI`'s `Table.ancestorInputMap`), around the
+/// focused table so that `ScrollingUtil`'s bindings take a key first.
+pub const TABLE_KEY_CONTEXT: &str = "JTable";
+
+/// The keymap actions `ScrollingUtil.installActions` registers on a table, by their shortcuts
+/// (`CommonShortcuts.getMoveUp` and the rest), and the action of the table's action map each
+/// performs.
+pub const ACTIONS: [(&str, &str); 6] = [
+    ("EditorUp", "selectPreviousRow"),
+    ("EditorDown", "selectNextRow"),
+    ("EditorPageUp", "scrollUp"),
+    ("EditorPageDown", "scrollDown"),
+    ("EditorLineStart", "MOVE_HOME"),
+    ("EditorLineEnd", "MOVE_END"),
+];
+
+/// A key that performs an action of a table's action map (`ActionMap`), by the action's name.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = jolt, no_json)]
+pub struct TableKey {
+    pub action: SharedString,
+}
+
+/// The keys of a table with `ScrollingUtil`'s actions: those `maybeInstallDefaultShortcuts` puts in
+/// its focused input map and the plain arrows `installActions` registers, in
+/// `SCROLLING_KEY_CONTEXT`; and the table's own (`BasicTableUI`), as the reference's
+/// `Table.ancestorInputMap` has them, in `TABLE_KEY_CONTEXT`. Only the selection's keys are
+/// bound: copying and pasting go through the keymap's actions, and the column moves don't apply
+/// to a table that selects rows.
+pub fn bind_keys(cx: &mut App) {
+    let scrolling = [
+        ("pageup", "scrollUp"),
+        ("pagedown", "scrollDown"),
+        ("up", "selectPreviousRow"),
+        ("down", "selectNextRow"),
+        ("home", "selectFirstRow"),
+        ("end", "selectLastRow"),
+        ("left", "MOVE_HOME"),
+        ("right", "MOVE_END"),
+    ];
+    #[cfg(target_os = "macos")]
+    let select_all = "cmd-a";
+    #[cfg(not(target_os = "macos"))]
+    let select_all = "ctrl-a";
+    let table = [
+        (select_all, "selectAll"),
+        ("ctrl-a", "selectAll"),
+        ("ctrl-home", "selectFirstRow"),
+        ("ctrl-end", "selectLastRow"),
+        ("shift-up", "selectPreviousRowExtendSelection"),
+        ("shift-down", "selectNextRowExtendSelection"),
+        ("shift-pageup", "scrollUpExtendSelection"),
+        ("shift-pagedown", "scrollDownExtendSelection"),
+        ("ctrl-shift-home", "selectFirstRowExtendSelection"),
+        ("ctrl-shift-end", "selectLastRowExtendSelection"),
+    ];
+    let bindings = scrolling
+        .into_iter()
+        .map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(SCROLLING_KEY_CONTEXT)))
+        .chain(table.into_iter().map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(TABLE_KEY_CONTEXT))));
+    cx.bind_keys(bindings.collect::<Vec<_>>());
+}
+
+/// The action a keymap action performs in a table with `ScrollingUtil`'s actions, if it is one of
+/// them.
+pub fn scrolling_action(id: &str) -> Option<&'static str> {
+    ACTIONS.iter().find(|(keymap, _)| *keymap == id).map(|(_, action)| *action)
+}
+
+/// The rows selected, with an anchor and a lead (`DefaultListSelectionModel`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListSelection {
+    rows: BTreeSet<usize>,
+    anchor: Option<usize>,
+    lead: Option<usize>,
+}
+
+/// Where a selected row sits in a run of selected rows (`VcsLogNewUiCellWrapper.SelectedRowType`),
+/// which rounds the run's outer corners only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowShape {
+    Single,
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl ListSelection {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// One row selected, the anchor and lead.
+    pub fn single(row: usize) -> Self {
+        let mut selection = Self::new();
+        selection.set_interval(row, row);
+        selection
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn contains(&self, row: usize) -> bool {
+        self.rows.contains(&row)
+    }
+
+    /// The selected rows from the top (`getSelectedRows`).
+    pub fn rows(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.rows.iter().copied()
+    }
+
+    /// The only selected row, if one is.
+    pub fn single_row(&self) -> Option<usize> {
+        (self.rows.len() == 1).then(|| self.rows.first().copied()).flatten()
+    }
+
+    pub fn min(&self) -> Option<usize> {
+        self.rows.first().copied()
+    }
+
+    pub fn max(&self) -> Option<usize> {
+        self.rows.last().copied()
+    }
+
+    pub fn anchor(&self) -> Option<usize> {
+        self.anchor
+    }
+
+    pub fn lead(&self) -> Option<usize> {
+        self.lead
+    }
+
+    fn range(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
+        a.min(b)..=a.max(b)
+    }
+
+    /// `setSelectionInterval`: only the rows from `anchor` to `lead`.
+    pub fn set_interval(&mut self, anchor: usize, lead: usize) {
+        self.rows = Self::range(anchor, lead).collect();
+        self.anchor = Some(anchor);
+        self.lead = Some(lead);
+    }
+
+    /// `addSelectionInterval`.
+    pub fn add_interval(&mut self, anchor: usize, lead: usize) {
+        self.rows.extend(Self::range(anchor, lead));
+        self.anchor = Some(anchor);
+        self.lead = Some(lead);
+    }
+
+    /// `removeSelectionInterval`.
+    pub fn remove_interval(&mut self, anchor: usize, lead: usize) {
+        for row in Self::range(anchor, lead) {
+            self.rows.remove(&row);
+        }
+        self.anchor = Some(anchor);
+        self.lead = Some(lead);
+    }
+
+    /// `clearSelection`, which keeps the anchor and the lead.
+    pub fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    /// Forgets the anchor and the lead too, as a model whose rows all changed does.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `JTable.selectAll`: every row, the anchor and the lead where they were.
+    pub fn select_all(&mut self, count: usize) {
+        if count > 0 {
+            self.rows = (0..count).collect();
+        }
+    }
+
+    /// `JTable.changeSelection` for a table that selects rows: a click selects its row alone; with
+    /// `toggle` (the menu shortcut key) it adds or removes the row; with `extend` (Shift) it
+    /// selects the rows from the anchor, and with both it adds them, or removes them while the
+    /// anchor isn't selected. Without an anchor, the first row stands for one, unselected.
+    pub fn change(&mut self, row: usize, toggle: bool, extend: bool) {
+        let (anchor, anchor_selected) = match self.anchor {
+            Some(anchor) => (anchor, self.contains(anchor)),
+            None => (0, false),
+        };
+        match (extend, toggle) {
+            (true, true) if anchor_selected => self.add_interval(anchor, row),
+            (true, true) => self.remove_interval(anchor, row),
+            (true, false) => self.set_interval(anchor, row),
+            (false, true) if self.contains(row) => self.remove_interval(row, row),
+            (false, true) => self.add_interval(row, row),
+            (false, false) => self.set_interval(row, row),
+        }
+    }
+
+    /// The selection carried over to another list of rows: each row where `map` puts it, the rows
+    /// it drops left out.
+    pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        self.rows = self.rows.iter().filter_map(|&row| map(row)).collect();
+        self.anchor = self.anchor.and_then(&map);
+        self.lead = self.lead.and_then(&map);
+    }
+
+    /// `VcsLogNewUiCellWrapper.getSelectedRowType`: a selected row's place in its run.
+    pub fn shape(&self, row: usize) -> RowShape {
+        if self.min() == self.max() {
+            return RowShape::Single;
+        }
+        let above = row.checked_sub(1).is_some_and(|above| self.contains(above));
+        let below = self.contains(row + 1);
+        match (above, below) {
+            (true, true) => RowShape::Middle,
+            (true, false) => RowShape::Bottom,
+            (false, true) => RowShape::Top,
+            (false, false) => RowShape::Single,
+        }
+    }
+}
+
+/// A table's rows in its viewport: the view's position (how far it is scrolled), the viewport's
+/// height, and the rows, all of one height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub offset: f32,
+    pub height: f32,
+    pub row_height: f32,
+    pub rows: usize,
+}
+
+/// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond a row moved to.
+const ROW_PADDING: isize = 2;
+
+impl Viewport {
+    /// `JTable.rowAtPoint`.
+    fn row_at(&self, y: f32) -> Option<usize> {
+        if y < 0. || self.row_height <= 0. {
+            return None;
+        }
+        let row = (y / self.row_height).floor() as usize;
+        (row < self.rows).then_some(row)
+    }
+
+    /// `ScrollingUtil.getLeadingRow`: the row at the view's top, else the first.
+    fn leading_row(&self) -> isize {
+        self.row_at(self.offset).map_or(if self.rows > 0 { 0 } else { -1 }, |row| row as isize)
+    }
+
+    /// `ScrollingUtil.getTrailingRow`: the row at the view's bottom, else the last.
+    fn trailing_row(&self) -> isize {
+        self.row_at(self.offset + self.height - 1.).map_or(self.rows as isize - 1, |row| row as isize)
+    }
+
+    /// `ScrollingUtil.getVisibleRowCount`: the rows the view shows, in part or whole.
+    pub fn visible_row_count(&self) -> isize {
+        self.trailing_row() - self.leading_row() + 1
+    }
+
+    /// `JTable.getCellRect`'s top: a row past the last is at the table's bottom, before the first
+    /// at its top.
+    fn row_top(&self, row: isize) -> f32 {
+        row.clamp(0, self.rows as isize) as f32 * self.row_height
+    }
+
+    /// `JBViewport.scrollRectToVisible` for the rows from `top` to `bottom` (the union of their
+    /// cell rectangles): cut to the viewport's height from their top, then Swing's least scroll
+    /// that shows them (`JViewport.scrollRectToVisible`), kept within the table.
+    pub fn scroll_rows_to_visible(&mut self, top: isize, bottom: isize) {
+        let rect = |row: isize| {
+            let y = self.row_top(row);
+            (y, y + if (0..self.rows as isize).contains(&row) { self.row_height } else { 0. })
+        };
+        let ((top_start, top_end), (bottom_start, bottom_end)) = (rect(top), rect(bottom));
+        let (start, end) = (top_start.min(bottom_start), top_end.max(bottom_end));
+        let (at, extent) = (start - self.offset, self.height);
+        let size = (end - start).min(extent);
+        // `JViewport.positionAdjustment`: how far the span moves within the viewport.
+        let adjustment = if (at >= 0. && size + at <= extent) || (at <= 0. && size + at >= extent) {
+            0.
+        } else if at > 0. && size <= extent {
+            extent - size - at
+        } else if at >= 0. || size <= extent {
+            -at
+        } else {
+            extent - size - at
+        };
+        let limit = (self.rows as f32 * self.row_height - self.height).max(0.);
+        self.offset = (self.offset - adjustment).clamp(0., limit);
+    }
+
+    /// `ScrollingUtil._ensureIndexIsVisible`: the row moved to, with `ROW_PADDING` rows beyond it
+    /// in the move's direction, or in the middle of a view's worth of rows for a jump.
+    fn ensure_index_visible(&mut self, index: isize, direction: isize) {
+        let visible = self.visible_row_count();
+        let (top, bottom) = match direction {
+            0 => {
+                let top = index - (visible - 1) / ROW_PADDING;
+                (top, top + visible - 1)
+            }
+            d if d < 0 => (index - ROW_PADDING, index),
+            _ => (index, index + ROW_PADDING),
+        };
+        self.scroll_rows_to_visible(top.max(0), bottom.min(self.rows as isize - 1));
+    }
+
+    /// `JTable.changeSelection`'s autoscroll: the row's cell brought into view.
+    fn scroll_row_to_visible(&mut self, row: usize) {
+        self.scroll_rows_to_visible(row as isize, row as isize);
+    }
+}
+
+/// `JTable.changeSelection` with the table's autoscroll: the selection a click on `row` makes
+/// (`ListSelection::change`), and the row's cell brought into view.
+pub fn change_selection(selection: &mut ListSelection, viewport: &mut Viewport, row: usize, toggle: bool, extend: bool) {
+    selection.change(row, toggle, extend);
+    viewport.scroll_row_to_visible(row);
+}
+
+/// Performs a table's action (`TableKey`'s, or a keymap action's through `scrolling_action`) on
+/// its selection and view. Returns whether the action is one of a table's.
+pub fn perform(action: &str, selection: &mut ListSelection, viewport: &mut Viewport) -> bool {
+    match action {
+        "selectPreviousRow" => move_by(selection, viewport, -1),
+        "selectNextRow" => move_by(selection, viewport, 1),
+        "scrollUp" => move_page_up(selection, viewport),
+        "scrollDown" => move_page_down(selection, viewport),
+        "selectFirstRow" | "MOVE_HOME" => move_home(selection, viewport),
+        "selectLastRow" | "MOVE_END" => move_end(selection, viewport),
+        "selectAll" => selection.select_all(viewport.rows),
+        "selectPreviousRowExtendSelection" => extend_by(selection, viewport, -1),
+        "selectNextRowExtendSelection" => extend_by(selection, viewport, 1),
+        "scrollUpExtendSelection" => extend_by_page(selection, viewport, false),
+        "scrollDownExtendSelection" => extend_by_page(selection, viewport, true),
+        "selectFirstRowExtendSelection" => extend_by(selection, viewport, -(viewport.rows as isize)),
+        "selectLastRowExtendSelection" => extend_by(selection, viewport, viewport.rows as isize),
+        _ => return false,
+    }
+    true
+}
+
+/// `ScrollingUtil._move` without cycling (`installActions(table, false)`): the row next to the
+/// lead in the direction, alone, unless the lead is at that end.
+fn move_by(selection: &mut ListSelection, viewport: &mut Viewport, direction: isize) {
+    if viewport.rows == 0 {
+        return;
+    }
+    let index = selection.lead().map_or(-1, |lead| lead as isize) + direction;
+    if index < 0 || index >= viewport.rows as isize {
+        return;
+    }
+    viewport.ensure_index_visible(index, direction);
+    selection.set_interval(index as usize, index as usize);
+}
+
+/// `ScrollingUtil.moveHome`.
+fn move_home(selection: &mut ListSelection, viewport: &mut Viewport) {
+    if viewport.rows == 0 {
+        return;
+    }
+    selection.set_interval(0, 0);
+    viewport.ensure_index_visible(0, 0);
+}
+
+/// `ScrollingUtil.moveEnd`.
+fn move_end(selection: &mut ListSelection, viewport: &mut Viewport) {
+    if viewport.rows == 0 {
+        return;
+    }
+    let index = viewport.rows - 1;
+    selection.set_interval(index, index);
+    viewport.ensure_index_visible(index as isize, 0);
+}
+
+/// `ScrollingUtil.movePageUp`: a view less one row up from the first selected row, the view
+/// scrolled by as much.
+fn move_page_up(selection: &mut ListSelection, viewport: &mut Viewport) {
+    let visible = viewport.visible_row_count();
+    if visible <= 0 {
+        return move_home(selection, viewport);
+    }
+    let step = visible - 1;
+    let index = (selection.min().map_or(-1, |min| min as isize) - step).max(0);
+    let top = (viewport.leading_row() - step).max(0);
+    scroll_after_page_move(selection, viewport, top, top + visible - 1, index);
+}
+
+/// `ScrollingUtil.movePageDown`.
+fn move_page_down(selection: &mut ListSelection, viewport: &mut Viewport) {
+    let visible = viewport.visible_row_count();
+    if visible <= 0 {
+        return move_end(selection, viewport);
+    }
+    let step = visible - 1;
+    let top = viewport.leading_row() + step;
+    let index = (selection.min().map_or(-1, |min| min as isize) + step).min(viewport.rows as isize - 1);
+    scroll_after_page_move(selection, viewport, top, top + visible - 1, index);
+}
+
+/// `ScrollingUtil._scrollAfterPageMove`.
+fn scroll_after_page_move(selection: &mut ListSelection, viewport: &mut Viewport, top: isize, bottom: isize, index: isize) {
+    if index < 0 {
+        return;
+    }
+    viewport.scroll_rows_to_visible(top, bottom.min(viewport.rows as isize - 1));
+    selection.set_interval(index as usize, index as usize);
+    viewport.ensure_index_visible(index, 0);
+}
+
+/// `BasicTableUI`'s extending moves: the lead moved by `rows` within the table, the rows from the
+/// anchor to it selected (`changeSelection` extending), and its cell brought into view.
+fn extend_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize) {
+    if viewport.rows == 0 {
+        return;
+    }
+    let lead = selection.lead().map_or(-1, |lead| lead as isize);
+    let row = (lead + rows).clamp(0, viewport.rows as isize - 1) as usize;
+    selection.change(row, false, true);
+    viewport.scroll_row_to_visible(row);
+}
+
+/// `BasicTableUI`'s extending page moves: the lead moved by the viewport's height, at least a row.
+fn extend_by_page(selection: &mut ListSelection, viewport: &mut Viewport, forwards: bool) {
+    if viewport.rows == 0 {
+        return;
+    }
+    let lead = selection.lead().map_or(-1, |lead| lead as isize);
+    let top = viewport.row_top(lead);
+    let y = if forwards { top + viewport.height.max(viewport.row_height) } else { top - viewport.height };
+    let row = match viewport.row_at(y) {
+        Some(row) => row as isize,
+        None if forwards => viewport.rows as isize,
+        None => -1,
+    };
+    extend_by(selection, viewport, row - lead);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewport(offset: f32, rows: usize) -> Viewport {
+        // 10 rows of 26 pixels show in part or whole in a 250-pixel viewport.
+        Viewport { offset, height: 250., row_height: 26., rows }
+    }
+
+    #[test]
+    fn clicks_select_toggle_and_extend() {
+        let mut selection = ListSelection::new();
+        selection.change(2, false, false);
+        selection.change(5, false, true);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [2, 3, 4, 5]);
+        assert_eq!((selection.anchor(), selection.lead()), (Some(2), Some(5)));
+        selection.change(3, true, false);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [2, 4, 5]);
+        assert_eq!(selection.anchor(), Some(3));
+        // The anchor is unselected now: extending with the toggle removes the range.
+        selection.change(5, true, true);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [2]);
+        selection.change(7, true, false);
+        selection.change(9, true, true);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [2, 7, 8, 9]);
+        assert_eq!(selection.shape(7), RowShape::Top);
+        assert_eq!(selection.shape(8), RowShape::Middle);
+        assert_eq!(selection.shape(9), RowShape::Bottom);
+        assert_eq!(selection.shape(2), RowShape::Single);
+    }
+
+    #[test]
+    fn moves_keep_padding_and_page_by_a_view() {
+        let mut selection = ListSelection::single(0);
+        let mut view = viewport(0., 66);
+        assert_eq!(view.visible_row_count(), 10);
+        for _ in 0..8 {
+            perform("selectNextRow", &mut selection, &mut view);
+        }
+        // Row 8 with two rows below it in view: rows 0 to 10 end at 286.
+        assert_eq!(selection.lead(), Some(8));
+        assert_eq!(view.offset, 286. - 250.);
+        let mut selection = ListSelection::single(0);
+        let mut view = viewport(0., 66);
+        perform("scrollDown", &mut selection, &mut view);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [9]);
+        perform("MOVE_END", &mut selection, &mut view);
+        assert_eq!(selection.lead(), Some(65));
+        assert_eq!(view.offset, 66. * 26. - 250.);
+        // No lead: up does nothing, down selects the first row.
+        let mut selection = ListSelection::new();
+        perform("selectPreviousRow", &mut selection, &mut view);
+        assert!(selection.is_empty());
+        perform("selectNextRow", &mut selection, &mut view);
+        assert_eq!(selection.lead(), Some(0));
+    }
+
+    /// The reference's log after each key, from row 0 in a 246-pixel viewport: the selected row
+    /// and the view's offset.
+    #[test]
+    fn keys_match_the_reference() {
+        let mut selection = ListSelection::single(0);
+        let mut view = Viewport { offset: 0., height: 246., row_height: 26., rows: 66 };
+        for _ in 0..7 {
+            perform("selectNextRow", &mut selection, &mut view);
+        }
+        let all: Vec<usize> = (0..66).collect();
+        let steps: [(&str, &[usize], f32); 14] = [
+            ("selectNextRow", &[8], 40.),
+            ("scrollDown", &[17], 338.),
+            ("scrollDown", &[26], 572.),
+            ("scrollUp", &[17], 338.),
+            ("selectPreviousRow", &[16], 338.),
+            ("MOVE_END", &[65], 1470.),
+            ("MOVE_HOME", &[0], 0.),
+            ("selectNextRowExtendSelection", &[0, 1], 0.),
+            ("selectNextRowExtendSelection", &[0, 1, 2], 0.),
+            ("selectNextRowExtendSelection", &[0, 1, 2, 3], 0.),
+            ("scrollDownExtendSelection", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 92.),
+            ("scrollUpExtendSelection", &[0, 1, 2], 52.),
+            ("scrollUpExtendSelection", &[0], 0.),
+            ("selectAll", &all, 0.),
+        ];
+        for (action, rows, offset) in steps {
+            perform(action, &mut selection, &mut view);
+            assert_eq!((selection.rows().collect::<Vec<_>>().as_slice(), view.offset), (rows, offset), "{action}");
+        }
+        perform("selectLastRowExtendSelection", &mut selection, &mut view);
+        assert_eq!((selection.len(), selection.anchor(), selection.lead(), view.offset), (66, Some(0), Some(65), 1470.));
+        perform("selectFirstRow", &mut selection, &mut view);
+        assert_eq!((selection.rows().collect::<Vec<_>>(), view.offset), (vec![0], 0.));
+    }
+
+    #[test]
+    fn extending_keys_select_from_the_anchor() {
+        let mut selection = ListSelection::single(3);
+        let mut view = viewport(0., 66);
+        perform("selectNextRowExtendSelection", &mut selection, &mut view);
+        perform("selectNextRowExtendSelection", &mut selection, &mut view);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [3, 4, 5]);
+        perform("selectFirstRowExtendSelection", &mut selection, &mut view);
+        assert_eq!(selection.rows().collect::<Vec<_>>(), [0, 1, 2, 3]);
+        perform("selectAll", &mut selection, &mut view);
+        assert_eq!(selection.len(), 66);
+        assert_eq!((selection.anchor(), selection.lead()), (Some(3), Some(0)));
+    }
+}

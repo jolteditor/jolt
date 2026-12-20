@@ -321,7 +321,30 @@ impl Workbench {
                     cx,
                 );
             }
-            crate::log_view::LogRequest::CherryPick => this.apply_commit(true, window, cx),
+            crate::log_view::LogRequest::CherryPick => this.apply_commits(true, window, cx),
+            // A toolbar group's popup, in a window of its own (`HeavyWeightWindow`) as the
+            // reference shows it.
+            crate::log_view::LogRequest::ViewOptions(position) => {
+                let entries = this.log_view.read(cx).view_options_entries(cx);
+                let log = this.log_view.downgrade();
+                let popup = jolt_ui::list_popup::PopupWindow::open(
+                    None,
+                    entries,
+                    Default::default(),
+                    window.bounds().origin + *position,
+                    window,
+                    move |id, cx| {
+                        log.update(cx, |log, cx| {
+                            if !log.toggle_view_option(&id, cx) {
+                                log::info!("action {id} is not ported yet");
+                            }
+                        })
+                        .ok();
+                    },
+                    cx,
+                );
+                this.toolbar_popup = Some(popup);
+            }
         });
         let log_diff = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
             let (chain, index) = (event.0.clone(), event.1);
@@ -1855,6 +1878,10 @@ impl Workbench {
     }
 
     /// The files with unsaved changes in the editors.
+    pub(crate) fn log_view(&self) -> &Entity<GitLogView> {
+        &self.log_view
+    }
+
     pub(crate) fn unsaved_files(&self, cx: &App) -> Vec<PathBuf> {
         self.editors.read(cx).unsaved_paths()
     }
@@ -2749,22 +2776,31 @@ impl Workbench {
         );
     }
 
-    /// The commits table's popup menu (`Vcs.Log.ContextMenu`) for the selected commit: copying
-    /// its hash, going to its parent or child, cherry-picking and reverting it; the rest disabled.
+    /// The commits table's popup menu (`Vcs.Log.ContextMenu`) for the selected commits: copying
+    /// their hashes, going to a single commit's parent or child, cherry-picking and reverting
+    /// them; the rest disabled. Actions that take one commit are disabled for several, and the
+    /// checkout group hides.
     fn show_log_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(commit) = self.log_view.read(cx).selected_commit().cloned() else { return };
+        let (commits, editable, rebase_onto) = {
+            let log = self.log_view.read(cx);
+            (log.action_commits(), log.commits_editable(), log.rebase_onto_text())
+        };
+        let Some(commit) = commits.first().cloned() else { return };
+        let single = commits.len() == 1;
         // `VcsCherryPickAction` and `GitRevertAction` don't take merge commits.
-        let merge = commit.parents.len() > 1;
+        let merge = commits.iter().any(|commit| commit.parents.len() > 1);
         let branches = self.log_view.read(cx).checkout_branches(&commit.hash);
         let short = commit.hash.chars().take(8).collect::<String>();
+        let count = commits.len();
         let entries = jolt_ui::popup_menu::present(
             jolt_ui::popup_menu::ActionGroups::entries_at("Vcs.Log.ContextMenu", "Vcs.Log.ContextMenu", cx),
             &|item| {
                 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
                 match item.id.as_ref() {
-                    // `GitCheckoutActionGroup`: the commit's other local branches and the revision, in
-                    // a submenu when there are branches, else the revision alone (Checkout Revision,
-                    // `GitCheckoutRevisionAction`'s own text).
+                    // `GitCheckoutActionGroup`, for one commit: the commit's other local branches
+                    // and the revision, in a submenu when there are branches, else the revision
+                    // alone (Checkout Revision, `GitCheckoutRevisionAction`'s own text).
+                    "Git.CheckoutGroup" if !single => return false,
                     "Git.CheckoutGroup" => {
                         if branches.is_empty() {
                             *item =
@@ -2790,37 +2826,75 @@ impl Workbench {
                         }
                     }
                     "Git.CheckoutRevision" | "GitCheckoutAction" => {}
-                    // `VcsLogCompareRevisionsAction` and `GitSquashLogAction` take two commits or more.
-                    "Vcs.Log.CompareRevisions" | "Git.Squash.Commits" => return false,
-                    // `GitDropLogAction`: `rebase.log.drop.action.custom.text` for one commit.
-                    "Git.Drop.Commits" => item.text = "Drop Commit".into(),
-                    "Vcs.CopyRevisionNumberAction" | "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.set_enabled(true),
+                    // `GitSingleCommitEditingAction`s (`Prohibited` unless one commit is selected)
+                    // and Compare with Local (`ShowDiffAfterWithLocalAction`'s log provider) hide
+                    // for several commits.
+                    "Vcs.ShowDiffWithLocal"
+                    | "Git.Uncommit"
+                    | "Git.Reword.Commit"
+                    | "Git.Fixup.To.Commit"
+                    | "Git.Squash.Into.Commit"
+                    | "Git.Interactive.Rebase"
+                        if !single =>
+                    {
+                        return false;
+                    }
+                    // `VcsLogCompareRevisionsAction`: two commits.
+                    "Vcs.Log.CompareRevisions" => return count == 2,
+                    // `GitSquashLogAction`: hidden for one commit once the commits can be edited.
+                    "Git.Squash.Commits" => return !(editable && single),
+                    // `GitDropLogAction`: `rebase.log.drop.action.custom.text` once the commits can
+                    // be edited, else the action's own text.
+                    "Git.Drop.Commits" if editable && single => item.text = "Drop Commit".into(),
+                    "Vcs.CopyRevisionNumberAction" => item.set_enabled(true),
+                    "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.set_enabled(single),
                     // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle
                     // `cherry.pick.action.text`).
                     "Vcs.CherryPick" => {
                         item.text = "Cherry-Pick".into();
                         item.set_enabled(!merge);
                     }
-                    "Git.Revert.In.Log" => item.set_enabled(!merge),
+                    // GitBundle `action.Git.Revert.In.Log.template.text`.
+                    "Git.Revert.In.Log" => {
+                        item.text = if single { "Revert Commit" } else { "Revert Commits" }.into();
+                        item.set_enabled(!merge);
+                    }
                     _ => {}
                 }
                 true
             },
         );
+        // `Git.BranchOperationGroup` (`GitLogBranchOperationsActionGroup`), before New Branch:
+        // only its rebase onto the commit, for a commit without other branches.
+        let mut entries = entries;
+        if let Some(text) = rebase_onto {
+            use jolt_ui::popup_menu::{MenuEntry, MenuItem};
+            let at = entries
+                .iter()
+                .position(|entry| matches!(entry, MenuEntry::Item(item) if item.id == "Git.CreateNewBranch.FromCommit"))
+                .unwrap_or(entries.len());
+            entries.insert(
+                at,
+                MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("GitRebaseOntoCommitAction", text) }),
+            );
+        }
         jolt_ui::popup_menu::ContextMenu::show(
             self,
             |this| &mut this.context_menu,
             entries,
             position,
             move |this, id, window, cx| match id.as_ref() {
-                // `VcsCopyRevisionNumberAction`: the full hash.
-                "Vcs.CopyRevisionNumberAction" => jolt_ui::clipboard::write(commit.hash.clone(), cx),
+                // `CopyRevisionNumberAction`: the full hashes from the oldest, a space between them.
+                "Vcs.CopyRevisionNumberAction" => {
+                    let hashes: Vec<&str> = commits.iter().rev().map(|commit| commit.hash.as_str()).collect();
+                    jolt_ui::clipboard::write(hashes.join(" "), cx)
+                }
                 "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => {
                     let parent = id == "Vcs.Log.GoToParent";
                     this.log_view.update(cx, |log, cx| log.go_to_relative(parent, cx));
                 }
-                "Vcs.CherryPick" => this.apply_commit(true, window, cx),
-                "Git.Revert.In.Log" => this.apply_commit(false, window, cx),
+                "Vcs.CherryPick" => this.apply_commits(true, window, cx),
+                "Git.Revert.In.Log" => this.apply_commits(false, window, cx),
                 _ => log::info!("action {id} is not ported yet"),
             },
             window,
@@ -2828,46 +2902,68 @@ impl Workbench {
         );
     }
 
-    /// `GitApplyChangesProcess` for one commit: a cherry-pick (`CherryPickProcess`, the suffix as
-    /// `GitCherryPicker.shouldAddSuffix` decides) or a revert (`GitRevertOperation`), then the
-    /// notification of how it went.
-    fn apply_commit(&mut self, cherry_pick: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(commit) = self.log_view.read(cx).selected_commit().cloned() else { return };
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let result = if cherry_pick {
-            let suffix = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.cherry_pick_suffix)
-                && repository.is_published(&commit.hash);
-            repository.cherry_pick(&commit.hash, suffix)
-        } else {
-            repository.revert_commit(&commit.hash)
-        };
-        // GitBundle `cherry.pick.name`, `revert.operation.name`, capitalized, in
-        // `apply.changes.operation.*`.
-        let name = if cherry_pick { "Cherry-pick" } else { "Revert" };
-        let id = if cherry_pick { "git.cherry.pick" } else { "git.revert" };
-        let description = format!("{} {}", crate::change_diff::short_hash(&commit.hash), commit.subject);
-        match result {
-            Ok(()) => notify_success(window, id, &format!("{name} successful"), &description, cx),
-            // The merge dialog isn't ported: the conflicts stay for the Commit window and Abort.
-            Err(jolt_git::UpdateFailure::Conflicts) => notify_error(
-                window,
-                id,
-                &format!("{name} was performed with conflicts"),
-                &format!("{description}\nThere are unresolved conflicts in the working tree."),
-                cx,
-            ),
-            Err(jolt_git::UpdateFailure::LocalChangesOverwritten(files)) => notify_error(
-                window,
-                id,
-                &format!("{name} failed"),
-                &format!("Your local changes would be overwritten by {}:\n{}", name.to_lowercase(), files.join("\n")),
-                cx,
-            ),
-            Err(jolt_git::UpdateFailure::UntrackedOverwritten) => {
-                notify_error(window, id, &format!("{name} failed"), "Untracked working tree files would be overwritten.", cx)
-            }
-            Err(jolt_git::UpdateFailure::Error(message)) => notify_error(window, id, &format!("{name} failed"), &message, cx),
+    /// `GitApplyChangesProcess` for the selected commits, one at a time: cherry-picks from the
+    /// oldest (`VcsCherryPickManager` reverses the selection), each one's suffix as
+    /// `GitCherryPicker.shouldAddSuffix` decides, or reverts from the newest (`GitRevertProcess`);
+    /// until one stops on conflicts or fails, then the notification of how it went, with the
+    /// commits done before it (`getSuccessfulCommitDetailsIfAny`).
+    fn apply_commits(&mut self, cherry_pick: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut commits = self.log_view.read(cx).action_commits();
+        if commits.is_empty() || commits.iter().any(|commit| commit.parents.len() > 1) {
+            return;
         }
+        if cherry_pick {
+            commits.reverse();
+        }
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let suffix = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.cherry_pick_suffix);
+        // GitBundle `cherry.pick.name` and `revert.operation.name`, capitalized in the titles
+        // (`apply.changes.operation.*`).
+        let (operation, name) = if cherry_pick { ("cherry-pick", "Cherry-pick") } else { ("revert", "Revert") };
+        let id = if cherry_pick { "git.cherry.pick" } else { "git.revert" };
+        // `commitDetails`: the short hash and the subject.
+        let details = |commit: &jolt_git::Commit| format!("{} {}", crate::change_diff::short_hash(&commit.hash), commit.subject);
+        let mut done: Vec<String> = Vec::new();
+        for commit in &commits {
+            let result = if cherry_pick {
+                repository.cherry_pick(&commit.hash, suffix && repository.is_published(&commit.hash))
+            } else {
+                repository.revert_commit(&commit.hash)
+            };
+            let description = details(commit);
+            // GitBundle `apply.changes.operation.successful.for.commits`, under the rule
+            // (`UIUtil.HR`, a line break here).
+            let earlier = if done.is_empty() {
+                String::new()
+            } else {
+                let noun = if done.len() == 1 { "commit" } else { "commits" };
+                format!("\nHowever, {operation} succeeded for the following {noun}:\n{}", done.join("\n"))
+            };
+            let failure = match result {
+                Ok(()) => {
+                    done.push(description);
+                    continue;
+                }
+                // The merge dialog isn't ported: the conflicts stay for the Commit window and Abort.
+                Err(jolt_git::UpdateFailure::Conflicts) => (
+                    format!("{name} was performed with conflicts"),
+                    format!("{description}\nThere are unresolved conflicts in the working tree.{earlier}"),
+                ),
+                Err(jolt_git::UpdateFailure::LocalChangesOverwritten(files)) => (
+                    format!("{name} failed"),
+                    format!("Your local changes would be overwritten by {operation}:\n{}{earlier}", files.join("\n")),
+                ),
+                Err(jolt_git::UpdateFailure::UntrackedOverwritten) => {
+                    (format!("{name} failed"), format!("Untracked working tree files would be overwritten.{earlier}"))
+                }
+                Err(jolt_git::UpdateFailure::Error(message)) => (format!("{name} failed"), format!("{message}{earlier}")),
+            };
+            notify_error(window, id, &failure.0, &failure.1, cx);
+            self.log_view.update(cx, |log, cx| log.refresh(cx));
+            self.commit_view.update(cx, |view, cx| view.refresh(cx));
+            return;
+        }
+        notify_success(window, id, &format!("{name} successful"), &done.join("\n"), cx);
         self.log_view.update(cx, |log, cx| log.refresh(cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
     }

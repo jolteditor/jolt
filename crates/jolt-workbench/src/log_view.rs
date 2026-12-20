@@ -36,9 +36,11 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::list_selection::{self, ListSelection, RowShape};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::commit_details;
+use crate::log_changes::{self, LogChange};
 use crate::log_graph::{self, Row as GraphRow};
 use crate::stage_tree::{self, NodeId};
 
@@ -139,22 +141,45 @@ impl RefColor {
     }
 }
 
-gpui::actions!(git_log, [SelectPreviousCommit, SelectNextCommit]);
-
-const TABLE_KEY_CONTEXT: &str = "GitLogTable";
-
-/// The commits table's keys (`JTable`'s `selectPreviousRow`, `selectNextRow`).
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        gpui::KeyBinding::new("up", SelectPreviousCommit, Some(TABLE_KEY_CONTEXT)),
-        gpui::KeyBinding::new("down", SelectNextCommit, Some(TABLE_KEY_CONTEXT)),
-    ]);
+/// `GraphCommitCellUtil.getGraphWidth`: a row's graph up to its furthest element (an edge's
+/// furthest point at the middle of its ends) and one more, at least the graph's recommended width
+/// up to `MAX_GRAPH_WIDTH`, then the gap before the text, each truncated.
+fn graph_width(row: &GraphRow, recommended: usize) -> f32 {
+    const MAX_GRAPH_WIDTH: usize = 6;
+    let furthest = row.edges.iter().map(|edge| (edge.from as f64).max((edge.from + edge.to) as f64 / 2.)).fold(row.node as f64, f64::max);
+    let index = (furthest + 1.).max(recommended.min(MAX_GRAPH_WIDTH) as f64);
+    (index * ELEMENT_WIDTH as f64) as i32 as f32 + GRAPH_TEXT_GAP as i32 as f32
 }
+
+/// The commits table's key context, where the keymap's actions that need the table focused
+/// (`TABLE_ACTIONS`) are bound.
+pub const TABLE_KEY_CONTEXT: &str = "GitLogTable";
+
+/// The changes browser's key context, where its grouping actions' shortcuts are bound.
+pub const CHANGES_KEY_CONTEXT: &str = "VcsLogChanges";
+
+/// The keymap actions the changes tree performs while it has the focus: the grouping keys
+/// (`ChangesTree.installGroupingSupport` registers their shortcuts on the tree).
+pub const CHANGES_ACTIONS: [&str; 2] = ["ChangesView.GroupBy.Directory", "ChangesView.GroupBy.Module"];
+
+/// The keymap actions the commits table performs while it has the focus
+/// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s.
+pub const TABLE_ACTIONS: [&str; 2] = ["Vcs.Log.GoToParent", "Vcs.Log.GoToChild"];
+
+/// `VcsLogCommitSelectionListenerForDetails.MAX_COMMITS_TO_LOAD`: the most selected commits the
+/// details panel shows.
+const MAX_COMMITS_TO_LOAD: usize = 50;
+
+/// `VcsLogUtil.MAX_SELECTED_COMMITS`: the most selected commits the log's actions take.
+const MAX_SELECTED_COMMITS: usize = 1000;
 
 /// What the log asks of the workbench: its context menu at a window position, or a commit to
 /// cherry-pick (`VcsCherryPickAction`).
 pub enum LogRequest {
     ContextMenu(gpui::Point<Pixels>),
+    /// The changes browser's presentation settings (`Vcs.Log.ChangesBrowser.PresentationSettings`),
+    /// a list popup at a window position.
+    ViewOptions(gpui::Point<Pixels>),
     CherryPick,
     /// A right click on a ref in the branches tree.
     BranchMenu {
@@ -185,25 +210,38 @@ pub struct GitLogView {
     /// doesn't bolden their commits.
     single_user: bool,
     graph: Vec<GraphRow>,
-    lanes: usize,
+    /// The graph's recommended width in elements (`VisibleGraph.getRecommendedWidth`).
+    recommended_width: usize,
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
     on_current_branch: HashSet<usize>,
-    selected: Option<usize>,
+    /// The selected rows (`VcsLogGraphTable`'s selection model, which selects intervals).
+    selection: ListSelection,
+    /// The selected commits the details and changes were last asked for, by hash.
+    shown: Vec<String>,
+    /// While the left button, pressed on the rows, is down: whether the menu shortcut key was
+    /// held (`BasicTableUI.Handler.mouseDragged` extends the selection, toggling with it).
+    selecting: Option<bool>,
     /// The row under the pointer (`TableHoverListener`, `getHoveredRow`).
     hovered_row: Option<usize>,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
     table_scroll: UniformListScrollHandle,
-    /// The selected commit's details, once read (`CommitDetailsListPanel`).
-    details: Option<commit_details::Details>,
-    details_refs: commit_details::RefsState,
+    /// The selected commits' details, once read (`CommitDetailsListPanel`), up to
+    /// `MAX_COMMITS_TO_LOAD` of them, and how many were selected; each panel's references' state.
+    details: Vec<commit_details::Details>,
+    details_requested: usize,
+    details_refs: Vec<commit_details::RefsState>,
     details_scroll: ScrollHandle,
     details_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
-    /// The selected commit's changes as git lists them, for their comparisons.
-    commit_changes: Vec<jolt_git::Change>,
+    /// The selected commits' changes (`VcsLogUtil.collectChanges`), for their comparisons.
+    commit_changes: Vec<LogChange>,
+    /// The changes tree's grouping keys (`ChangesGroupingSupport`).
+    grouping: stage_tree::Grouping,
+    /// Whether the commit details show below the changes (`CommonUiProperties.SHOW_DETAILS`).
+    show_details: bool,
     /// The details and changes of commits loaded so far, by hash.
     details_cache: HashMap<String, jolt_git::CommitDetails>,
     changes_cache: HashMap<String, Vec<jolt_git::Change>>,
@@ -300,6 +338,8 @@ impl GitLogView {
                 stage_tree::node_cell(node, commit_file_icon, state.row_height, cx.theme()).into_any_element()
             };
             let mut tree = Tree::new(changes_layout, renderer, cx);
+            // `ChangesTree`: `DISCONTIGUOUS_TREE_SELECTION`.
+            tree.set_multiple_selection(true);
             // The rows' widths, which the tree scrolls sideways to show (`ChangesTree`).
             tree.set_cell_width(move |row, window, cx| {
                 let Some(view) = width_view.upgrade() else { return 0. };
@@ -375,6 +415,8 @@ impl GitLogView {
             fetching: false,
             selected_changes: None,
             commit_changes: Vec::new(),
+            grouping: Default::default(),
+            show_details: true,
             details_cache: HashMap::new(),
             changes_cache: HashMap::new(),
             all_commits: Vec::new(),
@@ -393,15 +435,18 @@ impl GitLogView {
             me: None,
             single_user: false,
             graph: Vec::new(),
-            lanes: 1,
+            recommended_width: 0,
             on_current_branch: HashSet::new(),
-            selected: None,
+            selection: ListSelection::new(),
+            shown: Vec::new(),
+            selecting: None,
             hovered_row: None,
             table_focus: cx.focus_handle(),
             table_scroll: table_scroll.clone(),
             table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx),
-            details: None,
-            details_refs: commit_details::RefsState::default(),
+            details: Vec::new(),
+            details_requested: 0,
+            details_refs: Vec::new(),
             details_scrollbar: jolt_ui::scrollbar::for_handle(&details_scroll, cx),
             details_scroll,
             error: None,
@@ -435,17 +480,8 @@ impl GitLogView {
             this.update(cx, |this, cx| {
                 match result {
                     Ok((commits, refs, remotes, head, branch, me)) => {
-                        // The selection follows its commit into the new list.
-                        let selected = this.selected.and_then(|row| this.commits.get(row)).map(|commit| commit.hash.clone());
-                        this.all_commits = commits.clone();
-                        this.commits = commits;
-                        this.selected = selected.and_then(|hash| this.commits.iter().position(|commit| commit.hash == hash));
-                        if this.selected.is_none() {
-                            // `CommitDetailsLoader.onEmptySelection`.
-                            this.details = None;
-                            this.show_changes(None, cx);
-                            this.changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));
-                        }
+                        // The selection follows its commits into the new list (`apply_filters`).
+                        this.all_commits = commits;
                         this.refs = refs;
                         this.remotes = remotes;
                         this.head = head;
@@ -548,6 +584,29 @@ impl GitLogView {
             .collect()
     }
 
+    /// `GitLogBranchOperationsActionGroup` for one selected commit without branches but the
+    /// current one (local or remote): `GitRebaseOntoCommitAction`'s text (GitBundle
+    /// `branches.rebase.onto.selected.commit` with the current branch quoted), shown while the
+    /// commit isn't in the current branch, and in the detached state.
+    pub(crate) fn rebase_onto_text(&self) -> Option<String> {
+        let row = self.selection.single_row()?;
+        let commit = self.commits.get(row)?;
+        let branched = self.refs_of(&commit.hash).iter().any(|r| match r.kind {
+            RefKind::LocalBranch => self.current_branch.as_deref() != Some(r.name.as_str()),
+            RefKind::RemoteBranch => true,
+            RefKind::Tag => false,
+        });
+        if branched {
+            return None;
+        }
+        match &self.current_branch {
+            Some(branch) if !self.on_current_branch.contains(&row) => Some(format!("Rebase '{branch}' onto Selected Commit")),
+            Some(_) => None,
+            // `getCurrentBranchTruncatedPresentation` in the detached state: the revision.
+            None => self.head.as_ref().map(|head| format!("Rebase '{}' onto Selected Commit", crate::change_diff::short_hash(head))),
+        }
+    }
+
     fn refs_of(&self, hash: &str) -> Vec<&Ref> {
         let mut refs: Vec<&Ref> = self.refs.iter().filter(|r| r.target == hash).collect();
         let key = |r: &Ref| commit_details::LabelKey {
@@ -614,8 +673,7 @@ impl GitLogView {
         heads.sort_by(|a, b| commit_details::layout_cmp(&best[a], &best[b]));
         let head_refs: HashMap<usize, String> = best.iter().map(|(row, key)| (*row, key.name.clone())).collect();
         self.graph = log_graph::layout(&parents, &heads, |row| head_refs.get(&row).cloned());
-        self.lanes =
-            self.graph.iter().map(|row| row.edges.iter().map(|e| e.from.max(e.to)).max().unwrap_or(0).max(row.node) + 1).max().unwrap_or(1);
+        self.recommended_width = log_graph::recommended_width(&self.graph);
         // The commits HEAD reaches, through hidden ones too.
         self.on_current_branch.clear();
         let mut seen: HashSet<&str> = HashSet::new();
@@ -634,15 +692,14 @@ impl GitLogView {
     }
 
     /// The filter over the loaded commits (`log_filter::filter` with the applied text and the
-    /// regular expression and match case options); the selection follows its commit while the
-    /// filter keeps it.
+    /// regular expression and match case options); the selection follows its commits while the
+    /// filter keeps them.
     fn apply_filters(&mut self, cx: &mut Context<Self>) {
-        let selected = self.selected.and_then(|row| self.commits.get(row)).map(|commit| commit.hash.clone());
         let (commits, highlight) = crate::log_filter::filter(&self.all_commits, &self.applied_filter, self.regex, self.match_case);
-        self.commits = commits;
+        let old = std::mem::replace(&mut self.commits, commits);
         self.highlight = highlight;
         self.build_graph();
-        self.selected = selected.and_then(|hash| self.commits.iter().position(|commit| commit.hash == hash));
+        self.carry_selection(&old, cx);
         cx.notify();
     }
 
@@ -657,13 +714,84 @@ impl GitLogView {
         }
     }
 
-    /// The selected commit, for the context menu's actions.
-    pub fn selected_commit(&self) -> Option<&Commit> {
-        self.selected.and_then(|row| self.commits.get(row))
+    /// The selection carried from `old` into the shown commits: each selected row, the anchor and
+    /// the lead to their commit's new row; the panels follow.
+    fn carry_selection(&mut self, old: &[Commit], cx: &mut Context<Self>) {
+        let rows: HashMap<&str, usize> = self.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+        self.selection.remap(|row| old.get(row).and_then(|commit| rows.get(commit.hash.as_str()).copied()));
+        self.selection_changed(cx);
     }
 
-    /// `Vcs.Log.GoToParent` and `GoToChild`: the selected commit's first parent, or its first
-    /// child among the shown commits.
+    /// The selection as the debug port reports it.
+    pub(crate) fn describe_selection(&self) -> String {
+        let viewport = self.table_viewport();
+        let first = (viewport.offset / ROW_HEIGHT).floor() as usize;
+        let last = ((viewport.offset + viewport.height - 1.) / ROW_HEIGHT).floor() as usize;
+        let rows: Vec<String> = self.selection.rows().map(|row| row.to_string()).collect();
+        let index = |row: Option<usize>| row.map_or(-1, |row| row as isize);
+        format!(
+            "rows={} anchor={} lead={} visible={first}..{} y={}",
+            rows.join(","),
+            index(self.selection.anchor()),
+            index(self.selection.lead()),
+            last.min(self.commits.len().saturating_sub(1)),
+            viewport.offset
+        )
+    }
+
+    /// `VcsLogGraphTable.performCopy`: each selected row (up to `MAX_SELECTED_COMMITS`) as its
+    /// columns' values in view order with a space between them (the subject without its labels),
+    /// a line for each row.
+    fn copy_text(&self) -> String {
+        let now = Local::now();
+        self.selected_commits()
+            .into_iter()
+            .take(MAX_SELECTED_COMMITS)
+            .map(|commit| {
+                self.columns
+                    .iter()
+                    .map(|column| match column {
+                        LogColumn::Commit => commit.subject.clone(),
+                        LogColumn::Author => author_presentation(commit),
+                        LogColumn::Date => pretty_date(commit.author_time, &now),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The selected commits in the table's order (`getSelectedRows`).
+    pub fn selected_commits(&self) -> Vec<&Commit> {
+        self.selection.rows().filter_map(|row| self.commits.get(row)).collect()
+    }
+
+    /// The selected commits the log's actions take (`VcsLogUtil.MAX_SELECTED_COMMITS` of them),
+    /// cloned.
+    pub fn action_commits(&self) -> Vec<Commit> {
+        self.selected_commits().into_iter().take(MAX_SELECTED_COMMITS).cloned().collect()
+    }
+
+    /// `GitCommitEditingActionBase.checkCommitsEditingAvailability` for the selected commits: a
+    /// `HEAD` (`checkIsHeadBranch`), no merge commit among them (`checkNotMergeCommit`), and the
+    /// first and the last of them in `HEAD` (`checkCommitsCanBeEdited`).
+    pub fn commits_editable(&self) -> bool {
+        let rows: Vec<usize> = self.selection.rows().collect();
+        let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else { return false };
+        self.head.is_some()
+            && rows.iter().all(|&row| self.commits.get(row).is_some_and(|commit| commit.parents.len() <= 1))
+            && [first, last].iter().all(|row| self.on_current_branch.contains(row))
+    }
+
+    /// The selected commit while only one is.
+    pub fn selected_commit(&self) -> Option<&Commit> {
+        self.selection.single_row().and_then(|row| self.commits.get(row))
+    }
+
+    /// `Vcs.Log.GoToParent` and `GoToChild` (`GoToParentOrChildAction.getRowsToJump`): with one
+    /// commit selected, its first parent or its first child among the shown commits, selected and
+    /// centered (`jumpToGraphRow`).
     pub fn go_to_relative(&mut self, parent: bool, cx: &mut Context<Self>) {
         let Some(commit) = self.selected_commit().cloned() else { return };
         let target = if parent {
@@ -672,95 +800,199 @@ impl GitLogView {
             self.commits.iter().rposition(|c| c.parents.iter().any(|p| *p == commit.hash))
         };
         if let Some(row) = target {
-            self.select(row, cx);
-            self.table_scroll.scroll_to_item(row, jolt_ui::uniform_list::ScrollStrategy::Center);
+            self.scroll_to_row(row);
+            self.set_selection(ListSelection::single(row), cx);
         }
     }
 
-    fn step_selection(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.commits.is_empty() {
-            return;
+    /// `VcsLogGraphTable.scrollToRowIndex` with `vcs.log.table.show.centered`: a view's worth of
+    /// rows around the row brought into view, so that it shows in the middle, or the view at the
+    /// table's end.
+    fn scroll_to_row(&self, row: usize) {
+        let mut viewport = self.table_viewport();
+        let visible = viewport.visible_row_count();
+        if visible <= 0 {
+            viewport.scroll_rows_to_visible(row as isize, row as isize);
+        } else {
+            let last = self.commits.len() as isize - 1;
+            let mut top = (row as isize - (visible - 1) / 2).max(0);
+            let bottom = (top + visible - 1).min(last);
+            if bottom == last {
+                top = (bottom - visible + 1).max(0);
+            }
+            viewport.scroll_rows_to_visible(top, bottom);
         }
-        let row = match self.selected {
-            Some(row) if down => (row + 1).min(self.commits.len() - 1),
-            Some(row) => row.saturating_sub(1),
-            None => 0,
-        };
-        self.select(row, cx);
-        self.table_scroll.scroll_to_item(row, jolt_ui::uniform_list::ScrollStrategy::Top);
+        self.set_table_offset(viewport.offset);
     }
 
-    /// Selects a row (the table's selection model): a row already selected changes nothing, as
-    /// the model fires no event for it. Its commit's details and changes show at once when
-    /// they were loaded before (`CommitDetailsGetter`'s cache, which answers within the same
-    /// event); otherwise the panels empty (`setEmptySelection`) until they load.
-    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self.selected == Some(row) {
-            return;
+    /// The commits table's rows in its viewport.
+    fn table_viewport(&self) -> list_selection::Viewport {
+        let handle = &self.table_scroll.0.borrow().base_handle;
+        list_selection::Viewport {
+            offset: -f32::from(handle.offset().y),
+            height: f32::from(handle.bounds().size.height),
+            row_height: ROW_HEIGHT,
+            rows: self.commits.len(),
         }
-        self.selected = Some(row);
-        cx.notify();
-        let (Some(repository), Some(hash)) = (self.repository.clone(), self.commits.get(row).map(|commit| commit.hash.clone())) else {
-            self.details = None;
+    }
+
+    fn set_table_offset(&self, offset: f32) {
+        let handle = &self.table_scroll.0.borrow().base_handle;
+        let x = handle.offset().x;
+        handle.set_offset(point(x, px(-offset)));
+    }
+
+    /// A table action (`list_selection::perform`): a move, a page or an extension of the
+    /// selection, with the view following.
+    fn perform_table_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+        let mut viewport = self.table_viewport();
+        let mut selection = self.selection.clone();
+        if !list_selection::perform(action, &mut selection, &mut viewport) {
+            return false;
+        }
+        self.set_table_offset(viewport.offset);
+        self.set_selection(selection, cx);
+        true
+    }
+
+    /// The selection as a click on `row` changes it (`JTable.changeSelection`), the row brought
+    /// into view.
+    fn change_selection(&mut self, row: usize, toggle: bool, extend: bool, cx: &mut Context<Self>) {
+        let mut viewport = self.table_viewport();
+        let mut selection = self.selection.clone();
+        list_selection::change_selection(&mut selection, &mut viewport, row, toggle, extend);
+        self.set_table_offset(viewport.offset);
+        self.set_selection(selection, cx);
+    }
+
+    fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
+        if self.selection != selection {
+            self.selection = selection;
+            cx.notify();
+        }
+        self.selection_changed(cx);
+    }
+
+    /// The panels for the selected commits (`CommitDetailsLoader`, for the details and for the
+    /// changes): a selection of the same commits changes nothing, as the listeners load nothing
+    /// new for it. Commits loaded before show at once (`CommitDetailsGetter`'s cache, which
+    /// answers within the same event); otherwise the panels empty (`setEmptySelection`) until
+    /// all of them load.
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let hashes: Vec<String> = self.selected_commits().iter().map(|commit| commit.hash.clone()).collect();
+        if hashes.is_empty() {
+            // `onEmptySelection`.
+            self.shown.clear();
+            self.details.clear();
+            self.details_requested = 0;
             self.show_changes(None, cx);
+            self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));
             return;
-        };
-        match self.details_cache.get(&hash).cloned() {
-            Some(git) => self.show_details(row, git),
-            None => {
-                self.details = None;
-                let (details_repository, details_hash) = (repository.clone(), hash.clone());
-                let task = cx.background_spawn(async move { details_repository.commit_details(&details_hash) });
-                let hash = hash.clone();
-                cx.spawn(async move |this, cx| {
-                    let Ok(git) = task.await else { return };
-                    this.update(cx, |this, cx| {
+        }
+        if hashes == self.shown {
+            return;
+        }
+        self.shown = hashes.clone();
+        cx.notify();
+        let Some(repository) = self.repository.clone() else { return };
+        let details: Vec<String> = hashes.iter().take(MAX_COMMITS_TO_LOAD).cloned().collect();
+        let missing: Vec<String> = details.iter().filter(|hash| !self.details_cache.contains_key(*hash)).cloned().collect();
+        if missing.is_empty() {
+            self.show_details(&HashMap::new());
+        } else {
+            self.details.clear();
+            let details_repository = repository.clone();
+            let task = cx.background_spawn(async move {
+                missing
+                    .into_iter()
+                    .filter_map(|hash| details_repository.commit_details(&hash).ok().map(|git| (hash, git)))
+                    .collect::<Vec<_>>()
+            });
+            let requested = hashes.clone();
+            cx.spawn(async move |this, cx| {
+                let loaded = task.await;
+                this.update(cx, |this, cx| {
+                    for (hash, git) in &loaded {
                         this.cache_details(hash.clone(), git.clone());
-                        if this.selected == Some(row) && this.commits.get(row).is_some_and(|commit| commit.hash == hash) {
-                            this.show_details(row, git);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
+                    }
+                    if this.shown == requested {
+                        this.show_details(&loaded.into_iter().collect());
+                        cx.notify();
+                    }
                 })
-                .detach();
-            }
+                .ok();
+            })
+            .detach();
         }
-        match self.changes_cache.get(&hash).cloned() {
-            Some(changes) => self.show_changes(Some(changes), cx),
-            None => {
-                self.show_changes(None, cx);
-                let changes_hash = hash.clone();
-                let task = cx.background_spawn(async move { repository.commit_changes(&changes_hash) });
-                cx.spawn(async move |this, cx| {
-                    let changes = task.await.unwrap_or_default();
-                    this.update(cx, |this, cx| {
+        let missing: Vec<String> = hashes.iter().filter(|hash| !self.changes_cache.contains_key(*hash)).cloned().collect();
+        if missing.is_empty() {
+            self.show_selected_changes(&HashMap::new(), cx);
+        } else {
+            self.show_changes(None, cx);
+            let task = cx.background_spawn(async move {
+                missing.into_iter().map(|hash| (hash.clone(), repository.commit_changes(&hash).unwrap_or_default())).collect::<Vec<_>>()
+            });
+            cx.spawn(async move |this, cx| {
+                let loaded = task.await;
+                this.update(cx, |this, cx| {
+                    for (hash, changes) in &loaded {
                         this.cache_changes(hash.clone(), changes.clone());
-                        if this.selected == Some(row) && this.commits.get(row).is_some_and(|commit| commit.hash == hash) {
-                            this.show_changes(Some(changes), cx);
-                        }
-                    })
-                    .ok();
+                    }
+                    if this.shown == hashes {
+                        this.show_selected_changes(&loaded.into_iter().collect(), cx);
+                    }
                 })
-                .detach();
-            }
+                .ok();
+            })
+            .detach();
         }
     }
 
-    /// The details panel for the commit in `row`.
-    fn show_details(&mut self, row: usize, git: jolt_git::CommitDetails) {
-        let details = self.details_for(row, git);
-        self.details_refs.set_refs(&details.branches, &details.tags);
-        self.details = Some(details);
-        self.details_scroll.set_offset(point(px(0.), px(0.)));
+    /// The details panels for the shown commits, up to `MAX_COMMITS_TO_LOAD`, from `loaded` or the
+    /// cache (`VcsLogCommitSelectionListenerForDetails.onDetailsLoaded`); the panels kept from
+    /// before keep their references' state (`rebuildPanel`), and the pane its scrolling.
+    fn show_details(&mut self, loaded: &HashMap<String, jolt_git::CommitDetails>) {
+        let rows: Vec<usize> = self.selection.rows().filter(|&row| row < self.commits.len()).take(MAX_COMMITS_TO_LOAD).collect();
+        let details: Vec<commit_details::Details> = rows
+            .iter()
+            .filter_map(|&row| {
+                let hash = &self.commits[row].hash;
+                let git = loaded.get(hash).or_else(|| self.details_cache.get(hash))?.clone();
+                Some(self.details_for(row, git))
+            })
+            .collect();
+        self.details_refs.resize_with(details.len(), Default::default);
+        for (refs, details) in self.details_refs.iter_mut().zip(&details) {
+            refs.set_refs(&details.branches, &details.tags);
+        }
+        self.details = details;
+        self.details_requested = self.shown.len();
+        // The scroll pane keeps its view's position, within the new panels' height.
     }
 
-    /// The changes browser for a commit's changes, or empty while they load
+    /// The changes browser for the shown commits, from `loaded` or the cache: one commit's own,
+    /// several commits' merged (`VcsLogAsyncChangesTreeModel.createChangesState`).
+    fn show_selected_changes(&mut self, loaded: &HashMap<String, Vec<jolt_git::Change>>, cx: &mut Context<Self>) {
+        let mut per_commit: Vec<Vec<LogChange>> = self
+            .selected_commits()
+            .into_iter()
+            .map(|commit| {
+                let changes = loaded.get(&commit.hash).or_else(|| self.changes_cache.get(&commit.hash));
+                let parent = commit.parents.first().map(String::as_str);
+                changes.into_iter().flatten().map(|change| LogChange::committed(change, &commit.hash, parent)).collect()
+            })
+            .collect();
+        let changes = if per_commit.len() == 1 { per_commit.pop().unwrap_or_default() } else { log_changes::collect_changes(&per_commit) };
+        self.show_changes(Some(changes), cx);
+    }
+
+    /// The changes browser for the selected commits' changes, or empty while they load
     /// (`VcsLogAsyncChangesTreeModel.setEmptySelection`).
-    fn show_changes(&mut self, changes: Option<Vec<jolt_git::Change>>, cx: &mut Context<Self>) {
+    fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
         match changes {
             Some(changes) => {
-                let nodes = stage_tree::commit_changes(&changes, &self.module, &self.root_name);
+                let git: Vec<jolt_git::Change> = changes.iter().map(LogChange::as_change).collect();
+                let nodes = stage_tree::commit_changes(&git, &self.module, &self.root_name, self.grouping);
                 let roots = stage_tree::tree_nodes(&nodes);
                 self.selected_changes = Some(nodes);
                 self.commit_changes = changes;
@@ -779,6 +1011,81 @@ impl GitLogView {
             }
         }
         cx.notify();
+    }
+
+    /// `ChangesTree.onGroupingChanged`: the tree built again with the new keys, keeping the
+    /// selected objects (`KEEP_SELECTED_OBJECTS`): collapsed, then the changes under the nodes
+    /// selected before selected again, which expands their folders.
+    fn set_grouping(&mut self, grouping: stage_tree::Grouping, cx: &mut Context<Self>) {
+        if self.grouping == grouping {
+            return;
+        }
+        self.grouping = grouping;
+        let Some(nodes) = self.selected_changes.as_deref() else { return };
+        let selected: Vec<NodeId> = {
+            let tree = self.changes_tree.read(cx);
+            let mut ids = Vec::new();
+            for node in tree.selection().into_iter().filter_map(|id| stage_tree::find(nodes, id)) {
+                for file in node.all_files() {
+                    let id = NodeId::File(stage_tree::Kind::Staged, file.kind, file.path.clone());
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            ids
+        };
+        let git: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
+        let nodes = stage_tree::commit_changes(&git, &self.module, &self.root_name, grouping);
+        let roots = stage_tree::tree_nodes(&nodes);
+        self.selected_changes = Some(nodes);
+        self.changes_tree.update(cx, |tree, cx| {
+            tree.set_roots(roots, cx);
+            tree.collapse_all(cx);
+            tree.select_many(selected, cx);
+        });
+        cx.notify();
+    }
+
+    /// The presentation settings' popup (`Vcs.Log.ChangesBrowser.PresentationSettings`): the
+    /// grouping keys under `ChangesView.GroupBy`'s caption, then the layout's toggles under
+    /// `Vcs.Log.LayoutConfiguration`'s.
+    pub(crate) fn view_options_entries(&self, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+        use jolt_ui::list_popup::{ListEntry, ListItem};
+        let toggle = |id: &str, text: &str, on: bool| {
+            let mut item = ListItem::new(id.to_owned(), text.to_owned());
+            item.shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
+            if on { item.checked() } else { item }
+        };
+        vec![
+            // ActionsBundle `group.ChangesView.GroupBy.text`.
+            ListEntry::Header("Group By".into()),
+            ListEntry::Item(toggle("ChangesView.GroupBy.Directory", "Directory", self.grouping.directory)),
+            ListEntry::Item(toggle("ChangesView.GroupBy.Module", "Module", self.grouping.module)),
+            // VcsLogBundle `group.Vcs.Log.LayoutConfiguration.separator.text`.
+            ListEntry::Header("Layout".into()),
+            ListEntry::Item(toggle("Vcs.Log.ShowDetailsAction", "Show Details", self.show_details)),
+            ListEntry::Item(toggle("Vcs.Log.ShowDiffPreview", "Show Diff Preview", false).unported()),
+        ]
+    }
+
+    /// A presentation setting chosen or its shortcut pressed: the grouping keys
+    /// (`SetDirectoryChangesGroupingAction`, `SetModuleChangesGroupingAction`) and the details'
+    /// visibility (`ShowDetailsAction`) toggle.
+    pub(crate) fn toggle_view_option(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let mut grouping = self.grouping;
+        match id {
+            "ChangesView.GroupBy.Directory" => grouping.directory = !grouping.directory,
+            "ChangesView.GroupBy.Module" => grouping.module = !grouping.module,
+            "Vcs.Log.ShowDetailsAction" => {
+                self.show_details = !self.show_details;
+                cx.notify();
+                return true;
+            }
+            _ => return false,
+        }
+        self.set_grouping(grouping, cx);
+        true
     }
 
     /// Keeps a commit's loaded details and changes, up to `DETAILS_CACHE_SIZE` commits each.
@@ -1233,7 +1540,7 @@ impl GitLogView {
             let button = button
                 .dropdown(item.submenu.is_some())
                 // `VcsCherryPickAction`: with commits selected.
-                .disabled(item.id == "Vcs.CherryPick" && self.selected.is_none())
+                .disabled(item.id == "Vcs.CherryPick" && self.selection.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| match id.as_ref() {
                     // `RefreshLogAction`.
                     "Vcs.Log.Refresh" => this.refresh(cx),
@@ -1461,8 +1768,7 @@ impl GitLogView {
         // `DefaultColorGenerator`: the theme's saturation and brightness, as floats.
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
         let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
-        // `GraphCommitCellUtil.getGraphWidth`: the lanes' and the gap's widths, each truncated.
-        let graph_width = (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
+        let recommended = self.recommended_width;
         let now = Local::now();
         let table_width = self.table_width(cx);
         let widths = self.view_widths(table_width, window, cx);
@@ -1475,9 +1781,18 @@ impl GitLogView {
             .map(|index| {
                 let commit = &self.commits[index];
                 let graph = self.graph.get(index).cloned();
+                let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, recommended));
                 let is_head = self.head.as_deref() == Some(commit.hash.as_str());
                 let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
-                let selected = self.selected == Some(index);
+                let selected = self.selection.contains(index);
+                // `VcsLogNewUiCellWrapper`: a selected row's corners round where its run of
+                // selected rows starts and ends; a hovered one is a run of its own.
+                let (round_top, round_bottom) = match if selected { self.selection.shape(index) } else { RowShape::Single } {
+                    RowShape::Single => (true, true),
+                    RowShape::Top => (true, false),
+                    RowShape::Middle => (false, false),
+                    RowShape::Bottom => (false, true),
+                };
                 let background = self.on_current_branch.contains(&index).then_some(current_branch);
                 let unselected_background = background.unwrap_or(table_background);
                 // `VcsLogGraphTable.getStyle`: a hovered row that isn't selected takes the hovered
@@ -1599,7 +1914,8 @@ impl GitLogView {
                             .bottom_0()
                             .left(px(SELECTION_INSET))
                             .right(px(SELECTION_INSET))
-                            .rounded(selection_radius)
+                            .when(round_top, |d| d.rounded_tl(selection_radius).rounded_tr(selection_radius))
+                            .when(round_bottom, |d| d.rounded_bl(selection_radius).rounded_br(selection_radius))
                             .when(selected, |d| d.bg(selection))
                             .when(is_hovered, |d| d.bg(hover)),
                     );
@@ -1631,10 +1947,14 @@ impl GitLogView {
                             .right(px(if outer_right { SELECTION_INSET } else { 0. }))
                             .bg(color);
                         if outer_left {
-                            piece = piece.rounded_tl(selection_radius).rounded_bl(selection_radius);
+                            piece = piece
+                                .when(round_top, |d| d.rounded_tl(selection_radius))
+                                .when(round_bottom, |d| d.rounded_bl(selection_radius));
                         }
                         if outer_right {
-                            piece = piece.rounded_tr(selection_radius).rounded_br(selection_radius);
+                            piece = piece
+                                .when(round_top, |d| d.rounded_tr(selection_radius))
+                                .when(round_bottom, |d| d.rounded_br(selection_radius));
                         }
                         piece
                     });
@@ -1653,19 +1973,41 @@ impl GitLogView {
                 }
                 row.on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                        // A press selects its row (`BasicTableUI.Handler.mousePressed`).
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         window.focus(&this.table_focus, cx);
-                        this.select(index, cx);
+                        // On macOS a Ctrl press is the popup trigger: the menu shows for the
+                        // selection as it is, which the table's handler leaves alone.
+                        if cfg!(target_os = "macos") && event.modifiers.control {
+                            this.selecting = None;
+                            cx.emit(LogRequest::ContextMenu(event.position));
+                            return;
+                        }
+                        // A press selects (`BasicTableUI.Handler.mousePressed`): the menu
+                        // shortcut key toggles its row, Shift extends from the anchor.
+                        let toggle = event.modifiers.secondary(cx);
+                        this.selecting = Some(toggle);
+                        this.change_selection(index, toggle, event.modifiers.shift, cx);
                     }),
                 )
-                // `VcsLogGraphTable`'s popup (`Vcs.Log.ContextMenu`) on the row it selects.
+                // Moving with the button down extends the selection to the row under the pointer
+                // (`mouseDragged`).
+                .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if event.pressed_button == Some(gpui::MouseButton::Left)
+                        && let Some(toggle) = this.selecting
+                        && this.selection.lead() != Some(index)
+                    {
+                        this.change_selection(index, toggle, true, cx);
+                    }
+                }))
+                // `VcsLogGraphTable`'s popup (`Vcs.Log.ContextMenu`): a right press selects its row
+                // unless several are selected (`JBTable.MyMouseListener`).
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         window.focus(&this.table_focus, cx);
-                        if this.selected != Some(index) {
-                            this.select(index, cx);
+                        this.selecting = None;
+                        if this.selection.len() < 2 {
+                            this.set_selection(ListSelection::single(index), cx);
                         }
                         cx.emit(LogRequest::ContextMenu(event.position));
                     }),
@@ -1714,12 +2056,41 @@ impl GitLogView {
         };
         let dragging = self.header_drag.gesture().is_some();
         let view = cx.entity();
+        // The table's keys (`TABLE_KEY_CONTEXT`'s keymap actions, then `ScrollingUtil`'s, then
+        // the table's own), each context around the one before.
         let table = div()
             .id("log-table-focus")
             .key_context(TABLE_KEY_CONTEXT)
             .track_focus(&self.table_focus)
-            .on_action(cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.step_selection(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.step_selection(true, cx)))
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| {
+                let handled = match action.id.as_ref() {
+                    "Vcs.Log.GoToParent" => {
+                        this.go_to_relative(true, cx);
+                        true
+                    }
+                    "Vcs.Log.GoToChild" => {
+                        this.go_to_relative(false, cx);
+                        true
+                    }
+                    // The table is the copy provider (`VcsLogGraphTable.performCopy`).
+                    "$Copy" if !this.selection.is_empty() => {
+                        let text = this.copy_text();
+                        jolt_ui::clipboard::write(text, cx);
+                        true
+                    }
+                    id => list_selection::scrolling_action(id).is_some_and(|action| this.perform_table_action(action, cx)),
+                };
+                if !handled {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, key: &list_selection::TableKey, _, cx| {
+                if !this.perform_table_action(&key.action, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = None))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = None))
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -1763,6 +2134,10 @@ impl GitLogView {
                     .size_full(),
                 )
             });
+        let table = div()
+            .key_context(list_selection::TABLE_KEY_CONTEXT)
+            .size_full()
+            .child(div().key_context(list_selection::SCROLLING_KEY_CONTEXT).size_full().child(table));
         jolt_ui::scrollbar::vertical_pane(table, &scroll, &self.table_scrollbar, cx)
             .flex_1()
             .min_h_0()
@@ -1771,53 +2146,103 @@ impl GitLogView {
             .into_any_element()
     }
 
-    /// The commit details (`CommitDetailsListPanel`): the panel in a scroll pane, wrapped to the
-    /// pane's width less a legacy scroll bar's, or the empty text with no commit selected.
+    /// The commit details (`CommitDetailsListPanel`): a panel for each shown commit, one above the
+    /// other with a line between them (`rebuildPanel`) and the overflow label after them, in a
+    /// scroll pane, wrapped to the pane's width less a shown scroll bar's; or the empty text with
+    /// no commit selected.
     fn render_commit_details(&self, size: gpui::Size<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // `CommitDetailsListPanel`'s `StatusText`, shown above the center while no commit is shown:
         // `vcs.log.changes.details.no.commits.selected.status` once the selection is empty
         // (`VcsLogCommitSelectionListenerForDetails.onEmptySelection`).
-        let Some(details) = &self.details else {
+        if self.details.is_empty() {
             let owner = size.map(f32::from);
             let empty =
-                self.selected.is_none().then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
+                self.selection.is_empty().then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
             return div().relative().size_full().children(empty).into_any_element();
-        };
+        }
         // `CommitDetailsPanel`'s toolbar holds only internal actions and the signature statuses,
         // which Jolt doesn't show: with nothing in it, it takes no room.
         let width = f32::from(size.width);
-        let (panel, height) = commit_details::render(details, &self.details_refs, width, window, cx);
+        let (panel, height) = self.render_details_list(width, window, cx);
+        // The vertical bar shows while the panels overflow: an opaque one narrows the viewport,
+        // and the view leaves an overlay one its width too (`OverlayScrollBarGapBorder`).
         let overflows = height > f32::from(size.height);
-        let room = if overflows && self.details_scrollbar.read(cx).takes_space(cx) { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
-        let (panel, _) =
-            if room > 0. { commit_details::render(details, &self.details_refs, width - room, window, cx) } else { (panel, height) };
+        let room = if overflows { f32::from(jolt_ui::scrollbar::THICKNESS) } else { 0. };
+        let (panel, _) = if room > 0. { self.render_details_list(width - room, window, cx) } else { (panel, height) };
         let content = div().id("log-commit-details").size_full().overflow_y_scroll().track_scroll(&self.details_scroll).child(panel);
         jolt_ui::scrollbar::vertical_pane(content, &self.details_scroll, &self.details_scrollbar, cx).size_full().into_any_element()
     }
 
-    /// `ShowDiffAction` in the commit's changes: the selected file against the commit's first
-    /// parent, or the first change with no file selected (`ChangesBrowserBase.canShowDiff`).
+    /// The details panels in `width` (`VerticalFlowLayout` filling the width), each after the
+    /// first below a `SeparatorComponent` (a line of `OnePixelDivider.background`), and, when more
+    /// commits are selected than show, the overflow label (`showOverflowLabelIfNeeded`: the
+    /// commit metadata's font, `SIDE_BORDER` from the left, below a line); and their height.
+    fn render_details_list(&self, width: f32, window: &Window, cx: &App) -> (AnyElement, f32) {
+        let divider = cx.theme().color_or("OnePixelDivider.background", 0x26282C);
+        let line = || div().flex_none().w_full().h(px(1.)).bg(divider);
+        let mut list = div().flex().flex_col().w(px(width));
+        let mut height = 0.;
+        for (index, (details, refs)) in self.details.iter().zip(&self.details_refs).enumerate() {
+            if index > 0 {
+                list = list.child(line());
+                height += 1.;
+            }
+            let (panel, panel_height) = commit_details::render(details, refs, width, window, cx);
+            list = list.child(panel);
+            height += panel_height;
+        }
+        if self.details_requested > MAX_COMMITS_TO_LOAD {
+            let theme = cx.theme();
+            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+            // VcsLogBundle `vcs.log.details.showing.selected.commits`.
+            let text = format!("(showing {MAX_COMMITS_TO_LOAD} of {} selected commits)", self.details_requested);
+            let label_height = metrics.height;
+            list = list.child(line()).child(
+                div().relative().flex_none().h(px(label_height as f32)).child(
+                    div()
+                        .absolute()
+                        .left(px(commit_details::SIDE_BORDER))
+                        .top(metrics.top_for_baseline(metrics.label_baseline(0, label_height)))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .text_color(theme.color_or("Label.foreground", 0xDFE1E5))
+                        .child(text),
+                ),
+            );
+            height += 1. + label_height as f32;
+        }
+        (list.into_any_element(), height)
+    }
+
+    /// `ShowDiffAction` in the commits' changes: the selected changes against their first
+    /// parents, or all of them with none selected (`ChangesBrowserBase.canShowDiff`).
     /// `ChangesBrowserBase.showDiff` with `VcsTreeModelData.getListSelectionOrAll`: the changes
-    /// under the selected node when there are several, else all of them in the tree's order from
-    /// the selected one.
+    /// under the selected nodes in the tree's order when there are several, else all of them from
+    /// the first selected one.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
-        let (Some(repository), Some(commit)) = (&self.repository, self.selected.and_then(|row| self.commits.get(row))) else { return };
+        let Some(repository) = &self.repository else { return };
         let Some(nodes) = self.selected_changes.as_deref() else { return };
         let paths = |node: &stage_tree::Node| node.all_files().into_iter().map(|file| file.path.clone()).collect::<Vec<_>>();
         let all: Vec<PathBuf> = nodes.iter().flat_map(paths).collect();
-        let selected = self.changes_tree.read(cx).selected().and_then(|id| stage_tree::find(nodes, id));
-        let entries = selected.map(paths).unwrap_or_default();
+        let tree = self.changes_tree.read(cx);
+        let selected: Vec<&stage_tree::Node> = tree.selection().into_iter().filter_map(|id| stage_tree::find(nodes, id)).collect();
+        // `selected(tree).userObjects()`: each change once, in the tree's order.
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for path in selected.iter().flat_map(|node| paths(node)) {
+            if !entries.contains(&path) {
+                entries.push(path);
+            }
+        }
         let (list, index) = if entries.len() > 1 || (!entries.is_empty() && all.len() <= entries.len()) {
             (entries, 0)
         } else {
             let index = entries.first().and_then(|path| all.iter().position(|p| p == path)).unwrap_or(0);
             (all, index)
         };
-        let parent = commit.parents.first().map(String::as_str);
         let chain: Vec<_> = list
             .iter()
-            .filter_map(|path| self.commit_changes.iter().find(|change| &change.path == path))
-            .map(|change| crate::change_diff::ChangeRequest::committed(repository.root(), change, &commit.hash, parent))
+            .filter_map(|path| self.commit_changes.iter().find(|change| change.as_change().path == *path))
+            .map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change))
             .collect();
         if !chain.is_empty() {
             cx.emit(crate::commit_view::ShowDiff(chain, index.min(list.len().saturating_sub(1))));
@@ -1829,15 +2254,28 @@ impl GitLogView {
         // The changes browser's toolbars (`TreeActionsToolbarPanel`, 36 pixels tall): diff, revert,
         // the file's history and view options, then expand and collapse at the right.
         // Diff shows the selected changes, or all of them with none selected
-        // (`ChangesBrowserBase.canShowDiff`); revert acts on the selected ones, and the history on
-        // a single selected file (`TabbedShowHistoryForRevisionAction`); expand and collapse need a
+        // (`ChangesBrowserBase.canShowDiff`); revert acts on the changes under the selected nodes
+        // (`SELECTED_CHANGES`), and the history on exactly one of them
+        // (`TabbedShowHistoryForRevisionAction.getFileAndRevision`); expand and collapse need a
         // tree with rows (`DefaultTreeExpander.isEnabled`).
         let changes_view = cx.weak_entity();
         let expand = changes_view.clone();
-        let (has_rows, change_selected) = {
+        let options = changes_view.clone();
+        let (has_rows, selected_changes) = {
             let tree = self.changes_tree.read(cx);
-            (!tree.rows().is_empty(), matches!(tree.selected(), Some(NodeId::File(..))))
+            let mut files: Vec<&Path> = Vec::new();
+            if let Some(nodes) = self.selected_changes.as_deref() {
+                for node in tree.selection().into_iter().filter_map(|id| stage_tree::find(nodes, id)) {
+                    for file in node.all_files() {
+                        if !files.contains(&file.path.as_path()) {
+                            files.push(&file.path);
+                        }
+                    }
+                }
+            }
+            (!tree.rows().is_empty(), files.len())
         };
+        let change_selected = selected_changes > 0;
         let has_changes = self.selected_changes.as_ref().is_some_and(|nodes| !nodes.is_empty());
         let toolbar = ActionToolbar::new("log-changes-toolbar")
             .height(36.)
@@ -1860,16 +2298,20 @@ impl GitLogView {
                 toolbar.button(
                     ActionButton::new("log-history", "expui/general/history.svg")
                         .action("Vcs.ShowHistoryForRevision", None)
-                        .disabled(!change_selected)
+                        .disabled(selected_changes != 1)
                         .unported(),
                 )
             })
-            // `ChangesBrowser.ViewOptions`, a popup group: its button has the dropdown mark.
+            // `Vcs.Log.ChangesBrowser.PresentationSettings`, a popup group: its button has the
+            // dropdown mark, and its popup shows under it (`showUnderneathOf`: 2 in from its left).
             .button(
                 ActionButton::new("log-view-options", "expui/general/show.svg")
                     .action("ChangesView.ViewOptions", None)
                     .dropdown(true)
-                    .unported(),
+                    .on_click_bounds(move |bounds, _, cx| {
+                        let position = point(bounds.left() + px(2.), bounds.bottom());
+                        options.update(cx, |_, cx| cx.emit(LogRequest::ViewOptions(position))).ok();
+                    }),
             )
             .spacer()
             .button(ActionButton::new("log-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
@@ -1882,7 +2324,19 @@ impl GitLogView {
                     changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
                 },
             ));
+        // The grouping keys' shortcuts, bound where the changes tree has the focus.
+        let changes = div().key_context(CHANGES_KEY_CONTEXT).size_full().child(changes).on_action(cx.listener(
+            |this, action: &jolt_ui::PerformAction, _, cx| {
+                if !this.toggle_view_option(&action.id, cx) {
+                    cx.propagate();
+                }
+            },
+        ));
         let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
+        // `ShowDetailsAction` off: the changes take the details' place too.
+        if !self.show_details {
+            return browser.into_any_element();
+        }
         Splitter::new(
             "log-details-splitter",
             true,
