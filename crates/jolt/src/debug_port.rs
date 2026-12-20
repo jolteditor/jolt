@@ -426,6 +426,8 @@ impl State {
                         jolt_ui::popup_menu::ActionShortcuts::text(id, cx)
                     ));
                 }
+                // Takes the focus from whatever has it in the window, as a click elsewhere would.
+                "blur" => window.blur(cx),
                 // The help tooltips showing: title, shortcut, description and bounds.
                 "tooltips" => {
                     let shown = jolt_ui::help_tooltip::describe_shown(cx);

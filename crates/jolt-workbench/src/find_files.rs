@@ -15,7 +15,6 @@ use jolt_editor::{
 use jolt_ui::{
     ActionButton, ActiveTheme, PerformAction,
     colored_text::{ColoredCell, Fragment},
-    search_field::SearchFieldWithExtension,
     splitter::Splitter,
     text_field::TextField,
     uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list},
@@ -172,6 +171,15 @@ impl FindFiles {
         let replacement = cx.new(TextField::new);
         replacement.update(cx, |f, _| f.set_placeholder("Replace"));
         let field = cx.new(TextField::new);
+        // `SearchTextArea`'s text area: its first line at the top, its empty text while unfocused.
+        field.update(cx, |f, cx| {
+            f.set_placeholder("Search");
+            f.set_style(jolt_ui::text_field::TextFieldStyle {
+                top_aligned: true,
+                placeholder: jolt_ui::text_field::PlaceholderShows::Unfocused,
+                ..jolt_ui::form::field_style(cx)
+            });
+        });
         let mask = cx.new(TextField::new);
         // The shared single-line field can also show a multiline selection as a
         // literal regex. Keep Windows and Unix line breaks interchangeable.
@@ -498,22 +506,22 @@ impl Render for FindFiles {
         let width = px(((preferred + 24.) * 1.15).floor()).min(size.width);
         let row = jolt_ui::current_theme::list::row_height(theme);
         let label = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).line_height();
-        let field_height = label + px(2. * 6. + 2. * 5.);
         // Four result rows and fifteen preview lines. FindPopupPanel doubles
         // panel height before the first-show 1.5 multiplier, bounded here by the frame.
         let y = px(135.).min(size.height / 3.);
         let height = ((row * 4. + px(1.) + label * 15.) * 2. * 1.5).min(size.height - y);
         let x = ((size.width - px(preferred)) / 2.).min(size.width - width).max(px(0.));
-        let mut field = SearchFieldWithExtension::new("Search")
-            .editor(self.field.clone())
-            .field_height(f32::from(field_height))
-            .background(bg)
-            .extension(ActionButton::new("find-history", "expui/inline/searchHistory.svg").help(history_tooltip(true, cx)).on_click(
-                cx.listener(|this, _, window, cx| {
-                    let field = this.field.clone();
-                    jolt_editor::FindHistory::show(this, |a| &mut a.history, 0, field, window, cx);
-                }),
-            ));
+        // `SearchTextArea`, in the border `configureTextAreaComponent` gives it (5, 3).
+        let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
+        let history = ActionButton::new("find-history", "expui/inline/searchHistory.svg").help(history_tooltip(true, cx)).on_click(
+            cx.listener(|this, _, window, cx| {
+                let field = this.field.clone();
+                jolt_editor::FindHistory::show(this, |a| &mut a.history, 0, field, window, cx);
+            }),
+        );
+        // `NewLineAction`: multiline search isn't ported.
+        let new_line = ActionButton::new("find-new-line", "expui/inline/newLine.svg").help(new_line_tooltip(cx)).unported();
+        let mut field = jolt_ui::search_text_area::SearchTextArea::new("find-field", self.field.clone(), frame, history, new_line);
         for (i, (icon, active, key)) in [
             ("expui/inline/matchCase.svg", self.options.case_sensitive, "find.popup.case.sensitive"),
             ("expui/inline/exactWords.svg", self.options.whole_words, "find.whole.words"),
@@ -523,7 +531,7 @@ impl Render for FindFiles {
         .enumerate()
         {
             let help = option_tooltip(key, cx);
-            field = field.extension(ActionButton::new(("find-option", i), icon).help(help).selected(active, selected, fg).on_click(
+            field = field.extra(ActionButton::new(("find-option", i), icon).help(help).selected(active, selected, fg).on_click(
                 cx.listener(move |this, _, window, cx| {
                     let option = match i {
                         0 => &mut this.options.case_sensitive,
@@ -623,7 +631,8 @@ impl Render for FindFiles {
             .flex_col()
             .on_action(cx.listener(Self::perform))
             .child(header)
-            .child(div().px(px(12.)).h(field_height).flex_none().child(field))
+            // `wrapTextAreaComponent`: `JBUI.Borders.empty(2, 5)` around the field.
+            .child(div().px(px(5.)).py(px(2.)).flex_none().child(field))
             .when(self.replace, |d| {
                 d.child(
                     div()
@@ -693,4 +702,13 @@ fn option_tooltip(key: &str, cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
         Some(description) => tooltip.description(description),
         None => tooltip,
     }
+}
+
+/// `SearchTextArea.NewLineAction`: FindBundle's text, and its keystroke, Shift with Command on
+/// macOS and Control elsewhere and Enter (`getNewLineKeystroke`).
+fn new_line_tooltip(cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
+    let text = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.new.line", &[], cx).unwrap_or_default();
+    let mac = cfg!(target_os = "macos");
+    let shortcut = jolt_ui::popup_menu::mac_shortcut_text(&[(!mac, false, true, mac, "enter")]);
+    jolt_ui::help_tooltip::HelpTooltip::new(text).shortcut(Some(shortcut.into()))
 }

@@ -29,8 +29,19 @@ pub struct TextFieldStyle {
     /// The text's baseline sits its ascent below the top, as a text area's first line does;
     /// otherwise the text is centered on its baseline (`UIUtil.getStringY`).
     pub top_aligned: bool,
-    /// The placeholder shows only while the field has focus.
-    pub placeholder_only_focused: bool,
+    /// When the placeholder shows, the field being empty.
+    pub placeholder: PlaceholderShows,
+}
+
+/// When an empty field shows its placeholder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaceholderShows {
+    #[default]
+    Always,
+    /// While the field has focus, as the find bar's.
+    Focused,
+    /// While it hasn't, as a text area's empty text (`TextComponentEmptyText`).
+    Unfocused,
 }
 
 pub struct TextField {
@@ -316,7 +327,7 @@ impl Render for TextField {
             selection: theme.color_or("TextField.selectionBackground", 0x2E436E),
             caret: theme.color_or("TextField.caretForeground", 0xCED0D6),
             top_aligned: false,
-            placeholder_only_focused: false,
+            placeholder: PlaceholderShows::Always,
         });
         if !self.enabled {
             style.color = theme.color_or("TextField.inactiveForeground", 0x6F737A);
@@ -358,7 +369,12 @@ impl Render for TextField {
                         }
                         let family = style.font.family.clone();
                         let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);
-                        let show_placeholder = text.is_empty() && (focused || !style.placeholder_only_focused);
+                        let show_placeholder = text.is_empty()
+                            && match style.placeholder {
+                                PlaceholderShows::Always => true,
+                                PlaceholderShows::Focused => focused,
+                                PlaceholderShows::Unfocused => !focused,
+                            };
                         let shown = if !text.is_empty() {
                             text.clone()
                         } else if show_placeholder {
@@ -405,12 +421,21 @@ impl Render for TextField {
                             let baseline = 1 + metrics.colored_component_baseline(height - 2);
                             let origin = point(x + px(1.), bounds.origin.y + metrics.top_for_baseline(baseline));
                             shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                        } else if show_placeholder && style.top_aligned {
+                            // A text area's empty text (`StatusText`) is a colored component's,
+                            // its text border a pixel below the first line's top.
+                            shaped.paint(point(x, top + px(1.)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                         } else {
                             shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                         }
                         if focused {
+                            // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
+                            // as the font (`FontMetrics.getHeight`), a pixel wide.
                             let caret_x = if text.is_empty() { px(0.) } else { shaped.x_for_index(caret_byte) };
-                            window.paint_quad(fill(Bounds::new(point(x + caret_x, top), size(px(1.), metrics.line_height())), style.caret));
+                            window.paint_quad(fill(
+                                Bounds::new(point(x + caret_x, top), size(px(1.), px(metrics.height as f32))),
+                                style.caret,
+                            ));
                         }
                         let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
                         let layout = if text.is_empty() { None } else { Some((text_bounds, shaped)) };

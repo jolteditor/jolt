@@ -433,7 +433,7 @@ impl Render for SearchBar {
             selection: colors.selection,
             caret: colors.caret,
             top_aligned: true,
-            placeholder_only_focused: true,
+            placeholder: jolt_ui::text_field::PlaceholderShows::Focused,
         };
         self.search.update(cx, |field, _| {
             field.set_style(field_style(not_found));

@@ -52,7 +52,7 @@ pub fn field_style(cx: &App) -> TextFieldStyle {
         selection: theme.color_or("TextField.selectionBackground", 0x2A4371),
         caret: theme.color_or("TextField.caretForeground", 0xBBBBBB),
         top_aligned: false,
-        placeholder_only_focused: false,
+        placeholder: crate::text_field::PlaceholderShows::Always,
     }
 }
 
