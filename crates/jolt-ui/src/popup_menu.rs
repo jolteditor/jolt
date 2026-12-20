@@ -194,11 +194,76 @@ impl ActionTexts {
     /// `args` (`MessageFormat`).
     pub fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> Option<SharedString> {
         let text = cx.try_global::<Self>().and_then(|texts| (texts.message)(bundle, key))?;
-        let mut text = text.to_string();
-        for (index, arg) in args.iter().enumerate() {
-            text = text.replace(&format!("{{{index}}}"), arg);
+        Some(format_message(&text, args).into())
+    }
+}
+
+/// `MessageFormat.format` for the patterns bundles use: `{N}`, and `{N,choice,1#one|2#more}`
+/// (the last choice whose limit the number reaches, else the first; `<` for strictly above);
+/// `''` is a quote.
+pub fn format_message(pattern: &str, args: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        // The argument's closing brace, past any nested ones in a choice.
+        let mut depth = 0;
+        let Some(close) = rest[open..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(open + i);
+                    }
+                }
+                _ => {}
+            }
+            None
+        }) else {
+            break;
+        };
+        let inner = &rest[open + 1..close];
+        let mut parts = inner.splitn(3, ',');
+        let index = parts.next().and_then(|n| n.trim().parse::<usize>().ok());
+        let arg = index.and_then(|i| args.get(i)).copied();
+        match (parts.next().map(str::trim), parts.next(), arg) {
+            (Some("choice"), Some(choices), Some(arg)) => {
+                let value: f64 = arg.parse().unwrap_or(0.);
+                let mut chosen = None;
+                for choice in choices.split('|') {
+                    let (limit, text, strict) = match (choice.find('#'), choice.find('<')) {
+                        (Some(i), _) => (&choice[..i], &choice[i + 1..], false),
+                        (None, Some(i)) => (&choice[..i], &choice[i + 1..], true),
+                        _ => continue,
+                    };
+                    let limit: f64 = limit.trim().parse().unwrap_or(0.);
+                    if chosen.is_none() || (if strict { value > limit } else { value >= limit }) {
+                        chosen = Some(text);
+                    }
+                }
+                out.push_str(&format_message(chosen.unwrap_or(""), args));
+            }
+            (_, _, Some(arg)) => out.push_str(arg),
+            _ => out.push_str(&rest[open..=close]),
         }
-        Some(text.into())
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out.replace("''", "'")
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::format_message;
+
+    #[test]
+    fn formats_choices_and_arguments() {
+        assert_eq!(format_message("Delete {0,choice,1#Branch|2#Branches}", &["0"]), "Delete Branch");
+        assert_eq!(format_message("Delete {0,choice,1#Branch|2#Branches}", &["3"]), "Delete Branches");
+        assert_eq!(format_message("{0, choice, 1#{0} space|2#{0} spaces}", &["4"]), "4 spaces");
+        assert_eq!(format_message("File Encoding: {0}", &["UTF-8"]), "File Encoding: UTF-8");
+        assert_eq!(format_message("style=''none''", &[]), "style='none'");
     }
 }
 

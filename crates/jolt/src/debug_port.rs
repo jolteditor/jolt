@@ -416,6 +416,16 @@ impl State {
                         .collect();
                     return Ok(format!("width={} {}", f32::from(width), chars.join(" ")));
                 }
+                // An action's text (at a place, after a space) and first shortcut, as buttons show them.
+                "actiontext" => {
+                    let rest = line.split_once(' ').map_or("", |(_, rest)| rest);
+                    let (id, place) = rest.split_once(' ').map_or((rest, None), |(id, place)| (id, Some(place)));
+                    return Ok(format!(
+                        "text={:?} shortcut={:?}",
+                        jolt_ui::popup_menu::ActionTexts::text(id, place, cx),
+                        jolt_ui::popup_menu::ActionShortcuts::text(id, cx)
+                    ));
+                }
                 // The help tooltips showing: title, shortcut, description and bounds.
                 "tooltips" => {
                     let shown = jolt_ui::help_tooltip::describe_shown(cx);

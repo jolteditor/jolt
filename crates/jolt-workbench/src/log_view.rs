@@ -77,7 +77,11 @@ const DETAILS_PROPORTION: f32 = 0.7;
 /// The log toolbar's row, under which the table's 1 pixel border runs.
 const TOOLBAR_ROW_HEIGHT: f32 = search_field::HEIGHT;
 /// `Vcs.Log.TextFilterSettings`: regex and case matching, as buttons in the field.
-const TEXT_FILTER_OPTIONS: [(&str, &str); 2] = [("log-regex", "expui/inline/regex.svg"), ("log-match-case", "expui/inline/matchCase.svg")];
+/// The text filter's options: their buttons, icons and actions (`Vcs.Log.TextFilterSettings`).
+const TEXT_FILTER_OPTIONS: [(&str, &str, &str); 2] = [
+    ("log-regex", "expui/inline/regex.svg", "Vcs.Log.EnableFilterByRegexAction"),
+    ("log-match-case", "expui/inline/matchCase.svg", "Vcs.Log.MatchCaseAction"),
+];
 /// A filter component's insets, and the gap before its arrow (`FilterComponent`).
 const FILTER_INSET: f32 = 4.;
 const FILTER_ARROW_GAP: f32 = 3.;
@@ -737,30 +741,74 @@ impl GitLogView {
     /// `BranchesDashboardTreeComponent.createActionGroup`), a vertical toolbar whose overflow hides
     /// behind the expand icon at its bottom. The branch actions wait for a selected branch; Update
     /// Selected shows only with remotes, and Fetch waits for one.
-    fn render_strip(&self) -> AnyElement {
+    fn render_strip(&self, cx: &App) -> AnyElement {
         let toolbar = ActionToolbar::new("log-branches-toolbar")
             .vertical()
-            .button(ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg").unported())
+            .button(
+                ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg")
+                    .action("Git.Log.Hide.Branches", None)
+                    .unported(),
+            )
             .separator()
-            .button(ActionButton::new("Git.New.Branch.In.Log", general::ADD).disabled(true).unported())
+            .button(
+                ActionButton::new("Git.New.Branch.In.Log", general::ADD)
+                    .help(branch_action_tooltip("DvcsBundle", "new.branch.action.text", Some("Git.New.Branch.In.Log"), cx))
+                    .disabled(true)
+                    .unported(),
+            )
             .when(!self.remotes.is_empty(), |toolbar| {
                 // `UpdateSelectedBranchAction` (`AllIcons.Actions.CheckOut`).
-                toolbar.button(ActionButton::new("Git.Update.Selected", "expui/vcs/update.svg").disabled(true).unported())
+                toolbar.button(
+                    ActionButton::new("Git.Update.Selected", "expui/vcs/update.svg")
+                        .help(branch_action_tooltip("GitBundle", "action.Git.Update.Selected.text", Some("Git.Update.Selected"), cx))
+                        .disabled(true)
+                        .unported(),
+                )
             })
-            .button(ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg").disabled(true).unported())
-            .button(ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg").disabled(true).unported())
-            .button(ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg").unported())
+            .button(
+                ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg")
+                    .help(branch_action_tooltip("GitBundle", "action.Git.Delete.Branch.title", Some("SafeDelete"), cx))
+                    .disabled(true)
+                    .unported(),
+            )
+            .button(
+                ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg")
+                    .help(branch_action_tooltip("GitBundle", "action.Git.Compare.With.Current.title", Some("Diff.ShowDiff"), cx))
+                    .disabled(true)
+                    .unported(),
+            )
+            .button(
+                ActionButton::new("Git.Show.My.Branches", "expui/general/search.svg")
+                    .help(branch_action_tooltip("GitBundle", "action.Git.Show.My.Branches.title", None, cx))
+                    .unported(),
+            )
             .button(
                 ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg")
+                    .action("Git.Fetch", None)
                     .disabled(self.remotes.is_empty() || self.fetching)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "Git.Fetch".into() }), cx)),
             )
-            .button(ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg").disabled(true).unported())
-            .button(ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE).disabled(true).unported())
+            .button(
+                ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg")
+                    .help(branch_action_tooltip("GitBundle", "action.Git.Toggle.Favorite.title", None, cx))
+                    .disabled(true)
+                    .unported(),
+            )
+            .button(
+                ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE)
+                    .action("Git.Log.Branches.Navigate.Log.To.Selected.Branch", None)
+                    .disabled(true)
+                    .unported(),
+            )
             .separator()
-            .button(ActionButton::new("Git.Log.Branches.Settings", "expui/general/settings.svg").dropdown(true).unported())
-            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg").unported())
-            .button(ActionButton::new("CollapseAll", "expui/general/collapseAll.svg").unported());
+            .button(
+                ActionButton::new("Git.Log.Branches.Settings", "expui/general/settings.svg")
+                    .action("Git.Log.Branches.Settings", None)
+                    .dropdown(true)
+                    .unported(),
+            )
+            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg").action("ExpandAll", None).unported())
+            .button(ActionButton::new("CollapseAll", "expui/general/collapseAll.svg").action("CollapseAll", None).unported());
         div().flex_none().w(px(STRIP_WIDTH)).h_full().flex().flex_col().child(toolbar).into_any_element()
     }
 
@@ -954,22 +1002,23 @@ impl GitLogView {
             .min_w(px(2. * search_field::BORDER_INSET + 2. * search_field::CONTENT_INSET + options))
             .h(px(TOOLBAR_ROW_HEIGHT))
             .child(SearchFieldWithExtension::new("Text or hash").editor(self.text_filter.clone()).history(true).extension(
-                div().flex().children(TEXT_FILTER_OPTIONS.iter().enumerate().map(|(index, (id, icon_path))| {
+                div().flex().children(TEXT_FILTER_OPTIONS.iter().enumerate().map(|(index, (id, icon_path, action))| {
                     let on = if index == 0 { self.regex } else { self.match_case };
                     // The options' selected look, as the find bar's (`SearchOption.selectedBackground`).
                     let selected_background = cx.theme().color_or("SearchOption.selectedBackground", 0x2E4D89);
                     let selected_foreground = cx.theme().color_or("Label.foreground", 0xDFE1E5);
                     div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(
-                        ActionButton::new(*id, *icon_path).selected(on, selected_background, selected_foreground).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        ActionButton::new(*id, *icon_path)
+                            .action(*action, None)
+                            .selected(on, selected_background, selected_foreground)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 if index == 0 {
                                     this.regex = !this.regex;
                                 } else {
                                     this.match_case = !this.match_case;
                                 }
                                 this.apply_filters(cx);
-                            },
-                        )),
+                            })),
                     )
                 })),
             ));
@@ -1004,6 +1053,12 @@ impl GitLogView {
             let id = item.id.clone();
             let works = matches!(id.as_ref(), "Vcs.Log.Refresh" | "Vcs.CherryPick");
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path);
+            // `VcsCherryPickAction.update`: Git's cherry-picker's title (`GitCherryPicker.getActionTitle`).
+            let button = if item.id == "Vcs.CherryPick" {
+                button.help(branch_action_tooltip("DvcsBundle", "cherry.pick.action.text", None, cx))
+            } else {
+                button.action(item.id.clone(), None)
+            };
             let button = if works { button } else { button.unported() };
             let button = button
                 .dropdown(item.submenu.is_some())
@@ -1321,25 +1376,45 @@ impl GitLogView {
             .height(36.)
             .button(
                 ActionButton::new("log-diff", "expui/vcs/diff.svg")
+                    .action("Diff.ShowDiff", None)
                     .disabled(!(change_selected || has_changes))
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
-            .button(ActionButton::new("log-revert", "expui/vcs/revert.svg").disabled(!change_selected).unported())
+            .button(
+                ActionButton::new("log-revert", "expui/vcs/revert.svg")
+                    .action("Vcs.RevertSelectedChanges", None)
+                    .disabled(!change_selected)
+                    .unported(),
+            )
             // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
             // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's
             // changes are in.
             .when(self.selected_changes.is_some(), |toolbar| {
-                toolbar.button(ActionButton::new("log-history", "expui/general/history.svg").disabled(!change_selected).unported())
+                toolbar.button(
+                    ActionButton::new("log-history", "expui/general/history.svg")
+                        .action("Vcs.ShowHistoryForRevision", None)
+                        .disabled(!change_selected)
+                        .unported(),
+                )
             })
             // `ChangesBrowser.ViewOptions`, a popup group: its button has the dropdown mark.
-            .button(ActionButton::new("log-view-options", "expui/general/show.svg").dropdown(true).unported())
+            .button(
+                ActionButton::new("log-view-options", "expui/general/show.svg")
+                    .action("ChangesView.ViewOptions", None)
+                    .dropdown(true)
+                    .unported(),
+            )
             .spacer()
-            .button(ActionButton::new("log-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
-                expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
-            }))
-            .button(ActionButton::new("log-collapse", general::COLLAPSE_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
-                changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
-            }));
+            .button(ActionButton::new("log-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
+                move |_, _, cx| {
+                    expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
+                },
+            ))
+            .button(ActionButton::new("log-collapse", general::COLLAPSE_ALL).action("CollapseAll", None).disabled(!has_rows).on_click(
+                move |_, _, cx| {
+                    changes_view.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
+                },
+            ));
         let browser = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().pt(px(1.)).child(changes));
         Splitter::new(
             "log-details-splitter",
@@ -1361,7 +1436,7 @@ impl Render for GitLogView {
             let text = self.error.clone().unwrap_or_else(|| "No commits".into());
             return div().size_full().flex().items_center().justify_center().text_color(info).child(text).into_any_element();
         }
-        let strip = self.render_strip();
+        let strip = self.render_strip(cx);
         let branches = self.render_branches(cx);
         let filters = self.render_filters(window, cx);
         let table = self.render_table(cx);
@@ -1845,4 +1920,12 @@ impl BranchesTreeMatcher {
     fn single_match_degree(&self, name: &str) -> Option<i32> {
         (self.match_ranges(name)?.len() == 1).then(|| self.degree(name)).flatten()
     }
+}
+
+/// The tooltip of an action the code makes (`BranchesDashboardActions`, `VcsCherryPickAction`): its
+/// text from `bundle`, its first count's form for a choice, and the first shortcut of the action
+/// whose shortcuts it takes.
+fn branch_action_tooltip(bundle: &str, key: &str, shortcut_of: Option<&str>, cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
+    let text = jolt_ui::popup_menu::ActionTexts::message(&format!("messages.{bundle}"), key, &["0"], cx).unwrap_or_default();
+    jolt_ui::help_tooltip::HelpTooltip::new(text).shortcut(shortcut_of.and_then(|id| jolt_ui::popup_menu::ActionShortcuts::text(id, cx)))
 }
