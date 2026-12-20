@@ -274,8 +274,10 @@ impl EditorArea {
                         counter,
                         source_path: request.local_path().map(Path::to_path_buf),
                         included: request.included,
+                        paths: request.title_paths(),
                     };
-                    let diff = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), place, cx));
+                    let diff =
+                        cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), place, window, cx));
                     this._chain_subscription =
                         Some(cx.subscribe_in(&diff, window, |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
                             let chain = std::mem::take(&mut this.change_chain);
@@ -320,7 +322,7 @@ impl EditorArea {
         let a = a.clone();
         self.open(right.clone(), window, cx);
         let Some(TabContent::Editor(b)) = self.active.map(|i| &self.tabs[i].content) else { return };
-        self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::files(&right, b, &left, &a, cx)));
+        self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::files(&right, b, &left, &a, window, cx)));
         self.watch_comparison(window, cx);
         self.activate(self.tabs.len(), window, cx);
     }
@@ -951,7 +953,7 @@ impl EditorArea {
             "PasteMultiple" => jolt_ui::clipboard::choose(window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
-                self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, cx)));
+                self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, window, cx)));
                 self.watch_comparison(window, cx);
                 self.activate(self.tabs.len(), window, cx);
             }

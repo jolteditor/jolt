@@ -1,0 +1,1050 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffViewer.java
+// - platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffChangeUi.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/side/TwosideTextDiffViewer.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/side/DiffContentPanel.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/DiffSplitter.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/SyncScrollSupport.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/BaseSyncScrollable.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/PrevNextDifferenceIterableBase.java
+// - platform/diff-impl/src/com/intellij/diff/util/DiffDividerDrawUtil.java
+// - platform/diff-impl/src/com/intellij/diff/util/DiffDrawUtil.java
+// - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
+// - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (createTitle, getLineDiffType)
+// - platform/diff-impl/src/com/intellij/diff/impl/ui/FilePathDiffTitleCustomizer.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/SimpleLocalChangeListDiffViewer.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt (ExcludeAllCheckboxPanel)
+
+//! The side-by-side comparison of two texts (`SimpleDiffViewer`): an editor for each side, the
+//! left one mirrored, with each change's lines highlighted and joined across the divider
+//! between them, the two kept scrolled to the same place, and each side's title above it.
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, Focusable as _, Hsla, Pixels, Point, Subscription, Task, WeakEntity, Window, canvas, div, point,
+    prelude::*, px,
+};
+use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
+use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
+use jolt_editor::{Document, Editor, EditorEvent, EditorKind, Position};
+use jolt_ui::{ActiveTheme as _, Theme};
+
+/// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
+const SELECTION_LAYER: i32 = 6000;
+const ERROR_LAYER: i32 = 5000;
+/// `DiffDrawUtil`'s layers.
+const DEFAULT_LAYER: i32 = SELECTION_LAYER - 102;
+const INLINE_LAYER: i32 = SELECTION_LAYER - 101;
+const LINE_MARKER_LAYER: i32 = SELECTION_LAYER - 100;
+const STRIPE_LAYER: i32 = ERROR_LAYER - 1;
+/// The `diff.divider.width` registry value (`DiffSplitter`).
+pub const DIVIDER_WIDTH: f32 = 24.;
+/// `TextDiffTypeFactory.MIDDLE_COLOR_FACTOR`.
+const MIDDLE_COLOR_FACTOR: f64 = 0.6;
+/// `DiffDrawUtil.CTRL_PROXIMITY_X`.
+const CTRL_PROXIMITY_X: f32 = 0.3;
+/// `AllIcons.Diff.ArrowRight` and `Arrow` (`DiffUtil.getArrowIcon`), and the gutter check boxes.
+const ARROW_RIGHT: &str = "expui/diff/arrowRight@14x14.svg";
+const ARROW_LEFT: &str = "expui/diff/arrow@14x14.svg";
+const GUTTER_CHECK_BOX: &str = "expui/diff/gutterCheckBox@14x14.svg";
+const GUTTER_CHECK_BOX_SELECTED: &str = "expui/diff/gutterCheckBoxSelected@14x14.svg";
+/// The gutter icons' size.
+const GUTTER_ICON_SIZE: f32 = 14.;
+/// `AllIcons.Ide.Readonly`.
+const READ_ONLY_ICON: &str = "expui/general/locked.svg";
+/// `JBUI.Panels.simplePanel(4, 0)`: the gap after the commit check box in the title.
+const CHECK_BOX_TITLE_GAP: f32 = 4.;
+/// `FilePathDiffTitleCustomizer`: the revision label's `ipadx`.
+const REVISION_LABEL_IPAD: f32 = 8.;
+/// The revision label is a text pane (`ContentRevisionLabel`), whose preferred width is its
+/// text's and the caret's (`Caret.width`), as Swing's text UI sizes it.
+const TEXT_PANE_CARET_WIDTH: f32 = 1.;
+
+/// A change's kind (`TextDiffType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffType {
+    Inserted,
+    Deleted,
+    Modified,
+}
+
+/// A kind's colors (`TextDiffTypeImpl`).
+#[derive(Debug, Clone, Copy)]
+struct TypeColors {
+    color: Hsla,
+    ignored: Hsla,
+    marker: Option<Hsla>,
+}
+
+impl DiffType {
+    /// `DiffUtil.getDiffType`: by which side is empty.
+    pub fn of(empty1: bool, empty2: bool) -> Self {
+        match (empty1, empty2) {
+            (true, false) => Self::Inserted,
+            (false, true) => Self::Deleted,
+            _ => Self::Modified,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Inserted => "DIFF_INSERTED",
+            Self::Deleted => "DIFF_DELETED",
+            Self::Modified => "DIFF_MODIFIED",
+        }
+    }
+
+    /// `getColor` (the attributes' background, else `JBColor.DARK_GRAY`), `getIgnoredColor` (the
+    /// foreground, else the color mixed with the editor's background) and `getMarkerColor`.
+    fn colors(self, theme: &Theme) -> TypeColors {
+        let attributes = theme.scheme_attributes(self.key());
+        let color = attributes.and_then(|a| a.background).map(jolt_ui::hsla).unwrap_or_else(|| gpui::rgb(0x404040).into());
+        let background = jolt_ui::current_theme::editor::background(theme);
+        let ignored = attributes
+            .and_then(|a| a.foreground)
+            .map(jolt_ui::hsla)
+            .unwrap_or_else(|| jolt_ui::color_util::mix(color, background, MIDDLE_COLOR_FACTOR));
+        TypeColors { color, ignored, marker: attributes.and_then(|a| a.error_stripe).map(jolt_ui::hsla) }
+    }
+}
+
+/// A changed block of lines (`SimpleDiffChange` over its `LineFragment`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// Each side's changed lines.
+    pub lines: [Range<usize>; 2],
+    /// Each side's changed characters.
+    pub offsets: [Range<usize>; 2],
+    /// The changed words within, as each side's characters (`getInnerFragments`).
+    pub inner: Option<Vec<[Range<usize>; 2]>>,
+}
+
+impl Change {
+    /// `DiffUtil.getLineDiffType`.
+    pub fn diff_type(&self) -> DiffType {
+        DiffType::of(self.lines[0].is_empty(), self.lines[1].is_empty())
+    }
+}
+
+/// `SimpleDiffViewer.computeDifferences` with the default settings: the changed lines, split by
+/// words (`HighlightPolicy.BY_WORD`), whitespace compared (`IgnorePolicy.DEFAULT`), adjoining
+/// blocks squashed. None when the texts are too big to compare (`DiffTooBigException`).
+pub fn compare(left: &str, right: &str) -> Option<Vec<Change>> {
+    let texts = [Utf16Text::new(left), Utf16Text::new(right)];
+    let policy = ComparisonPolicy::Default;
+    let fragments = jolt_diff::compare_lines_inner(&texts[0].units, &texts[1].units, policy, InnerFragmentsPolicy::Words).ok()?;
+    // `TwosideTextDiffProviderBase.compare`: adjoining blocks squashed (`isShouldSquash` for
+    // `BY_WORD` and `IgnorePolicy.DEFAULT`), none trimmed (`isShouldTrimChunks`).
+    let fragments = jolt_diff::process_blocks(&fragments, &texts[0].units, &texts[1].units, policy, true, false);
+    let chars = |side: usize, start: usize, end: usize| texts[side].char_offset(start)..texts[side].char_offset(end);
+    Some(
+        fragments
+            .into_iter()
+            .map(|f| Change {
+                lines: [f.start_line1..f.end_line1, f.start_line2..f.end_line2],
+                offsets: [chars(0, f.start_offset1, f.end_offset1), chars(1, f.start_offset2, f.end_offset2)],
+                // Inner fragments are relative to the block's start.
+                inner: f.inner_fragments.map(|inner| {
+                    inner
+                        .into_iter()
+                        .map(|i| {
+                            [
+                                chars(0, f.start_offset1 + i.start_offset1, f.start_offset1 + i.end_offset1),
+                                chars(1, f.start_offset2 + i.start_offset2, f.start_offset2 + i.end_offset2),
+                            ]
+                        })
+                        .collect()
+                }),
+            })
+            .collect(),
+    )
+}
+
+/// A side's title (`DiffUtil.createTitle`, with `FilePathDiffTitleCustomizer` for a revision of a
+/// file): the revision, and the file's path when the title shows it.
+#[derive(Debug, Clone, Default)]
+pub struct DiffTitle {
+    pub revision: String,
+    pub path: Option<String>,
+}
+
+/// What a side shows: an editor's document, which it changes too, or a text of its own.
+pub struct DiffSide {
+    pub text: String,
+    /// The editor whose document the side shows (a file's document content).
+    pub source: Option<Entity<Editor>>,
+    /// Whether the user can change the side's text: one following an editor always can.
+    pub editable: bool,
+    pub title: DiffTitle,
+}
+
+/// The anchor of a scroll to a change (`SyncScrollSupport.Anchor`): while the master moves from
+/// its start to its end offset, the slave moves in step between its own.
+#[derive(Debug, Clone, Copy)]
+struct Anchor {
+    master_start: f32,
+    master_end: f32,
+    slave_start: f32,
+    slave_end: f32,
+}
+
+pub struct SimpleDiffViewer {
+    editors: [Entity<Editor>; 2],
+    /// The editors each side follows, whose document it shows and changes.
+    sources: [Option<WeakEntity<Editor>>; 2],
+    titles: [DiffTitle; 2],
+    editable: [bool; 2],
+    /// Whether the commit includes the changes, for a local change the commit view shows
+    /// (`SimpleLocalChangeListDiffViewer`): all of them are, or none.
+    included: Option<bool>,
+    changes: Rc<Vec<Change>>,
+    /// Whether the texts were too big to compare.
+    too_big: bool,
+    /// Whether the changes are those of the sides' texts.
+    ready: bool,
+    rediff: Option<Task<()>>,
+    /// The first comparison still has to scroll to its first change (`InitialScrollHelper`).
+    initial_scroll: bool,
+    /// The editors' scroll positions when last seen (`VisibleAreaEvent`'s old rectangle).
+    scroll: [Point<Pixels>; 2],
+    /// Inside a scroll the viewer makes (`SyncScrollSupportBase.isDuringSyncScroll`).
+    syncing: bool,
+    anchor: Option<(usize, Anchor)>,
+    /// The side of the editor last focused (`FocusTrackerSupport.Twoside`), the right at first.
+    current: usize,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl gpui::EventEmitter<()> for SimpleDiffViewer {}
+
+impl SimpleDiffViewer {
+    pub fn new(sides: [DiffSide; 2], included: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subscriptions = Vec::new();
+        let [left, right] = sides;
+        let titles = [left.title.clone(), right.title.clone()];
+        let sources = [left.source.as_ref().map(Entity::downgrade), right.source.as_ref().map(Entity::downgrade)];
+        let editable = [left.editable || left.source.is_some(), right.editable || right.source.is_some()];
+        let editors = [left, right].map(|side| {
+            let editable = side.editable || side.source.is_some();
+            cx.new(|cx| {
+                let mut editor = Editor::new(Arc::new(Document::from_text(&side.text)), window, cx);
+                if let Some(source) = &side.source {
+                    editor.sync_document(source, cx);
+                }
+                // `DiffUtil.createEditor`: a diff editor, a viewer when it can't be changed.
+                editor.set_kind(EditorKind::Diff, cx);
+                editor.set_viewer(!editable, cx);
+                editor
+            })
+        });
+        // `TwosideTextDiffViewer`: the left editor's scroll bar on its left.
+        editors[0].update(cx, |editor, cx| editor.set_vertical_scrollbar_left(true, cx));
+        for side in 0..2 {
+            let editor = editors[side].clone();
+            subscriptions.push(cx.subscribe(&editor, move |this, editor, event, cx| {
+                if let EditorEvent::DocumentChanged { start, end, inserted_lines } = event {
+                    this.side_changed(side, &editor, (*start, *end, *inserted_lines), cx);
+                }
+            }));
+            subscriptions.push(cx.observe(&editor, move |this, _, cx| this.visible_area_changed(side, cx)));
+            let focus = editor.read(cx).focus_handle(cx);
+            subscriptions.push(cx.on_focus(&focus, window, move |this, _, cx| {
+                if this.current != side {
+                    this.current = side;
+                    cx.notify();
+                }
+            }));
+            if let Some(source) = sources[side].as_ref().and_then(WeakEntity::upgrade) {
+                subscriptions.push(cx.subscribe(&source, move |this, source, event, cx| {
+                    if matches!(event, EditorEvent::DocumentChanged { .. }) {
+                        this.source_changed(side, &source, cx);
+                    }
+                }));
+            }
+        }
+        let mut this = Self {
+            editors,
+            sources,
+            titles,
+            editable,
+            included,
+            changes: Rc::default(),
+            too_big: false,
+            ready: false,
+            rediff: None,
+            initial_scroll: true,
+            scroll: [Point::default(); 2],
+            syncing: false,
+            anchor: None,
+            current: 1,
+            _subscriptions: subscriptions,
+        };
+        this.schedule_rediff(cx);
+        this
+    }
+
+    /// The changes, once compared.
+    pub fn changes(&self) -> Option<&[Change]> {
+        self.ready.then_some(self.changes.as_slice())
+    }
+
+    /// A side's editor changed its document: the side's editor follows it into its source's,
+    /// and the comparison is redone (`scheduleRediff`).
+    fn side_changed(&mut self, side: usize, editor: &Entity<Editor>, change: (Position, Position, usize), cx: &mut Context<Self>) {
+        if let Some(source) = self.sources[side].as_ref().and_then(WeakEntity::upgrade)
+            && !Arc::ptr_eq(source.read(cx).document(), editor.read(cx).document())
+        {
+            source.update(cx, |source, cx| source.adopt_document(editor, change, cx));
+        }
+        self.schedule_rediff(cx);
+    }
+
+    /// The editor a side follows changed its document.
+    fn source_changed(&mut self, side: usize, source: &Entity<Editor>, cx: &mut Context<Self>) {
+        let editor = self.editors[side].clone();
+        if !Arc::ptr_eq(source.read(cx).document(), editor.read(cx).document()) {
+            editor.update(cx, |editor, cx| editor.sync_document(source, cx));
+            self.schedule_rediff(cx);
+        }
+    }
+
+    /// `scheduleRediff`: compares the sides' texts away from the UI thread, then installs the
+    /// changes' highlighters (`SimpleDiffViewer.apply`).
+    fn schedule_rediff(&mut self, cx: &mut Context<Self>) {
+        let texts = self.editors.each_ref().map(|editor| editor.read(cx).text());
+        let task = cx.background_spawn(async move { compare(&texts[0], &texts[1]) });
+        self.rediff = Some(cx.spawn(async move |this, cx| {
+            let changes = task.await;
+            this.update(cx, |this, cx| {
+                this.too_big = changes.is_none();
+                this.changes = Rc::new(changes.unwrap_or_default());
+                this.ready = true;
+                this.install_highlighters(cx);
+                if std::mem::take(&mut this.initial_scroll) {
+                    this.scroll_to_first_change(cx);
+                }
+                cx.emit(());
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// `SimpleDiffChangeUi.installHighlighter` for each change, on both sides.
+    fn install_highlighters(&mut self, cx: &mut Context<Self>) {
+        let excluded = self.included == Some(false);
+        for side in 0..2 {
+            let highlighters = self.side_highlighters(side, excluded, cx);
+            self.editors[side].update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
+        }
+        cx.notify();
+    }
+
+    fn side_highlighters(&self, side: usize, excluded: bool, cx: &mut Context<Self>) -> Vec<RangeHighlighter> {
+        let theme = cx.theme();
+        let document = self.editors[side].read(cx).document().clone();
+        let weak = cx.entity().downgrade();
+        let mut highlighters = Vec::new();
+        let mut previous: Option<&Change> = None;
+        for (index, change) in self.changes.iter().enumerate() {
+            let kind = change.diff_type();
+            let colors = kind.colors(theme);
+            let lines = change.lines[side].clone();
+            let empty = lines.is_empty();
+            // `LineHighlighterBuilder.done` with `withIgnored` when there are inner fragments and
+            // `withExcludedInGutter` for a change the commit leaves out.
+            let editor_mode = if change.inner.is_some() { PaintMode::IGNORED } else { PaintMode::DEFAULT };
+            let gutter_mode = if excluded { PaintMode::EXCLUDED_GUTTER } else { PaintMode::DEFAULT };
+            let mut line = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, DEFAULT_LAYER);
+            line.background = (!empty).then_some(if change.inner.is_some() { colors.ignored } else { colors.color });
+            line.gutter = Some(DiffGutterMarker {
+                start_line: lines.start,
+                end_line: lines.end,
+                color: colors.color,
+                ignored_color: colors.ignored,
+                editor_mode,
+                gutter_mode,
+                aligned_sides: false,
+            });
+            // `DiffGutterOperation`: the arrow that copies the change to the other side, when that
+            // side can be changed (`createAcceptOperation`), on the change's first line here.
+            if self.editable[1 - side] {
+                let weak = weak.clone();
+                line.gutter_icon = Some(GutterIcon {
+                    path: if side == 0 { ARROW_RIGHT } else { ARROW_LEFT }.into(),
+                    size: GUTTER_ICON_SIZE,
+                    tooltip: None,
+                    on_click: Rc::new(move |_, cx| {
+                        weak.update(cx, |this, cx| this.replace_change(index, side, cx)).ok();
+                    }),
+                    unported: false,
+                });
+            } else if side == 1
+                && let Some(included) = self.included
+            {
+                // `LocalTrackerDiffUtil`'s inclusion check box for the change.
+                line.gutter_icon = Some(GutterIcon {
+                    path: if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX }.into(),
+                    size: GUTTER_ICON_SIZE,
+                    tooltip: None,
+                    on_click: Rc::new(|_, _| {}),
+                    unported: true,
+                });
+            }
+            highlighters.push(line);
+            // An empty range is a double line where its neighbors meet.
+            if empty {
+                let (line, placement) =
+                    if lines.start == 0 { (0, SeparatorPlacement::Top) } else { (lines.start - 1, SeparatorPlacement::Bottom) };
+                let mut separator = RangeHighlighter::new(TargetArea::Lines { start_line: line, end_line: line + 1 }, LINE_MARKER_LAYER);
+                separator.separator = Some(LineSeparator { line, placement, color: colors.color, double: true });
+                highlighters.push(separator);
+            }
+            if let Some(marker) = colors.marker {
+                let mut stripe = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, STRIPE_LAYER);
+                stripe.stripe_color = Some(marker);
+                highlighters.push(stripe);
+            }
+            // `createInlineHighlighter` for each changed word.
+            for inner in change.inner.iter().flatten() {
+                let inner_kind = DiffType::of(inner[0].is_empty(), inner[1].is_empty());
+                let range = inner[side].clone();
+                let mut word = RangeHighlighter::new(TargetArea::Exact { start: range.start, end: range.end }, INLINE_LAYER);
+                word.background = Some(inner_kind.colors(theme).color);
+                highlighters.push(word);
+            }
+            // `createNonSquashedChangesSeparator`: a line between two changes that touch.
+            if let Some(previous) = previous
+                && !empty
+                && !previous.lines[side].is_empty()
+                && previous.lines[side].end == lines.start
+                && lines.start > 0
+            {
+                let modified = DiffType::Modified.colors(theme);
+                let mut separator =
+                    RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.start + 1 }, LINE_MARKER_LAYER);
+                separator.separator =
+                    Some(LineSeparator { line: lines.start, placement: SeparatorPlacement::Top, color: modified.color, double: false });
+                highlighters.push(separator);
+            }
+            let _ = &document;
+            previous = Some(change);
+        }
+        highlighters
+    }
+
+    /// `SimpleDiffViewer.replaceChange`: the change's text on `from`'s side copied over the
+    /// other side's.
+    fn replace_change(&mut self, index: usize, from: usize, cx: &mut Context<Self>) {
+        let Some(change) = self.changes.get(index).cloned() else { return };
+        let to = 1 - from;
+        if !self.editable[to] {
+            return;
+        }
+        let source = self.editors[from].read(cx).document().clone();
+        let target = self.editors[to].read(cx).document().clone();
+        let Some((start, end, text)) = apply_modification(&target, change.lines[to].clone(), &source, change.lines[from].clone()) else {
+            return;
+        };
+        self.editors[to].update(cx, |editor, cx| editor.replace_text(start, end, &text, cx));
+    }
+
+    /// `doScrollToChange` for the first change (`ScrollToPolicy.FIRST_CHANGE`).
+    fn scroll_to_first_change(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.changes.first().cloned() {
+            self.scroll_to_change(&change, false, cx);
+        }
+    }
+
+    /// `SimpleDiffViewer.doScrollToChange`: both carets to the change's first lines and the
+    /// change brought into view on both sides.
+    fn scroll_to_change(&mut self, change: &Change, animated: bool, cx: &mut Context<Self>) {
+        for side in 0..2 {
+            let line = change.lines[side].start;
+            self.editors[side].update(cx, |editor, cx| editor.move_caret_to_line(line, cx));
+        }
+        let starts = [change.lines[0].start, change.lines[1].start];
+        let ends = [change.lines[0].end, change.lines[1].end];
+        self.make_visible(self.current, starts, ends, animated, cx);
+    }
+
+    /// `SyncScrollSupportBase.doMakeVisible`: scrolls the master to its target and each other
+    /// editor to its own, past the anchors set for the scroll.
+    fn make_visible(&mut self, master: usize, starts: [usize; 2], ends: [usize; 2], _animated: bool, cx: &mut Context<Self>) {
+        let offsets = self.target_offsets(starts, ends, cx);
+        let current = self.editors.each_ref().map(|editor| f32::from(editor.read(cx).scroll_position().y));
+        let slave = 1 - master;
+        self.anchor = Some((
+            master,
+            Anchor { master_start: current[master], master_end: offsets[master], slave_start: current[slave], slave_end: offsets[slave] },
+        ));
+        for side in [master, slave] {
+            let editor = self.editors[side].clone();
+            self.syncing = side == slave;
+            editor.update(cx, |editor, cx| {
+                // `doScrollHorizontally(masterEditor, 0)` then the vertical scroll.
+                editor.set_scroll_position(point(px(0.), px(offsets[side])), cx)
+            });
+            self.scroll[side] = editor.read(cx).scroll_position();
+        }
+        self.syncing = false;
+        self.anchor = None;
+    }
+
+    /// `SyncScrollSupport.getTargetOffsets` with no preferred shift: each range a third of the
+    /// way down when it fits with two lines around it, all of them as far down as the one that
+    /// can go least, and showing what can be shown when one is at the end.
+    fn target_offsets(&self, starts: [usize; 2], ends: [usize; 2], cx: &App) -> [f32; 2] {
+        let mut top_offsets = [0f32; 2];
+        let mut range_heights = [0f32; 2];
+        let mut gap_lines = [0f32; 2];
+        let mut editor_heights = [0f32; 2];
+        let mut maximum_offsets = [0f32; 2];
+        let mut top_shifts = [0f32; 2];
+        for side in 0..2 {
+            let editor = self.editors[side].read(cx);
+            let scroll = f32::from(editor.scroll_position().y);
+            let line_height = f32::from(editor.line_height(cx));
+            top_offsets[side] = f32::from(editor.line_y(starts[side], true, cx)) + scroll;
+            let bottom = f32::from(editor.line_y(ends[side] + 1, true, cx)) + scroll;
+            range_heights[side] = bottom - top_offsets[side];
+            gap_lines[side] = 2. * line_height;
+            editor_heights[side] = f32::from(editor.painted_bounds().size.height);
+            maximum_offsets[side] = f32::from(editor.max_scroll_y(cx));
+            let can_show = 2. * gap_lines[side] + range_heights[side] <= editor_heights[side];
+            let shift = (editor_heights[side] / 3.).floor();
+            top_shifts[side] =
+                if can_show { (editor_heights[side] - gap_lines[side] - range_heights[side]).min(shift) } else { gap_lines[side] };
+        }
+        let mut top_shift = top_shifts[0].min(top_shifts[1]);
+        top_shift = top_shift.min(top_offsets[0].min(top_offsets[1]));
+        let mut offsets = [0f32; 2];
+        let mut enough_space = true;
+        for side in 0..2 {
+            offsets[side] = top_offsets[side] - top_shift;
+            enough_space &= maximum_offsets[side] > offsets[side];
+        }
+        if enough_space {
+            return offsets;
+        }
+        let mut top_shift = 0f32;
+        for side in 0..2 {
+            top_shift = top_shift.max(top_offsets[side] - maximum_offsets[side]);
+        }
+        for side in 0..2 {
+            offsets[side] =
+                top_offsets[side] - top_shift + (top_shift + range_heights[side] + gap_lines[side] - editor_heights[side]).max(0.);
+            offsets[side] = offsets[side].min(top_offsets[side] - gap_lines[side]);
+        }
+        offsets
+    }
+
+    /// `TwosideSyncScrollSupport.visibleAreaChanged`: when an editor scrolls by itself, the other
+    /// follows (`ScrollHelper.visibleAreaChanged`).
+    fn visible_area_changed(&mut self, side: usize, cx: &mut Context<Self>) {
+        let position = self.editors[side].read(cx).scroll_position();
+        let old = std::mem::replace(&mut self.scroll[side], position);
+        if self.syncing || old == position || !self.ready {
+            return;
+        }
+        self.syncing = true;
+        let slave = 1 - side;
+        if position.x != old.x {
+            let editor = self.editors[slave].clone();
+            let y = editor.read(cx).scroll_position().y;
+            editor.update(cx, |editor, cx| editor.set_scroll_position(point(position.x, y), cx));
+        }
+        if position.y != old.y {
+            self.sync_vertical_scroll(side, cx);
+        }
+        self.scroll[slave] = self.editors[slave].read(cx).scroll_position();
+        self.syncing = false;
+        cx.notify();
+    }
+
+    /// `ScrollHelper.syncVerticalScroll`: the line a third of the way down the master's view (or
+    /// less near the top) carried over to the slave, at the same height, and kept from moving
+    /// less than a line in a block the slave has fewer lines of.
+    fn sync_vertical_scroll(&mut self, master: usize, cx: &mut Context<Self>) {
+        let slave = 1 - master;
+        let (master_editor, slave_editor) = (self.editors[master].read(cx), self.editors[slave].read(cx));
+        if master_editor.document().len_chars() == 0 {
+            return;
+        }
+        let line_height = f32::from(master_editor.line_height(cx)) as i32;
+        let view_y = f32::from(master_editor.scroll_position().y) as i32;
+        let view_height = f32::from(master_editor.painted_bounds().size.height) as i32;
+        let (offset, only_forward, only_backward) = match self.anchor.filter(|(side, _)| *side == master) {
+            Some((_, anchor)) => {
+                let progress = if anchor.master_start == anchor.master_end || view_y as f32 == anchor.master_end {
+                    1.
+                } else {
+                    (view_y as f32 - anchor.master_start) / (anchor.master_end - anchor.master_start)
+                };
+                ((anchor.slave_start + ((anchor.slave_end - anchor.slave_start) * progress).trunc()) as i32, false, false)
+            }
+            None => {
+                let middle_y = (view_height / 3).min(view_y);
+                let master_offset = view_y + middle_y;
+                let master_line = (master_offset / line_height.max(1)) as usize;
+                let converted = self.transfer_line(master, master_line, cx);
+                let slave_offset = converted as i32 * line_height;
+                let master_raw = master_line as i32 * line_height;
+                let correction = (master_offset - master_raw) % line_height.max(1);
+                let backward =
+                    correction < line_height / 2 && master_line > 0 && converted == self.transfer_line(master, master_line - 1, cx);
+                let forward = correction > line_height / 2 && converted == self.transfer_line(master, master_line + 1, cx);
+                (slave_offset - middle_y + correction, forward, backward)
+            }
+        };
+        let current = f32::from(slave_editor.scroll_position().y) as i32;
+        // `doScrollVertically`: a move within a line is dropped in a block that doesn't move on.
+        if ((only_forward && offset > current) || (only_backward && offset < current)) && (offset - current).abs() < line_height {
+            return;
+        }
+        let x = slave_editor.scroll_position().x;
+        self.editors[slave].update(cx, |editor, cx| editor.set_scroll_position(point(x, px(offset as f32)), cx));
+    }
+
+    /// `BaseSyncScrollable.transferLine` over the changes (`MySyncScrollable.processHelper`): a
+    /// line of `master` to the other side's line.
+    fn transfer_line(&self, master: usize, line: usize, cx: &App) -> usize {
+        let slave = 1 - master;
+        let counts = self.editors.each_ref().map(|editor| editor.read(cx).document().line_count());
+        if self.changes.is_empty() {
+            return line;
+        }
+        // `ScrollHelper.process` over the boundaries: the last pair at or past the line and the
+        // one before it.
+        let mut previous = (0usize, 0usize);
+        let mut current = (0usize, 0usize);
+        let mut process = |pair: [usize; 2]| {
+            previous = current;
+            current = (pair[master], pair[slave]);
+            line > pair[master]
+        };
+        let mut done = !process([0, 0]);
+        for change in self.changes.iter() {
+            if done {
+                break;
+            }
+            done = !process([change.lines[0].start, change.lines[1].start]) || !process([change.lines[0].end, change.lines[1].end]);
+        }
+        if !done {
+            process(counts);
+        }
+        let (start1, start2) = previous;
+        let (end1, end2) = current;
+        if start1 == line {
+            return start2;
+        }
+        if end1 == line {
+            return end2;
+        }
+        if end1 < line {
+            return line - end1 + end2;
+        }
+        (start2 + (line - start1)).min(end2)
+    }
+
+    /// The caret's line on the current side (`getCurrentEditor().getCaretModel()`).
+    fn caret_line(&self, cx: &App) -> usize {
+        self.editors[self.current].read(cx).caret().line
+    }
+
+    /// `PrevNextDifferenceIterableBase.canGoNext` and `canGoPrev`, by the current side's caret.
+    pub fn can_step(&self, next: bool, cx: &App) -> bool {
+        let Some(changes) = self.changes() else { return false };
+        if changes.is_empty() {
+            return false;
+        }
+        let side = self.current;
+        let line = self.caret_line(cx);
+        if next {
+            let count = self.editors[side].read(cx).document().line_count().max(1);
+            line != count - 1 && changes[changes.len() - 1].lines[side].start > line
+        } else {
+            let first = &changes[0].lines[side];
+            line != 0 && first.end <= line && first.start < line
+        }
+    }
+
+    /// `goNext` and `goPrev`: to the next change below the caret, or the last one above it.
+    pub fn step(&mut self, next: bool, cx: &mut Context<Self>) {
+        if !self.can_step(next, cx) {
+            return;
+        }
+        let side = self.current;
+        let line = self.caret_line(cx);
+        let changes = self.changes.clone();
+        let target = if next {
+            changes.iter().find(|change| change.lines[side].start > line)
+        } else {
+            changes.iter().enumerate().find_map(|(i, change)| {
+                let after = changes.get(i + 1);
+                after.is_none_or(|next| next.lines[side].end > line || next.lines[side].start >= line).then_some(change)
+            })
+        };
+        if let Some(change) = target.cloned() {
+            self.scroll_to_change(&change, true, cx);
+        }
+    }
+
+    /// The current side's caret line, which Jump to Source opens on the right side's file
+    /// (`getNavigatable`): the right side's own, or the left's carried over.
+    pub fn source_line(&self, cx: &App) -> usize {
+        let line = self.caret_line(cx);
+        if self.current == 1 { line } else { self.transfer_line(0, line, cx) }
+    }
+
+    /// The divider between the editors (`MyDividerPainter`): the left gutter's background, and a
+    /// polygon joining each change's lines on the two sides (`DiffDividerDrawUtil.paintPolygons`).
+    fn divider(&self, title_height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let background = jolt_ui::current_theme::editor::background(theme);
+        let separator = title_separator_color(theme);
+        let excluded = self.included == Some(false);
+        let mut polygons = Vec::new();
+        let editors = self.editors.each_ref().map(|editor| editor.read(cx));
+        let heights = editors.each_ref().map(|editor| f32::from(editor.painted_bounds().size.height));
+        for change in self.changes.iter() {
+            let colors = change.diff_type().colors(theme);
+            // `ExcludablePainter`: a change the commit leaves out filled with its ignored color
+            // and outlined; otherwise `DefaultPainter`'s plain fill.
+            let (fill, border) = if excluded { (colors.ignored, Some(colors.color)) } else { (colors.color, None) };
+            let range = [0, 1].map(|side| marker_paint_range(editors[side], change.lines[side].clone(), cx));
+            // `DividerPaintableHandlerImpl.process`: only changes in view on either side.
+            if range[0].1 < 0. && range[1].1 < 0. {
+                continue;
+            }
+            if range[0].0 > heights[0] && range[1].0 > heights[1] {
+                break;
+            }
+            polygons.push(DividerPolygon { start1: range[0].0, end1: range[0].1, start2: range[1].0, end2: range[1].1, fill, border });
+        }
+        let editor_top = title_height;
+        let titled = title_height > 0.;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                // `DiffSplitter.paintTitleSeparator` in Islands themes: the titles' bottom line
+                // carried across the divider.
+                if titled {
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds::new(
+                            point(bounds.origin.x, bounds.origin.y + px(title_height - 1.)),
+                            gpui::size(bounds.size.width, px(1.)),
+                        ),
+                        separator,
+                    ));
+                }
+                // `getDividerGraphics`: from the editors' top.
+                let area = gpui::Bounds::from_corners(point(bounds.origin.x, bounds.origin.y + px(editor_top)), bounds.bottom_right());
+                window.paint_quad(gpui::fill(area, background));
+                let width = f32::from(area.size.width);
+                window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| {
+                    for polygon in &polygons {
+                        polygon.paint(area.origin, width, area, window, cx);
+                    }
+                });
+            },
+        )
+        .size_full()
+    }
+
+    /// A side's title (`DiffContentPanel.setTitle`): `Diff.ContentTitle.insets` around it and, in
+    /// Islands themes, a line under it.
+    fn title(&self, side: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = cx.theme();
+        let insets = title_insets(theme);
+        let islands = theme.is_islands();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let foreground = jolt_ui::current_theme::editor::foreground(theme);
+        let path_color = jolt_ui::current_theme::window::info_foreground(theme);
+        let title = &self.titles[side];
+        let read_only = !self.editable[side];
+        let revision_width = f32::from(jolt_ui::text_metrics::java_string_width(&title.revision, &font, size, window));
+        let mut row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).whitespace_nowrap().overflow_hidden();
+        // `ExcludeAllCheckboxPanel` for a local change: the check box over the gutter's.
+        if side == 1
+            && let Some(included) = self.included
+        {
+            let gutter = self.editors[1].read(cx).gutter_icons_x(cx);
+            let width = (gutter.1 + 2.).max(GUTTER_ICON_SIZE);
+            let x = (gutter.0 + 2. - insets.left).min(width - GUTTER_ICON_SIZE).max(0.);
+            let icon = if included { GUTTER_CHECK_BOX_SELECTED } else { GUTTER_CHECK_BOX };
+            row = row.child(jolt_ui::unported::Unported::unported(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(width))
+                    .h(px(GUTTER_ICON_SIZE))
+                    .child(div().absolute().left(px(x)).child(jolt_ui::icon(icon).size(px(GUTTER_ICON_SIZE)))),
+            ));
+            row = row.child(div().flex_none().w(px(CHECK_BOX_TITLE_GAP)));
+        }
+        if read_only {
+            row = row
+                .child(div().flex_none().w(px(16.)).h(px(TITLE_LABEL_HEIGHT)).flex().items_center().child(jolt_ui::icon(READ_ONLY_ICON)));
+        }
+        let revision = div().flex_none().text_color(foreground).child(title.revision.clone());
+        row = match &title.path {
+            Some(path) => row
+                .child(revision.w(px(revision_width + TEXT_PANE_CARET_WIDTH + REVISION_LABEL_IPAD)))
+                .child(div().min_w_0().overflow_hidden().text_color(path_color).child(path.clone())),
+            None => row.child(revision),
+        };
+        div()
+            .flex_none()
+            .w_full()
+            .pt(px(insets.top))
+            .pb(px(insets.bottom))
+            .pl(px(insets.left))
+            .pr(px(insets.right))
+            .when(islands, |d| d.border_b_1().border_color(title_separator_color(theme)))
+            .font(font)
+            .text_size(size)
+            .child(row)
+            .into_any_element()
+    }
+}
+
+/// A `JBLabel`'s height in the UI font (16 + the font's leading): the title's.
+const TITLE_LABEL_HEIGHT: f32 = 17.;
+
+/// `DiffUtil.getContentTitleBorderInsets` (`Diff.ContentTitle.insets`, top, left, bottom, right).
+struct TitleInsets {
+    top: f32,
+    left: f32,
+    bottom: f32,
+    right: f32,
+}
+
+fn title_insets(theme: &Theme) -> TitleInsets {
+    let insets = theme.insets("Diff.ContentTitle.insets", jolt_ui::Insets::new(2, 4, 0, 4));
+    TitleInsets {
+        top: f32::from(insets.top),
+        left: f32::from(insets.left),
+        bottom: f32::from(insets.bottom),
+        right: f32::from(insets.right),
+    }
+}
+
+/// `DiffUtil.getContentTitleSeparatorColor`: the scheme's `TEARLINE_COLOR`, else `JBColor.border`.
+fn title_separator_color(theme: &Theme) -> Hsla {
+    theme.scheme_color("TEARLINE_COLOR").unwrap_or_else(|| theme.color_or("Borders.color", 0x393B40))
+}
+
+/// `DiffDrawUtil.getGutterMarkerPaintRange` plus `getEditorTopOffset`: a block's top and bottom
+/// from the editor's top; an empty block sits where its neighbors meet.
+fn marker_paint_range(editor: &Editor, lines: Range<usize>, cx: &App) -> (f32, f32) {
+    if lines.is_empty() {
+        let y = if lines.start == 0 {
+            f32::from(editor.line_y(0, true, cx)) + 1.
+        } else {
+            f32::from(editor.line_y(lines.start - 1, false, cx))
+        };
+        (y, y)
+    } else {
+        (f32::from(editor.line_y(lines.start, true, cx)), f32::from(editor.line_y(lines.end - 1, false, cx)))
+    }
+}
+
+/// `DiffDividerDrawUtil.DividerPolygon`: from a block's top and bottom on the left to its top and
+/// bottom on the right.
+struct DividerPolygon {
+    start1: f32,
+    end1: f32,
+    start2: f32,
+    end2: f32,
+    fill: Hsla,
+    border: Option<Hsla>,
+}
+
+impl DividerPolygon {
+    /// `paint` with a curve (`DiffDrawUtil.drawCurveTrapezium`): a block under two pixels high is
+    /// a line a pixel above it; the fill, a one pixel curve through its middle so it never thins
+    /// out, then the border's two curves.
+    fn paint(&self, origin: Point<Pixels>, width: f32, clip: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        use jolt_ui::java2d::{Paint, Stroke, paint_path};
+        let (start1, end1) = if self.end1 - self.start1 < 2. { (self.start1 - 1., self.start1) } else { (self.start1, self.end1 - 1.) };
+        let (start2, end2) = if self.end2 - self.start2 < 2. { (self.start2 - 1., self.start2) } else { (self.start2, self.end2 - 1.) };
+        let (x, y) = (f32::from(origin.x), f32::from(origin.y));
+        let shift = |segments: Vec<jolt_ui::java2d::Segment>| segments.into_iter().map(|s| translated(s, x, y)).collect::<Vec<_>>();
+        paint_path(
+            &shift(curve_path(0., width, start1, start2, end1 + 1., end2 + 1.)),
+            Paint { fill: Some(self.fill), stroke: None, normalize: false },
+            clip,
+            window,
+            cx,
+        );
+        // Strokes are normalized (`setupAAPainting`'s `VALUE_STROKE_NORMALIZE`); fills aren't.
+        paint_path(
+            &shift(curve(0., width, ((start1 + end1) / 2.).trunc(), ((start2 + end2) / 2.).trunc(), true)),
+            Paint { fill: None, stroke: Some(Stroke::new(self.fill, 1.)), normalize: true },
+            clip,
+            window,
+            cx,
+        );
+        if let Some(border) = self.border {
+            // `drawCurveLine`: a nearly flat line filled a pixel high where a one pixel stroke is
+            // more than a device pixel (`isThickSimpleStroke`), as `drawChunkBorderLine`'s;
+            // otherwise stroked.
+            let thick = window.scale_factor() > 1.;
+            for (y1, y2) in [(start1, start2), (end1, end2)] {
+                let high_slope = width < (y2 - y1).abs();
+                if high_slope || !thick {
+                    paint_path(
+                        &shift(curve(0., width, y1, y2, true)),
+                        Paint { fill: None, stroke: Some(Stroke::new(border, 1.)), normalize: true },
+                        clip,
+                        window,
+                        cx,
+                    );
+                } else {
+                    paint_path(
+                        &shift(curve_path(0., width, y1, y2, y1 + 1., y2 + 1.)),
+                        Paint { fill: Some(border), stroke: None, normalize: false },
+                        clip,
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn translated(segment: jolt_ui::java2d::Segment, dx: f32, dy: f32) -> jolt_ui::java2d::Segment {
+    use jolt_ui::java2d::Segment::*;
+    match segment {
+        Move(x, y) => Move(x + dx, y + dy),
+        Line(x, y) => Line(x + dx, y + dy),
+        Cubic([a, b, c, d, e, f]) => Cubic([a + dx, b + dy, c + dx, d + dy, e + dx, f + dy]),
+        Close => Close,
+    }
+}
+
+/// `DiffDrawUtil.makeCurve`: a cubic from `(x1, y1)` to `(x2, y2)` leaving and arriving level.
+fn curve(x1: f32, x2: f32, y1: f32, y2: f32, forward: bool) -> Vec<jolt_ui::java2d::Segment> {
+    use jolt_ui::java2d::Segment::*;
+    let width = x2 - x1;
+    // A level curve is the line it lies on: drawn as one, the rasterizer leaves no seams
+    // where it would flatten the cubic.
+    if y1 == y2 {
+        return if forward { vec![Move(x1, y1), Line(x2, y2)] } else { vec![Move(x2, y2), Line(x1, y1)] };
+    }
+    if forward {
+        vec![Move(x1, y1), Cubic([x1 + width * CTRL_PROXIMITY_X, y1, x1 + width * (1. - CTRL_PROXIMITY_X), y2, x1 + width, y2])]
+    } else {
+        vec![Move(x1 + width, y2), Cubic([x1 + width * (1. - CTRL_PROXIMITY_X), y2, x1 + width * CTRL_PROXIMITY_X, y1, x1, y1])]
+    }
+}
+
+/// `DiffDrawUtil.makeCurvePath`: the top curve forward, the bottom one back, closed.
+fn curve_path(x1: f32, x2: f32, y11: f32, y12: f32, y21: f32, y22: f32) -> Vec<jolt_ui::java2d::Segment> {
+    use jolt_ui::java2d::Segment::*;
+    let mut path = curve(x1, x2, y11, y12, true);
+    // `Path2D.append(shape, true)`: the second curve's move becomes a line.
+    let mut back = curve(x1, x2, y21, y22, false);
+    if let Some(Move(mx, my)) = back.first().copied() {
+        back[0] = Line(mx, my);
+    }
+    path.extend(back);
+    path.push(Close);
+    path
+}
+
+/// `DiffUtil.getLinesRange` without the last line break: from the first line's start to the
+/// last line's end; an empty range sits at its line's start, or the text's end past the last.
+fn lines_range(document: &Document, lines: Range<usize>) -> Range<usize> {
+    let count = document.line_count();
+    if lines.is_empty() {
+        let offset = if lines.start < count { document.char_index(lines.start, 0) } else { document.len_chars() };
+        return offset..offset;
+    }
+    let last = lines.end - 1;
+    document.char_index(lines.start, 0)..document.char_index(last, 0) + document.line_len(last)
+}
+
+/// `DiffUtil.applyModification`: the replacement that puts `source`'s lines in place of
+/// `target`'s, as the characters to replace and the text: inserted lines take a line break
+/// after them (before them at the end), deleted ones take one of their neighbors'.
+fn apply_modification(
+    target: &Document,
+    lines: Range<usize>,
+    source: &Document,
+    source_lines: Range<usize>,
+) -> Option<(usize, usize, String)> {
+    if lines.is_empty() && source_lines.is_empty() {
+        return None;
+    }
+    let content = || {
+        let range = lines_range(source, source_lines.clone());
+        source.text(range.start, range.end)
+    };
+    let len = target.len_chars();
+    Some(if lines.is_empty() {
+        // `insertLines`.
+        if lines.start == target.line_count() {
+            (len, len, format!("\n{}", content()))
+        } else {
+            let at = target.char_index(lines.start, 0);
+            (at, at, format!("{}\n", content()))
+        }
+    } else if source_lines.is_empty() {
+        // `deleteLines`.
+        let range = lines_range(target, lines);
+        let (mut start, mut end) = (range.start, range.end);
+        if start > 0 {
+            start -= 1;
+        } else if end < len {
+            end += 1;
+        }
+        (start, end, String::new())
+    } else {
+        // `replaceLines`.
+        let range = lines_range(target, lines);
+        (range.start, range.end, content())
+    })
+}
+
+impl Render for SimpleDiffViewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let background = jolt_ui::current_theme::editor::background(theme);
+        let insets = title_insets(theme);
+        let islands = theme.is_islands();
+        let title_height = insets.top + TITLE_LABEL_HEIGHT + insets.bottom + if islands { 1. } else { 0. };
+        let titles = [self.title(0, window, cx), self.title(1, window, cx)];
+        let [left_title, right_title] = titles;
+        let panel = |title: gpui::AnyElement, editor: Entity<Editor>| {
+            div().size_full().flex().flex_col().bg(background).child(title).child(div().flex_1().min_h_0().flex().child(editor))
+        };
+        let divider = self.divider(title_height, cx);
+        let right = self.editors[1].clone();
+        jolt_ui::splitter::Splitter::new(
+            "diff-splitter",
+            false,
+            0.5,
+            panel(left_title, self.editors[0].clone()),
+            panel(right_title, self.editors[1].clone()),
+        )
+        .divider(
+            DIVIDER_WIDTH,
+            div()
+                .id("diff-divider")
+                .size_full()
+                // `redispatchWheelEventsTo`: the wheel over the divider scrolls the right editor.
+                .on_scroll(move |event, window, cx| {
+                    right.update(cx, |editor, cx| editor.scroll_by_wheel(event, window, cx));
+                })
+                .child(divider),
+        )
+    }
+}

@@ -11,6 +11,7 @@ mod commit_details;
 mod commit_view;
 mod context_menus;
 mod dialogs;
+mod diff_viewer;
 mod diff_window;
 mod editor_actions;
 mod editor_area;

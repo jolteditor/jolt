@@ -37,6 +37,9 @@ pub struct Splitter {
     second: AnyElement,
     first_minimum: f32,
     second_minimum: f32,
+    /// A divider of the splitter's own (`JBSplitter.createDivider`) and its width
+    /// (`setDividerWidth`), dragged anywhere on it (`Splitter.DividerImpl`).
+    divider: Option<(f32, AnyElement)>,
 }
 
 impl Splitter {
@@ -51,7 +54,15 @@ impl Splitter {
             second: second.into_any_element(),
             first_minimum: 0.,
             second_minimum: 0.,
+            divider: None,
         }
+    }
+
+    /// The divider `width` wide and painted by `divider`, as a `JBSplitter` creates it
+    /// (`DiffSplitter`'s), in place of the one pixel line.
+    pub fn divider(mut self, width: f32, divider: impl IntoElement) -> Self {
+        self.divider = Some((width, divider.into_any_element()));
+        self
     }
 
     /// The components' minimum sizes along the split, which the splitter honors
@@ -91,16 +102,21 @@ pub fn drag_proportion(position: f32, thickness: f32, first_minimum: f32, second
 
 /// `Splitter.doLayout`: the first component's and the divider's whole-pixel sizes in `total`.
 pub fn layout(total: f32, proportion: f32, first_minimum: f32, second_minimum: f32) -> (f32, f32) {
+    layout_with_divider(total, proportion, first_minimum, second_minimum, DIVIDER_WIDTH)
+}
+
+/// `Splitter.doLayout` with a divider `divider_width` wide.
+pub fn layout_with_divider(total: f32, proportion: f32, first_minimum: f32, second_minimum: f32, divider_width: f32) -> (f32, f32) {
     let total = total.floor();
     if total <= 0. {
         return (0., 0.);
     }
-    if total <= DIVIDER_WIDTH {
+    if total <= divider_width {
         return (0., total);
     }
-    let size1 = first_component_size(total - DIVIDER_WIDTH, proportion, first_minimum, second_minimum);
+    let size1 = first_component_size(total - divider_width, proportion, first_minimum, second_minimum);
     // `(int) Math.round`: halves up.
-    ((size1 + 0.5).floor().max(0.), DIVIDER_WIDTH)
+    ((size1 + 0.5).floor().max(0.), divider_width)
 }
 
 impl RenderOnce for Splitter {
@@ -110,22 +126,35 @@ impl RenderOnce for Splitter {
         let divider: Hsla = cx.theme().color_or("OnePixelDivider.background", 0x26282C);
         let vertical = self.vertical;
         let (first_minimum, second_minimum) = (self.first_minimum, self.second_minimum);
+        let (divider_width, custom) = match self.divider {
+            Some((width, element)) => (width, Some(element)),
+            None => (DIVIDER_WIDTH, None),
+        };
         // Splitter.doLayout uses this pass's allocation. Reusing the previous bounds
         // makes each nested divider fall another frame behind a live window resize.
         crate::size_aware(move |size, _, _| {
             let total = f32::from(if vertical { size.height } else { size.width });
-            let (first_size, divider_size) = layout(total, proportion, first_minimum, second_minimum);
+            let (first_size, divider_size) = layout_with_divider(total, proportion, first_minimum, second_minimum, divider_width);
+            let custom_divider = custom.is_some();
             let container = div().relative().size_full().flex();
             let container = if vertical { container.flex_col() } else { container };
             let first = div().flex_none().overflow_hidden().child(self.first);
             let first = if vertical { first.w_full().h(px(first_size)) } else { first.h_full().w(px(first_size)) };
-            let line = div().flex_none().bg(divider);
+            let line = div().flex_none().relative();
+            let line = match custom {
+                Some(element) => line.child(element),
+                None => line.bg(divider),
+            };
             let line = if vertical { line.w_full().h(px(divider_size)) } else { line.h_full().w(px(divider_size)) };
             let second = div().flex_1().overflow_hidden().child(self.second);
             let second = if vertical { second.w_full().min_h_0() } else { second.h_full().min_w_0() };
-            // The drag zone around the divider, over both parts.
-            let zone_start = px(first_size - MOUSE_ZONE + 1.);
-            let zone_size = px(2. * MOUSE_ZONE - 1. + divider_size);
+            // The drag zone around the divider, over both parts; a divider of the splitter's own
+            // is its own zone.
+            let (zone_start, zone_size) = if custom_divider {
+                (px(first_size), px(divider_size))
+            } else {
+                (px(first_size - MOUSE_ZONE + 1.), px(2. * MOUSE_ZONE - 1. + divider_size))
+            };
             let pressed = state.clone();
             let zone = div()
                 .id(self.id.clone())

@@ -102,7 +102,7 @@ impl Map {
 
 pub(super) struct Projection {
     pub doc: Arc<Document>,
-    source: Arc<Document>,
+    pub source: Arc<Document>,
     width: usize,
     folds: Map,
     wraps: Map,

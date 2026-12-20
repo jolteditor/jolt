@@ -183,6 +183,9 @@ platform/icons/src/expui/actions/moveToRightTop.svg
 # The diff viewer's tool chooser (FrameDiffTool.getIcon: AllIcons.Diff.SideBySide and Unified)
 platform/icons/src/expui/diff/sideBySide.svg
 platform/icons/src/expui/diff/unified.svg
+platform/icons/src/expui/diff/gutterCheckBoxIndeterminate@14x14.svg
+platform/icons/src/expui/diff/gutterCheckBoxSelected@14x14.svg
+platform/icons/src/expui/diff/gutterCheckBox@14x14.svg
 
 # The line status popup's commit field (PlatformVcsImplIcons.AmendInline and CommitInline)
 platform/vcs-impl/resources/icons/AmendInline.svg

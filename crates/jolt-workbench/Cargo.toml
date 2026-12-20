@@ -12,6 +12,7 @@ tempfile = "3"
 chrono.workspace = true
 gpui.workspace = true
 jolt-editor.workspace = true
+jolt-diff.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
 jolt-settings.workspace = true
@@ -23,7 +24,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 log.workspace = true
 trash.workspace = true
-similar = "2.7"
 
 [target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }

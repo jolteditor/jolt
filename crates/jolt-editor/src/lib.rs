@@ -11,6 +11,7 @@ pub use error_stripe::AnimationTrace;
 pub mod gutter;
 mod line_actions;
 pub mod line_status;
+pub mod markup;
 pub mod metrics;
 pub mod search;
 mod search_bar;
@@ -20,7 +21,7 @@ pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
-pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorThumbnail, Position};
+pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
 pub use search::SearchOptions;
 pub use search_bar::{FindHistory, FindSettings};
 pub use settings::EditorSettings;

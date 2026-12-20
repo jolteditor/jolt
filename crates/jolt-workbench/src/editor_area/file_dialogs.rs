@@ -158,7 +158,7 @@ pub(super) fn ask_reload_from_disk(
 /// closes the conflict dialog as Keep Memory Changes.
 fn show_difference(title: &str, disk: String, editor: &Entity<jolt_editor::Editor>, window: &mut Window, cx: &mut App) {
     let titles = ["File system content".to_owned(), "Memory content".to_owned()];
-    let diff = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::request(title.to_owned(), titles, disk, editor, cx));
+    let diff = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::request(title.to_owned(), titles, disk, editor, window, cx));
     // `DiffRequestProcessor`'s panel: at least `DiffUtil.getDefaultDiffPanelSize`.
     let content_size = size(400., 200.);
     let actions = [("Save Memory Content", OK_ORDER), ("Cancel", CANCEL_ORDER)];

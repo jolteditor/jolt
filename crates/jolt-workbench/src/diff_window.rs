@@ -35,9 +35,14 @@ impl DiffWindow {
                     let title = request.title();
                     window.set_window_title(&title);
                     // A diff window has no editors for Jump to Source to open the file in.
-                    let place =
-                        crate::clipboard_diff::ChainPlace { chain: (index, count), counter, source_path: None, included: request.included };
-                    let diff = cx.new(|cx| ClipboardDiff::change(title, request.side_titles(), texts, None, place, cx));
+                    let place = crate::clipboard_diff::ChainPlace {
+                        chain: (index, count),
+                        counter,
+                        source_path: None,
+                        included: request.included,
+                        paths: request.title_paths(),
+                    };
+                    let diff = cx.new(|cx| ClipboardDiff::change(title, request.side_titles(), texts, None, place, window, cx));
                     this._subscription =
                         Some(cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, window, cx)));
                     this.diff = Some(diff);

@@ -56,6 +56,21 @@ impl ChangeRequest {
         self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
     }
 
+    /// Each side's path as its title shows it (`DiffTitleWithDetailsCustomizers.getTitleCustomizers`):
+    /// always the left's, the right's when it is another file or the left has none; relative to
+    /// the repository's root, which stands for the project's directory
+    /// (`DiffEditorTitleDetails.getRelativeOrFullPath`).
+    pub(crate) fn title_paths(&self) -> [Option<String>; 2] {
+        let display = |path: &Path| path.strip_prefix(&self.root).unwrap_or(path).display().to_string();
+        let before = self.before.as_ref().map(|(_, path)| display(path));
+        let after = self
+            .after
+            .as_ref()
+            .filter(|(_, path)| self.before.as_ref().is_none_or(|(_, before)| before != path))
+            .map(|(_, path)| display(path));
+        [before, after]
+    }
+
     /// A change in the work tree against `HEAD` (`GitChangeProvider`'s changes): none before for
     /// an added file, none after for a deleted one.
     pub(crate) fn local(root: &Path, change: &jolt_git::Change, head: Option<&str>) -> Self {

@@ -180,6 +180,24 @@ be rediscovered.
 - **Jolt:** `ActionToolbar::visible_count`.
 - **Fork:** reserve the icon's room only once something has to hide.
 
+### A diff title's revision takes a pixel for a caret it hasn't
+
+- **IntelliJ:** the revision in a diff side's title is a text pane (`ContentRevisionLabel`), whose
+  preferred width Swing's text UI makes the text's plus the caret's, though the pane has no caret.
+  The file path after it (`FilePathDiffTitleCustomizer`) starts a pixel further than the label's
+  `ipadx` gap.
+- **Jolt:** `diff_viewer::TEXT_PANE_CARET_WIDTH`.
+- **Fork:** size the revision by its text, or use a label.
+
+### Diff markers' borders pass their fill by a pixel
+
+- **IntelliJ:** `DiffLineMarkerRenderer` fills a change's part of the gutter up to the whitespace
+  separator and draws its border lines with `drawChunkBorderLine`, whose `LinePainter2D` includes
+  both ends, so an excluded change's border covers the separator's pixel while its fill stops
+  short of it.
+- **Jolt:** `Frame::paint_highlighters` in `jolt-editor`.
+- **Fork:** draw the border over the fill's width.
+
 ### Dialogs on older layout managers
 
 - **IntelliJ:** older dialogs are GUI Designer forms (`.form` files) laid out by `GridLayoutManager`

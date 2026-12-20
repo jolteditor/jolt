@@ -14,10 +14,12 @@ const GAP_BEFORE_LINE_NUMBERS: f32 = 4.;
 /// `GAP_AFTER_LINE_NUMBERS_WIDTH`.
 const GAP_AFTER_LINE_NUMBERS: f32 = 4.;
 /// `EditorGutterLayout.getInitialGutterWidth()` (`START_ICON_AREA_WIDTH`), which text editors set as
-/// the initial icon area width.
-const ICONS_AREA_WIDTH: f32 = 17.;
-/// `GAP_AFTER_ICONS_WIDTH`.
+/// the initial icon area width (`setInitialIconAreaWidth`); other editors start the New UI's at 0.
+pub const ICONS_AREA_WIDTH: f32 = 17.;
+/// `GAP_AFTER_ICONS_WIDTH`, which only a file's editor keeps (`getGapAfterIconsArea`).
 const GAP_AFTER_ICONS: f32 = 4.;
+/// `GAP_BETWEEN_ICONS`.
+pub const GAP_BETWEEN_ICONS: f32 = 3.;
 /// `AllIcons.Gutter.Fold` is 9x9; the folding area adds 2 while the folding outline is shown.
 const FOLDING_AREA_WIDTH: f32 = 9. + 2.;
 /// `FREE_PAINTERS_EXTRA_RIGHT_AREA_WIDTH`, then a 1px gap.
@@ -59,6 +61,9 @@ pub struct GutterLayout {
     pub line_numbers_width: f32,
     pub width: f32,
     pub separator_x: f32,
+    /// Where the icons area starts, and its width.
+    pub icons_x: f32,
+    pub icons_width: f32,
 }
 
 impl GutterLayout {
@@ -67,17 +72,26 @@ impl GutterLayout {
     /// paints there. `max_line_number_width` is the width of the largest line number in the line
     /// number font (`calcLineNumbersAreaWidth`).
     pub fn new(max_line_number_width: f32, annotations: Annotations) -> Self {
+        Self::with_icons_area(max_line_number_width, annotations, ICONS_AREA_WIDTH, true)
+    }
+
+    /// The layout with an icons area `icons_width` wide (`getIconsAreaWidth`), for a file's editor
+    /// or another (`EditorUtil.isRealFileEditor`).
+    pub fn with_icons_area(max_line_number_width: f32, annotations: Annotations, icons_width: f32, file_editor: bool) -> Self {
         let line_numbers_x = annotations.area_width() + GAP_BEFORE_LINE_NUMBERS;
         let line_numbers_width = BREAKPOINT_ICON_WIDTH.max(max_line_number_width);
-        let width = line_numbers_x
-            + line_numbers_width
-            + GAP_AFTER_LINE_NUMBERS
-            + ICONS_AREA_WIDTH
-            + GAP_AFTER_ICONS
-            + FOLDING_AREA_WIDTH
-            + EXTRA_RIGHT_FREE_PAINTERS
-            + LAST_GAP;
-        Self { annotations_width: annotations.width, line_numbers_x, line_numbers_width, width, separator_x: width - SEPARATOR_INSET }
+        let icons_x = line_numbers_x + line_numbers_width + GAP_AFTER_LINE_NUMBERS;
+        let gap = if file_editor { GAP_AFTER_ICONS } else { 0. };
+        let width = icons_x + icons_width + gap + FOLDING_AREA_WIDTH + EXTRA_RIGHT_FREE_PAINTERS + LAST_GAP;
+        Self {
+            annotations_width: annotations.width,
+            line_numbers_x,
+            line_numbers_width,
+            width,
+            separator_x: width - SEPARATOR_INSET,
+            icons_x,
+            icons_width,
+        }
     }
 }
 
@@ -97,18 +111,21 @@ impl GutterLayout {
     /// area and the gap after them are left out.
     /// No gutter, as an editor embedded in a component has (`EditorTextField`).
     pub fn none() -> Self {
-        Self { annotations_width: 0., line_numbers_x: 0., line_numbers_width: 0., width: 0., separator_x: 0. }
+        Self { annotations_width: 0., line_numbers_x: 0., line_numbers_width: 0., width: 0., separator_x: 0., icons_x: 0., icons_width: 0. }
     }
 
-    pub fn without_line_numbers(annotations: Annotations) -> Self {
+    pub fn without_line_numbers(annotations: Annotations, icons_width: f32, file_editor: bool) -> Self {
         let area = annotations.area_width();
-        let width = area + ICONS_AREA_WIDTH + GAP_AFTER_ICONS + FOLDING_AREA_WIDTH + EXTRA_RIGHT_FREE_PAINTERS + LAST_GAP;
+        let gap = if file_editor { GAP_AFTER_ICONS } else { 0. };
+        let width = area + icons_width + gap + FOLDING_AREA_WIDTH + EXTRA_RIGHT_FREE_PAINTERS + LAST_GAP;
         Self {
             annotations_width: annotations.width,
             line_numbers_x: area,
             line_numbers_width: 0.,
             width,
             separator_x: width - SEPARATOR_INSET,
+            icons_x: area,
+            icons_width,
         }
     }
 }
@@ -130,6 +147,18 @@ mod tests {
         assert_eq!(layout.width, 67.);
         assert_eq!(layout.separator_x, 64.);
         assert_eq!(layout.line_numbers_x + layout.line_numbers_width, 22.);
+    }
+
+    #[test]
+    fn diff_gutter_matches_intellij() {
+        // A diff editor isn't a file's: its icons area fits its 14 pixel arrows
+        // (`calcIconAreaWidth`: 1 + 14, then 1 more) with no gap after it, and IntelliJ's diff
+        // gutter for an eleven line file is 62 pixels.
+        let icons = crate::markup::icons_area_width(0., [&[14.][..]], GAP_BETWEEN_ICONS);
+        assert_eq!(icons, 16.);
+        let layout = GutterLayout::with_icons_area(string_width(14.4), Annotations::default(), icons, false);
+        assert_eq!(layout.width, 62.);
+        assert_eq!(layout.icons_x, 26.);
     }
 
     #[test]
