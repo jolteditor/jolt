@@ -244,9 +244,16 @@ impl DialogWrapper {
         let width = (content_size.width + 2. * content_inset_x).max(south_width + 2. * INSET_X);
         let height = TITLE_BAR_HEIGHT + content_inset_y + content_size.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
         let window_size = size(px(width.ceil()), px(height.ceil()));
-        // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`).
-        let mut bounds = Bounds::centered_at(parent.bounds().center(), window_size);
-        bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
+        // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
+        // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
+        let parent_bounds = parent.bounds();
+        let bounds = Bounds::new(
+            point(
+                parent_bounds.origin.x + ((parent_bounds.size.width - window_size.width) / 2.).floor(),
+                parent_bounds.origin.y + ((parent_bounds.size.height - window_size.height) / 2.).floor(),
+            ),
+            window_size,
+        );
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
