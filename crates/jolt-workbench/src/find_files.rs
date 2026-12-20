@@ -697,11 +697,17 @@ fn option_tooltip(key: &str, cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
     let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
     let shortcut = mnemonic.map(|key| jolt_ui::popup_menu::mac_shortcut_text(&[(true, true, false, false, key.as_str())]).into());
     let description = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.embedded.buttons.description", &[], cx);
-    let tooltip = jolt_ui::help_tooltip::HelpTooltip::new(text.replacen('&', "", 1)).shortcut(shortcut);
-    match description {
-        Some(description) => tooltip.description(description),
-        None => tooltip,
+    let mut tooltip = jolt_ui::help_tooltip::HelpTooltip::new(text.replacen('&', "", 1)).shortcut(shortcut);
+    if let Some(description) = description {
+        tooltip = tooltip.description(description);
     }
+    // The regex option links to the expressions' help (`RegExHelpPopup`, not ported).
+    if key == "find.regex"
+        && let Some(link) = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.regex.help.link", &[], cx)
+    {
+        tooltip = tooltip.link(link, None);
+    }
+    tooltip
 }
 
 /// `SearchTextArea.NewLineAction`: FindBundle's text, and its keystroke, Shift with Command on

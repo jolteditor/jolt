@@ -6,8 +6,9 @@
 
 use crate::{ActiveTheme, Insets};
 use gpui::{
-    App, AppContext as _, Bounds, Context, ElementId, IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement,
-    Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, point, px, size,
+    App, AppContext as _, Bounds, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas,
+    div, point, px, size,
 };
 use std::time::Duration;
 
@@ -58,6 +59,7 @@ pub struct HelpTooltip {
     title: SharedString,
     shortcut: Option<SharedString>,
     description: Option<SharedString>,
+    link: Option<TooltipLink>,
     alignment: Alignment,
     initial_delay: Duration,
     hide_delay: Duration,
@@ -69,6 +71,7 @@ impl HelpTooltip {
             title: title.into(),
             shortcut: None,
             description: None,
+            link: None,
             alignment: Alignment::Cursor,
             initial_delay: INITIAL_RESHOW_DELAY,
             hide_delay: HIDE_DELAY,
@@ -91,6 +94,13 @@ impl HelpTooltip {
     /// Text under the title, its paragraphs split at `<p>` (`setDescription`).
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// A link below the description (`setLink`), running `action` when clicked; without one its
+    /// action isn't ported.
+    pub fn link(mut self, text: impl Into<SharedString>, action: Option<LinkAction>) -> Self {
+        self.link = Some(TooltipLink { text: text.into(), action });
         self
     }
 
@@ -148,7 +158,7 @@ impl HelpTooltip {
             // `ActionButton.actionPerformed` hides it (`HelpTooltip.hide`).
             .on_click({
                 let state = state.clone();
-                move |_, _, cx| state.update(cx, |state, cx| state.hide_popup(cx))
+                move |_, _, cx| state.update(cx, |state, cx| state.hide_popup(true, cx))
             })
             .child({
                 let state = state.clone();
@@ -166,6 +176,18 @@ impl HelpTooltip {
         });
         element
     }
+}
+
+/// `DefaultLinkButtonUI.focusInsets`: a link's text a pixel in from either side.
+const LINK_FOCUS_INSET: f32 = 1.;
+
+/// What a tooltip's link runs.
+pub type LinkAction = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone)]
+pub struct TooltipLink {
+    text: SharedString,
+    action: Option<LinkAction>,
 }
 
 impl HelpTooltip {
@@ -243,6 +265,8 @@ struct State {
     owner_window: Option<gpui::AnyWindowHandle>,
     /// The tooltip's window while it shows.
     window: Option<WindowHandle<TooltipWindow>>,
+    /// Whether the pointer is over the tooltip (`isOverPopup`).
+    over_popup: bool,
     owner: Bounds<Pixels>,
     popup: Option<Popup>,
     hovered: bool,
@@ -262,7 +286,8 @@ impl State {
 
     fn mouse_exited(&mut self, tooltip: &HelpTooltip, cx: &mut Context<Self>) {
         self.hovered = false;
-        self.schedule_hide(tooltip.hide_delay, cx);
+        // `shouldForceHiding`: a tooltip with a link stays while the pointer is over it.
+        self.schedule_hide(tooltip.link.is_none(), tooltip.hide_delay, cx);
     }
 
     /// `mouseMoved`: once the first show has run, a move asks again; a tooltip already showing
@@ -293,14 +318,14 @@ impl State {
                 state.popup = Some(Popup { owner: state.owner, mouse: mouse - state.owner.origin });
                 state.shown += 1;
                 state.open_window(cx);
-                state.schedule_hide(DISMISS_DELAY, cx);
+                state.schedule_hide(true, DISMISS_DELAY, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn schedule_hide(&mut self, delay: Duration, cx: &mut Context<Self>) {
+    fn schedule_hide(&mut self, force: bool, delay: Duration, cx: &mut Context<Self>) {
         self.alarm += 1;
         let alarm = self.alarm;
         cx.spawn(async move |this, cx| {
@@ -309,16 +334,21 @@ impl State {
             }
             let _ = this.update(cx, |state, cx| {
                 if state.alarm == alarm {
-                    state.hide_popup(cx);
+                    state.hide_popup(force, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn hide_popup(&mut self, cx: &mut Context<Self>) {
+    /// `hidePopup`: unless forced, a tooltip the pointer is over stays.
+    fn hide_popup(&mut self, force: bool, cx: &mut Context<Self>) {
         self.initial_show_scheduled = false;
         self.alarm += 1;
+        if self.over_popup && !force {
+            return;
+        }
+        self.over_popup = false;
         if self.popup.take().is_some() {
             cx.notify();
         }
@@ -335,7 +365,14 @@ impl State {
         let state = cx.weak_entity();
         cx.defer(move |cx| {
             let opened = cx.update_window(owner_window, |_, window, cx| {
-                let layout = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), window, cx);
+                let layout = TipLayout::new(
+                    &tooltip.title,
+                    tooltip.shortcut.as_ref(),
+                    tooltip.description.as_ref(),
+                    tooltip.link.as_ref().map(|link| &link.text),
+                    window,
+                    cx,
+                );
                 let size = layout.size();
                 let offset = tooltip.alignment.point_for(owner.size, size, mouse, cx);
                 // In screen points: the owner's window's origin and the point in it.
@@ -388,9 +425,11 @@ impl State {
             if let Some(state) = state.upgrade() {
                 state.update(cx, |state, _| state.shown_as = shown_as);
             }
+            let view_state = state.clone();
             let task = cx.open_window(options, move |window, cx| {
-                crate::drag_image::make_popup(window, None, false, true, cx);
-                cx.new(|_| TooltipWindow { tooltip })
+                let click_through = tooltip.link.is_none();
+                crate::drag_image::make_popup(window, None, false, click_through, cx);
+                cx.new(|_| TooltipWindow { tooltip, state: view_state })
             });
             cx.spawn(async move |cx| {
                 let Ok(handle) = task.await else { return };
@@ -420,13 +459,43 @@ impl State {
 /// A tooltip's window: its panel, as large as the window.
 struct TooltipWindow {
     tooltip: std::rc::Rc<HelpTooltip>,
+    state: gpui::WeakEntity<State>,
 }
 
 impl gpui::Render for TooltipWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tooltip = &self.tooltip;
-        let panel = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), window, cx).render(cx);
-        div().size_full().relative().child(div().absolute().left(px(SHADOW_MARGIN.left)).top(px(SHADOW_MARGIN.top)).child(panel))
+        let link = tooltip.link.as_ref().map(|link| &link.text);
+        let layout = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx);
+        // The link's action hides the tooltip first (`MyActionLink.hidePopup`).
+        let on_link = tooltip.link.as_ref().map(|link| {
+            let (action, state) = (link.action.clone(), self.state.clone());
+            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                state.update(cx, |state, cx| state.hide_popup(true, cx)).ok();
+                if let Some(action) = &action {
+                    action(window, cx);
+                }
+            }) as LinkAction
+        });
+        let unported_link = tooltip.link.as_ref().is_some_and(|link| link.action.is_none());
+        let panel = layout.render_with_link(on_link, unported_link, cx);
+        // `OverTipMouseListener`: the pointer over the tooltip keeps it; leaving it hides it.
+        let state = self.state.clone();
+        div()
+            .id("help-tooltip")
+            .size_full()
+            .relative()
+            .on_hover(move |over, _, cx| {
+                state
+                    .update(cx, |state, cx| {
+                        state.over_popup = *over;
+                        if !*over {
+                            state.hide_popup(false, cx);
+                        }
+                    })
+                    .ok();
+            })
+            .child(div().absolute().left(px(SHADOW_MARGIN.left)).top(px(SHADOW_MARGIN.top)).child(panel))
     }
 }
 
@@ -480,6 +549,8 @@ struct TipRow {
     /// The space above it: `HelpTooltip.verticalGap` before a component, none between the lines
     /// of one.
     gap_before: i32,
+    /// Whether it is the link.
+    link: bool,
 }
 
 /// The lines of a label's HTML: `<br>` and list items (`<ul>`, `<li>`, unstyled and unindented as
@@ -523,7 +594,14 @@ fn wrap(text: &str, max: Pixels, measure: &impl Fn(&str) -> Pixels) -> Vec<Strin
 }
 
 impl TipLayout {
-    fn new(title: &SharedString, shortcut: Option<&SharedString>, description: Option<&SharedString>, window: &Window, cx: &App) -> Self {
+    fn new(
+        title: &SharedString,
+        shortcut: Option<&SharedString>,
+        description: Option<&SharedString>,
+        link: Option<&SharedString>,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
         let t = cx.theme();
         let base = t.ui_font_size;
         let foreground = t.color_chain(&["ToolTip.foreground", "Label.foreground"], 0xDFE1E5);
@@ -566,7 +644,7 @@ impl TipLayout {
                     None => line,
                 };
                 let gap_before = if index == 0 && !rows.is_empty() { gap } else { 0 };
-                rows.push(TipRow { text: text.into(), shortcut: shortcut.cloned(), font_size, color, metrics, gap_before });
+                rows.push(TipRow { text: text.into(), shortcut: shortcut.cloned(), font_size, color, metrics, gap_before, link: false });
             }
         };
         if !title.is_empty() {
@@ -582,8 +660,20 @@ impl TipLayout {
         for paragraph in paragraphs {
             component(html_lines(paragraph), None, description_size, if title.is_empty() { foreground } else { info });
         }
-        // `textBorder`: a title with a description is multiline.
-        multiline |= several || !title.is_empty() && description.is_some_and(|d| !d.is_empty());
+        // The link (`MyActionLink`): the description's font, `ToolTip.linkForeground`.
+        if let Some(link) = link {
+            let color = t.color_chain(&["ToolTip.linkForeground", "Link.activeForeground", "link.foreground"], 0x589DF6);
+            let size = if title.is_empty() { header_size } else { description_size };
+            component(vec![link.to_string()], None, size, color);
+            if let Some(row) = rows.last_mut() {
+                row.link = true;
+            }
+            // `DefaultLinkButtonUI.focusInsets`: a pixel either side of the text.
+            let link_font = crate::fonts::ui_font(&t.ui_font_family);
+            width = width.max(crate::text_metrics::java_string_width(link, &link_font, size, window) + px(2. * LINK_FOCUS_INSET));
+        }
+        // `textBorder`: a title with a description, or a description with a link, is multiline.
+        multiline |= several || description.is_some_and(|d| !d.is_empty()) && (!title.is_empty() || link.is_some());
         let insets = if multiline {
             t.defaults().insets("HelpTooltip.defaultTextBorderInsets").unwrap_or(Insets::new(12, 16, 16, 16))
         } else {
@@ -610,7 +700,7 @@ impl TipLayout {
     }
 
     /// The rows in a column, each a Swing label.
-    fn rows_element(self, cx: &App) -> gpui::Div {
+    fn rows_element(self, on_link: Option<LinkAction>, unported_link: bool, cx: &App) -> gpui::Div {
         let t = cx.theme();
         let shortcut_color = t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 });
         let width = self.width;
@@ -624,7 +714,7 @@ impl TipLayout {
                         .into_any_element(),
                     None => row.text.into_any_element(),
                 };
-                div()
+                let line = div()
                     .relative()
                     .mt(px(row.gap_before as f32))
                     .w(width)
@@ -634,16 +724,34 @@ impl TipLayout {
                     .child(
                         div()
                             .absolute()
-                            .left_0()
+                            .left(px(if row.link { LINK_FOCUS_INSET } else { 0. }))
                             .top(row.metrics.top_for_baseline(row.metrics.ascent))
                             .line_height(row.metrics.line_height())
                             .child(text),
-                    )
+                    );
+                // The link: clicked, it runs its action; one that does nothing is marked.
+                match (&on_link, row.link) {
+                    (Some(on_link), true) => {
+                        let on_link = on_link.clone();
+                        let link = line
+                            .id("help-tooltip-link")
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| on_link(window, cx))
+                            .into_any_element();
+                        crate::unported::wrap(link, unported_link)
+                    }
+                    _ => line.into_any_element(),
+                }
             },
         ))
     }
 
     fn render(self, cx: &App) -> gpui::Div {
+        self.render_with_link(None, false, cx)
+    }
+
+    /// The panel, its link running `on_link` when clicked, marked unported when it does nothing.
+    fn render_with_link(self, on_link: Option<LinkAction>, unported_link: bool, cx: &App) -> gpui::Div {
         let t = cx.theme();
         let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
         // The window's border is drawn over the content, so it takes a pixel of the insets.
@@ -660,7 +768,7 @@ impl TipLayout {
             .pb(px(insets.bottom as f32 - border))
             .pl(px(insets.left as f32 - border))
             .pr(px(insets.right as f32 - border))
-            .child(self.rows_element(cx))
+            .child(self.rows_element(on_link, unported_link, cx))
     }
 }
 
@@ -671,7 +779,7 @@ pub fn panel(label: SharedString, window: &Window, cx: &gpui::App) -> gpui::Div 
 
 /// A help tooltip with a title and its shortcut (`HelpTooltip.setShortcut`).
 pub fn panel_with_shortcut(label: SharedString, shortcut: Option<SharedString>, window: &Window, cx: &gpui::App) -> gpui::Div {
-    TipLayout::new(&label, shortcut.as_ref(), None, window, cx).render(cx)
+    TipLayout::new(&label, shortcut.as_ref(), None, None, window, cx).render(cx)
 }
 
 /// The help tooltip shared by toolbar buttons and status widgets: a title shown below the pointer.
