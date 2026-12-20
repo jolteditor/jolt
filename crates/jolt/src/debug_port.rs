@@ -581,7 +581,19 @@ mod fake_key {
             let class = (*window).class().name().to_string_lossy().into_owned();
             let level: isize = msg_send![window, level];
             let hides: Bool = msg_send![window, hidesOnDeactivate];
-            format!("class={class} level={level} hidesOnDeactivate={}", hides.as_bool())
+            let key: Bool = msg_send![window, isKeyWindow];
+            let main: Bool = msg_send![window, isMainWindow];
+            let style: usize = msg_send![window, styleMask];
+            let shadow: Bool = msg_send![window, hasShadow];
+            let opaque: Bool = msg_send![window, isOpaque];
+            format!(
+                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={}",
+                hides.as_bool(),
+                key.as_bool(),
+                main.as_bool(),
+                shadow.as_bool(),
+                opaque.as_bool()
+            )
         }
     }
 

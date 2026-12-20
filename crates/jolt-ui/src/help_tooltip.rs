@@ -6,8 +6,8 @@
 
 use crate::{ActiveTheme, Insets};
 use gpui::{
-    App, Bounds, Context, ElementId, IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, canvas, deferred, div, point, px, size,
+    App, AppContext as _, Bounds, Context, ElementId, IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement,
+    Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, point, px, size,
 };
 use std::time::Duration;
 
@@ -20,8 +20,6 @@ const RESHOW_DELAY: Duration = Duration::from_millis(500);
 const HIDE_DELAY: Duration = Duration::from_millis(150);
 // ide.helptooltip.regular.dismissDelay
 const DISMISS_DELAY: Duration = Duration::from_millis(10000);
-/// A tooltip's own window floats above the frame's popups.
-const TOOLTIP_PRIORITY: usize = 20;
 
 /// Where a tooltip shows relative to its owner (`HelpTooltip.Alignment`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,11 +125,12 @@ impl HelpTooltip {
                 states.retain(|state| state.upgrade().is_some());
                 states.push(weak);
             });
+            // The window goes with its owner.
+            cx.on_release(|state: &mut State, cx| state.close_window(cx)).detach();
             State::default()
         });
-        let shown = state.read(cx).popup.as_ref().map(|popup| (popup.owner, popup.mouse));
         let tooltip = std::rc::Rc::new(self);
-        let mut element = element
+        let element = element
             .on_hover({
                 let (state, tooltip) = (state.clone(), tooltip.clone());
                 move |hovered, window, cx| {
@@ -159,51 +158,12 @@ impl HelpTooltip {
                     .left_0()
                     .size_full()
             });
-        if let Some((owner, mouse)) = shown {
-            let layout = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), window, cx);
-            let popup = layout.size();
-            let mut origin = owner.origin + tooltip.alignment.point_for(owner.size, popup, mouse, cx);
-            // `AbstractPopup.show` fits the window on the screen (`ScreenUtil.moveToFit`); here the
-            // tooltip stays inside the frame. A cursor tooltip that would cover the pointer goes
-            // above it.
-            let viewport = window.viewport_size();
-            origin.x = origin.x.min(viewport.width - popup.width).max(px(0.));
-            origin.y = origin.y.min(viewport.height - popup.height).max(px(0.));
-            let pointer = owner.origin + mouse;
-            if tooltip.alignment == Alignment::Cursor && Bounds::new(origin, popup).contains(&pointer) {
-                origin.y = pointer.y - popup.height - px(5.);
-            }
-            let shown_as = format!(
-                "{}\t{}\t{}\t{},{} {}x{}\towner {:?}",
-                tooltip.title,
-                tooltip.shortcut.as_deref().unwrap_or(""),
-                tooltip.description.as_deref().unwrap_or(""),
-                f32::from(origin.x),
-                f32::from(origin.y),
-                f32::from(popup.width),
-                f32::from(popup.height),
-                owner
-            );
-            state.update(cx, |state, _| state.shown_as = shown_as);
-            let painted = state.clone();
-            let panel = div().flex_none().relative().child(layout.render(cx)).child(
-                canvas(move |bounds, _, cx| painted.update(cx, |state, _| state.painted = bounds), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            );
-            // Laid out from the owner's corner rather than where its own layout would centre it:
-            // gpui snaps edges in window coordinates, so a half-pixel start would cost the
-            // tooltip a pixel of width.
-            element = element.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .child(deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(TOOLTIP_PRIORITY)),
-            );
-        }
+        // What the tooltip shows and where its owner is, for when it opens its window.
+        let owner_window = window.window_handle();
+        state.update(cx, |state, _| {
+            state.tooltip = Some(tooltip.clone());
+            state.owner_window = Some(owner_window);
+        });
         element
     }
 }
@@ -245,35 +205,44 @@ thread_local! {
 }
 
 /// The help tooltips showing, for development tools: one line each, as
-/// `TITLE\tSHORTCUT\tDESCRIPTION\tX,Y WxH` in window coordinates.
-pub fn describe_shown(cx: &App) -> Vec<String> {
-    STATES.with(|states| {
-        let states = states.borrow();
-        let live: Vec<_> = states.iter().filter_map(|state| state.upgrade()).collect();
-        live.iter()
-            .filter(|state| state.read(cx).popup.is_some())
-            .map(|state| {
+/// `TITLE\tSHORTCUT\tDESCRIPTION\tX,Y WxH` in the owner's window, its owner's bounds, and the
+/// tooltip window's bounds on the screen.
+pub fn describe_shown(cx: &mut App) -> Vec<String> {
+    let live: Vec<_> = STATES.with(|states| states.borrow().iter().filter_map(|state| state.upgrade()).collect());
+    let shown: Vec<_> = live.into_iter().filter(|state| state.read(cx).popup.is_some()).collect();
+    shown
+        .iter()
+        .map(|state| {
+            let (shown_as, window) = {
                 let state = state.read(cx);
-                let painted = state.painted;
-                format!(
-                    "{}\tpainted {},{} {}x{}",
-                    state.shown_as,
-                    f32::from(painted.origin.x),
-                    f32::from(painted.origin.y),
-                    f32::from(painted.size.width),
-                    f32::from(painted.size.height)
-                )
-            })
-            .collect()
-    })
+                (state.shown_as.clone(), state.window)
+            };
+            let bounds = window.and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
+            match bounds {
+                Some(b) => format!(
+                    "{shown_as}\twindow {},{} {}x{}",
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height)
+                ),
+                None => format!("{shown_as}\tno window"),
+            }
+        })
+        .collect()
 }
 
 #[derive(Default)]
 struct State {
     /// The last shown tooltip as `describe_shown` lists it.
     shown_as: String,
-    /// Where the panel was laid out, inside its border.
-    painted: Bounds<Pixels>,
+    /// How many times the tooltip has shown.
+    shown: u64,
+    /// What the tooltip shows, and its owner's window, as last rendered.
+    tooltip: Option<std::rc::Rc<HelpTooltip>>,
+    owner_window: Option<gpui::AnyWindowHandle>,
+    /// The tooltip's window while it shows.
+    window: Option<WindowHandle<TooltipWindow>>,
     owner: Bounds<Pixels>,
     popup: Option<Popup>,
     hovered: bool,
@@ -322,6 +291,8 @@ impl State {
                 }
                 // `HelpTooltip`'s popup shows at once (`AbstractPopup` has no fade).
                 state.popup = Some(Popup { owner: state.owner, mouse: mouse - state.owner.origin });
+                state.shown += 1;
+                state.open_window(cx);
                 state.schedule_hide(DISMISS_DELAY, cx);
                 cx.notify();
             });
@@ -351,6 +322,138 @@ impl State {
         if self.popup.take().is_some() {
             cx.notify();
         }
+        self.close_window(cx);
+    }
+
+    /// Opens the tooltip's window (`JBPopup` shown heavyweight) beside its owner, in its owner's
+    /// window's place on the screen.
+    fn open_window(&mut self, cx: &mut Context<Self>) {
+        let (Some(popup), Some(tooltip), Some(owner_window)) = (self.popup.as_ref(), self.tooltip.clone(), self.owner_window) else {
+            return;
+        };
+        let (owner, mouse, showing) = (popup.owner, popup.mouse, self.shown);
+        let state = cx.weak_entity();
+        cx.defer(move |cx| {
+            let opened = cx.update_window(owner_window, |_, window, cx| {
+                let layout = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), window, cx);
+                let size = layout.size();
+                let offset = tooltip.alignment.point_for(owner.size, size, mouse, cx);
+                // In screen points: the owner's window's origin and the point in it.
+                let window_origin = window.bounds().origin;
+                let mut rect = Bounds::new(window_origin + owner.origin + offset, size);
+                // `AbstractPopup.show` fits the window on the screen (`ScreenUtil.moveToFit`), and a
+                // cursor tooltip that would cover the pointer goes above it.
+                if let Some(display) = window.display(cx) {
+                    move_to_fit(&mut rect, display.visible_bounds());
+                }
+                let pointer = window_origin + owner.origin + mouse;
+                if tooltip.alignment == Alignment::Cursor && rect.contains(&pointer) {
+                    rect.origin.y = pointer.y - size.height - px(5.);
+                }
+                let local = rect.origin - window_origin;
+                let shown_as = format!(
+                    "{}\t{}\t{}\t{},{} {}x{}\towner {:?}",
+                    tooltip.title,
+                    tooltip.shortcut.as_deref().unwrap_or(""),
+                    tooltip.description.as_deref().unwrap_or(""),
+                    f32::from(local.x),
+                    f32::from(local.y),
+                    f32::from(size.width),
+                    f32::from(size.height),
+                    owner
+                );
+                // The window reaches past the tooltip as far as its shadow, which it paints with
+                // its outline as the system draws them for IntelliJ's popup
+                // (`popup_frame_with_radius`).
+                let margin = SHADOW_MARGIN;
+                let window_rect = Bounds::new(
+                    rect.origin - point(px(margin.left), px(margin.top)),
+                    gpui::size(rect.size.width + px(margin.left + margin.right), rect.size.height + px(margin.top + margin.bottom)),
+                );
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(window_rect)),
+                    titlebar: None,
+                    focus: false,
+                    kind: WindowKind::PopUp,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    display_id: window.display(cx).map(|display| display.id()),
+                    ..Default::default()
+                };
+                (shown_as, options)
+            });
+            let Ok((shown_as, options)) = opened else { return };
+            if let Some(state) = state.upgrade() {
+                state.update(cx, |state, _| state.shown_as = shown_as);
+            }
+            let task = cx.open_window(options, move |window, cx| {
+                crate::drag_image::make_popup(window, None, false, true, cx);
+                cx.new(|_| TooltipWindow { tooltip })
+            });
+            cx.spawn(async move |cx| {
+                let Ok(handle) = task.await else { return };
+                cx.update(|cx| {
+                    // The tooltip may have hidden, or shown again, while the window opened.
+                    let current = state.upgrade().filter(|state| {
+                        let state = state.read(cx);
+                        state.popup.is_some() && state.shown == showing
+                    });
+                    match current {
+                        Some(state) => state.update(cx, |state, _| state.window = Some(handle)),
+                        None => _ = handle.update(cx, |_, window, _| window.remove_window()),
+                    }
+                });
+            })
+            .detach();
+        });
+    }
+
+    fn close_window(&mut self, cx: &mut App) {
+        if let Some(window) = self.window.take() {
+            cx.defer(move |cx| _ = window.update(cx, |_, window, _| window.remove_window()));
+        }
+    }
+}
+
+/// A tooltip's window: its panel, as large as the window.
+struct TooltipWindow {
+    tooltip: std::rc::Rc<HelpTooltip>,
+}
+
+impl gpui::Render for TooltipWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tooltip = &self.tooltip;
+        let panel = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), window, cx).render(cx);
+        div().size_full().relative().child(div().absolute().left(px(SHADOW_MARGIN.left)).top(px(SHADOW_MARGIN.top)).child(panel))
+    }
+}
+
+/// How far a tooltip's window reaches past it for the shadow `popup_menu::frame_with` paints (8
+/// pixels of blur, 4 down) and the outline 2 pixels out: twice the blur, and the offset below.
+const SHADOW_MARGIN: Edges = Edges { left: 16., top: 16., right: 16., bottom: 20. };
+
+struct Edges {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+/// `ScreenUtil.moveToFit`: `rect` moved inside `container`, its right and bottom edges first.
+fn move_to_fit(rect: &mut Bounds<Pixels>, container: Bounds<Pixels>) {
+    if rect.right() > container.right() {
+        rect.origin.x = container.right() - rect.size.width;
+    }
+    if rect.left() < container.left() {
+        rect.origin.x = container.left();
+    }
+    if rect.bottom() > container.bottom() {
+        rect.origin.y = container.bottom() - rect.size.height;
+    }
+    if rect.top() < container.top() {
+        rect.origin.y = container.top();
     }
 }
 
@@ -497,17 +600,54 @@ impl TipLayout {
         )
     }
 
-    fn render(self, cx: &App) -> gpui::Div {
+    /// The window's corners: a tooltip's (`PopupCornerType.RoundedTooltip`:
+    /// `ToolTip.borderCornerRadius`), or a multiline one's (`RoundedMultilineTooltip`:
+    /// `ToolTip.multilineBorderCornerRadius`, else the same).
+    fn radius(&self, cx: &App) -> f32 {
+        let t = cx.theme();
+        let radius = t.int("ToolTip.borderCornerRadius", 4);
+        (if self.multiline { t.int("ToolTip.multilineBorderCornerRadius", radius) } else { radius }) as f32
+    }
+
+    /// The rows in a column, each a Swing label.
+    fn rows_element(self, cx: &App) -> gpui::Div {
         let t = cx.theme();
         let shortcut_color = t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 });
+        let width = self.width;
+        div().font(crate::fonts::ui_font(&t.ui_font_family)).whitespace_nowrap().flex().flex_col().children(self.rows.into_iter().map(
+            move |row| {
+                let text: gpui::AnyElement = match row.shortcut {
+                    Some(shortcut) => div()
+                        .flex()
+                        .child(format!("{}\u{a0}\u{a0}", row.text))
+                        .child(div().text_color(shortcut_color).child(shortcut))
+                        .into_any_element(),
+                    None => row.text.into_any_element(),
+                };
+                div()
+                    .relative()
+                    .mt(px(row.gap_before as f32))
+                    .w(width)
+                    .h(px(row.metrics.height as f32))
+                    .text_size(row.font_size)
+                    .text_color(row.color)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(row.metrics.top_for_baseline(row.metrics.ascent))
+                            .line_height(row.metrics.line_height())
+                            .child(text),
+                    )
+            },
+        ))
+    }
+
+    fn render(self, cx: &App) -> gpui::Div {
+        let t = cx.theme();
         let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
-        // The window's border is drawn over the content, so it takes a pixel of the insets. Its
-        // corners are a tooltip's (`PopupCornerType.RoundedTooltip`: `ToolTip.borderCornerRadius`),
-        // or a multiline one's (`RoundedMultilineTooltip`: `ToolTip.multilineBorderCornerRadius`,
-        // else the same).
-        let radius = t.int("ToolTip.borderCornerRadius", 4);
-        let radius = if self.multiline { t.int("ToolTip.multilineBorderCornerRadius", radius) } else { radius } as f32;
-        let (frame, border) = crate::popup_menu::popup_frame_with_radius(bg, radius, cx);
+        // The window's border is drawn over the content, so it takes a pixel of the insets.
+        let (frame, border) = crate::popup_menu::popup_frame_with_radius(bg, self.radius(cx), cx);
         let insets = self.insets;
         // The window is the panel's preferred size, whatever room its owner has (gpui's
         // `anchored` is a flex row that would shrink it).
@@ -520,37 +660,7 @@ impl TipLayout {
             .pb(px(insets.bottom as f32 - border))
             .pl(px(insets.left as f32 - border))
             .pr(px(insets.right as f32 - border))
-            .font(crate::fonts::ui_font(&t.ui_font_family))
-            .whitespace_nowrap()
-            .flex()
-            .flex_col()
-            // Swing labels: each as high as its font (`FontMetrics.getHeight`), its baseline at the
-            // ascent.
-            .children(self.rows.into_iter().map(move |row| {
-                let text: gpui::AnyElement = match row.shortcut {
-                    Some(shortcut) => div()
-                        .flex()
-                        .child(format!("{}\u{a0}\u{a0}", row.text))
-                        .child(div().text_color(shortcut_color).child(shortcut))
-                        .into_any_element(),
-                    None => row.text.into_any_element(),
-                };
-                div()
-                    .relative()
-                    .mt(px(row.gap_before as f32))
-                    .w(self.width)
-                    .h(px(row.metrics.height as f32))
-                    .text_size(row.font_size)
-                    .text_color(row.color)
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(row.metrics.top_for_baseline(row.metrics.ascent))
-                            .line_height(row.metrics.line_height())
-                            .child(text),
-                    )
-            }))
+            .child(self.rows_element(cx))
     }
 }
 

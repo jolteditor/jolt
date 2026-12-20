@@ -156,7 +156,11 @@ impl Render for LineStatusPopup {
             theme.scheme_color("CHANGED_LINES_POPUP").unwrap_or_else(|| jolt_ui::current_theme::editor::background(theme));
         let index = self.ranges.iter().position(|range| *range == self.range).unwrap_or(0);
         let icon = |reference: &str, fallback: &'static str| jolt_icons::action_icon(reference).unwrap_or(fallback);
+        // `toolbarComponent.setBorder(JBUI.Borders.empty(3, 0))` replaces the toolbar's own insets:
+        // none across, and the 3 above and below the popup pads it with.
         let toolbar = ActionToolbar::new("line-status-toolbar")
+            .insets_x(0., 0.)
+            .height(jolt_ui::action_toolbar::BUTTON_HEIGHT)
             .button(
                 ActionButton::new("lst-prev", icon("AllIcons.Actions.PreviousOccurence", "expui/general/up.svg"))
                     // `LineStatusMarkerPopupActions.RangeMarkerAction` copies its action's text and shortcuts.
@@ -177,7 +181,13 @@ impl Render for LineStatusPopup {
             )
             .button(
                 ActionButton::new("lst-diff", icon("AllIcons.Actions.Diff", "expui/vcs/diff.svg"))
-                    .action("Vcs.ShowDiffChangedLines", None)
+                    // `ShowLineStatusRangeDiffAction`: its own shortcuts, then Show Diff's.
+                    .help(
+                        jolt_ui::help_tooltip::HelpTooltip::for_action("Vcs.ShowDiffChangedLines", None, cx).shortcut(
+                            jolt_ui::popup_menu::ActionShortcuts::text("Vcs.ShowDiffChangedLines", cx)
+                                .or_else(|| jolt_ui::popup_menu::ActionShortcuts::text("Diff.ShowDiff", cx)),
+                        ),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.show_diff(window, cx))),
             )
             .button(

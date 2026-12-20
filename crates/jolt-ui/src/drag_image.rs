@@ -203,11 +203,8 @@ impl DragWindow {
             // WindowRoundedCornersManager rounds the entire dialog, including
             // any image that paints all the way into its corners.
             #[cfg(target_os = "macos")]
-            if let Some(radius) = radius
-                && let Some(layer) = Platform::view(window).and_then(|v| v.layer())
-            {
-                layer.setCornerRadius(f64::from(f32::from(radius)));
-                layer.setMasksToBounds(true);
+            if let Some(radius) = radius {
+                round_corners(window, f32::from(radius));
             }
             if let Some(image) = weak.upgrade() {
                 image.platform.place(window, image.position.get(), true);
@@ -252,6 +249,43 @@ impl DragWindow {
             let _ = handle.update(cx, |_, window, _| self.platform.place(window, position, false));
         }
     }
+}
+
+/// Rounds a window's corners to `radius` as JBR's `RoundedCornersManager` does for a popup
+/// (`WindowRoundedCornersManager.setRoundedCorners`): the window's view clipped to it.
+pub(crate) fn round_corners(window: &Window, radius: f32) {
+    #[cfg(target_os = "macos")]
+    if let Some(layer) = Platform::view(window).and_then(|v| v.layer()) {
+        layer.setCornerRadius(f64::from(radius));
+        layer.setMasksToBounds(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, radius);
+}
+
+/// Makes a newly opened window an undecorated popup's (a `JWindow`, as `PopupFactory` makes
+/// them): rounded to `radius`, borderless, with the system's shadow when `shadow`, and letting the
+/// mouse through when `click_through`. GPUI's windows are titled even without a title bar, and
+/// AppKit clips a titled window's corners with its own, larger panel radius. The style changes
+/// once GPUI has let go of the window, as AppKit calls back into it.
+pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, click_through: bool, cx: &App) {
+    if let Some(radius) = radius {
+        round_corners(window, radius);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(native) = Platform::view(window).and_then(|v| v.window()) {
+        native.setIgnoresMouseEvents(click_through);
+        cx.foreground_executor()
+            .spawn(async move {
+                use objc2_app_kit::NSWindowStyleMask;
+                native.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+                native.setHasShadow(shadow);
+                native.invalidateShadow();
+            })
+            .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (shadow, click_through, cx);
 }
 
 #[cfg(target_os = "macos")]
