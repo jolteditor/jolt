@@ -179,7 +179,8 @@ impl RemotesDialog {
         let options = jolt_ui::alert_dialog::AlertOptions {
             title: "Remove Remote".into(),
             message: format!("Remove remote {description}?").into(),
-            options: vec!["Yes".into(), "No".into()],
+            // `Messages.showYesNoDialog`: CommonBundle's `&Yes` and `&No`.
+            options: vec!["&Yes".into(), "&No".into()],
             default: 0,
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
             do_not_ask: None,

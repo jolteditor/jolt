@@ -68,7 +68,8 @@ impl AlertIcon {
 pub struct AlertOptions {
     pub title: SharedString,
     pub message: SharedString,
-    /// The options, as `Messages` orders them; macOS shows them reversed (`sortActionsOnMac`).
+    /// The options, as `Messages` orders them, in their bundles' texts with the mnemonic (`&Cancel`,
+    /// `_Yes`), which sizes the button; macOS shows them reversed (`sortActionsOnMac`).
     pub options: Vec<SharedString>,
     pub default: usize,
     pub icon: AlertIcon,
@@ -111,19 +112,23 @@ fn message_metrics(cx: &App) -> FontMetrics {
     FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx)
 }
 
-/// An option's button width (`createJButtonForAction`): at least 78, and its text at least 20
-/// pixels from the button's left edge (`UIUtil.getButtonTextHorizontalOffset`, which centers the
-/// text in the width less the right inset), grown evenly on both sides.
-fn button_width(label: &str, window: &Window, cx: &App) -> f32 {
+/// An option's button width (`AlertDialog.createJButtonForAction`), measured with the button's
+/// text as it is then, the mnemonic marker still in it (`mnemonic::dialog_button_text`; Cancel's
+/// `&Cancel` is 4 pixels wider for it): at least 72 plus the insets, and past that its text at least
+/// 20 pixels from the button's left edge, grown evenly on both sides. The text's offset is
+/// `UIUtil.getButtonTextHorizontalOffset`'s: `layoutCompoundLabel` centers it in the width less the
+/// right inset, halving the width and the text's width each in whole pixels.
+fn button_width(option: &str, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
-    let text = f32::from(java_string_width(label, &font, theme.ui_font_size, window)) as i32;
-    let width = Button::width(label, window, cx) as i32;
+    let label = crate::mnemonic::dialog_button_text(option);
+    let text = f32::from(java_string_width(&label, &font, theme.ui_font_size, window)) as i32;
+    let width = Button::width(&label, window, cx) as i32;
     let minimum = 72 + 2 * button::INSETS as i32;
     if width < minimum {
         return minimum as f32;
     }
-    let offset = (width - button::INSETS as i32 - text) / 2;
+    let offset = (width - button::INSETS as i32) / 2 - text / 2;
     let grow = (BUTTON_TEXT_PADDING as i32 - offset).max(0);
     (width + 2 * grow) as f32
 }
@@ -186,7 +191,10 @@ impl AlertDialog {
             let width = if buttons_width <= 278. && options.message.chars().count() <= 130 { 370. } else { 440. };
             width - side
         };
-        let width = side + message_width;
+        // Past 348 the dialog takes its preferred size: the column as wide as its widest part, the
+        // buttons when they pass the message's 450.
+        let column_width = if buttons_width > 348. { message_width.max(buttons_width) } else { message_width };
+        let width = side + column_width;
         let lines = wrap(&options.message, message_width, parent, cx);
         let title = title_metrics(cx);
         let message = message_metrics(cx);
@@ -319,8 +327,8 @@ impl Render for AlertDialog {
         }
         let buttons = order.into_iter().enumerate().flat_map(|(position, index)| {
             let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
-            let label = self.options[index].clone();
-            let width = button_width(&label, window, cx);
+            let width = button_width(&self.options[index], window, cx);
+            let label = crate::mnemonic::dialog_button_label(&self.options[index]);
             let element = div()
                 .w(px(width))
                 .flex_none()

@@ -520,3 +520,29 @@ be rediscovered.
 - **Jolt** preserves these in `editor_area::floating::Satellite::render`.
 - **Fork** could let the editor fill the frame when there are no tool buttons
   or header components to separate.
+
+### Message dialog buttons are sized with a hidden mnemonic marker
+
+- **Community** turns an option such as IdeBundle's `&Cancel` into `"\u001BCancel"`
+  (`BundleBase.replaceMnemonicAmpersand`) for the action's name. `DialogWrapper.extractMnemonic`
+  strips only `_` and `&`, so `AlertDialog.createJButtonForAction` in
+  `platform/platform-impl/src/com/intellij/ui/messages/AlertMessagesManager.kt` sizes the button
+  with the marker still in its text. `MnemonicHelper` takes the marker out only once the button is
+  in a window. On macOS Java measures the marker in CoreText's substitute font (Hiragino Sans,
+  4 pixels at 13), so Cancel comes out 90 pixels wide where its text alone gives 86, and the
+  dialog grows with it. CommonBundle's `Cancel` has no mnemonic and stays 86.
+- **Jolt** reproduces it in `jolt_ui::mnemonic::dialog_button_text`, the measure
+  `alert_dialog::button_width` uses, and measures the marker as Java does in
+  `text_metrics::java_char_width`.
+- **Fork** could measure the text the button shows, so the same button has one width whichever
+  bundle its text comes from.
+
+### Message dialogs focus a button by its position, not its option
+
+- **Community**'s `AlertDialog.getPreferredFocusedComponent` (macOS only) walks the buttons in
+  reverse and skips the one whose position in that walk equals the default option's index, and
+  with three or more buttons the one whose text is CommonBundle's Cancel. The position and the
+  index agree only for the common orders.
+- **Jolt** doesn't port it yet: its buttons can't take the focus (see `docs/features.md`).
+- **Fork** could pick the focused button by option: the first one that isn't the default or the
+  cancel option.

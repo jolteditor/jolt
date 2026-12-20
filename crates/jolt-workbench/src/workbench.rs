@@ -1175,32 +1175,33 @@ impl Workbench {
             self.run_branch_operation(repository, name, start, operation, window, cx);
             return;
         }
-        // `performCheckout`/`performCreate`'s questions.
+        // `performCheckout`/`performCreate`'s questions: Git's options, then IdeBundle's `&Cancel`;
+        // with no icon, `AlertMessagesManager.getIcon` gives the information one.
         let (message, options, operations): (String, Vec<SharedString>, Vec<BranchOperation>) = match (checkout, reset) {
             (true, true) => (
                 format!(
                     "Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or drop local commits?"
                 ),
-                vec!["Rebase onto Remote".into(), "Drop Local Commits".into(), "Cancel".into()],
+                vec!["Rebase onto Remote".into(), "Drop Local Commits".into(), "&Cancel".into()],
                 vec![BranchOperation::Rebase, BranchOperation::CheckoutNew { reset: true }],
             ),
             (true, false) => (
                 format!(
                     "Local branch '{name}' has commits that do not exist in '{start_point}'. Rebase '{name}' onto '{start_point}', or checkout '{name}'?"
                 ),
-                vec!["Rebase onto Remote".into(), "Checkout Local Branch".into(), "Cancel".into()],
+                vec!["Rebase onto Remote".into(), "Checkout Local Branch".into(), "&Cancel".into()],
                 vec![BranchOperation::Rebase, BranchOperation::CheckoutExisting],
             ),
             (false, true) => (
                 format!("Local branch '{name}' has commits that do not exist in '{start_point}'. Do you want to drop local commits?"),
-                vec!["Drop Local Commits".into(), "Cancel".into()],
+                vec!["Drop Local Commits".into(), "&Cancel".into()],
                 vec![BranchOperation::Create { force: true }],
             ),
             (false, false) => (
                 format!(
                     "Local branch '{name}' has commits that do not exist in '{start_point}'. Do you want to create a branch in other repositories?"
                 ),
-                vec!["Create".into(), "Cancel".into()],
+                vec!["Create".into(), "&Cancel".into()],
                 vec![BranchOperation::Create { force: false }],
             ),
         };
@@ -1211,7 +1212,7 @@ impl Workbench {
             message: message.into(),
             options,
             default: 0,
-            icon: jolt_ui::alert_dialog::AlertIcon::Question,
+            icon: jolt_ui::alert_dialog::AlertIcon::Information,
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -2593,7 +2594,8 @@ impl Workbench {
             let ask = |title: String, message: String, icon| jolt_ui::alert_dialog::AlertOptions {
                 title: title.into(),
                 message: message.into(),
-                options: vec!["Yes".into(), "No".into()],
+                // `MessageDialogBuilder.yesNo`: CommonBundle's `&Yes` and `&No`.
+                options: vec!["&Yes".into(), "&No".into()],
                 default: 0,
                 icon,
                 do_not_ask: None,

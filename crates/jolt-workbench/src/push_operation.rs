@@ -205,7 +205,8 @@ fn rejected_dialog(branch: &str, saved: UpdateMethod, problem: bool) -> AlertOpt
     AlertOptions {
         title: "Push Rejected".into(),
         message: format!("Push of the current branch \"{branch}\" was rejected.\u{00A0}{ending}").into(),
-        options: vec!["Merge".into(), if problem { "Rebase Anyway".into() } else { "Rebase".into() }, "Cancel".into()],
+        // `push.rejected.merge`, `push.rejected.rebase` (or `.rebase.anyway`) and CommonBundle's Cancel.
+        options: vec!["&Merge".into(), if problem { "Rebase Anyway".into() } else { "&Rebase".into() }, "Cancel".into()],
         default,
         icon: AlertIcon::Warning,
         // `CommonBundle.settingsTitle`: "Settings" on current macOS.

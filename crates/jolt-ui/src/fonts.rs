@@ -34,6 +34,11 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../fonts/jetbrains-mono/JetBrainsMono-ExtraBoldItalic.ttf"),
 ];
 
+/// The bundled fonts' files.
+pub(crate) fn bundled_files() -> &'static [&'static [u8]] {
+    FONTS
+}
+
 /// The bundled editor font's files, by weight (100 to 800), not italic: their OpenType features
 /// are read from them.
 const EDITOR_FONT_WEIGHTS: &[(u16, &[u8])] = &[

@@ -103,9 +103,118 @@ impl FontMetrics {
 /// (`FRACTIONALMETRICS_OFF`): each glyph's advance rounded to whole pixels, then summed. Inter's
 /// "9888 results" at 13 is 8+8+8+8+4+5+8+7+8+3+5+7 = 79, where its exact advances sum to 77.6.
 pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
-    let text_system = window.text_system();
-    let id = text_system.resolve_font(font);
-    px(text.chars().map(|ch| text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor())).sum())
+    let id = window.text_system().resolve_font(font);
+    px(text.chars().map(|ch| java_char_width(ch, id, font, size, window)).sum())
+}
+
+/// A character's advance as `FontMetrics.charWidth` gives it with integer metrics: the font's
+/// glyph, or for a character the font has no glyph for, the glyph of the font the platform
+/// substitutes (Java asks CoreText on macOS: Inter has no glyph for the mnemonic marker
+/// U+001B, for which CoreText picks Hiragino Sans), rounded to whole pixels.
+fn java_char_width(ch: char, id: gpui::FontId, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> f32 {
+    let exact = match window.text_system().advance(id, size, ch) {
+        Ok(advance) => f32::from(advance.width),
+        Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
+    };
+    (exact + 0.5).floor()
+}
+
+#[cfg(target_os = "macos")]
+mod fallback {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ptr::NonNull;
+
+    use objc2_core_foundation::{CFData, CFRange, CFRetained, CFString, CGSize};
+    use objc2_core_text::{CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorFromData, CTFontOrientation, CTFontSymbolicTraits};
+
+    /// A bundled face: its family, whether it is bold and italic, and its descriptor.
+    struct Face {
+        family: String,
+        bold: bool,
+        italic: bool,
+        descriptor: CFRetained<CTFontDescriptor>,
+    }
+
+    /// An advance found: the family, the weight's bits, italic, the size's bits and the character.
+    type AdvanceKey = (gpui::SharedString, u32, bool, u32, char);
+
+    thread_local! {
+        static FACES: RefCell<Option<Vec<Face>>> = const { RefCell::new(None) };
+        static ADVANCES: RefCell<HashMap<AdvanceKey, Option<f32>>> = RefCell::new(HashMap::new());
+    }
+
+    fn load_faces() -> Vec<Face> {
+        crate::fonts::bundled_files()
+            .iter()
+            .filter_map(|bytes| {
+                let data = CFData::from_static_bytes(bytes);
+                let descriptor = unsafe { CTFontManagerCreateFontDescriptorFromData(&data) }?;
+                let font = unsafe { CTFont::with_font_descriptor(&descriptor, 13., std::ptr::null()) };
+                let traits = unsafe { font.symbolic_traits() };
+                Some(Face {
+                    family: unsafe { font.family_name() }.to_string(),
+                    bold: traits.contains(CTFontSymbolicTraits::TraitBold),
+                    italic: traits.contains(CTFontSymbolicTraits::TraitItalic),
+                    descriptor,
+                })
+            })
+            .collect()
+    }
+
+    /// The font CoreText substitutes for `ch` (`CTFontCreateForString`), from the font as gpui
+    /// has it (a bundled face from its bytes, as gpui loads it, else the font by name), and its
+    /// glyph's advance there.
+    pub(super) fn advance(font: &gpui::Font, size: gpui::Pixels, ch: char) -> Option<f32> {
+        let key = (font.family.clone(), font.weight.0.to_bits(), font.style != gpui::FontStyle::Normal, f32::from(size).to_bits(), ch);
+        if let Some(advance) = ADVANCES.with_borrow(|advances| advances.get(&key).copied()) {
+            return advance;
+        }
+        let advance = substitute_advance(font, size, ch);
+        ADVANCES.with_borrow_mut(|advances| advances.insert(key, advance));
+        advance
+    }
+
+    fn substitute_advance(font: &gpui::Font, size: gpui::Pixels, ch: char) -> Option<f32> {
+        let size = f32::from(size) as f64;
+        let bold = font.weight >= gpui::FontWeight::SEMIBOLD;
+        let italic = font.style != gpui::FontStyle::Normal;
+        let base = FACES.with_borrow_mut(|faces| {
+            let faces = faces.get_or_insert_with(load_faces);
+            let family: Vec<&Face> = faces.iter().filter(|face| face.family == font.family.as_ref()).collect();
+            let face = family.iter().find(|face| face.bold == bold && face.italic == italic).or(family.first());
+            face.map(|face| unsafe { CTFont::with_font_descriptor(&face.descriptor, size, std::ptr::null()) })
+        });
+        let base = base.unwrap_or_else(|| unsafe { CTFont::with_name(&CFString::from_str(&font.family), size, std::ptr::null()) });
+        let mut units = [0u16; 2];
+        let units = ch.encode_utf16(&mut units);
+        let text = CFString::from_str(&ch.to_string());
+        let substitute = unsafe { base.for_string(&text, CFRange { location: 0, length: units.len() as isize }) };
+        let mut glyphs = [0u16; 2];
+        let found = unsafe {
+            substitute.glyphs_for_characters(
+                NonNull::new_unchecked(units.as_mut_ptr()),
+                NonNull::new_unchecked(glyphs.as_mut_ptr()),
+                units.len() as isize,
+            )
+        };
+        if !found {
+            return None;
+        }
+        let mut advance = CGSize::default();
+        unsafe {
+            substitute.advances_for_glyphs(CTFontOrientation::Horizontal, NonNull::new_unchecked(glyphs.as_mut_ptr()), &mut advance, 1)
+        };
+        Some(advance.width as f32)
+    }
+}
+
+/// Elsewhere Java's composite fonts pick the substitute; not ported (see `docs/features.md`).
+#[cfg(not(target_os = "macos"))]
+mod fallback {
+    pub(super) fn advance(_: &gpui::Font, _: gpui::Pixels, _: char) -> Option<f32> {
+        None
+    }
 }
 
 /// `GlyphVector.getPixelBounds` with integer metrics: the text's ink, each glyph where the rounded
@@ -128,7 +237,7 @@ pub fn pixel_bounds(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::
             top = top.min(-(gy + f32::from(glyph.size.height)));
             bottom = bottom.max(-gy);
         }
-        x += text_system.advance(id, size, ch).map_or(0., |advance| (f32::from(advance.width) + 0.5).floor());
+        x += java_char_width(ch, id, font, size, window);
     }
     (left <= right).then(|| {
         let (left, top) = (left.floor(), top.floor());
