@@ -41,7 +41,17 @@ be rediscovered.
   (`fonts::fractional_ui_font_features`), and the wrapper keys on the features.
 - **Fork:** goes away with the entry above.
 
-### Layout and painting measure text differently
+#### The containing branches' head is measured with two spaces
+
+- **IntelliJ:** VcsLogBundle `vcs.log.details.in.branches` is
+  `In {0,choice,1#{0} branch|2# {0} branches}:`, so for several branches the head reads
+  "In  3 branches: " with two spaces. `CommitPresentationUtil.getBranchesLinkText` measures that
+  string to decide how many branch names fit, and the HTML panel then collapses the spaces, so
+  the line gives up a space's width it never shows and cuts names earlier than it needs to.
+- **Jolt** measures the head with both spaces and shows one (`commit_details::branches_text`).
+- **Fork** could drop the space from the plural choice, or measure what the panel shows.
+
+## Layout and painting measure text differently
 
 - **IntelliJ:** `ActionButtonWithText` lays its text out with the component's integer metrics, but
   paints it after `setupAntialiasing`, with fractional ones. On macOS the text is narrower than the

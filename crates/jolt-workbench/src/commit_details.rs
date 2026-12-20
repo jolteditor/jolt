@@ -438,10 +438,16 @@ fn branches_text(branches: Option<&[String]>, available: f32, measure: &dyn Fn(&
         Some(branches) => branches,
     };
     let count = branches.len();
-    let head = if count == 1 { format!("In {count} branch: ") } else { format!("In {count} branches: ") };
+    // VcsLogBundle `vcs.log.details.in.branches`: its plural choice starts with a space, so the
+    // head has two after "In", which the width rule counts and the HTML shows as one.
+    let (head, measured_head) = if count == 1 {
+        (format!("In {count} branch: "), format!("In {count} branch: "))
+    } else {
+        (format!("In {count} branches: "), format!("In  {count} branches: "))
+    };
     let show_all = "Show all".to_string();
     let tail = format!("\u{2026} {show_all}");
-    let head_and_tail = measure(&head) + measure(&tail);
+    let head_and_tail = measure(&measured_head) + measure(&tail);
     if available <= head_and_tail {
         return (format!("{head}\u{2026} "), Some(show_all));
     }
