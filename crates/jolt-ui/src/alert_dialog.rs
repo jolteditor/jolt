@@ -215,13 +215,13 @@ impl AlertDialog {
             + button::HEIGHT
             + BOTTOM;
         let window_size = size(px(width), px(height));
-        // macOS: centered across the window, a quarter of the way down it.
+        // macOS (`setInitialLocationCallback`): centered across the window's root pane, the
+        // widths' difference halved in whole pixels, and a quarter of the way down it, truncated.
         let parent_bounds = parent.bounds();
-        let origin = point(
-            parent_bounds.origin.x + (parent_bounds.size.width - window_size.width) / 2.,
-            parent_bounds.origin.y + parent_bounds.size.height * 0.25,
-        );
-        let bounds = Bounds::new(point(origin.x.round(), origin.y.round()), window_size);
+        let (parent_x, parent_y) = (f32::from(parent_bounds.origin.x) as i32, f32::from(parent_bounds.origin.y));
+        let spare = f32::from(parent_bounds.size.width) as i32 - width as i32;
+        let origin = point(px((parent_x + spare / 2) as f32), px((parent_y + f32::from(parent_bounds.size.height) * 0.25).trunc()));
+        let bounds = Bounds::new(origin, window_size);
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
