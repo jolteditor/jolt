@@ -256,6 +256,9 @@ pub struct Tree<T: TreeId> {
     search: Option<Entity<crate::text_field::TextField>>,
     actionable: Option<Rc<RowCheck<T>>>,
     single_click_dirs: bool,
+    /// `ChangesTree`: a double click on any row activates it, a folder's too, and toggles none
+    /// (`getToggleClickCount` -1, `ChangesTreeHandlers`).
+    double_click_any_row: bool,
     smart_expander: bool,
     empty_text: Option<SharedString>,
     /// Origin for popups shown at the selection.
@@ -368,6 +371,7 @@ impl<T: TreeId> Tree<T> {
             search: None,
             actionable: None,
             single_click_dirs: false,
+            double_click_any_row: false,
             smart_expander: false,
             empty_text: None,
             origin: Point::default(),
@@ -517,6 +521,12 @@ impl<T: TreeId> Tree<T> {
     /// JTree.setToggleClickCount and single-click file activation are independent.
     pub fn set_single_click_dirs(&mut self, directories: bool) {
         self.single_click_dirs = directories;
+    }
+
+    /// A changes tree's double click (`ChangesTree`): its handler takes any row and no row
+    /// toggles. Enter keeps the tree's own rule: a leaf activates, a folder toggles.
+    pub fn set_double_click_any_row(&mut self, on: bool) {
+        self.double_click_any_row = on;
     }
 
     pub fn set_search_text(&mut self, text: impl Fn(&T) -> String + 'static) {
@@ -996,7 +1006,11 @@ impl<T: TreeId> Tree<T> {
             }
         } else {
             let single = !self.actionable(&row) && self.single_click_dirs;
-            if event.click_count == if single { 1 } else { 2 } {
+            if self.double_click_any_row {
+                if event.click_count == 2 {
+                    cx.emit(TreeEvent::Activated(row.id));
+                }
+            } else if event.click_count == if single { 1 } else { 2 } {
                 self.activate(index, cx);
             }
         }

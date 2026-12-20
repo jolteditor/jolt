@@ -23,9 +23,8 @@ use std::path::{Path, PathBuf};
 use chrono::{Local, TimeZone as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div,
-    point, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px,
 };
 use jolt_git::{Commit, Ref, RefKind, Repository};
 use jolt_ui::current_theme::{tree, window as window_theme};
@@ -57,6 +56,30 @@ const CELL_PADDING: f32 = 6.;
 const SELECTION_INSET: f32 = 4.;
 /// `VcsLogNewUiCellWrapper.additionalGap`: the room the New UI adds to the outer columns.
 const ADDITIONAL_GAP: f32 = 8.;
+/// How many commits' details and changes stay loaded.
+const DETAILS_CACHE_SIZE: usize = 1000;
+/// `VcsLogGraphTable.BORDER_THICKNESS`: how near a column's edge a double click resets its width.
+const BORDER_THICKNESS: f32 = 3.;
+
+/// The log table's columns (`VcsLogColumn`): the commit with the graph, its author and its date.
+/// The root column, shown only with several roots, and the hash column, shown on request, aren't
+/// ported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LogColumn {
+    Commit,
+    Author,
+    Date,
+}
+
+/// Dynamic columns' widths measured from the data, and the UI font they were measured in.
+type MeasuredColumns = ((SharedString, Pixels), HashMap<LogColumn, f32>);
+
+impl LogColumn {
+    /// `isDynamic`: sized from its data, and resizable to a stored width.
+    fn is_dynamic(self) -> bool {
+        self != LogColumn::Commit
+    }
+}
 /// `VcsLogGraphTable.MAX_ROWS_TO_CALC_WIDTH` and `MAX_DEFAULT_DYNAMIC_COLUMN_WIDTH`.
 const MAX_ROWS_TO_CALC_WIDTH: usize = 1000;
 /// `GitRefManager.REMOTE_TABLE_SEPARATOR`.
@@ -181,6 +204,9 @@ pub struct GitLogView {
     selected_changes: Option<Vec<stage_tree::Node>>,
     /// The selected commit's changes as git lists them, for their comparisons.
     commit_changes: Vec<jolt_git::Change>,
+    /// The details and changes of commits loaded so far, by hash.
+    details_cache: HashMap<String, jolt_git::CommitDetails>,
+    changes_cache: HashMap<String, Vec<jolt_git::Change>>,
     /// Every loaded commit; `commits` holds those the filters keep.
     all_commits: Vec<Commit>,
     /// The branches tree's search field (`BranchesTreeSearchField`), the pattern the tree was
@@ -207,7 +233,15 @@ pub struct GitLogView {
     /// The author and date columns' widths, measured once from the first rows to load
     /// (`VcsLogGraphTable.myInitializedColumns`), and the UI font they were measured in. The log
     /// reloading leaves them; only changed filters measure again, as would a new font here.
-    measured_columns: std::cell::RefCell<Option<((SharedString, Pixels), (f32, f32))>>,
+    measured_columns: std::cell::RefCell<Option<MeasuredColumns>>,
+    /// The columns' order (`COLUMN_ID_ORDER`) and the widths the user gave the dynamic ones
+    /// (`COLUMN_ID_WIDTH`), for the session: IntelliJ keeps them with the project.
+    columns: Vec<LogColumn>,
+    column_widths: HashMap<LogColumn, f32>,
+    /// A column being moved or resized by dragging over the rows (`InvisibleResizableHeader`),
+    /// and the columns' widths while one is resized.
+    header_drag: jolt_ui::table_header::HeaderDrag,
+    resize_widths: Option<Vec<f32>>,
     /// A fetch runs, which disables Fetch (`GitFetch.update`).
     fetching: bool,
 }
@@ -269,6 +303,8 @@ impl GitLogView {
                     .map_or(0., |node| stage_tree::node_cell(node, commit_file_icon, 0., cx.theme()).preferred_width(window, cx))
             });
             tree.set_empty_text(Some("Select commit to view changes".into()), cx);
+            // `ChangesBrowserBase.onDoubleClick` on any row, through `ChangesTreeHandlers`.
+            tree.set_double_click_any_row(true);
             tree
         });
         // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
@@ -290,10 +326,14 @@ impl GitLogView {
             }
         })
         .detach();
-        cx.subscribe(&changes_tree, |_: &mut Self, _, event: &jolt_ui::tree::TreeEvent<NodeId>, cx| {
-            if let jolt_ui::tree::TreeEvent::ContextMenu { id, position } = event {
+        cx.subscribe(&changes_tree, |this: &mut Self, _, event: &jolt_ui::tree::TreeEvent<NodeId>, cx| match event {
+            jolt_ui::tree::TreeEvent::ContextMenu { id, position } => {
                 cx.emit(LogRequest::ChangesMenu { selected: id.is_some(), position: *position });
             }
+            // A double click or Enter (`setDoubleClickAndEnterKeyHandler`): the diff, when there
+            // is one to show (`canShowDiff`).
+            jolt_ui::tree::TreeEvent::Activated(_) => this.show_diff(cx),
+            _ => {}
         })
         .detach();
         let details_scroll = ScrollHandle::new();
@@ -321,9 +361,15 @@ impl GitLogView {
             branch_no_hits: false,
             changes_tree,
             measured_columns: Default::default(),
+            columns: vec![LogColumn::Commit, LogColumn::Author, LogColumn::Date],
+            column_widths: HashMap::new(),
+            header_drag: Default::default(),
+            resize_widths: None,
             fetching: false,
             selected_changes: None,
             commit_changes: Vec::new(),
+            details_cache: HashMap::new(),
+            changes_cache: HashMap::new(),
             all_commits: Vec::new(),
             text_filter: {
                 let field = cx.new(jolt_ui::text_field::TextField::new);
@@ -383,8 +429,17 @@ impl GitLogView {
             this.update(cx, |this, cx| {
                 match result {
                     Ok((commits, refs, remotes, head, branch, me)) => {
+                        // The selection follows its commit into the new list.
+                        let selected = this.selected.and_then(|row| this.commits.get(row)).map(|commit| commit.hash.clone());
                         this.all_commits = commits.clone();
                         this.commits = commits;
+                        this.selected = selected.and_then(|hash| this.commits.iter().position(|commit| commit.hash == hash));
+                        if this.selected.is_none() {
+                            // `CommitDetailsLoader.onEmptySelection`.
+                            this.details = None;
+                            this.show_changes(None, cx);
+                            this.changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("Select commit to view changes".into()), cx));
+                        }
                         this.refs = refs;
                         this.remotes = remotes;
                         this.head = head;
@@ -608,53 +663,110 @@ impl GitLogView {
         self.table_scroll.scroll_to_item(row, jolt_ui::uniform_list::ScrollStrategy::Top);
     }
 
+    /// Selects a row (the table's selection model): a row already selected changes nothing, as
+    /// the model fires no event for it. Its commit's details and changes show at once when
+    /// they were loaded before (`CommitDetailsGetter`'s cache, which answers within the same
+    /// event); otherwise the panels empty (`setEmptySelection`) until they load.
     fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.selected == Some(row) {
+            return;
+        }
         self.selected = Some(row);
-        self.selected_changes = None;
-        self.changes_tree.update(cx, |tree, cx| {
-            tree.set_roots(Vec::new(), cx);
-            tree.set_empty_text(None, cx);
-        });
         cx.notify();
-        let (Some(repository), Some(commit)) = (self.repository.clone(), self.commits.get(row)) else { return };
-        let hash = commit.hash.clone();
-        self.details = None;
-        let details_repository = repository.clone();
-        let details_hash = hash.clone();
-        let details_task = cx.background_spawn(async move { details_repository.commit_details(&details_hash) });
-        cx.spawn(async move |this, cx| {
-            let Ok(git) = details_task.await else { return };
-            this.update(cx, |this, cx| {
-                if this.selected == Some(row) {
-                    let details = this.details_for(row, git);
-                    this.details_refs.set_refs(&details.branches, &details.tags);
-                    this.details = Some(details);
-                    this.details_scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-        let task = cx.background_spawn(async move { repository.commit_changes(&hash) });
-        cx.spawn(async move |this, cx| {
-            let changes = task.await.unwrap_or_default();
-            this.update(cx, |this, cx| {
-                if this.selected == Some(row) {
-                    let nodes = stage_tree::commit_changes(&changes, &this.module, &this.root_name);
-                    let roots = stage_tree::tree_nodes(&nodes);
-                    this.selected_changes = Some(nodes);
-                    this.commit_changes = changes;
-                    this.changes_tree.update(cx, |tree, cx| {
-                        tree.set_roots(roots, cx);
-                        tree.expand_all(cx);
-                    });
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+        let (Some(repository), Some(hash)) = (self.repository.clone(), self.commits.get(row).map(|commit| commit.hash.clone())) else {
+            self.details = None;
+            self.show_changes(None, cx);
+            return;
+        };
+        match self.details_cache.get(&hash).cloned() {
+            Some(git) => self.show_details(row, git),
+            None => {
+                self.details = None;
+                let (details_repository, details_hash) = (repository.clone(), hash.clone());
+                let task = cx.background_spawn(async move { details_repository.commit_details(&details_hash) });
+                let hash = hash.clone();
+                cx.spawn(async move |this, cx| {
+                    let Ok(git) = task.await else { return };
+                    this.update(cx, |this, cx| {
+                        this.cache_details(hash.clone(), git.clone());
+                        if this.selected == Some(row) && this.commits.get(row).is_some_and(|commit| commit.hash == hash) {
+                            this.show_details(row, git);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        match self.changes_cache.get(&hash).cloned() {
+            Some(changes) => self.show_changes(Some(changes), cx),
+            None => {
+                self.show_changes(None, cx);
+                let changes_hash = hash.clone();
+                let task = cx.background_spawn(async move { repository.commit_changes(&changes_hash) });
+                cx.spawn(async move |this, cx| {
+                    let changes = task.await.unwrap_or_default();
+                    this.update(cx, |this, cx| {
+                        this.cache_changes(hash.clone(), changes.clone());
+                        if this.selected == Some(row) && this.commits.get(row).is_some_and(|commit| commit.hash == hash) {
+                            this.show_changes(Some(changes), cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// The details panel for the commit in `row`.
+    fn show_details(&mut self, row: usize, git: jolt_git::CommitDetails) {
+        let details = self.details_for(row, git);
+        self.details_refs.set_refs(&details.branches, &details.tags);
+        self.details = Some(details);
+        self.details_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    /// The changes browser for a commit's changes, or empty while they load
+    /// (`VcsLogAsyncChangesTreeModel.setEmptySelection`).
+    fn show_changes(&mut self, changes: Option<Vec<jolt_git::Change>>, cx: &mut Context<Self>) {
+        match changes {
+            Some(changes) => {
+                let nodes = stage_tree::commit_changes(&changes, &self.module, &self.root_name);
+                let roots = stage_tree::tree_nodes(&nodes);
+                self.selected_changes = Some(nodes);
+                self.commit_changes = changes;
+                self.changes_tree.update(cx, |tree, cx| {
+                    tree.set_roots(roots, cx);
+                    tree.expand_all(cx);
+                });
+            }
+            None => {
+                self.selected_changes = None;
+                self.commit_changes = Vec::new();
+                self.changes_tree.update(cx, |tree, cx| {
+                    tree.set_roots(Vec::new(), cx);
+                    tree.set_empty_text(None, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keeps a commit's loaded details and changes, up to `DETAILS_CACHE_SIZE` commits each.
+    fn cache_details(&mut self, hash: String, git: jolt_git::CommitDetails) {
+        if self.details_cache.len() >= DETAILS_CACHE_SIZE {
+            self.details_cache.clear();
+        }
+        self.details_cache.insert(hash, git);
+    }
+
+    fn cache_changes(&mut self, hash: String, changes: Vec<jolt_git::Change>) {
+        if self.changes_cache.len() >= DETAILS_CACHE_SIZE {
+            self.changes_cache.clear();
+        }
+        self.changes_cache.insert(hash, changes);
     }
 
     /// What the details show of the commit in `row`: its references, branch types and tags apart,
@@ -1109,11 +1221,11 @@ impl GitLogView {
         !self.single_user && self.me.as_ref().is_some_and(|(name, email)| *name == commit.author && *email == commit.author_email)
     }
 
-    /// The author and date columns' widths (`VcsLogGraphTable.getColumnWidthFromData`): each the
+    /// A dynamic column's width from its data (`VcsLogGraphTable.getColumnWidthFromData`): the
     /// widest of its first rows' texts with a "*" after it, in the row's style
-    /// (`VcsLogStringCellRenderer`), plus the cell's padding; the date column, the last, also
-    /// takes the New UI's gap (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`).
-    fn column_widths(&self, now: &chrono::DateTime<Local>, window: &Window, cx: &App) -> (f32, f32) {
+    /// (`VcsLogStringCellRenderer`), plus the cell's padding, and the New UI's gap for each outer
+    /// side it is on as it's measured (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`).
+    fn column_width_from_data(&self, column: LogColumn, now: &chrono::DateTime<Local>, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         // `Font.BOLD` of the table font, as the cells draw it.
@@ -1122,13 +1234,154 @@ impl GitLogView {
         let width =
             |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), font, size, window));
         let rows = || self.commits.iter().take(MAX_ROWS_TO_CALC_WIDTH);
-        let author = rows()
-            .map(|commit| (author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }))
-            .filter(|(author, _)| !author.is_empty())
-            .map(|(author, font)| width(&author, font))
-            .fold(0., f32::max);
-        let date = rows().map(|commit| width(&pretty_date(commit.author_time, now), &font)).fold(0., f32::max);
-        ((author + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH), (date + CELL_PADDING + ADDITIONAL_GAP).min(MAX_DYNAMIC_COLUMN_WIDTH))
+        let data = match column {
+            LogColumn::Author => rows()
+                .map(|commit| (author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }))
+                .filter(|(author, _)| !author.is_empty())
+                .map(|(author, font)| width(&author, font))
+                .fold(0., f32::max),
+            LogColumn::Date => rows().map(|commit| width(&pretty_date(commit.author_time, now), &font)).fold(0., f32::max),
+            LogColumn::Commit => 0.,
+        };
+        let (left, right) = self.outer_sides(column);
+        let gaps = if left { ADDITIONAL_GAP } else { 0. } + if right { ADDITIONAL_GAP } else { 0. };
+        (data + CELL_PADDING).min(MAX_DYNAMIC_COLUMN_WIDTH) + gaps
+    }
+
+    /// Whether a column is the table's first and its last (`isLeftColumn`, `isRightColumn`), the
+    /// sides that take the New UI's gap.
+    fn outer_sides(&self, column: LogColumn) -> (bool, bool) {
+        (self.columns.first() == Some(&column), self.columns.last() == Some(&column))
+    }
+
+    /// The columns' widths in view order for a table `table_width` wide
+    /// (`updateDynamicColumnsWidth`): each dynamic column at its stored width, or as measured
+    /// once from the data, and the commit column taking the rest; while a column is resized,
+    /// the widths the resize gives.
+    fn view_widths(&self, table_width: f32, window: &Window, cx: &App) -> Vec<f32> {
+        if let Some(widths) = &self.resize_widths {
+            return widths.clone();
+        }
+        let theme = cx.theme();
+        let font_key = (theme.ui_font_family.clone(), theme.ui_font_size);
+        let now = Local::now();
+        let mut measured = self.measured_columns.borrow_mut();
+        if measured.as_ref().is_none_or(|(key, _)| *key != font_key) {
+            *measured = Some((font_key, HashMap::new()));
+        }
+        let (_, widths) = measured.as_mut().expect("just set");
+        let mut dynamic = |column: LogColumn| {
+            match self.column_widths.get(&column).copied().filter(|&width| width > 0. && width <= table_width) {
+                Some(width) => width,
+                None => match widths.get(&column) {
+                    Some(&width) => width,
+                    None => {
+                        let width = self.column_width_from_data(column, &now, window, cx);
+                        // Measured once rows have loaded (`myInitializedColumns`).
+                        if !self.commits.is_empty() {
+                            widths.insert(column, width);
+                        }
+                        width
+                    }
+                },
+            }
+        };
+        let mut view: Vec<f32> = self.columns.iter().map(|&column| if column.is_dynamic() { dynamic(column) } else { 0. }).collect();
+        let others: f32 = view.iter().sum();
+        if let Some(commit) = self.columns.iter().position(|&column| column == LogColumn::Commit) {
+            view[commit] = (table_width - others).max(jolt_ui::table_header::MIN_COLUMN_WIDTH);
+        }
+        view
+    }
+
+    /// The rows' width: the table's, less an opaque scroll bar's.
+    fn table_width(&self, cx: &App) -> f32 {
+        let scroll = self.table_scroll.0.borrow().base_handle.clone();
+        let overflows = scroll.max_offset().y > px(0.);
+        let room = if overflows && self.table_scrollbar.read(cx).takes_space(cx) { jolt_ui::scrollbar::THICKNESS } else { px(0.) };
+        f32::from(scroll.bounds().size.width - room).max(0.)
+    }
+
+    /// The columns as the drag over the rows sees them.
+    fn column_specs(&self, window: &Window, cx: &App) -> (Vec<jolt_ui::table_header::ColumnSpec>, f32) {
+        let width = self.table_width(cx);
+        let specs = self
+            .view_widths(width, window, cx)
+            .into_iter()
+            .map(|width| jolt_ui::table_header::ColumnSpec { width, movable: !self.commits.is_empty() })
+            .collect();
+        (specs, width)
+    }
+
+    /// A press over the rows (`InvisibleResizableHeader`'s `mousePressed`), and a double click
+    /// on a dynamic column's edge (`MyMouseAdapter.mouseClicked`), which resets its width: the
+    /// edge toward the commit column, which takes or gives the room.
+    fn table_mouse_down(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        let (x, y) = (f32::from(event.position.x - origin.x), f32::from(event.position.y - origin.y));
+        let (specs, width) = self.column_specs(window, cx);
+        self.header_drag.press(&specs, width, x, y);
+        if event.click_count == 2 {
+            self.reset_column_width_at(x, &specs);
+        }
+        cx.notify();
+    }
+
+    fn reset_column_width_at(&mut self, x: f32, specs: &[jolt_ui::table_header::ColumnSpec]) {
+        let Some(at) = jolt_ui::table_header::column_at(specs, x) else { return };
+        let Some(commit) = self.columns.iter().position(|&column| column == LogColumn::Commit) else { return };
+        let use_left = at > commit;
+        let left = |index: usize| specs[..index].iter().map(|spec| spec.width).sum::<f32>();
+        let on_border = |index: usize| {
+            let edge = if use_left { left(index) } else { left(index) + specs[index].width };
+            (edge - x).abs() <= BORDER_THICKNESS
+        };
+        // The point may be just past the edge, in the next column.
+        let beside = jolt_ui::table_header::column_at(specs, x + if use_left { BORDER_THICKNESS } else { -BORDER_THICKNESS });
+        let target = [Some(at), beside].into_iter().flatten().find(|&index| on_border(index) && self.columns[index].is_dynamic());
+        if let Some(index) = target {
+            // `resetColumnWidth`: no stored width, measured again where it now is (`forceReLayout`).
+            let column = self.columns[index];
+            self.column_widths.remove(&column);
+            if let Some((_, measured)) = self.measured_columns.borrow_mut().as_mut() {
+                measured.remove(&column);
+            }
+        }
+    }
+
+    /// A drag over the rows: the resized widths, stored for the dynamic columns as they change
+    /// (`MyTableColumnModel.propertyChange`), or the moved column (`moveColumn`).
+    fn table_mouse_drag(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.header_drag.gesture().is_none() {
+            return;
+        }
+        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        let (x, y) = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
+        let (specs, width) = self.column_specs(window, cx);
+        match self.header_drag.drag(&specs, width, x, y) {
+            Some(jolt_ui::table_header::Change::Widths(widths)) => {
+                for (column, width) in self.columns.iter().zip(&widths) {
+                    if column.is_dynamic() {
+                        self.column_widths.insert(*column, *width);
+                    }
+                }
+                self.resize_widths = Some(widths);
+            }
+            Some(jolt_ui::table_header::Change::Moved { from, to }) => {
+                let column = self.columns.remove(from);
+                self.columns.insert(to, column);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn table_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.header_drag.gesture().is_some() {
+            self.header_drag.release();
+            self.resize_widths = None;
+            cx.notify();
+        }
     }
 
     fn render_rows(&self, range: std::ops::Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1154,27 +1407,21 @@ impl GitLogView {
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
         let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
         // `GraphCommitCellUtil.getGraphWidth`: the lanes' and the gap's widths, each truncated.
-        let text_x = ADDITIONAL_GAP + (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
+        let graph_width = (self.lanes as f32 * ELEMENT_WIDTH).floor() + GRAPH_TEXT_GAP.floor();
         let now = Local::now();
-        let font_key = (theme.ui_font_family.clone(), theme.ui_font_size);
-        let measured = self.measured_columns.borrow().clone().filter(|(key, _)| *key == font_key).map(|(_, widths)| widths);
-        let (author_width, date_width) = match measured {
-            Some(widths) => widths,
-            None => {
-                let widths = self.column_widths(&now, window, cx);
-                if !self.commits.is_empty() {
-                    *self.measured_columns.borrow_mut() = Some((font_key, widths));
-                }
-                widths
-            }
-        };
+        let table_width = self.table_width(cx);
+        let widths = self.view_widths(table_width, window, cx);
+        let lefts: Vec<f32> = widths.iter().scan(0., |x, width| Some(std::mem::replace(x, *x + width))).collect();
+        let resizing = self.resize_widths.is_some();
+        let moving = self.header_drag.moving();
+        let columns = self.columns.clone();
+        let count = columns.len();
         range
             .map(|index| {
                 let commit = &self.commits[index];
                 let graph = self.graph.get(index).cloned();
                 let is_head = self.head.as_deref() == Some(commit.hash.as_str());
                 let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
-                let label = self.ref_label(&commit.hash);
                 let selected = self.selected == Some(index);
                 let background = self.on_current_branch.contains(&index).then_some(current_branch);
                 let unselected_background = background.unwrap_or(table_background);
@@ -1191,9 +1438,61 @@ impl GitLogView {
                 };
                 let group = SharedString::from(format!("log-row-{index}"));
                 let is_me = self.highlights_author(commit);
-                let author = author_presentation(commit);
-                let date = pretty_date(commit.author_time, &now);
-                div()
+                // A cell's content (`VcsLogNewUiCellWrapper`: the outer columns hold the New
+                // UI's gap on their outer side, before or after the cell's renderer).
+                let cell = |view: usize| -> AnyElement {
+                    let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
+                    let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
+                    let text = |value: SharedString, bold: bool| {
+                        div()
+                            .absolute()
+                            .left(px(CELL_INSET))
+                            .top(metrics.top_for_baseline(baseline))
+                            .line_height(metrics.line_height())
+                            .whitespace_nowrap()
+                            .text_color(row_foreground)
+                            .when(bold, |text| text.font_weight(FontWeight::SEMIBOLD))
+                            .child(value)
+                            .into_any_element()
+                    };
+                    // The renderer between the gaps (`createWrappablePanel`'s `BorderLayout`).
+                    let inner = div().absolute().top_0().bottom_0().left(px(left_pad)).right(px(right_pad)).overflow_hidden();
+                    match columns[view] {
+                        // `GraphCommitCellRenderer`: the graph, the subject after it, the labels at
+                        // the end.
+                        LogColumn::Commit => inner
+                            .children(graph.clone().map(|graph| {
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, _| {
+                                        paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
+                                    },
+                                )
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .w(px(ELEMENT_WIDTH * 8.))
+                                .h_full()
+                            }))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(graph_width))
+                                    .right_0()
+                                    .top(metrics.top_for_baseline(baseline))
+                                    .line_height(metrics.line_height())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(row_foreground)
+                                    .child(commit.subject.clone()),
+                            )
+                            .children(self.ref_label(&commit.hash).map(|label| render_label(label, row_background, window, cx)))
+                            .into_any_element(),
+                        LogColumn::Author => inner.child(text(author_presentation(commit).into(), is_me)).into_any_element(),
+                        LogColumn::Date => inner.child(text(pretty_date(commit.author_time, &now).into(), false)).into_any_element(),
+                    }
+                };
+                let mut row = div()
                     .id(("log-row", index))
                     .group(group.clone())
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1219,87 +1518,80 @@ impl GitLogView {
                             .rounded(selection_radius)
                             .when(selected, |d| d.bg(selection))
                             .when(is_hovered, |d| d.bg(hover)),
-                    )
-                    .child(
+                    );
+                // The cells in the columns' order: the commit column takes the rest, unless a
+                // resize gives every column its width.
+                for view in 0..count {
+                    let cell_div = div().relative().h_full().overflow_hidden();
+                    let cell_div = if columns[view] == LogColumn::Commit && !resizing {
+                        cell_div.flex_1().min_w_0()
+                    } else {
+                        cell_div.flex_none().w(px(widths[view]))
+                    };
+                    row = row.child(cell_div.child(cell(view)));
+                }
+                // `BasicTableUI.paintDraggedArea`: the moved column's place filled with the
+                // viewport's background, and the column painted where the pointer has it, each
+                // cell with its own background and its part of the selection (`SelectablePanel`:
+                // the outer columns' parts inset and rounded on their outer side).
+                if let Some((view, distance)) = moving.filter(|(view, _)| *view < count) {
+                    let (left, width) = (lefts[view], widths[view]);
+                    let (outer_left, outer_right) = (view == 0, view + 1 == count);
+                    let piece = (selected || is_hovered).then(|| {
+                        let color = if selected { selection } else { hover };
+                        let mut piece = div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(if outer_left { SELECTION_INSET } else { 0. }))
+                            .right(px(if outer_right { SELECTION_INSET } else { 0. }))
+                            .bg(color);
+                        if outer_left {
+                            piece = piece.rounded_tl(selection_radius).rounded_bl(selection_radius);
+                        }
+                        if outer_right {
+                            piece = piece.rounded_tr(selection_radius).rounded_br(selection_radius);
+                        }
+                        piece
+                    });
+                    row = row.child(div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(table_background)).child(
                         div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
+                            .absolute()
+                            .top_0()
                             .h_full()
+                            .left(px(left + distance))
+                            .w(px(width))
                             .overflow_hidden()
-                            .children(graph.map(|graph| {
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, _| {
-                                        paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
-                                    },
-                                )
-                                .absolute()
-                                .left(px(ADDITIONAL_GAP))
-                                .top_0()
-                                .w(px(ELEMENT_WIDTH * 8.))
-                                .h_full()
-                            }))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(text_x))
-                                    .right_0()
-                                    .top(metrics.top_for_baseline(baseline))
-                                    .line_height(metrics.line_height())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(row_foreground)
-                                    .child(commit.subject.clone()),
-                            )
-                            .children(label.map(|label| render_label(label, row_background, window, cx))),
-                    )
-                    .child(
-                        div().flex_none().w(px(author_width)).h_full().relative().child(
-                            div()
-                                .absolute()
-                                .left(px(CELL_INSET))
-                                .top(metrics.top_for_baseline(baseline))
-                                .line_height(metrics.line_height())
-                                .whitespace_nowrap()
-                                .text_color(row_foreground)
-                                .when(is_me, |text| text.font_weight(FontWeight::SEMIBOLD))
-                                .child(author),
-                        ),
-                    )
-                    .child(
-                        div().flex_none().w(px(date_width)).h_full().relative().child(
-                            div()
-                                .absolute()
-                                .left(px(CELL_INSET))
-                                .top(metrics.top_for_baseline(baseline))
-                                .line_height(metrics.line_height())
-                                .whitespace_nowrap()
-                                .text_color(row_foreground)
-                                .child(date),
-                        ),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            .bg(unselected_background)
+                            .children(piece)
+                            .child(cell(view)),
+                    );
+                }
+                row.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        // A press selects its row (`BasicTableUI.Handler.mousePressed`).
                         window.focus(&this.table_focus, cx);
                         this.select(index, cx);
-                    }))
-                    // `VcsLogGraphTable`'s popup (`Vcs.Log.ContextMenu`) on the row it selects.
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            window.focus(&this.table_focus, cx);
-                            if this.selected != Some(index) {
-                                this.select(index, cx);
-                            }
-                            cx.emit(LogRequest::ContextMenu(event.position));
-                        }),
-                    )
-                    .into_any_element()
+                    }),
+                )
+                // `VcsLogGraphTable`'s popup (`Vcs.Log.ContextMenu`) on the row it selects.
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        window.focus(&this.table_focus, cx);
+                        if this.selected != Some(index) {
+                            this.select(index, cx);
+                        }
+                        cx.emit(LogRequest::ContextMenu(event.position));
+                    }),
+                )
+                .into_any_element()
             })
             .collect()
     }
 
-    fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let scroll = self.table_scroll.0.borrow().base_handle.clone();
         // `VcsLogUiUtil.installScrollingAndProgress`: the table in a scroll pane with a
@@ -1315,6 +1607,29 @@ impl GitLogView {
                 .track_scroll(&self.table_scroll)
                 .size_full()
                 .pr(room);
+        // The hidden header's cursor over the rows (`BasicTableHeaderUI.mouseMoved`): resizing
+        // within `RESIZE_AREA` of an edge between columns, as long as there are rows and the
+        // edge isn't the table's right one; moving while a column is dragged.
+        let table_width = self.table_width(cx);
+        let widths = self.view_widths(table_width, window, cx);
+        let zones: Vec<f32> = if self.commits.is_empty() || self.header_drag.gesture().is_some() {
+            Vec::new()
+        } else {
+            widths
+                .iter()
+                .scan(0., |x, width| Some(std::mem::replace(x, *x + width) + width))
+                .filter(|&edge| (table_width - edge).abs() > jolt_ui::table_header::RESIZE_AREA)
+                .collect()
+        };
+        let cursor = if self.header_drag.resizing() {
+            Some(gpui::CursorStyle::ResizeLeftRight)
+        } else if self.header_drag.moving().is_some() {
+            Some(gpui::CursorStyle::ClosedHand)
+        } else {
+            None
+        };
+        let dragging = self.header_drag.gesture().is_some();
+        let view = cx.entity();
         let table = div()
             .id("log-table-focus")
             .key_context(TABLE_KEY_CONTEXT)
@@ -1322,8 +1637,48 @@ impl GitLogView {
             .on_action(cx.listener(|this, _: &SelectPreviousCommit, _, cx| this.step_selection(false, cx)))
             .on_action(cx.listener(|this, _: &SelectNextCommit, _, cx| this.step_selection(true, cx)))
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| this.table_mouse_down(event, window, cx)),
+            )
+            .relative()
             .size_full()
-            .child(table);
+            .when_some(cursor, |table, cursor| table.cursor(cursor))
+            .child(table)
+            .children(zones.into_iter().enumerate().map(|(i, edge)| {
+                div()
+                    .id(("log-column-edge", i))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(edge - jolt_ui::table_header::RESIZE_AREA))
+                    .w(px(2. * jolt_ui::table_header::RESIZE_AREA))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+            }))
+            // While a column is dragged, the pointer is followed past the table too.
+            .when(dragging, |table| {
+                table.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let moved = view.clone();
+                            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Bubble && event.pressed_button == Some(gpui::MouseButton::Left) {
+                                    moved.update(cx, |this, cx| this.table_mouse_drag(event.position, window, cx));
+                                }
+                            });
+                            let released = view.clone();
+                            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                                if phase == gpui::DispatchPhase::Bubble {
+                                    released.update(cx, |this, cx| this.table_mouse_up(cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            });
         jolt_ui::scrollbar::vertical_pane(table, &scroll, &self.table_scrollbar, cx)
             .flex_1()
             .min_h_0()
@@ -1358,22 +1713,30 @@ impl GitLogView {
 
     /// `ShowDiffAction` in the commit's changes: the selected file against the commit's first
     /// parent, or the first change with no file selected (`ChangesBrowserBase.canShowDiff`).
+    /// `ChangesBrowserBase.showDiff` with `VcsTreeModelData.getListSelectionOrAll`: the changes
+    /// under the selected node when there are several, else all of them in the tree's order from
+    /// the selected one.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (Some(repository), Some(commit)) = (&self.repository, self.selected.and_then(|row| self.commits.get(row))) else { return };
-        let selected = match self.changes_tree.read(cx).selected() {
-            Some(NodeId::File(_, _, path)) => Some(path.clone()),
-            _ => None,
+        let Some(nodes) = self.selected_changes.as_deref() else { return };
+        let paths = |node: &stage_tree::Node| node.all_files().into_iter().map(|file| file.path.clone()).collect::<Vec<_>>();
+        let all: Vec<PathBuf> = nodes.iter().flat_map(paths).collect();
+        let selected = self.changes_tree.read(cx).selected().and_then(|id| stage_tree::find(nodes, id));
+        let entries = selected.map(paths).unwrap_or_default();
+        let (list, index) = if entries.len() > 1 || (!entries.is_empty() && all.len() <= entries.len()) {
+            (entries, 0)
+        } else {
+            let index = entries.first().and_then(|path| all.iter().position(|p| p == path)).unwrap_or(0);
+            (all, index)
         };
-        // The chain is the commit's changes, from the selected file.
-        let index = selected.and_then(|path| self.commit_changes.iter().position(|change| change.path == path)).unwrap_or(0);
         let parent = commit.parents.first().map(String::as_str);
-        let chain: Vec<_> = self
-            .commit_changes
+        let chain: Vec<_> = list
             .iter()
+            .filter_map(|path| self.commit_changes.iter().find(|change| &change.path == path))
             .map(|change| crate::change_diff::ChangeRequest::committed(repository.root(), change, &commit.hash, parent))
             .collect();
         if !chain.is_empty() {
-            cx.emit(crate::commit_view::ShowDiff(chain, index));
+            cx.emit(crate::commit_view::ShowDiff(chain, index.min(list.len().saturating_sub(1))));
         }
     }
 
@@ -1459,7 +1822,7 @@ impl Render for GitLogView {
         let strip = self.render_strip(cx);
         let branches = self.render_branches(cx);
         let filters = self.render_filters(window, cx);
-        let table = self.render_table(cx);
+        let table = self.render_table(window, cx);
         let details = self.render_details(cx);
         // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
         // split from the log, whose table is split from the details.

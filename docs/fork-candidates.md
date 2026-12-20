@@ -86,6 +86,17 @@ be rediscovered.
 - **Jolt:** `GitLogView::column_widths` measures in the plain style.
 - **Fork:** measure in each row's actual style, and refresh when the highlighters change.
 
+### A moved log column keeps the width of its old place
+
+- **IntelliJ:** the New UI gives the log table's first and last columns an 8 pixel gap on their
+  outer side (`VcsLogNewUiCellWrapper`) and adds it to the width it measures for them
+  (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`). A column is measured once
+  (`VcsLogGraphTable.myInitializedColumns`), so one moved to or from an outer place keeps a width
+  with or without the gap while its cell lays out for the new place: the date moved inside the
+  table keeps 8 pixels too many, the author moved to the front loses 8 pixels of its text.
+- **Jolt:** `GitLogView::view_widths` and `measured_columns`.
+- **Fork:** measure a column again when it moves, or add the gap when laying out.
+
 ### Commit details' reference borders come from the previous commit
 
 - **IntelliJ:** `CommitDetailsPanel.setRefs` picks the branches panel's bottom border from the
