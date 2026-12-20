@@ -278,7 +278,10 @@ struct State {
 impl State {
     fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.hovered = true;
+        // `mouseEntered`: a popup still showing (the pointer came back before it hid) is
+        // cancelled, its window closed.
         self.popup = None;
+        self.close_window(cx);
         self.initial_show_scheduled = true;
         self.schedule_show(mouse, tooltip.initial_delay, cx);
         cx.notify();
@@ -440,7 +443,12 @@ impl State {
                         state.popup.is_some() && state.shown == showing
                     });
                     match current {
-                        Some(state) => state.update(cx, |state, _| state.window = Some(handle)),
+                        // A window this one replaces closes: none is left without its state.
+                        Some(state) => state.update(cx, |state, cx| {
+                            if let Some(old) = state.window.replace(handle) {
+                                cx.defer(move |cx| _ = old.update(cx, |_, window, _| window.remove_window()));
+                            }
+                        }),
                         None => _ = handle.update(cx, |_, window, _| window.remove_window()),
                     }
                 });

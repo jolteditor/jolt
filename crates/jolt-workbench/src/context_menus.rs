@@ -549,7 +549,8 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `GitStash`: any repository.
         "Git.Stash" => item.set_enabled(true),
         // `VcsPushAction` and `CommonUpdateProjectAction`: any repository.
-        "Vcs.Push" | "Vcs.UpdateProject" => item.set_enabled(true),
+        "Vcs.Push" => item.set_enabled(true),
+        "Vcs.UpdateProject" => present_update_project(item, context),
         // `GitPull` (`GitRepositoryAction.update`): any repository, its dialog chooses the remote.
         "Git.Pull" => item.set_enabled(true),
         // `GitMerge.update`: hidden while merging, enabled on a branch or a detached head.
@@ -900,16 +901,19 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
     })
 }
 
+/// `AbstractCommonUpdateAction.update`: enabled, its name followed by three full stops
+/// (`actionName += "..."`, not `StringUtil.ELLIPSIS`) when the options dialog shows first.
+fn present_update_project(item: &mut MenuItem, context: &FileContext) {
+    item.set_enabled(true);
+    if crate::update_project::show_options(&context.path) {
+        item.text = format!("{}...", item.text.trim_end_matches(['.', '\u{2026}'])).into();
+    }
+}
+
 fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
     let Some(vcs) = &context.vcs else { return false };
     match item.id.as_ref() {
-        // `AbstractCommonUpdateAction.update`: "…" when the options dialog shows first.
-        "Vcs.UpdateProject" => {
-            item.set_enabled(true);
-            if crate::update_project::show_options(&context.path) {
-                item.text = "Update Project\u{2026}".into();
-            }
-        }
+        "Vcs.UpdateProject" => present_update_project(item, context),
         // `CommonCheckinProjectAction`, or the staging area's commit (`GitStageCommitAction`).
         "CheckinProject" => {
             item.set_enabled(true);

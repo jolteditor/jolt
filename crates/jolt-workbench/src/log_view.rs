@@ -166,6 +166,8 @@ pub struct GitLogView {
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
     on_current_branch: HashSet<usize>,
     selected: Option<usize>,
+    /// The row under the pointer (`TableHoverListener`, `getHoveredRow`).
+    hovered_row: Option<usize>,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
     table_scroll: UniformListScrollHandle,
@@ -342,6 +344,7 @@ impl GitLogView {
             lanes: 1,
             on_current_branch: HashSet::new(),
             selected: None,
+            hovered_row: None,
             table_focus: cx.focus_handle(),
             table_scroll: table_scroll.clone(),
             table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx),
@@ -1175,8 +1178,17 @@ impl GitLogView {
                 let selected = self.selected == Some(index);
                 let background = self.on_current_branch.contains(&index).then_some(current_branch);
                 let unselected_background = background.unwrap_or(table_background);
-                let row_background = if selected { selection } else { unselected_background };
+                // `VcsLogGraphTable.getStyle`: a hovered row that isn't selected takes the hovered
+                // background in every cell, the labels' too.
                 let hover = hovered_background(hovered, unselected_background);
+                let is_hovered = !selected && self.hovered_row == Some(index);
+                let row_background = if selected {
+                    selection
+                } else if is_hovered {
+                    hover
+                } else {
+                    unselected_background
+                };
                 let group = SharedString::from(format!("log-row-{index}"));
                 let is_me = self.highlights_author(commit);
                 let author = author_presentation(commit);
@@ -1184,6 +1196,15 @@ impl GitLogView {
                 div()
                     .id(("log-row", index))
                     .group(group.clone())
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let row = hovered.then_some(index);
+                        if *hovered || this.hovered_row == Some(index) {
+                            if this.hovered_row != row {
+                                this.hovered_row = row;
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .relative()
                     .h(px(ROW_HEIGHT))
                     .w_full()
@@ -1198,7 +1219,7 @@ impl GitLogView {
                             .right(px(SELECTION_INSET))
                             .rounded(selection_radius)
                             .when(selected, |d| d.bg(selection))
-                            .when(!selected, |d| d.group_hover(group.clone(), move |s| s.bg(hover))),
+                            .when(is_hovered, |d| d.bg(hover)),
                     )
                     .child(
                         div()
