@@ -678,18 +678,29 @@ impl PushDialog {
             .height(TOOLBAR_HEIGHT)
             .button(
                 ActionButton::new("push-diff", "expui/vcs/diff.svg")
+                    .action("Diff.ShowDiff", None)
                     .disabled(!(change_selected || has_changes))
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .separator()
             // `ChangesView.GroupBy`, a popup group.
-            .button(ActionButton::new("push-group-by", "expui/general/show.svg").dropdown(true).unported())
-            .button(ActionButton::new("push-edit-source", "expui/general/edit.svg").disabled(!change_selected).unported())
+            .button(
+                ActionButton::new("push-group-by", "expui/general/show.svg").action("ChangesView.GroupBy", None).dropdown(true).unported(),
+            )
+            .button(
+                ActionButton::new("push-edit-source", "expui/general/edit.svg")
+                    .action("EditSource", None)
+                    .disabled(!change_selected)
+                    .unported(),
+            )
             .separator()
             // `MyShowDetailsAction`: on by default (`PushSettings.SHOW_DETAILS_PANEL`), enabled for one
             // selected commit.
             .button(
                 ActionButton::new("push-show-details", "expui/general/previewHorizontally.svg")
+                    .help(jolt_ui::help_tooltip::HelpTooltip::new(
+                        jolt_ui::popup_menu::ActionTexts::message("messages.DvcsBundle", "push.show.details", &[], cx).unwrap_or_default(),
+                    ))
                     .pushed(self.show_details, jolt_ui::current_theme::action_button::pressed_background(theme), gpui::transparent_black())
                     .disabled(!single_commit)
                     .on_click(move |_, _, cx| {
@@ -697,12 +708,16 @@ impl PushDialog {
                     }),
             )
             .spacer()
-            .button(ActionButton::new("push-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
-                expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
-            }))
-            .button(ActionButton::new("push-collapse", general::COLLAPSE_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
-                collapse.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
-            }));
+            .button(ActionButton::new("push-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
+                move |_, _, cx| {
+                    expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
+                },
+            ))
+            .button(ActionButton::new("push-collapse", general::COLLAPSE_ALL).action("CollapseAll", None).disabled(!has_rows).on_click(
+                move |_, _, cx| {
+                    collapse.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
+                },
+            ));
         // `hideViewerBorder`: the scroll pane keeps only its top line.
         let browser = div()
             .size_full()

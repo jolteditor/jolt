@@ -97,7 +97,10 @@ impl StashDialog {
             )
         };
         // `ShowMessageHistoryAction`: enabled with recent messages, which Jolt doesn't keep yet.
-        let history = ActionButton::new("stash-message-history", "expui/general/history.svg").disabled(true).unported();
+        let history = ActionButton::new("stash-message-history", "expui/general/history.svg")
+            .action("Vcs.ShowMessageHistory", None)
+            .disabled(true)
+            .unported();
         let (toolbar_width, toolbar_height) = (jolt_ui::action_toolbar::BUTTON_WIDTH, jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let label_width = (width - TOOLBAR_GAP - toolbar_width).max(0.);
         let message_label = {

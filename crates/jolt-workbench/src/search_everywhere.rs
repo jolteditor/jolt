@@ -494,9 +494,23 @@ impl SearchEverywhere {
                             ),
                         ))
                     })
-                    .child(ActionButton::new("se-preview", "expui/general/previewHorizontally.svg").unported())
-                    .child(ActionButton::new("se-filter", "expui/general/filter.svg").unported())
-                    .child(ActionButton::new("se-find", "expui/general/openInToolWindow.svg").unported()),
+                    // `PreviewAction`, `SearchEverywhereFiltersAction` (`ShowFilterAction`) and
+                    // `ShowInFindToolWindowAction`.
+                    .child(
+                        ActionButton::new("se-preview", "expui/general/previewHorizontally.svg")
+                            .help(jolt_ui::help_tooltip::HelpTooltip::new(ide_message("search.everywhere.preview.action.text", cx)))
+                            .unported(),
+                    )
+                    .child(
+                        ActionButton::new("se-filter", "expui/general/filter.svg")
+                            .help(jolt_ui::help_tooltip::HelpTooltip::new(ide_message("action.ToggleAction.show.filter.text.filter", cx)))
+                            .unported(),
+                    )
+                    .child(
+                        ActionButton::new("se-find", "expui/general/openInToolWindow.svg")
+                            .help(jolt_ui::help_tooltip::HelpTooltip::new(ide_message("show.in.find.window.button.name", cx)))
+                            .unported(),
+                    ),
             )
     }
 
@@ -888,4 +902,9 @@ pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, per
         root
     })
     .detach();
+}
+
+/// A message of IdeBundle.
+fn ide_message(key: &str, cx: &App) -> String {
+    jolt_ui::popup_menu::ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default().to_string()
 }

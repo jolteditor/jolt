@@ -1412,9 +1412,23 @@ impl Render for BranchesPopup {
         let toolbar = ActionToolbar::new("branches-popup-toolbar")
             .insets_x(TOOLBAR_LEFT, 0.)
             .height(search_field::HEIGHT)
-            .button(ActionButton::new("branches-fetch", "expui/vcs/fetch.svg").on_click(cx.listener(|this, _, _, cx| this.fetch(cx))))
+            .button(
+                ActionButton::new("branches-fetch", "expui/vcs/fetch.svg")
+                    .action("Git.Fetch", None)
+                    .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
+            )
             .button(
                 ActionButton::new("branches-settings", "expui/general/settings.svg")
+                    // `GitBranchesTreePopupSettings`.
+                    .help(jolt_ui::help_tooltip::HelpTooltip::new(
+                        jolt_ui::popup_menu::ActionTexts::message(
+                            "messages.DvcsBundle",
+                            "action.BranchActionGroupPopup.settings.text",
+                            &[],
+                            cx,
+                        )
+                        .unwrap_or_default(),
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
             );
         let toolbar_width = toolbar.preferred_width();

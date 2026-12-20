@@ -203,18 +203,30 @@ impl Render for RollbackDialog {
         let toolbar = ActionToolbar::new("rollback-toolbar")
             .button(
                 ActionButton::new("rollback-diff", "expui/vcs/diff.svg")
+                    .action("Diff.ShowDiff", None)
                     .disabled(self.changes.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .separator()
-            .button(ActionButton::new("rollback-view-options", "expui/general/show.svg").dropdown(true).unported())
+            .button(
+                ActionButton::new("rollback-view-options", "expui/general/show.svg")
+                    .action("ChangesView.GroupBy", None)
+                    .dropdown(true)
+                    .unported(),
+            )
             .spacer()
-            .button(ActionButton::new("rollback-expand", general::EXPAND_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
-                expand.update(cx, |tree, cx| tree.expand_all(cx)).ok();
-            }))
-            .button(ActionButton::new("rollback-collapse", general::COLLAPSE_ALL).disabled(!has_rows).on_click(move |_, _, cx| {
-                collapse.update(cx, |tree, cx| tree.collapse_all(cx)).ok();
-            }));
+            .button(ActionButton::new("rollback-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
+                move |_, _, cx| {
+                    expand.update(cx, |tree, cx| tree.expand_all(cx)).ok();
+                },
+            ))
+            .button(
+                ActionButton::new("rollback-collapse", general::COLLAPSE_ALL).action("CollapseAll", None).disabled(!has_rows).on_click(
+                    move |_, _, cx| {
+                        collapse.update(cx, |tree, cx| tree.collapse_all(cx)).ok();
+                    },
+                ),
+            );
         let this = cx.weak_entity();
         div()
             .size_full()

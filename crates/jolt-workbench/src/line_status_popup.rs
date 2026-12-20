@@ -159,25 +159,31 @@ impl Render for LineStatusPopup {
         let toolbar = ActionToolbar::new("line-status-toolbar")
             .button(
                 ActionButton::new("lst-prev", icon("AllIcons.Actions.PreviousOccurence", "expui/general/up.svg"))
+                    // `LineStatusMarkerPopupActions.RangeMarkerAction` copies its action's text and shortcuts.
+                    .action("VcsShowPrevChangeMarker", None)
                     .disabled(index == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.show_neighbour(false, window, cx))),
             )
             .button(
                 ActionButton::new("lst-next", icon("AllIcons.Actions.NextOccurence", "expui/general/down.svg"))
+                    .action("VcsShowNextChangeMarker", None)
                     .disabled(index + 1 >= self.ranges.len())
                     .on_click(cx.listener(|this, _, window, cx| this.show_neighbour(true, window, cx))),
             )
             .button(
                 ActionButton::new("lst-rollback", icon("AllIcons.Actions.Rollback", "expui/vcs/revert.svg"))
+                    .action("Vcs.RollbackChangedLines", None)
                     .on_click(cx.listener(|this, _, window, cx| this.rollback(window, cx))),
             )
             .button(
                 ActionButton::new("lst-diff", icon("AllIcons.Actions.Diff", "expui/vcs/diff.svg"))
+                    .action("Vcs.ShowDiffChangedLines", None)
                     .on_click(cx.listener(|this, _, window, cx| this.show_diff(window, cx))),
             )
             .button(
                 // `range.hasVcsLines`.
                 ActionButton::new("lst-copy", icon("AllIcons.Actions.Copy", "expui/general/copy.svg"))
+                    .action("$Copy", None)
                     .disabled(self.old.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
             );

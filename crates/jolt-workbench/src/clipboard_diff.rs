@@ -343,11 +343,13 @@ impl Render for ClipboardDiff {
         let toolbar = ActionToolbar::new("diff-nav")
             .button(
                 ActionButton::new("previous", "expui/general/up.svg")
+                    .action("PreviousDiff", None)
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
             )
             .button(
                 ActionButton::new("next", "expui/general/down.svg")
+                    .action("NextDiff", None)
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
             );
@@ -371,6 +373,7 @@ impl Render for ClipboardDiff {
                     .separator()
                     .button(
                         ActionButton::new("previous-file", back)
+                            .action("Diff.PrevChange", None)
                             .disabled(index == 0)
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1)))),
                     )
@@ -387,6 +390,7 @@ impl Render for ClipboardDiff {
                     })
                     .button(
                         ActionButton::new("next-file", forward)
+                            .action("Diff.NextChange", None)
                             .disabled(index + 1 >= count)
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1)))),
                     )

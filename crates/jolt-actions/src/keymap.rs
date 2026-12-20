@@ -84,14 +84,16 @@ fn key_name(name: &str) -> Option<&'static str> {
             return Some(&DIGITS[index..index + 1]);
         }
     }
-    if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<usize>().ok()) {
+    if let Some(number) = name.strip_prefix(['F', 'f']).and_then(|n| n.parse::<usize>().ok()) {
         const F_KEYS: [&str; 24] = [
             "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19",
             "f20", "f21", "f22", "f23", "f24",
         ];
         return F_KEYS.get(number.checked_sub(1)?).copied();
     }
-    Some(match name {
+    // Key names are matched regardless of case (`KeyStrokeAdapter` looks them up lowercased): the
+    // keymaps write "alt down" as well as "alt DOWN".
+    Some(match name.to_ascii_uppercase().as_str() {
         "ENTER" => "enter",
         "BACK_SPACE" => "backspace",
         "TAB" => "tab",
@@ -279,6 +281,7 @@ mod tests {
         assert_eq!(KeyStroke::parse("meta SLASH").unwrap().to_string(), "cmd-/");
         assert_eq!(KeyStroke::parse("control NUMPAD5").unwrap().to_string(), "ctrl-numpad5");
         assert_eq!(KeyStroke::parse("control ADD").unwrap().to_string(), "ctrl-numpad_add");
+        assert_eq!(KeyStroke::parse("alt down").unwrap().to_string(), "alt-down");
     }
 
     #[test]
