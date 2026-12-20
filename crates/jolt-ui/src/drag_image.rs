@@ -275,12 +275,17 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
     #[cfg(target_os = "macos")]
     if let Some(native) = Platform::view(window).and_then(|v| v.window()) {
         native.setIgnoresMouseEvents(click_through);
+        // Unseen until it is borderless: for the frames between, AppKit would draw the titled
+        // window's frame and shadow around it.
+        native.setHasShadow(false);
+        native.setAlphaValue(0.);
         cx.foreground_executor()
             .spawn(async move {
                 use objc2_app_kit::NSWindowStyleMask;
                 native.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
                 native.setHasShadow(shadow);
                 native.invalidateShadow();
+                native.setAlphaValue(1.);
             })
             .detach();
     }

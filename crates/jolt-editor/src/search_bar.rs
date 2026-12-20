@@ -26,6 +26,9 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+use jolt_ui::search_text_area;
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, icon};
@@ -461,7 +464,15 @@ impl Render for SearchBar {
 
         // The mode toggle: a chevron, right in find mode and down in replace mode.
         let mode_icon = if self.replace_mode { "expui/general/chevronDown.svg" } else { "expui/general/chevronRight.svg" };
-        bar = bar.child(toolbar_button("mode", 12., 10., mode_icon, true, &colors).on_click(cx.listener(|this, _, window, cx| {
+        // `SearchReplaceComponent`'s mode action: switching to replace (Replace's shortcut) or back to
+        // find (Find's).
+        let mode_help = HelpTooltip::new(find_message(
+            if self.replace_mode { "find.tooltip.switch.to.find" } else { "find.tooltip.switch.to.replace" },
+            cx,
+        ))
+        .shortcut(ActionShortcuts::text(if self.replace_mode { "Find" } else { "Replace" }, cx));
+        let mode_button = mode_help.install_on(toolbar_button("mode", 12., 10., mode_icon, true, &colors), "mode", window, cx);
+        bar = bar.child(mode_button.on_click(cx.listener(|this, _, window, cx| {
             let replace = !this.replace_mode;
             this.set_mode(replace, window, cx);
             if let Some(editor) = this.editor.upgrade() {
@@ -492,13 +503,16 @@ impl Render for SearchBar {
                     .rounded(px(4.))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| TextField::focus(&focus_field, window, cx)),
             );
-            field_box =
-                field_box.child(field_button(("history", index), 9., 6., "expui/inline/searchHistory.svg", false, &colors).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        let field = if index == 0 { this.search.clone() } else { this.replace.clone() };
-                        FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
-                    }),
-                ));
+            let history = search_text_area::history_tooltip(index == 0, cx).install_on(
+                field_button(("history", index), 9., 6., "expui/inline/searchHistory.svg", false, &colors),
+                ("history", index),
+                window,
+                cx,
+            );
+            field_box = field_box.child(history.on_click(cx.listener(move |this, _, window, cx| {
+                let field = if index == 0 { this.search.clone() } else { this.replace.clone() };
+                FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
+            })));
             let icons_x = field_width - 6. - icons;
             field_box = field_box.child(placed(42., 8., (icons_x - 3. - 42.).max(0.), 18.).child(field.clone()));
 
@@ -526,34 +540,42 @@ impl Render for SearchBar {
                 );
                 x += 22.;
             }
-            field_box = field_box.child(jolt_ui::unported::Unported::unported(field_button(
+            let new_line = search_text_area::new_line_tooltip(cx).install_on(
+                field_button(("new-line", index), x, 6., "expui/inline/newLine.svg", false, &colors),
                 ("new-line", index),
-                x,
-                6.,
-                "expui/inline/newLine.svg",
-                false,
-                &colors,
-            )));
+                window,
+                cx,
+            );
+            field_box = field_box.child(jolt_ui::unported::Unported::unported(new_line));
             x += 22. + 8.;
             if index == 0 {
-                let toggles: [(&str, &str, OptionField); 3] = [
-                    ("match-case", "expui/inline/matchCase.svg", |o| &mut o.case_sensitive),
-                    ("words", "expui/inline/exactWords.svg", |o| &mut o.whole_words),
-                    ("regex", "expui/inline/regex.svg", |o| &mut o.regex),
+                // `ToggleMatchCase` (FindBundle's `find.case.sensitive`, not the popup's
+                // `find.popup.case.sensitive`), `ToggleWholeWordsOnlyAction` and `ToggleRegex`.
+                let toggles: [(&str, &str, &str, OptionField); 3] = [
+                    ("match-case", "expui/inline/matchCase.svg", "find.case.sensitive", |o| &mut o.case_sensitive),
+                    ("words", "expui/inline/exactWords.svg", "find.whole.words", |o| &mut o.whole_words),
+                    ("regex", "expui/inline/regex.svg", "find.regex", |o| &mut o.regex),
                 ];
-                for (id, path, option) in toggles {
+                for (id, path, key, option) in toggles {
                     let selected = *option(&mut self.options.clone());
-                    field_box = field_box.child(
-                        field_button(id, x, 6., path, selected, &colors)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_option(option, cx))),
+                    let button = search_text_area::option_tooltip(key, cx).install_on(
+                        field_button(id, x, 6., path, selected, &colors),
+                        id,
+                        window,
+                        cx,
                     );
+                    field_box = field_box.child(button.on_click(cx.listener(move |this, _, _, cx| this.toggle_option(option, cx))));
                     x += 26.;
                 }
             } else {
-                field_box = field_box.child(
-                    field_button("preserve-case", x, 6., "expui/inline/preserveCase.svg", self.options.preserve_case, &colors)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_option(|o| &mut o.preserve_case, cx))),
+                let button = search_text_area::option_tooltip("find.options.replace.preserve.case", cx).install_on(
+                    field_button("preserve-case", x, 6., "expui/inline/preserveCase.svg", self.options.preserve_case, &colors),
+                    "preserve-case",
+                    window,
+                    cx,
                 );
+                field_box =
+                    field_box.child(button.on_click(cx.listener(|this, _, _, cx| this.toggle_option(|o| &mut o.preserve_case, cx))));
             }
             bar = bar.child(field_box);
         }
@@ -595,7 +617,17 @@ impl Render for SearchBar {
             if x + 26. > room {
                 break;
             }
-            let mut button = toolbar_button(id, x, 5., path, enabled, &colors);
+            // `PrevOccurrenceAction` and `NextOccurrenceAction` (Find Previous's and Next's
+            // shortcuts), `ShowFilterPopupGroup`, and the more group (`EditorSearchSession`).
+            let help = match id {
+                "previous" => HelpTooltip::for_action("PreviousOccurence", None, cx).shortcut(ActionShortcuts::text("FindPrevious", cx)),
+                "next" => HelpTooltip::for_action("NextOccurence", None, cx).shortcut(ActionShortcuts::text("FindNext", cx)),
+                "filter" => HelpTooltip::for_action("ShowFilterPopup", None, cx),
+                _ => HelpTooltip::new(
+                    ActionTexts::message("messages.ApplicationBundle", "editorsearch.more.popup", &[], cx).unwrap_or_default(),
+                ),
+            };
+            let mut button = help.install_on(toolbar_button(id, x, 5., path, enabled, &colors), id, window, cx);
             // The filter and more popups (`SearchSession`'s option groups) aren't ported.
             if forward.is_none() {
                 button = jolt_ui::unported::Unported::unported(button);
@@ -608,10 +640,15 @@ impl Render for SearchBar {
             right = right.child(button);
             x += 26.;
         }
-        right = right.child(
-            toolbar_button("close", toolbar_width - 7. - 26., 5., "expui/general/close.svg", true, &colors)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchBarEvent::Close))),
+        // `SearchReplaceComponent.CloseAction`: Escape's shortcuts.
+        let close_help = HelpTooltip::new(find_message("find.close.button.name", cx)).shortcut(ActionShortcuts::text("EditorEscape", cx));
+        let close = close_help.install_on(
+            toolbar_button("close", toolbar_width - 7. - 26., 5., "expui/general/close.svg", true, &colors),
+            "close",
+            window,
+            cx,
         );
+        right = right.child(close.on_click(cx.listener(|_, _, _, cx| cx.emit(SearchBarEvent::Close))));
 
         // The replace buttons (`FindReplaceActionButton`): outlined, with the toolbar's small
         // dimmed text.
@@ -703,4 +740,9 @@ fn field_button(
         button.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed))
     };
     button.child(icon(path))
+}
+
+/// A message of FindBundle.
+fn find_message(key: &str, cx: &App) -> String {
+    ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default().to_string()
 }

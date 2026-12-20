@@ -106,6 +106,15 @@ be rediscovered.
 
 ## Layout
 
+### The macOS keymap drops Find Next's F3
+
+- **IntelliJ:** `Mac OS X 10.5+.xml` lists `FindNext` and `FindPrevious` twice, with F3 and ⌃L
+  first and ⌘G later; `KeymapImpl.readExternal` puts each element, so the later one wins and F3
+  and ⌃L are gone. Other actions listed twice (`EditorLineEnd`, `EditorLineStart`) only repeat
+  themselves with more.
+- **Jolt:** `Keymap::parse` in `crates/jolt-actions/src/keymap.rs`.
+- **Fork:** merge the duplicate entries in the keymap.
+
 ### A moving pointer keeps a tooltip up for good
 
 - **IntelliJ:** `HelpTooltip` keeps one alarm (`popupAlarm`) for showing and hiding. Once the tooltip

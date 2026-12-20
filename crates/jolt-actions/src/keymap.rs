@@ -191,9 +191,11 @@ impl Keymap {
             parent: root.attribute("parent").map(str::to_owned),
             shortcuts: HashMap::new(),
         };
+        // `KeymapImpl.readExternal` puts each action element's shortcuts: a later element for the
+        // same action replaces an earlier one (the macOS keymap lists FindNext twice).
         for action in root.children().filter(|node| node.has_tag_name("action")) {
             let Some(id) = action.attribute("id") else { continue };
-            let shortcuts = keymap.shortcuts.entry(id.to_owned()).or_default();
+            let mut shortcuts = Vec::new();
             for shortcut in action.children().filter(|node| node.has_tag_name("keyboard-shortcut")) {
                 let parsed =
                     shortcut.attribute("first-keystroke").and_then(|first| Shortcut::parse(first, shortcut.attribute("second-keystroke")));
@@ -201,6 +203,7 @@ impl Keymap {
                     shortcuts.push(parsed);
                 }
             }
+            keymap.shortcuts.insert(id.to_owned(), shortcuts);
         }
         Ok(keymap)
     }
@@ -272,6 +275,17 @@ impl ResolvedKeymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_action_element_replaces_an_earlier_one() {
+        let keymap = Keymap::parse(
+            r#"<keymap name="k"><action id="FindNext"><keyboard-shortcut first-keystroke="F3"/></action>
+               <action id="FindNext"><keyboard-shortcut first-keystroke="meta G"/></action></keymap>"#,
+        )
+        .unwrap();
+        let shortcuts: Vec<String> = keymap.shortcuts["FindNext"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(shortcuts, ["cmd-g"]);
+    }
 
     #[test]
     fn parses_key_strokes() {

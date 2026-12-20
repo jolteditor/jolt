@@ -159,3 +159,40 @@ impl RenderOnce for SearchTextArea {
 }
 
 use gpui::prelude::FluentBuilder as _;
+
+/// `SearchTextArea.ShowHistoryAction`: FindBundle's text, with Show Search History's shortcuts.
+pub fn history_tooltip(search: bool, cx: &App) -> crate::help_tooltip::HelpTooltip {
+    let key = if search { "find.search.history" } else { "find.replace.history" };
+    let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
+    crate::help_tooltip::HelpTooltip::new(text).shortcut(crate::popup_menu::ActionShortcuts::text("ShowSearchHistory", cx))
+}
+
+/// `FindPopupPanel.MySwitchStateToggleAction`: FindBundle's text, its mnemonic as its shortcut
+/// (`KeymapUtil.getShortcutsForMnemonicCode`: Control and Option with the letter on macOS), and
+/// the description `SearchTextArea.setExtraActions` gives the field's buttons.
+pub fn option_tooltip(key: &str, cx: &App) -> crate::help_tooltip::HelpTooltip {
+    let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
+    let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
+    let shortcut = mnemonic.map(|key| crate::popup_menu::mac_shortcut_text(&[(true, true, false, false, key.as_str())]).into());
+    let description = crate::popup_menu::ActionTexts::message("messages.FindBundle", "find.embedded.buttons.description", &[], cx);
+    let mut tooltip = crate::help_tooltip::HelpTooltip::new(text.replacen('&', "", 1)).shortcut(shortcut);
+    if let Some(description) = description {
+        tooltip = tooltip.description(description);
+    }
+    // The regex option links to the expressions' help (`RegExHelpPopup`, not ported).
+    if key == "find.regex"
+        && let Some(link) = crate::popup_menu::ActionTexts::message("messages.FindBundle", "find.regex.help.link", &[], cx)
+    {
+        tooltip = tooltip.link(link, None);
+    }
+    tooltip
+}
+
+/// `SearchTextArea.NewLineAction`: FindBundle's text, and its keystroke, Shift with Command on
+/// macOS and Control elsewhere and Enter (`getNewLineKeystroke`).
+pub fn new_line_tooltip(cx: &App) -> crate::help_tooltip::HelpTooltip {
+    let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", "find.new.line", &[], cx).unwrap_or_default();
+    let mac = cfg!(target_os = "macos");
+    let shortcut = crate::popup_menu::mac_shortcut_text(&[(!mac, false, true, mac, "enter")]);
+    crate::help_tooltip::HelpTooltip::new(text).shortcut(Some(shortcut.into()))
+}

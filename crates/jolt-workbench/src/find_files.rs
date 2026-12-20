@@ -513,14 +513,15 @@ impl Render for FindFiles {
         let x = ((size.width - px(preferred)) / 2.).min(size.width - width).max(px(0.));
         // `SearchTextArea`, in the border `configureTextAreaComponent` gives it (5, 3).
         let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
-        let history = ActionButton::new("find-history", "expui/inline/searchHistory.svg").help(history_tooltip(true, cx)).on_click(
-            cx.listener(|this, _, window, cx| {
+        let history = ActionButton::new("find-history", "expui/inline/searchHistory.svg")
+            .help(jolt_ui::search_text_area::history_tooltip(true, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
                 let field = this.field.clone();
                 jolt_editor::FindHistory::show(this, |a| &mut a.history, 0, field, window, cx);
-            }),
-        );
+            }));
         // `NewLineAction`: multiline search isn't ported.
-        let new_line = ActionButton::new("find-new-line", "expui/inline/newLine.svg").help(new_line_tooltip(cx)).unported();
+        let new_line =
+            ActionButton::new("find-new-line", "expui/inline/newLine.svg").help(jolt_ui::search_text_area::new_line_tooltip(cx)).unported();
         let mut field = jolt_ui::search_text_area::SearchTextArea::new("find-field", self.field.clone(), frame, history, new_line);
         for (i, (icon, active, key)) in [
             ("expui/inline/matchCase.svg", self.options.case_sensitive, "find.popup.case.sensitive"),
@@ -530,7 +531,7 @@ impl Render for FindFiles {
         .into_iter()
         .enumerate()
         {
-            let help = option_tooltip(key, cx);
+            let help = jolt_ui::search_text_area::option_tooltip(key, cx);
             field = field.extra(ActionButton::new(("find-option", i), icon).help(help).selected(active, selected, fg).on_click(
                 cx.listener(move |this, _, window, cx| {
                     let option = match i {
@@ -645,7 +646,7 @@ impl Render for FindFiles {
                         .child(div().flex_1().child(self.replacement.clone()))
                         .child(
                             ActionButton::new("replace-history", "expui/inline/searchHistory.svg")
-                                .help(history_tooltip(false, cx))
+                                .help(jolt_ui::search_text_area::history_tooltip(false, cx))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let field = this.replacement.clone();
                                     jolt_editor::FindHistory::show(this, |a| &mut a.history, 1, field, window, cx);
@@ -680,41 +681,4 @@ mod tests {
         assert_eq!(hits[0].snippet, ["é ", "apple", ""]);
         assert!(scan(root, &buffers, &search, true, "", &AtomicBool::new(true)).is_empty());
     }
-}
-
-/// `SearchTextArea.ShowHistoryAction`: FindBundle's text, with Show Search History's shortcuts.
-fn history_tooltip(search: bool, cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
-    let key = if search { "find.search.history" } else { "find.replace.history" };
-    let text = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
-    jolt_ui::help_tooltip::HelpTooltip::new(text).shortcut(jolt_ui::popup_menu::ActionShortcuts::text("ShowSearchHistory", cx))
-}
-
-/// `FindPopupPanel.MySwitchStateToggleAction`: FindBundle's text, its mnemonic as its shortcut
-/// (`KeymapUtil.getShortcutsForMnemonicCode`: Control and Option with the letter on macOS), and
-/// the description `SearchTextArea.setExtraActions` gives the field's buttons.
-fn option_tooltip(key: &str, cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
-    let text = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
-    let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
-    let shortcut = mnemonic.map(|key| jolt_ui::popup_menu::mac_shortcut_text(&[(true, true, false, false, key.as_str())]).into());
-    let description = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.embedded.buttons.description", &[], cx);
-    let mut tooltip = jolt_ui::help_tooltip::HelpTooltip::new(text.replacen('&', "", 1)).shortcut(shortcut);
-    if let Some(description) = description {
-        tooltip = tooltip.description(description);
-    }
-    // The regex option links to the expressions' help (`RegExHelpPopup`, not ported).
-    if key == "find.regex"
-        && let Some(link) = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.regex.help.link", &[], cx)
-    {
-        tooltip = tooltip.link(link, None);
-    }
-    tooltip
-}
-
-/// `SearchTextArea.NewLineAction`: FindBundle's text, and its keystroke, Shift with Command on
-/// macOS and Control elsewhere and Enter (`getNewLineKeystroke`).
-fn new_line_tooltip(cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
-    let text = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.new.line", &[], cx).unwrap_or_default();
-    let mac = cfg!(target_os = "macos");
-    let shortcut = jolt_ui::popup_menu::mac_shortcut_text(&[(!mac, false, true, mac, "enter")]);
-    jolt_ui::help_tooltip::HelpTooltip::new(text).shortcut(Some(shortcut.into()))
 }
