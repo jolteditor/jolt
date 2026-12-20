@@ -1197,12 +1197,11 @@ impl GitLogView {
                     .id(("log-row", index))
                     .group(group.clone())
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        // Leaving a row clears the hover only if no other row has taken it.
                         let row = hovered.then_some(index);
-                        if *hovered || this.hovered_row == Some(index) {
-                            if this.hovered_row != row {
-                                this.hovered_row = row;
-                                cx.notify();
-                            }
+                        if (*hovered || this.hovered_row == Some(index)) && this.hovered_row != row {
+                            this.hovered_row = row;
+                            cx.notify();
                         }
                     }))
                     .relative()
