@@ -56,10 +56,19 @@ pub struct ActionButton {
     disabled: bool,
     stroke: Option<Hsla>,
     dropdown: bool,
+    /// The press reaches the parent, which drags the button (`MouseDragHelper.setComponentDraggable`).
+    draggable: bool,
     on_click: Option<ClickHandler>,
 }
 
 impl ActionButton {
+    /// Lets the press reach the parent, so that it can drag the button, as stripe buttons are
+    /// dragged (`MouseDragHelper.setComponentDraggable`).
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
+        self
+    }
+
     /// Marks the control as shown but not working yet (`crate::unported`).
     pub fn unported(mut self) -> Self {
         self.unported = true;
@@ -68,6 +77,7 @@ impl ActionButton {
 
     pub fn new(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
         Self {
+            draggable: false,
             unported: false,
             help: None,
             id: id.into(),
@@ -222,7 +232,9 @@ impl ActionButton {
             }
         }
         button = button.child(look);
-        button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if !self.draggable {
+            button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        }
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }

@@ -46,17 +46,25 @@ pub struct Stroke {
     pub width: f32,
     pub cap: Cap,
     pub join: Join,
+    /// `BasicStroke`'s dash: on and off lengths, from the path's start (phase 0); each cap adds to
+    /// its dash as it does to a line's end.
+    pub dash: Option<[f32; 2]>,
 }
 
 impl Stroke {
     /// `new BasicStroke(width)`: square caps, mitered joins.
     pub fn new(color: Hsla, width: f32) -> Self {
-        Self { color, width, cap: Cap::Square, join: Join::Miter }
+        Self { color, width, cap: Cap::Square, join: Join::Miter, dash: None }
     }
 
     /// With `CAP_ROUND` and `JOIN_ROUND`.
     pub fn round(self) -> Self {
         Self { cap: Cap::Round, join: Join::Round, ..self }
+    }
+
+    /// Dashed: `on` long, `off` apart.
+    pub fn dashed(self, on: f32, off: f32) -> Self {
+        Self { dash: Some([on, off]), ..self }
     }
 }
 
@@ -222,9 +230,10 @@ fn svg_document(fill_d: &str, stroke_d: &str, width: i32, height: i32, paint: Pa
             Join::Round => "round",
             Join::Bevel => "bevel",
         };
+        let dash = stroke.dash.map(|[on, off]| format!(r#" stroke-dasharray="{} {}""#, on * scale, off * scale)).unwrap_or_default();
         write!(
             svg,
-            r#"<path d="{stroke_d}" fill="none" stroke="{color}" stroke-opacity="{opacity}" stroke-width="{}" stroke-linecap="{cap}" stroke-linejoin="{join}" stroke-miterlimit="10"/>"#,
+            r#"<path d="{stroke_d}" fill="none" stroke="{color}" stroke-opacity="{opacity}" stroke-width="{}" stroke-linecap="{cap}" stroke-linejoin="{join}" stroke-miterlimit="10"{dash}/>"#,
             stroke.width * scale
         )
         .ok();

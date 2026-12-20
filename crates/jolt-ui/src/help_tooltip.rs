@@ -45,24 +45,31 @@ impl Help {
     }
 }
 impl Render for Help {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.theme();
-        let insets = t.defaults().insets("HelpTooltip.smallTextBorderInsets").unwrap_or(Insets::new(8, 12, 9, 12));
-        let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
-        let (frame, _) = crate::popup_menu::popup_frame(bg, cx);
-        div().opacity(self.opacity).child(
-            frame
-                .pt(px(insets.top as f32))
-                .pb(px(insets.bottom as f32))
-                .pl(px(insets.left as f32))
-                .pr(px(insets.right as f32))
-                .font(crate::fonts::ui_font(&t.ui_font_family))
-                .text_size(t.ui_font_size)
-                .text_color(t.color_chain(&["ToolTip.foreground", "Label.foreground"], 0xDFE1E5))
-                .whitespace_nowrap()
-                .child(self.label.clone()),
-        )
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().opacity(self.opacity).child(panel(self.label.clone(), window, cx))
     }
+}
+
+/// A help tooltip with a title alone (`HelpTooltip.setTitle`), as it paints once shown.
+pub fn panel(label: SharedString, window: &Window, cx: &gpui::App) -> gpui::Div {
+    let t = cx.theme();
+    // The label's width as Swing measures it (integer glyph advances), which sizes the window.
+    let font = crate::fonts::ui_font(&t.ui_font_family);
+    let width = crate::text_metrics::java_string_width(&label, &font, t.ui_font_size, window);
+    let insets = t.defaults().insets("HelpTooltip.smallTextBorderInsets").unwrap_or(Insets::new(8, 12, 9, 12));
+    let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
+    // The window's border is drawn over the content, so it takes a pixel of the insets.
+    let (frame, border) = crate::popup_menu::popup_frame(bg, cx);
+    frame
+        .pt(px(insets.top as f32 - border))
+        .pb(px(insets.bottom as f32 - border))
+        .pl(px(insets.left as f32 - border))
+        .pr(px(insets.right as f32 - border))
+        .font(crate::fonts::ui_font(&t.ui_font_family))
+        .text_size(t.ui_font_size)
+        .text_color(t.color_chain(&["ToolTip.foreground", "Label.foreground"], 0xDFE1E5))
+        .whitespace_nowrap()
+        .child(div().w(width).child(label))
 }
 
 /// The delayed help tooltip shared by toolbar buttons and status widgets.

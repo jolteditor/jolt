@@ -55,6 +55,7 @@ use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBall
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
 mod docking;
+mod stripe_drag;
 mod transfers;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
@@ -81,6 +82,14 @@ pub struct Workbench {
     context_menu: jolt_ui::popup_menu::ContextMenu,
     /// The tool window whose header opened `context_menu` (`ToolWindowHeader.isPopupShowing`).
     header_menu_tool: Option<&'static str>,
+    /// A tool window dragged by its stripe button or header (`ToolWindowDragHelper`).
+    stripe_drag: Option<stripe_drag::StripeDrag>,
+    /// The islands' areas as they last painted, by tool window id and `stripe_drag::EDITOR`: the
+    /// components they stand for are these grown by the islands' frame (`ToolWindowPane.getComponentAt`).
+    island_bounds: StripeBounds,
+    /// Where the left button went down on a stripe button, which its drag keeps under the pointer
+    /// (`setInitialOffsetFromStripeButton`).
+    stripe_press: Option<gpui::Point<Pixels>>,
     /// The popup a main toolbar button opened.
     toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
     /// Double Shift, which opens Search Everywhere.
@@ -359,6 +368,9 @@ impl Workbench {
             bottom_weight: 0.33,
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             header_menu_tool: None,
+            stripe_drag: None,
+            island_bounds: Default::default(),
+            stripe_press: None,
             toolbar_popup: None,
             double_shift: Default::default(),
             hovered_tool_window: None,
@@ -2904,6 +2916,16 @@ impl Workbench {
             self.hide_tool_window(id, window, cx);
             return;
         }
+        if self.make_visible(id, window, cx) {
+            self.activate(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// `ToolWindowManager.showToolWindow`: the tool window shown, hiding the one in its place,
+    /// without taking the focus. False when it floats, its window opened instead.
+    pub(super) fn make_visible(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return false };
         if id == "Commit" && !target.visible {
             self.commit_view.update(cx, |view, cx| view.refresh(cx));
         }
@@ -2916,7 +2938,7 @@ impl Workbench {
             }
             self.open_floating(id, window, cx);
             cx.notify();
-            return;
+            return false;
         }
         if !target.visible {
             // `ToolWindowPane.setWeight`: the area takes its weight of the frame's size.
@@ -2934,8 +2956,8 @@ impl Workbench {
                 tw.visible = false;
             }
         }
-        self.activate(id, window, cx);
         cx.notify();
+        true
     }
 
     /// `ToolWindow.activate`: shows the tool window if hidden and activates it, never hiding it.
@@ -2996,7 +3018,11 @@ impl Workbench {
         let left = side == Anchor::Left;
         // The left stripe also holds the bottom tool windows; split bottom ones go right.
         let (top_anchor, bottom_split) = if left { (Anchor::Left, false) } else { (Anchor::Right, true) };
-        let on_stripe = |tw: &&ToolWindowInfo| tw.on_stripe;
+        // The dragged tool window leaves its stripe while it moves (`startDrag`).
+        let dragged = self.stripe_drag.as_ref().map(|drag| drag.id);
+        let target = self.stripe_drag.as_ref().and_then(|drag| drag.target);
+        let on_stripe = |tw: &&ToolWindowInfo| tw.on_stripe && Some(tw.id) != dragged;
+        let dropping_here = target.is_some_and(|t| t.anchor == top_anchor);
         let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).filter(on_stripe).collect();
         let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).filter(on_stripe).collect();
         // The bottom group stacks up from the bottom edge: the first tool window is lowest.
@@ -3019,9 +3045,15 @@ impl Workbench {
             // `ToolWindowToolbar`'s top wrapper: a line along its top in the main toolbar's border
             // color (transparent in Islands) over the top buttons.
             .child(div().w(cell.width).h(px(1.)).flex_none().bg(main_toolbar_theme::border_color(theme)))
-            .children(top.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
-            .when(!top_split.is_empty(), |d| d.child(stripe_separator(theme, left)))
-            .children(top_split.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)));
+            .children(self.stripe_group_elements(top, (top_anchor, false), target, left, window, cx))
+            // `getButtonsToLayOut`: during a drag the separator shows even without split buttons,
+            // in its drag-and-drop color, with the empty half's placeholder below it.
+            // (`processDrop`: the stripe the drop goes to).
+            .when(!top_split.is_empty() || dropping_here, |d| d.child(stripe_separator(theme, left, dropping_here && top_split.is_empty())))
+            .when(dropping_here && top_split.is_empty() && target.is_none_or(|t| (t.anchor, t.split) != (top_anchor, true)), |d| {
+                d.child(stripe_drag::split_placeholder(theme))
+            })
+            .children(self.stripe_group_elements(top_split, (top_anchor, true), target, left, window, cx));
         if more {
             // `ShowMoreToolWindowsAction`: lists those without a stripe button, beside the stripe
             // level with the button.
@@ -3046,12 +3078,48 @@ impl Workbench {
                     ),
             );
         }
+        // The bottom group stacks up from the bottom: its visual order is the reverse of its own.
+        let bottom = self.stripe_group_elements(bottom, (Anchor::Bottom, bottom_split), target, left, window, cx);
+        let columns = self.stripe_bounds.clone();
+        let column_id = if left { stripe_drag::LEFT_COLUMN } else { stripe_drag::RIGHT_COLUMN };
         stripe
-            .on_drop(cx.listener(move |this, drag: &docking::ToolDrag, window, cx| {
-                this.dock_at(drag.0, side, false, window, cx);
-            }))
+            .relative()
+            // The column's bounds, for the drop zones (`StripeV2.containsPoint`).
+            .child(
+                gpui::canvas(move |bounds, _, _| _ = columns.borrow_mut().insert(column_id, bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .child(div().flex_1())
-            .children(bottom.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)))
+            .children(bottom)
+    }
+
+    /// A stripe group's buttons top to bottom, with the dragged button's slot when the drop goes
+    /// there (`AbstractDroppableStripe.layoutDragButton`).
+    fn stripe_group_elements(
+        &self,
+        group: Vec<&ToolWindowInfo>,
+        (anchor, split): (Anchor, bool),
+        target: Option<stripe_drag::DropTarget>,
+        left: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let theme = cx.theme();
+        let mut elements: Vec<gpui::AnyElement> = group.into_iter().map(|tw| self.stripe_button(tw, left, window, cx)).collect();
+        if let Some(target) = target.filter(|t| t.anchor == anchor && t.split == split) {
+            let slot = stripe_drag::drop_slot(theme, left);
+            // A slot of the empty split half shows the placeholder over it.
+            let slot = if split && anchor != Anchor::Bottom && elements.is_empty() {
+                slot.relative().child(stripe_drag::split_placeholder(theme).absolute().top_0().left_0())
+            } else {
+                slot
+            };
+            elements.insert(target.slot.min(elements.len()), slot.into_any_element());
+        }
+        elements
     }
 
     /// `ShowMoreToolWindowsAction`: the tool windows without a stripe button
@@ -3120,14 +3188,29 @@ impl Workbench {
         let id = tw.id;
         let active = tw.visible && self.is_active(id, window, cx);
         let bounds = self.stripe_bounds.clone();
-        let (anchor, split) = (tw.anchor, tw.split);
+        let (workbench, drag_icon) = (cx.weak_entity(), tw.icon);
         stripe_cell(theme, left)
             .id(SharedString::from(format!("drag-{id}")))
-            .on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag))
-            .on_drop(cx.listener(move |this, drag: &docking::ToolDrag, window, cx| {
-                cx.stop_propagation();
-                this.dock_at(drag.0, anchor, split, window, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| this.stripe_press = Some(event.position)),
+            )
+            // `ToolWindowDragHelper.startDrag`: the button's image where the button was, the point
+            // pressed under the pointer. gpui starts the drag a few pixels on, from where it is then.
+            .on_drag(docking::ToolDrag(id), move |_, offset, _, cx| {
+                let grab = workbench
+                    .update(cx, |this, cx| {
+                        let cell = this.stripe_bounds.borrow().get(id).copied();
+                        let grab = match (this.stripe_press, cell) {
+                            (Some(press), Some(cell)) => press - cell.origin,
+                            _ => offset,
+                        };
+                        this.start_stripe_drag(id, grab, cx);
+                        grab
+                    })
+                    .unwrap_or(offset);
+                cx.new(|_| stripe_drag::StripeDragImage { icon: drag_icon, left, shift: offset - grab })
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -3150,6 +3233,7 @@ impl Workbench {
             )
             .child(
                 ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
+                    .draggable()
                     .tooltip(tw.title.clone())
                     .size(stripe_button_size(theme, left))
                     .icon_size(tool_window::stripe::icon_size(theme))
@@ -3200,7 +3284,17 @@ impl Workbench {
         let merged = in_float && cfg!(target_os = "macos");
         let header = div()
             .id(SharedString::from(format!("drag-header-{id}")))
-            .when(!in_float, |header| header.on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag)))
+            // The header drags too (`isHeaderDraggingEnabled`), with the stripe button's image a
+            // quarter of its size from the pointer (`startDrag`'s `initialOffset`).
+            .when(!in_float, |header| {
+                let (workbench, drag_icon, cell) = (cx.weak_entity(), tw.icon, tool_window::stripe::button_size(theme));
+                let left = tw.anchor != Anchor::Right && !(tw.anchor == Anchor::Bottom && tw.split);
+                header.on_drag(docking::ToolDrag(id), move |_, offset, _, cx| {
+                    let grab = gpui::point(cell.width / 4., cell.height / 4.);
+                    workbench.update(cx, |this, cx| this.start_stripe_drag(id, grab, cx)).ok();
+                    cx.new(|_| stripe_drag::StripeDragImage { icon: drag_icon, left, shift: offset - grab })
+                })
+            })
             // `ToolWindowContentUi`'s `PopupHandler` on the header's empty space and title.
             .on_mouse_down(
                 MouseButton::Right,
@@ -3479,7 +3573,18 @@ impl Workbench {
         let islands: Vec<AnyElement> = visible
             .into_iter()
             .map(|tw| {
-                island(theme, tool_window::background(theme), self.render_tool_window(tw, window, cx)).flex_1().min_h_0().into_any_element()
+                let (record, id) = (self.island_bounds.clone(), tw.id);
+                island(theme, tool_window::background(theme), self.render_tool_window(tw, window, cx))
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(id, bounds), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .into_any_element()
             })
             .collect();
         Some(column.children(islands))
@@ -3728,7 +3833,9 @@ fn stripe_cell(theme: &Theme, left: bool) -> Div {
 
 /// `StripeButtonSeparator`, between a stripe's buttons and those of its split half: 11 pixels high,
 /// with a 24 pixel line at half its height, centered between the buttons' icon paddings.
-fn stripe_separator(theme: &Theme, left: bool) -> Div {
+/// During a drop it takes `ToolWindow.Stripe.DragAndDrop.separatorColor` when the drop added it
+/// (`dndState`, `stripeSeparatorColor`).
+fn stripe_separator(theme: &Theme, left: bool, drop_added: bool) -> Div {
     const HEIGHT: f32 = 11.;
     const LINE_WIDTH: f32 = 24.;
     let cell = tool_window::stripe::button_size(theme);
@@ -3736,7 +3843,11 @@ fn stripe_separator(theme: &Theme, left: bool) -> Div {
     let area = f32::from(cell.width - padding.left - padding.right);
     let x = f32::from(padding.left) + ((area - LINE_WIDTH) / 2.).floor();
     div().w(cell.width).h(px(HEIGHT)).flex_none().relative().child(
-        div().absolute().left(px(x)).top(px((HEIGHT / 2.).floor())).w(px(LINE_WIDTH)).h(px(1.)).bg(tool_window::stripe::separator(theme)),
+        div().absolute().left(px(x)).top(px((HEIGHT / 2.).floor())).w(px(LINE_WIDTH)).h(px(1.)).bg(if drop_added {
+            theme.color_or("ToolWindow.Stripe.DragAndDrop.separatorColor", 0x548AF7)
+        } else {
+            tool_window::stripe::separator(theme)
+        }),
     )
 }
 
@@ -3752,6 +3863,10 @@ impl Render for Workbench {
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
         self.commit_view.update(cx, |view, cx| view.set_last_active_file(active_file, cx));
+        // A drag gpui ended without a drop here (`processDragCancel`).
+        if self.stripe_drag.is_some() && !cx.has_active_drag() {
+            self.stripe_drag = None;
+        }
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -3772,8 +3887,17 @@ impl Render for Workbench {
         // background painted inside would cover the island's corners.
         // Stretched by its row: a full height plus the island's margins would overflow the row and
         // push the bottom corners under the status bar.
-        let editor =
-            editor_island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone()).flex_1().min_w_0();
+        let record = self.island_bounds.clone();
+        let editor = editor_island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
+            .flex_1()
+            .min_w_0()
+            .child(
+                gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(stripe_drag::EDITOR, bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            );
         let gap = islands::margin(cx.theme());
         let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
         let right_divider = right.is_some().then(|| divider(Anchor::Right, gap));
@@ -3786,6 +3910,17 @@ impl Render for Workbench {
             .flex_col()
             .bg(background)
             .on_drag_move(cx.listener(Self::drag_divider))
+            // `ToolWindowDragHelper`: a tool window dragged by its stripe button or header, dropped
+            // anywhere in the frame, or outside it.
+            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<docking::ToolDrag>, window, cx| {
+                let id = event.drag(cx).0;
+                this.stripe_drag_moved(id, event.event.position, window, cx)
+            }))
+            .on_drop(cx.listener(|this, _: &docking::ToolDrag, window, cx| this.stripe_drag_dropped(None, window, cx)))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| this.stripe_drag_dropped(Some(event.position), window, cx)),
+            )
             // The mouse starts the balloons' timers (`BalloonImpl`'s AWT event listener).
             .on_mouse_move(
                 cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))),
@@ -3916,6 +4051,7 @@ impl Render for Workbench {
                     .child(self.render_stripe(Anchor::Right, window, cx)),
             )
             .child(self.render_status_bar(cx))
+            .children(self.render_stripe_drag_overlay(window, cx))
             .children(self.context_menu.render(window))
     }
 }
@@ -4488,6 +4624,9 @@ impl Workbench {
                         .map(|[x, y, w, h]| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))));
                 }
             }
+            // `WindowInfo.order`: the stripes' order as saved, those it doesn't list after.
+            let position = |id: &str| rows.iter().position(|row| row[0] == id).unwrap_or(usize::MAX);
+            self.tool_windows.sort_by_key(|t| position(t.id));
         }
         // Saved before floating was kept per tool window: the floating ones, then shown.
         if let Some(floats) = data["floating"].as_array() {

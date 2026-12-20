@@ -64,16 +64,6 @@ impl Render for Detached {
     }
 }
 impl Workbench {
-    pub(super) fn dock_at(&mut self, id: &'static str, anchor: Anchor, split: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.redock(id, window, cx);
-        self.hide_tool_window(id, window, cx);
-        if let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) {
-            tool.anchor = anchor;
-            tool.split = split;
-            tool.on_stripe = true;
-        }
-        self.show_tool_window(id, window, cx);
-    }
     /// `DockToolWindowAction` and the Dock Pinned view mode: the tool window goes back to its place
     /// in the frame, shown if it was.
     pub(super) fn redock(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
