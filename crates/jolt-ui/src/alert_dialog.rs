@@ -40,8 +40,34 @@ actions!(alert_dialog, [CancelAlert, ConfirmAlert]);
 
 const KEY_CONTEXT: &str = "AlertDialog";
 
+/// Escape and Enter, and Tab and Shift+Tab through the dialog's components (`DialogWrapper`'s
+/// focus traversal, as [`crate::dialog`]'s).
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CancelAlert, Some(KEY_CONTEXT)), KeyBinding::new("enter", ConfirmAlert, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", CancelAlert, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        // macOS (`RootPane.defaultButtonWindowKeyBindings`): Ctrl+Enter and Cmd+Enter too.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", crate::dialog::FocusNextComponent, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", crate::dialog::FocusPreviousComponent, Some(KEY_CONTEXT)),
+    ]);
+}
+
+/// The option whose button has the focus when the dialog opens. On macOS
+/// `AlertDialog.getPreferredFocusedComponent`: the first option, in the options' order, that isn't
+/// the default one or, with three options or more, Cancel (`Messages.getCancelButton`); elsewhere
+/// none, and the dialog focuses its default button (`DialogWrapperPeerImpl`).
+fn preferred_focus(options: &[SharedString], default: usize) -> usize {
+    if !cfg!(target_os = "macos") {
+        return default;
+    }
+    // `sortActionsOnMac` reverses the buttons and the check reverses them back.
+    (0..options.len())
+        .find(|&index| index != default && (options.len() < 3 || crate::mnemonic::dialog_button_label(&options[index]) != "Cancel"))
+        .unwrap_or(default)
 }
 
 /// The icon at the dialog's left (`getIcon`: `General.*Dialog`).
@@ -93,6 +119,8 @@ pub struct AlertDialog {
     help: bool,
     on_close: Option<CloseHandler>,
     focus_handle: FocusHandle,
+    /// The options' buttons' focus handles.
+    button_focus: Vec<FocusHandle>,
 }
 
 impl Focusable for AlertDialog {
@@ -235,6 +263,7 @@ impl AlertDialog {
         };
         let AlertOptions { title, options, default, icon, help, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
+        let (option_count, preferred) = (options.len(), preferred_focus(&options, default));
         cx.open_window(window_options, move |window, cx| {
             // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the
             // root pane's border on the window in a dark theme.
@@ -251,8 +280,10 @@ impl AlertDialog {
                 help,
                 on_close: Some(on_close),
                 focus_handle: cx.focus_handle(),
+                button_focus: (0..option_count).map(|_| cx.focus_handle()).collect(),
             });
-            window.focus(&dialog.focus_handle(cx), cx);
+            let focus = dialog.read(cx).button_focus.get(preferred).cloned().unwrap_or_else(|| dialog.focus_handle(cx));
+            window.focus(&focus, cx);
             dialog
         })
         .detach();
@@ -336,6 +367,7 @@ impl Render for AlertDialog {
                 .justify_center()
                 .child(
                     Button::new(("alert-button", index), label)
+                        .focus_handle(self.button_focus[index].clone())
                         .default_button(index == self.default)
                         .min_width(width)
                         .on_click(cx.listener(move |this, _, window, cx| this.close(Some(index), window, cx))),
@@ -361,6 +393,8 @@ impl Render for AlertDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
+            .on_action(|_: &crate::dialog::FocusNextComponent, window, cx| window.focus_next(cx))
+            .on_action(|_: &crate::dialog::FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .size_full()
             .relative()
             .bg(background)

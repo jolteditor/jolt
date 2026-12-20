@@ -47,6 +47,11 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", CancelDialog, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", ConfirmDialog, Some(KEY_CONTEXT)),
+        // macOS (`RootPane.defaultButtonWindowKeyBindings`): Ctrl+Enter and Cmd+Enter too.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-enter", ConfirmDialog, Some(KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-enter", ConfirmDialog, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNextComponent, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", FocusPreviousComponent, Some(KEY_CONTEXT)),
     ]);
@@ -185,6 +190,8 @@ pub struct DialogWrapper {
     error_shown: bool,
     on_close: Option<CloseHandler>,
     focus_handle: FocusHandle,
+    /// The south panel's buttons' focus handles: the left side's, then the right side's.
+    button_focus: Vec<FocusHandle>,
 }
 
 impl Focusable for DialogWrapper {
@@ -282,6 +289,7 @@ impl DialogWrapper {
             ..
         } = options;
         let on_close: CloseHandler = Box::new(on_close);
+        let (left_count, right_count) = (left_buttons.len(), buttons.len());
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
             let dialog = cx.new(|cx| Self {
@@ -303,6 +311,14 @@ impl DialogWrapper {
                 error_shown: false,
                 on_close: Some(on_close),
                 focus_handle: cx.focus_handle(),
+                button_focus: (0..left_count + right_count).map(|_| cx.focus_handle()).collect(),
+            });
+            // `DialogWrapperPeerImpl`: the preferred component, else the root pane's default
+            // button, if enabled.
+            let focus = focus.or_else(|| {
+                let dialog = dialog.read(cx);
+                let default = dialog.buttons.iter().position(|button| button.default && button.is_enabled(cx))?;
+                Some(dialog.button_focus[left_count + default].clone())
             });
             let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
@@ -492,6 +508,7 @@ impl Render for DialogWrapper {
             .flat_map(|(index, button)| {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
                 let element = Button::new(("dialog-left-button", index), button.text(cx))
+                    .focus_handle(self.button_focus[index].clone())
                     .enabled(button.is_enabled(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)))
                     .into_any_element();
@@ -510,7 +527,8 @@ impl Render for DialogWrapper {
             .flat_map(|(index, button)| {
                 let gap = (index > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
                 let element = if button.options.is_empty() {
-                    let element = Button::new(("dialog-button", index), button.text(cx));
+                    let element = Button::new(("dialog-button", index), button.text(cx))
+                        .focus_handle(self.button_focus[self.left_buttons.len() + index].clone());
                     let element = if button.unported { element.unported() } else { element };
                     element
                         .default_button(button.default)
@@ -519,6 +537,7 @@ impl Render for DialogWrapper {
                         .into_any_element()
                 } else {
                     crate::button::OptionButton::new(("dialog-button", index), button.text(cx))
+                        .focus_handle(self.button_focus[self.left_buttons.len() + index].clone())
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))

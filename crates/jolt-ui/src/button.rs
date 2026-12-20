@@ -2,13 +2,17 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaButtonUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaButtonPainter.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaButtonBorder.kt
 
 //! A push button (`DarculaButtonUI`): three pixels of focus room around a 28 pixel body with an
 //! arc of 8, at least 72 wide. A regular button is an outline; the default button is filled; a
-//! disabled one has a dimmer outline and text.
+//! disabled one has a dimmer outline and text. An enabled button takes the focus, as a `JButton`
+//! does: Tab reaches it, a press focuses it (`BasicButtonListener`), Space presses it (the
+//! `Button.focusInputMap` of the base look and feel), and it shows the focus ring while its
+//! window is active.
 
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
@@ -39,6 +43,11 @@ pub struct Button {
     /// `JButton.textColor`), in place of the theme's.
     custom: Option<Colors>,
     on_click: Option<ClickHandler>,
+    /// The focus handle, when its owner focuses the button itself (`requestFocus`,
+    /// `getPreferredFocusedComponent`); else the button keeps one of its own.
+    focus: Option<FocusHandle>,
+    /// Whether the button takes the focus (`setFocusable`).
+    focusable: bool,
 }
 
 impl Button {
@@ -59,7 +68,21 @@ impl Button {
             custom: None,
             on_click: None,
             unported: false,
+            focus: None,
+            focusable: true,
         }
+    }
+
+    /// Takes the focus through `handle`, which its owner can focus (`requestFocus`).
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
+    }
+
+    /// Whether the button takes the focus (`setFocusable`); it does by default.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
     }
 
     /// A square button with an icon (`FixedSizeButton`, as a browse button: `General.Ellipsis`).
@@ -139,6 +162,7 @@ fn colors(theme: &Theme, default: bool, enabled: bool) -> Colors {
 
 impl Button {
     fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = take_focus(&self.id, self.focus.clone(), self.focusable && self.enabled, window, cx);
         let width = if self.icon.is_some() { HEIGHT } else { Self::width(&self.label, window, cx).max(self.min_width) };
         let theme = cx.theme();
         let colors = match self.custom {
@@ -156,25 +180,19 @@ impl Button {
         // ...and its height the same way (`layoutCompoundLabel`).
         let baseline = metrics.label_baseline(INSETS as i32, 28);
 
-        let mut body = div()
-            .absolute()
-            .left(px(INSETS))
-            .top(px(INSETS))
-            .w(px(body_width))
-            .h(px(28.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(colors.border);
-        if let Some(fill) = colors.fill {
-            body = body.bg(fill);
-        }
+        let ring = focus_ring(focus.as_ref(), self.default, window, cx);
+        let border = match ring {
+            Some((true, ..)) if self.custom.is_none() => cx.theme().color_or("Button.default.focusedBorderColor", 0x537699),
+            _ => colors.border,
+        };
+        let body = body_layers(body_width, colors.fill, border, ring, cx);
         let mut button = div()
             .id(self.id)
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(HEIGHT))
-            .child(body)
+            .children(body)
             .children(self.icon.clone().map(|icon| {
                 // `BasicButtonUI` centers the icon in the body.
                 let offset = INSETS + ((28 - 16) / 2) as f32;
@@ -193,14 +211,144 @@ impl Button {
                     .whitespace_nowrap()
                     .child(self.label),
             );
-        if self.enabled {
-            button = button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-            if let Some(handler) = self.on_click {
-                button = button.on_click(handler);
-            }
+        button = match focus {
+            Some(focus) => with_focus(button, focus, None),
+            None if self.enabled => button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
+            None => button,
+        };
+        if self.enabled
+            && let Some(handler) = self.on_click
+        {
+            button = button.on_click(handler);
         }
         button
     }
+}
+
+/// The focus handle of an enabled, focusable button: the one its owner gave it, else one kept for
+/// it by its id. None when it doesn't take the focus (a disabled component isn't accepted by
+/// the focus traversal policy).
+pub(crate) fn take_focus(
+    id: &ElementId,
+    given: Option<FocusHandle>,
+    takes: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<FocusHandle> {
+    takes.then(|| match given {
+        Some(handle) => handle.tab_stop(true),
+        None => window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone(),
+    })
+}
+
+/// The ring a focused button shows (Swing has no focus owner in an inactive window), as
+/// `DarculaButtonPainter.paintBorder` with the New UI's `DarculaButtonBorder` paints it: whether it
+/// is the default button's, its arc and its color. A regular button has `paintComponentBorder`
+/// with `Outline.focus` on its body (`Component.arc`) in place of its outline; the default one
+/// keeps its outline, in `Button.default.focusedBorderColor`, inside `paintOutlineBorder`'s ring
+/// (`Outline.defaultButton`, `Button.arc`) a pixel in from its bounds.
+fn focus_ring(focus: Option<&FocusHandle>, default: bool, window: &Window, cx: &App) -> Option<(bool, f32, gpui::Hsla)> {
+    let focused = focus.is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
+    let theme = cx.theme();
+    focused.then(|| {
+        if default {
+            (true, theme.int("Button.arc", 6) as f32, theme.color_or("Button.default.focusColor", 0x43688C))
+        } else {
+            (false, theme.int("Component.arc", 5) as f32, theme.color_or("Component.focusColor", 0x3871E1))
+        }
+    })
+}
+
+/// The body's layers, `width` wide in the focus room, in the order Swing paints them: the fill
+/// (`DarculaButtonUI.paintContents`, a `RoundRectangle2D` of `Button.arc` inside the focus room),
+/// the focus ring, then the outline (`DarculaButtonPainter.paintBorder`: [`darcula::button_outline`]
+/// a pixel in from the bounds). A regular button's focus ring replaces its outline.
+fn body_layers(
+    width: f32,
+    fill: Option<gpui::Hsla>,
+    border: gpui::Hsla,
+    ring: Option<(bool, f32, gpui::Hsla)>,
+    cx: &App,
+) -> Vec<gpui::AnyElement> {
+    let mut layers = Vec::new();
+    let arc = cx.theme().int("Button.arc", 6) as f32;
+    if let Some(fill) = fill {
+        let body = div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width)).h(px(28.)).rounded(px(arc / 2.));
+        layers.push(body.bg(fill).into_any_element());
+    }
+    if let Some((default, arc, color)) = ring {
+        layers.push(ring_canvas(default, arc, color).into_any_element());
+    }
+    if !matches!(ring, Some((false, ..))) {
+        let outline = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let path = crate::darcula::button_outline(x + 1., y + 1., w - 2., h - 2., arc, crate::darcula::BW);
+                crate::java2d::fill_even_odd(&path, border, bounds, window, cx);
+            },
+        )
+        .absolute()
+        .size_full();
+        layers.push(outline.into_any_element());
+    }
+    layers
+}
+
+/// Paints [`focus_ring`]'s ring across the button's bounds.
+fn ring_canvas(default: bool, arc: f32, color: gpui::Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            use crate::darcula;
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let path = if default {
+                darcula::do_paint(x + 1., y + 1., w - 2., h - 2., arc, darcula::BW)
+            } else {
+                darcula::component_border(x + INSETS, y + INSETS, w - 2. * INSETS, h - 2. * INSETS, true, darcula::BW, arc)
+            };
+            crate::java2d::fill_even_odd(&path, color, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+type SharedClick = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type SharedArrow = std::rc::Rc<dyn Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App)>;
+
+pub(crate) type DownHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// A focusable button's handling: it holds the focus; a press focuses it
+/// (`BasicButtonListener.mousePressed`); Space presses it (gpui's keyboard click), but Enter
+/// doesn't: Enter is the dialog's (its default button, `JRootPane`'s binding), and a binding that
+/// takes it has had it by the time the button sees it. `on_down` handles Down
+/// (`BasicOptionButtonUI`'s show popup shortcut).
+pub(crate) fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down: Option<DownHandler>) -> gpui::Stateful<gpui::Div> {
+    let pressed = focus.clone();
+    button
+        .track_focus(&focus)
+        .capture_key_down(move |event, window, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            match event.keystroke.key.as_str() {
+                "enter" => window.prevent_default(),
+                "down" => {
+                    if let Some(on_down) = &on_down {
+                        on_down(window, cx);
+                        cx.stop_propagation();
+                    }
+                }
+                _ => {}
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.prevent_default();
+            window.focus(&pressed, cx);
+        })
 }
 
 /// The help button's size: its 22 pixel circle inside the button insets
@@ -246,11 +394,19 @@ pub struct OptionButton {
     enabled: bool,
     on_click: Option<ClickHandler>,
     on_arrow: Option<ArrowHandler>,
+    /// As [`Button`]'s: the focus handle its owner focuses, if it has one.
+    focus: Option<FocusHandle>,
 }
 
 impl OptionButton {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), default: false, enabled: true, on_click: None, on_arrow: None }
+        Self { id: id.into(), label: label.into(), default: false, enabled: true, on_click: None, on_arrow: None, focus: None }
+    }
+
+    /// Takes the focus through `handle`, which its owner can focus (`requestFocus`).
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
     }
 
     pub fn default_button(mut self, default: bool) -> Self {
@@ -291,6 +447,7 @@ const LINE_WIDTH: f32 = 1.;
 
 impl RenderOnce for OptionButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
         let main_width = Button::width(&self.label, window, cx);
         let arrow_width = Self::arrow_width(cx);
         let width = main_width + arrow_width;
@@ -326,18 +483,14 @@ impl RenderOnce for OptionButton {
                 icon
             }
         };
-        let mut body = div()
-            .absolute()
-            .left(px(INSETS))
-            .top(px(INSETS))
-            .w(px(width - 2. * INSETS))
-            .h(px(28.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(colors.border);
-        if let Some(fill) = colors.fill {
-            body = body.bg(fill);
-        }
+        // `DarculaOptionButtonUI` borders the option button with the main button's border, so it
+        // shows a button's focus ring.
+        let ring = focus_ring(focus.as_ref(), self.default, window, cx);
+        let border = match ring {
+            Some((true, ..)) => cx.theme().color_or("Button.default.focusedBorderColor", 0x537699),
+            _ => colors.border,
+        };
+        let body = body_layers(width - 2. * INSETS, colors.fill, border, ring, cx);
         let id = self.id;
         let mut main =
             div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(HEIGHT));
@@ -348,26 +501,41 @@ impl RenderOnce for OptionButton {
             .top_0()
             .w(px(arrow_width))
             .h(px(HEIGHT));
+        // The keyboard presses the main part (Space) and opens the options (Down).
+        let mut keyboard_click: Option<ClickHandler> = None;
+        let mut on_down: Option<DownHandler> = None;
         if self.enabled {
             if let Some(handler) = self.on_click {
-                main = main.on_click(handler);
+                let handler: SharedClick = std::rc::Rc::from(handler);
+                let main_handler = handler.clone();
+                main = main.on_click(move |event, window, cx| main_handler(event, window, cx));
+                keyboard_click = Some(Box::new(move |event, window, cx| {
+                    if event.is_keyboard() {
+                        handler(event, window, cx)
+                    }
+                }));
             }
             if let Some(handler) = self.on_arrow {
+                let handler: SharedArrow = std::rc::Rc::from(handler);
                 let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
                 let recorded = bounds.clone();
+                let (down_bounds, down_handler) = (bounds.clone(), handler.clone());
+                on_down = Some(Box::new(move |window, cx| down_handler(down_bounds.get(), window, cx)));
                 arrow = arrow
                     .child(gpui::canvas(move |b, _, _| recorded.set(b), |_, _, _, _| {}).absolute().size_full())
                     .on_click(move |_, window, cx| handler(bounds.get(), window, cx));
             }
         }
-        div()
-            .id(id)
-            .relative()
-            .flex_none()
-            .w(px(width))
-            .h(px(HEIGHT))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(body)
+        let mut button = div().id(id).relative().flex_none().w(px(width)).h(px(HEIGHT));
+        button = match focus {
+            Some(focus) => with_focus(button, focus, on_down),
+            None => button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
+        };
+        if let Some(handler) = keyboard_click {
+            button = button.on_click(handler);
+        }
+        button
+            .children(body)
             .child(
                 div()
                     .absolute()

@@ -414,6 +414,10 @@ struct Frame {
     block: Option<crate::column::Block>,
     selection: Option<(Position, Position)>,
     focused: bool,
+    /// Whether the selection is painted (`EditorImpl.isPaintSelection`): a one-line editor's only
+    /// while it has the focus (`isSelectionPaintedOnlyWithFocus`; Swing has no focus owner in an
+    /// inactive window).
+    paint_selection: bool,
     /// The visible search matches, and those parts of them outside the selection, which wins
     /// where they overlap (`IterationState`: the higher layer's background).
     matches: Vec<(Position, Position)>,
@@ -1891,6 +1895,7 @@ impl Editor {
             block: self.block(),
             selection: self.selection().map(span),
             focused: self.focus_handle.is_focused(window),
+            paint_selection: !self.one_line || (self.focus_handle.contains_focused(window, cx) && window.is_window_active()),
             matches: matches.into_iter().map(span).collect(),
             match_fills: match_fills.into_iter().map(span).collect(),
             current_match: current_match.map(span),
@@ -2191,7 +2196,7 @@ impl Frame {
                 self.fill_rows(&rows, color, text_area, window);
             }
         }
-        if !selection.is_empty() {
+        if !selection.is_empty() && self.paint_selection {
             let color = if self.focused { self.colors.selection } else { self.colors.selection_inactive };
             self.fill_rows(&selection, color, text_area, window);
         }

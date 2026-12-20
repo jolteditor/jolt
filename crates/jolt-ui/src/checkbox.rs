@@ -10,8 +10,8 @@
 //! out the same way with the theme's radio icons.
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, px,
+    App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
 use crate::text_metrics::java_string_width;
@@ -37,6 +37,8 @@ pub struct CheckBox {
     checked: bool,
     enabled: bool,
     focused: bool,
+    /// The focus handle its owner focuses, if it has one; else the box keeps one of its own.
+    focus: Option<FocusHandle>,
     radio: bool,
     /// The text's lines after the first, when it wraps (multi-line `<html>` text).
     more_lines: Vec<SharedString>,
@@ -64,6 +66,7 @@ impl CheckBox {
             checked,
             enabled: true,
             focused: false,
+            focus: None,
             radio: false,
             more_lines: Vec::new(),
             on_toggle: None,
@@ -97,8 +100,15 @@ impl CheckBox {
         self
     }
 
+    /// Shows the focused icon whether or not the box has the focus.
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// Takes the focus through `handle`, which its owner can focus (`requestFocus`).
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
         self
     }
 
@@ -117,11 +127,15 @@ impl CheckBox {
 
 impl CheckBox {
     fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A `JCheckBox` takes the focus as a button does (`crate::button`): Tab reaches it, a press
+        // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
+        let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
+        let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
         let width = Self::width(&self.label, window, cx);
         let theme = cx.theme();
         // `LafIconLookup`: checkBox|radio, then [Selected][Focused|Disabled].
         let base = if self.radio { "radio" } else { "checkBox" };
-        let state = match (self.checked, self.enabled, self.focused) {
+        let state = match (self.checked, self.enabled, focused) {
             (false, false, _) => "Disabled",
             (true, false, _) => "SelectedDisabled",
             (false, true, false) => "",
@@ -175,14 +189,16 @@ impl CheckBox {
                     .whitespace_nowrap()
                     .child(self.label),
             );
+        check = match focus {
+            Some(focus) => crate::button::with_focus(check, focus, None),
+            None => check.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
+        };
         if self.enabled
             && !(self.radio && self.checked)
             && let Some(handler) = self.on_toggle
         {
             let checked = self.checked;
-            check = check
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| handler(!checked, window, cx));
+            check = check.on_click(move |_, window, cx| handler(!checked, window, cx));
         }
         check
     }

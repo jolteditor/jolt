@@ -52,6 +52,16 @@ pub fn component_rectangle(x: f32, y: f32, width: f32, height: f32, arc: f32, th
     path
 }
 
+/// `DarculaButtonPainter.paintBorder`'s outline: the ring between the `RoundRectangle2D` of `arc`
+/// `bw` in from the bounds and the one `LW` further in, whose arc is `LW` less.
+pub fn button_outline(x: f32, y: f32, width: f32, height: f32, arc: f32, bw: f32) -> Vec<Segment> {
+    let mut path = round_rectangle(x + bw, y + bw, width - bw * 2., height - bw * 2., arc, arc);
+    let inner_arc = if arc > LW { arc - LW } else { 0. };
+    let inset = bw + LW;
+    path.extend(round_rectangle(x + inset, y + inset, width - inset * 2., height - inset * 2., inner_arc, inner_arc));
+    path
+}
+
 /// `DarculaNewUIUtil.paintComponentBorder` without an outline, enabled: the focus ring `bw`
 /// wide when focused, else the outline `LW` wide. Paint it in `Component.focusColor` or
 /// `getOutlineColor`.

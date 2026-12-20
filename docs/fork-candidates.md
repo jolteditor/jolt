@@ -537,12 +537,3 @@ be rediscovered.
 - **Fork** could measure the text the button shows, so the same button has one width whichever
   bundle its text comes from.
 
-### Message dialogs focus a button by its position, not its option
-
-- **Community**'s `AlertDialog.getPreferredFocusedComponent` (macOS only) walks the buttons in
-  reverse and skips the one whose position in that walk equals the default option's index, and
-  with three or more buttons the one whose text is CommonBundle's Cancel. The position and the
-  index agree only for the common orders.
-- **Jolt** doesn't port it yet: its buttons can't take the focus (see `docs/features.md`).
-- **Fork** could pick the focused button by option: the first one that isn't the default or the
-  cancel option.
