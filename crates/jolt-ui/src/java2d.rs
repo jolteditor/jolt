@@ -176,6 +176,51 @@ pub fn fill_even_odd(segments: &[Segment], color: Hsla, clip: Bounds<Pixels>, wi
     window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
 }
 
+/// Fills `segments` with the even-odd rule in a vertical `GradientPaint`: `start` at `from_y`,
+/// `end` at `to_y` (window coordinates), each kept beyond its end, clipped to `clip`.
+pub fn fill_even_odd_gradient(
+    segments: &[Segment],
+    (start, from_y): (Hsla, f32),
+    (end, to_y): (Hsla, f32),
+    clip: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if start == end {
+        return fill_even_odd(segments, start, clip, window, cx);
+    }
+    let scale = window.scale_factor();
+    let left = (f32::from(clip.origin.x) * scale).round();
+    let top = (f32::from(clip.origin.y) * scale).round();
+    let width = (f32::from(clip.size.width) * scale).round() as i32;
+    let height = (f32::from(clip.size.height) * scale).round() as i32;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let d = path_data(segments, scale, (left, top), false);
+    let stop = |color: Hsla| {
+        let rgba = color.to_rgb();
+        let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+        format!(
+            r##"stop-color="#{:02X}{:02X}{:02X}" stop-opacity="{}""##,
+            channel(rgba.r),
+            channel(rgba.g),
+            channel(rgba.b),
+            rgba.a.clamp(0., 1.)
+        )
+    };
+    let (y1, y2) = (from_y * scale - top, to_y * scale - top);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="{y1}" x2="0" y2="{y2}"><stop offset="0" {}/><stop offset="1" {}/></linearGradient></defs><path d="{d}" fill="url(#g)" fill-rule="evenodd"/></svg>"##,
+        stop(start),
+        stop(end)
+    );
+    let Some(image) = rasterize(svg, width, height, cx) else { return };
+    let bounds =
+        Bounds::new(gpui::point(px(left / scale), px(top / scale)), gpui::size(px(width as f32 / scale), px(height as f32 / scale)));
+    window.paint_image(bounds, bounds, Default::default(), image, 0, false).ok();
+}
+
 /// A quadratic curve as the cubic one it is, from `from`.
 pub fn quad(from: (f32, f32), control: (f32, f32), to: (f32, f32)) -> Segment {
     let c1 = (from.0 + 2. / 3. * (control.0 - from.0), from.1 + 2. / 3. * (control.1 - from.1));

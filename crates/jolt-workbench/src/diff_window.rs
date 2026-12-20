@@ -23,6 +23,7 @@ impl DiffWindow {
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.chain.get(index).cloned() else { return };
         let count = self.chain.len();
+        let counter = crate::change_diff::counter(&self.chain, index);
         let task = {
             let request = request.clone();
             cx.background_spawn(async move { request.load(None) })
@@ -33,7 +34,10 @@ impl DiffWindow {
                 Ok(texts) => {
                     let title = request.title();
                     window.set_window_title(&title);
-                    let diff = cx.new(|cx| ClipboardDiff::change(title, request.side_titles(), texts, None, (index, count), cx));
+                    // A diff window has no editors for Jump to Source to open the file in.
+                    let place =
+                        crate::clipboard_diff::ChainPlace { chain: (index, count), counter, source_path: None, included: request.included };
+                    let diff = cx.new(|cx| ClipboardDiff::change(title, request.side_titles(), texts, None, place, cx));
                     this._subscription =
                         Some(cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| this.show(event.0, window, cx)));
                     this.diff = Some(diff);

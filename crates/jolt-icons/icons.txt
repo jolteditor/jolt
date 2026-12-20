@@ -179,3 +179,7 @@ platform/icons/src/expui/actions/moveToBottomLeft.svg
 platform/icons/src/expui/actions/moveToBottomRight.svg
 platform/icons/src/expui/actions/moveToRightBottom.svg
 platform/icons/src/expui/actions/moveToRightTop.svg
+
+# The diff viewer's tool chooser (FrameDiffTool.getIcon: AllIcons.Diff.SideBySide and Unified)
+platform/icons/src/expui/diff/sideBySide.svg
+platform/icons/src/expui/diff/unified.svg

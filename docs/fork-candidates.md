@@ -115,6 +115,16 @@ be rediscovered.
 - **Jolt:** `Keymap::parse` in `crates/jolt-actions/src/keymap.rs`.
 - **Fork:** merge the duplicate entries in the keymap.
 
+### The diff's file counter and arrows count different files
+
+- **IntelliJ:** in the Commit view's diff, Compare Previous and Next File move over every file of
+  the changes tree (`ChangeViewDiffRequestProcessor.getSelectionStrategy`), while the Go to Changed
+  File link between them counts only the file's group (`getGroupOrMultiSelectionListSelection`,
+  registry `vcs.diff.preview.scope.navigation.to.group`): with one change and some unversioned
+  files it reads "1 file", disabled, beside an enabled Compare Next File.
+- **Jolt:** `CommitView::diff_chain` and `change_diff::counter` in `crates/jolt-workbench`.
+- **Fork:** count what the arrows move over, or scope the arrows to the group too.
+
 ### A moving pointer keeps a tooltip up for good
 
 - **IntelliJ:** `HelpTooltip` keeps one alarm (`popupAlarm`) for showing and hiding. Once the tooltip

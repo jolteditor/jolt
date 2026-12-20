@@ -33,9 +33,29 @@ pub(crate) struct ChangeRequest {
     pub staging: bool,
     /// Titles that replace the revisions' (`DiffActionExecutor`'s).
     pub titles: Option<[String; 2]>,
+    /// Whether the commit includes the change, for the commit view's changes
+    /// (`LocalChangeListDiffRequest`'s inclusion).
+    pub included: Option<bool>,
+    /// The group the change counts in for the files counter: the run of the chain's requests
+    /// with the same group around the shown one.
+    pub group: usize,
+}
+
+/// The files counter's place and count for `chain[index]`: its position in the run of requests
+/// sharing its group (`DiffFilesCounterState` of the group's `ListSelection`).
+pub(crate) fn counter(chain: &[ChangeRequest], index: usize) -> (usize, usize) {
+    let Some(group) = chain.get(index).map(|request| request.group) else { return (0, 0) };
+    let start = chain[..index].iter().rposition(|request| request.group != group).map_or(0, |i| i + 1);
+    let end = chain[index..].iter().position(|request| request.group != group).map_or(chain.len(), |i| index + i);
+    (index - start, end - start)
 }
 
 impl ChangeRequest {
+    /// The file in the work tree the change's right side shows, which Jump to Source opens.
+    pub(crate) fn local_path(&self) -> Option<&Path> {
+        self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
+    }
+
     /// A change in the work tree against `HEAD` (`GitChangeProvider`'s changes): none before for
     /// an added file, none after for a deleted one.
     pub(crate) fn local(root: &Path, change: &jolt_git::Change, head: Option<&str>) -> Self {
@@ -43,12 +63,20 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|head| (Revision::Commit(head.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Local, root.join(&change.path)));
-        Self { root: root.to_path_buf(), before, after, staging: false, titles: None }
+        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0 }
     }
 
     /// An unversioned file (`UnversionedDiffRequestProducer`): nothing before it.
     pub(crate) fn unversioned(root: &Path, path: &Path) -> Self {
-        Self { root: root.to_path_buf(), before: None, after: Some((Revision::Local, root.join(path))), staging: false, titles: None }
+        Self {
+            root: root.to_path_buf(),
+            before: None,
+            after: Some((Revision::Local, root.join(path))),
+            staging: false,
+            titles: None,
+            included: None,
+            group: 0,
+        }
     }
 
     /// The staging area's staged (`compareHeadWithStaged`) or unstaged (`compareStagedWithLocal`)
@@ -61,7 +89,7 @@ impl ChangeRequest {
         } else {
             (Some((Revision::Staged, file.clone())), (!deleted).then(|| (Revision::Local, file)))
         };
-        Self { root: root.to_path_buf(), before, after, staging: true, titles: None }
+        Self { root: root.to_path_buf(), before, after, staging: true, titles: None, included: None, group: 0 }
     }
 
     /// A file against its `HEAD` revision (`DiffActionExecutor.CompareToCurrentExecutor`): the
@@ -74,6 +102,8 @@ impl ChangeRequest {
             after: Some((Revision::Local, file)),
             staging: false,
             titles: Some([head.to_owned(), "Local".to_owned()]),
+            included: None,
+            group: 0,
         }
     }
 
@@ -83,7 +113,7 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|parent| (Revision::Commit(parent.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Commit(hash.to_owned()), root.join(&change.path)));
-        Self { root: root.to_path_buf(), before, after, staging: false, titles: None }
+        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0 }
     }
 
     /// `ChangeDiffRequestProducer.getRequestTitle`: `DiffRequestFactoryImpl.getTitleForModification`.

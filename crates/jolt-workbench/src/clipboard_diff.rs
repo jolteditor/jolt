@@ -9,6 +9,13 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/ChangeDiffRequestProducer.java
 // - platform/diff-impl/src/com/intellij/diff/impl/DiffRequestProcessor.java (getNavigationActions)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/DiffFilesCounterAction.kt
+// - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarPanel.kt
+// - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarUtil.kt
+// - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffToolChooser.kt
+// - platform/diff-impl/src/com/intellij/diff/tools/util/StatusPanel.java
+// - platform/diff-impl/src/com/intellij/diff/actions/impl/OpenInEditorAction.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt (getStatusText)
+// - platform/util/ui/src/com/intellij/ui/paint/RectanglePainter2D.java
 
 //! A snapshot comparison. Aligned rows give the two sides a shared scroll position.
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
@@ -77,6 +84,23 @@ pub(super) struct GoToChange(pub usize);
 
 impl gpui::EventEmitter<GoToChange> for ClipboardDiff {}
 
+/// Where a change's comparison sits in its chain, and what of it the header shows.
+pub(super) struct ChainPlace {
+    /// The shown change's index and the chain's length.
+    pub chain: (usize, usize),
+    /// The files counter's place and count (`change_diff::counter`).
+    pub counter: (usize, usize),
+    /// The right side's file in the work tree, which Jump to Source opens.
+    pub source_path: Option<std::path::PathBuf>,
+    /// Whether the commit includes the change, for the Commit view's changes.
+    pub included: Option<bool>,
+}
+
+/// Emitted to open the right side's file at a line (`Diff.OpenInEditor`).
+pub(super) struct JumpToSource(pub std::path::PathBuf, pub usize);
+
+impl gpui::EventEmitter<JumpToSource> for ClipboardDiff {}
+
 pub(super) struct ClipboardDiff {
     pub title: SharedString,
     /// The shown change's place in its chain and the chain's length (`DiffRequestChain`).
@@ -96,6 +120,17 @@ pub(super) struct ClipboardDiff {
     data: Option<Arc<Comparison>>,
     selected: usize,
     scroll: UniformListScrollHandle,
+    /// The right side's file, which Jump to Source opens (its content's navigatable); none for a
+    /// revision.
+    source_path: Option<std::path::PathBuf>,
+    /// Whether the change is included into the commit, for a local change the commit view shows
+    /// (`LocalChangeListDiffRequest`): all its differences are, or none.
+    included: Option<bool>,
+    /// The files counter's place and count: the shown change's group in the chain.
+    counter: Option<(usize, usize)>,
+    /// Whether Next (true) or Previous Difference was pressed at the file's edge, so that the
+    /// next press moves to that file (`DiffIterationState`).
+    crossing: Option<bool>,
 }
 
 impl ClipboardDiff {
@@ -136,9 +171,10 @@ impl ClipboardDiff {
         [left_title, right_title]: [String; 2],
         [left, right]: [String; 2],
         editor: Option<&gpui::Entity<jolt_editor::Editor>>,
-        chain: (usize, usize),
+        place: ChainPlace,
         cx: &mut Context<Self>,
     ) -> Self {
+        let ChainPlace { chain, counter, source_path, included } = place;
         let (target, snapshot, right, span) = match editor {
             Some(editor) => {
                 let document = editor.read(cx).document().clone();
@@ -176,6 +212,10 @@ impl ClipboardDiff {
             data: None,
             selected: 0,
             scroll: Default::default(),
+            source_path,
+            included,
+            counter: Some(counter),
+            crossing: None,
         }
     }
 
@@ -234,6 +274,10 @@ impl ClipboardDiff {
             data: None,
             selected: 0,
             scroll: Default::default(),
+            source_path: Some(path.to_path_buf()),
+            included: None,
+            counter: None,
+            crossing: None,
         }
     }
 
@@ -314,89 +358,310 @@ impl ClipboardDiff {
         .detach();
     }
 
+    /// `PrevNextDifferenceIterableBase.canGoNext`/`canGoPrev` from the selected change, which
+    /// stands for the caret (the viewer puts it on the first change when it opens).
+    fn can_step_in_file(&self, next: bool) -> bool {
+        let Some(data) = &self.data else { return false };
+        if next { self.selected + 1 < data.changes.len() } else { self.selected > 0 && !data.changes.is_empty() }
+    }
+
+    /// The chain's previous or next file (`PREV_NEXT_FILE_ITERABLE`), which Previous and Next
+    /// Difference move to past the file's last change (`isGoToNextFileOnNextDifference`, on by
+    /// default).
+    fn can_step_file(&self, next: bool) -> bool {
+        self.chain.is_some_and(|(index, count)| if next { index + 1 < count } else { index > 0 })
+    }
+
+    /// `DiffDifferenceNavigationAction.update`.
+    fn can_step(&self, next: bool) -> bool {
+        self.can_step_in_file(next) || self.can_step_file(next)
+    }
+
+    /// `DiffDifferenceNavigationAction.actionPerformed`: to the next or previous change; past the
+    /// last one, the first press only arms the move to the next file (`prepareGoNext`, whose
+    /// "Press again" hint isn't ported) and the second makes it.
     fn step(&mut self, next: bool, cx: &mut Context<Self>) {
-        let Some(data) = &self.data else { return };
-        if data.changes.is_empty() {
+        if self.can_step_in_file(next) {
+            let Some(data) = &self.data else { return };
+            self.selected = if next { self.selected + 1 } else { self.selected - 1 };
+            self.scroll.scroll_to_item(data.changes[self.selected], ScrollStrategy::Center);
+            self.crossing = None;
+            cx.notify();
             return;
         }
-        let n = data.changes.len();
-        self.selected = (self.selected + if next { 1 } else { n - 1 }) % n;
-        self.scroll.scroll_to_item(data.changes[self.selected], ScrollStrategy::Center);
-        cx.notify();
+        let Some((index, _)) = self.chain.filter(|_| self.can_step_file(next)) else { return };
+        if self.crossing == Some(next) {
+            self.crossing = None;
+            cx.emit(GoToChange(if next { index + 1 } else { index - 1 }));
+        } else {
+            self.crossing = Some(next);
+        }
     }
 }
 
-impl Render for ClipboardDiff {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let background = jolt_ui::current_theme::editor::background(theme);
-        let fg = jolt_ui::current_theme::editor::foreground(theme);
-        let divider = theme.color_or("Separator.separatorColor", 0x33353B);
-        let status = match self.data.as_ref().map(|d| d.changes.len()) {
-            None => "Computing differences…".to_string(),
-            Some(0) => "Contents are identical".to_string(),
-            Some(1) => "1 difference".to_string(),
-            Some(n) => format!("{n} differences"),
+/// `DiffHeaderToolbarUtil.createLayoutPanel`'s gap between cells (`horizontalDefaultGap`).
+const HEADER_GAP: f32 = 10.;
+/// `DiffToolbarIslandPanelUI`: its border's insets (top, sides), the island's fixed height, and
+/// its corners' radius (`ARC_RADIUS`).
+const ISLAND_INSETS: (f32, f32) = (2., 6.);
+const ISLAND_HEIGHT: f32 = 40.;
+const ISLAND_ARC_RADIUS: f32 = 6.;
+/// `StatusPanel`: its border `empty(0, 2)` and its label's `GridBag` insets `(0, 2)`.
+const STATUS_INSET: f32 = 2. + 2.;
+
+impl ClipboardDiff {
+    /// The right side's line Jump to Source opens: the selected change's first, or the first line.
+    fn source_line(&self) -> usize {
+        self.data
+            .as_ref()
+            .and_then(|data| {
+                let first = *data.changes.get(self.selected)?;
+                data.rows[first..].iter().find_map(|row| row.sides[1])
+            })
+            .unwrap_or(0)
+    }
+
+    /// `SimpleDiffViewer.getStatusTextMessage`: `DiffUtil.getStatusText`, or for a local change
+    /// with commit inclusion `LocalTrackerDiffUtil.getStatusText`, which adds how many are
+    /// included when not all are.
+    fn status_text(&self, cx: &gpui::App) -> Option<String> {
+        if self.stale {
+            return Some("Editor changed. Reopen comparison.".to_owned());
+        }
+        let total = self.data.as_ref()?.changes.len();
+        let count = total.to_string();
+        let message = |key: &str, arg: &str| {
+            jolt_ui::popup_menu::ActionTexts::message("messages.DiffBundle", key, &[arg], cx)
+                .map(|text| text.to_string())
+                .unwrap_or_default()
         };
-        let status = if self.stale { "Editor changed. Reopen comparison.".to_owned() } else { status };
-        let disabled = self.data.as_ref().is_none_or(|d| d.changes.is_empty());
-        let toolbar = ActionToolbar::new("diff-nav")
+        let mut text = message("diff.count.differences.status.text", &count);
+        if let Some(included) = self.included {
+            let included = if included { total } else { 0 };
+            if included != total {
+                text += &message("diff.included.count.differences.status.text", &included.to_string());
+            }
+        }
+        Some(text)
+    }
+
+    /// The header (`DiffHeaderToolbarPanel`): in Islands themes an island (`DiffToolbarIslandPanelUI`),
+    /// otherwise a plain panel; inside it one row (`DiffHeaderToolbarUtil.createLayoutPanel`) of the
+    /// toolbar at the left, then at the right the status, the tool chooser and the right toolbar,
+    /// `HEADER_GAP` apart between their visual bounds.
+    fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use jolt_ui::action_toolbar::{HEIGHT as TOOLBAR_HEIGHT, INSET_X, INSET_Y};
+        use jolt_ui::help_tooltip::HelpTooltip;
+        use jolt_ui::segmented_button::{Segment, SegmentedButton};
+        let theme = cx.theme();
+        let islands = theme.defaults().string("Diff.HeaderToolbarPanelUI").is_some_and(|ui| ui.ends_with("DiffToolbarIslandPanelUI"));
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let ui_size = theme.ui_font_size;
+        let text = |key: &str| jolt_ui::popup_menu::ActionTexts::message("messages.DiffBundle", key, &[], cx).unwrap_or_default();
+
+        // `DiffRequestProcessor.getNavigationActions`, then the viewer's actions.
+        let mut toolbar = ActionToolbar::new("diff-nav")
             .button(
                 ActionButton::new("previous", "expui/general/up.svg")
                     .action("PreviousDiff", None)
-                    .disabled(disabled)
+                    .disabled(!self.can_step(false))
                     .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
             )
             .button(
                 ActionButton::new("next", "expui/general/down.svg")
                     .action("NextDiff", None)
-                    .disabled(disabled)
+                    .disabled(!self.can_step(true))
                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-            );
-        // `DiffRequestProcessor.getNavigationActions`: Compare Previous File, the files counter
-        // (`DiffFilesCounterAction`) and Compare Next File, for a chain of changes.
-        let toolbar = match self.chain {
-            Some((index, count)) => {
-                let back = jolt_icons::action_icon("AllIcons.Actions.Back").unwrap_or("expui/general/left.svg");
-                let forward = jolt_icons::action_icon("AllIcons.Actions.Forward").unwrap_or("expui/general/right.svg");
-                // DiffBundle `diff.files.count.progress`.
-                let counter: SharedString = match count {
-                    0 => "No files".into(),
-                    1 => "1 file".into(),
-                    _ => format!("{}/{count} files", index + 1).into(),
-                };
-                // `ToolbarLabelAction`: `JBUI.Fonts.label()` inside `JBUI.Borders.empty(0, 6, 0, 5)`.
-                let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-                let width = f32::from(jolt_ui::text_metrics::java_string_width(&counter, &font, theme.ui_font_size, window)) + 6. + 5.;
-                let color = if count > 0 { fg } else { theme.color_or("Label.disabledForeground", 0x6F737A) };
-                toolbar
-                    .separator()
-                    .button(
-                        ActionButton::new("previous-file", back)
-                            .action("Diff.PrevChange", None)
-                            .disabled(index == 0)
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1)))),
-                    )
-                    .custom(width, move |_, _| {
-                        div()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .pl(px(6.))
-                            .pr(px(5.))
-                            .text_color(color)
-                            .child(counter.clone())
-                            .into_any_element()
-                    })
-                    .button(
-                        ActionButton::new("next-file", forward)
-                            .action("Diff.NextChange", None)
-                            .disabled(index + 1 >= count)
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1)))),
-                    )
-            }
-            None => toolbar,
-        };
+            )
+            .separator();
+        // `OpenInEditorAction`: the text, icon and shortcut of Jump to Source (`EditSource`);
+        // shown but disabled with nothing to navigate to.
+        let jump = jolt_icons::action_icon("AllIcons.Actions.EditSource").unwrap_or("expui/general/edit.svg");
+        let source = self.source_path.clone();
+        toolbar = toolbar
+            .button(ActionButton::new("open-in-editor", jump).action("EditSource", None).disabled(source.is_none()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(path) = source.clone() {
+                        cx.emit(JumpToSource(path, this.source_line()));
+                    }
+                },
+            )))
+            .separator();
+        // Compare Previous File, the Go to Changed File link (`PresentableGoToChangePopupAction`)
+        // and Compare Next File, for a chain of changes. The link counts the change's group and
+        // is enabled when it holds several files; its popup isn't ported.
+        if let Some((index, count)) = self.chain {
+            let back = jolt_icons::action_icon("AllIcons.Actions.Back").unwrap_or("expui/general/left.svg");
+            let forward = jolt_icons::action_icon("AllIcons.Actions.Forward").unwrap_or("expui/general/right.svg");
+            let (position, files) = self.counter.unwrap_or((index, count));
+            // DiffBundle `diff.files.count.progress` (`DiffFilesCounterState.text`).
+            let counter: SharedString = jolt_ui::popup_menu::ActionTexts::message(
+                "messages.DiffBundle",
+                "diff.files.count.progress",
+                &[&files.to_string(), &(position + 1).to_string()],
+                cx,
+            )
+            .unwrap_or_default();
+            // `AnActionLink` (`DefaultLinkButtonUI`): the label font, a pixel of focus insets each
+            // side, `Link.activeForeground` or `Link.disabledForeground`.
+            let width = f32::from(jolt_ui::text_metrics::java_string_width(&counter, &font, ui_size, window)) + 2.;
+            let enabled = files > 1;
+            let color = if enabled {
+                theme.color_or("Link.activeForeground", 0x548AF7)
+            } else {
+                theme.color_chain(&["Link.disabledForeground", "Label.disabledForeground"], 0x6F737A)
+            };
+            toolbar = toolbar
+                .button(
+                    ActionButton::new("previous-file", back)
+                        .action("Diff.PrevChange", None)
+                        .disabled(index == 0)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index - 1)))),
+                )
+                .custom(width, move |_, _| {
+                    let link = div().relative().h_full().flex().items_center().pl(px(1.)).text_color(color).child(counter.clone());
+                    if enabled { jolt_ui::unported::Unported::unported(link) } else { link }.into_any_element()
+                })
+                .button(
+                    ActionButton::new("next-file", forward)
+                        .action("Diff.NextChange", None)
+                        .disabled(index + 1 >= count)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GoToChange(index + 1)))),
+                )
+                .separator();
+        }
+        // `SimpleDiffViewer.createToolbarActions`: `ToggleExpandByDefaultAction`, unselected while
+        // unchanged fragments are expanded (the default); folding isn't ported.
+        let collapse = jolt_icons::action_icon("AllIcons.Actions.Collapseall").unwrap_or("expui/general/collapseAll.svg");
+        toolbar = toolbar.button(
+            ActionButton::new("collapse-unchanged", collapse).help(HelpTooltip::new(text("collapse.unchanged.fragments"))).unported(),
+        );
+        let toolbar_width = toolbar.preferred_width();
+
+        // The right toolbar: the editor settings group (`SetEditorSettingsActionGroup`), a popup
+        // group, so its button carries the drop-down mark.
+        let gear = jolt_icons::action_icon("AllIcons.General.GearPlain").unwrap_or("expui/general/settings.svg");
+        let right_toolbar = ActionToolbar::new("diff-settings")
+            .button(ActionButton::new("diff-settings", gear).dropdown(true).help(HelpTooltip::new(text("editor.settings"))).unported());
+        let right_width = right_toolbar.preferred_width();
+
+        // The tool chooser (`DiffToolChooser.createComponent`): the side-by-side viewer, and the
+        // unified one, which isn't ported.
+        let segments = vec![
+            Segment {
+                icon: "expui/diff/sideBySide.svg".into(),
+                help: Some(HelpTooltip::new(text("side.by.side.viewer"))),
+                on_select: None,
+                unported: false,
+            },
+            Segment {
+                icon: "expui/diff/unified.svg".into(),
+                help: Some(HelpTooltip::new(text("unified.viewer"))),
+                on_select: None,
+                unported: true,
+            },
+        ];
+        let (chooser_width, chooser_height) = SegmentedButton::size(segments.len(), cx);
+        let chooser_padding = SegmentedButton::VISUAL_PADDING;
+
+        let status = self.status_text(cx);
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, ui_size, gpui::FontWeight::NORMAL, cx);
+        let status_height = metrics.height as f32;
+        let status_width = status
+            .as_ref()
+            .map_or(0., |text| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, ui_size, window)) + 2. * STATUS_INSET);
+
+        // The row's cells as (visual height, top padding): the toolbars' insets and the chooser's
+        // `VISUAL_PADDINGS` are left out of their visual bounds. The grid's outside gaps
+        // (`GridImpl.calculateOutsideGaps`, then `getOutsideGaps` with the panel's insets
+        // `empty(0, 1)`) are how far the cells reach past the row, centered in its preferred height.
+        let toolbar_visual = TOOLBAR_HEIGHT - 2. * INSET_Y;
+        let chooser_visual = chooser_height - 2. * chooser_padding;
+        let row_preferred = toolbar_visual.max(chooser_visual).max(status_height);
+        let centered = |visual: f32, row: f32| ((row - visual) / 2.).floor();
+        let outside_top = (INSET_Y - centered(toolbar_visual, row_preferred))
+            .max(chooser_padding - centered(chooser_visual, row_preferred))
+            .max(-centered(status_height, row_preferred))
+            .max(0.);
+        let outside_x = INSET_X.max(chooser_padding).max(1.);
+        let panel_height = if islands { ISLAND_HEIGHT } else { row_preferred + 2. * outside_top };
+        let (panel_top, panel_side) = if islands { ISLAND_INSETS } else { (0., 0.) };
+        // The row takes the panel's height (`resizableRow`); each cell is centered in it.
+        let row_height = panel_height - 2. * outside_top;
+        let top = |visual: f32, padding: f32| panel_top + outside_top + centered(visual, row_height) - padding;
+        // From the panel's right edge: the right toolbar, then the chooser and the status, each
+        // `HEADER_GAP` from the next one's visual bounds.
+        let right_visual_left = outside_x + (right_width - 2. * INSET_X);
+        let chooser_right = right_visual_left + HEADER_GAP - chooser_padding;
+        let status_right = chooser_right + chooser_width - chooser_padding + HEADER_GAP;
+        let left = panel_side + outside_x - INSET_X;
+
+        let island = islands.then(|| {
+            let fill = theme.color_or("Editor.SearchField.background", 0x2B2D30);
+            let border = theme.color_or("Editor.SearchField.borderColor", 0x393B40);
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    use jolt_ui::java2d::{fill_even_odd, round_rectangle};
+                    // `RectanglePainter2D.FILL` and `DRAW` with a centered 1 pixel stroke: the
+                    // fill's arc two wider, the outline's one wider outside and two narrower in.
+                    let x = f32::from(bounds.origin.x) + panel_side;
+                    let y = f32::from(bounds.origin.y) + panel_top;
+                    let (w, h) = (f32::from(bounds.size.width) - 2. * panel_side, panel_height);
+                    let arc = ISLAND_ARC_RADIUS * 2.;
+                    fill_even_odd(&round_rectangle(x, y, w, h, arc + 2., arc + 2.), fill, bounds, window, cx);
+                    let mut outline = round_rectangle(x, y, w, h, arc + 1., arc + 1.);
+                    outline.extend(round_rectangle(x + 1., y + 1., w - 2., h - 2., arc - 2., arc - 2.));
+                    fill_even_odd(&outline, border, bounds, window, cx);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
+        let chooser = SegmentedButton::new("diff-tool-chooser", segments, Some(0));
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(panel_top + panel_height))
+            .when(!islands, |d| d.bg(theme.color_or("Panel.background", 0x2B2D30)))
+            .children(island)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top(toolbar_visual, INSET_Y)))
+                    .w(px(toolbar_width))
+                    .right(px(panel_side + status_right + status_width + HEADER_GAP))
+                    .overflow_hidden()
+                    .child(toolbar),
+            )
+            .children(status.map(|status| {
+                div()
+                    .absolute()
+                    .right(px(panel_side + status_right))
+                    .top(px(top(status_height, 0.)))
+                    .h(px(status_height))
+                    .px(px(STATUS_INSET))
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .text_color(theme.color_or("Label.foreground", 0xDFE1E5))
+                    .child(status)
+            }))
+            .child(div().absolute().right(px(panel_side + chooser_right)).top(px(top(chooser_visual, chooser_padding))).child(chooser))
+            .child(div().absolute().right(px(panel_side)).top(px(top(toolbar_visual, INSET_Y))).w(px(right_width)).child(right_toolbar))
+            .into_any_element()
+    }
+}
+
+impl Render for ClipboardDiff {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.header(window, cx);
+        let theme = cx.theme();
+        let background = jolt_ui::current_theme::editor::background(theme);
+        let fg = jolt_ui::current_theme::editor::foreground(theme);
+        let divider = theme.color_or("Separator.separatorColor", 0x33353B);
         let owner = cx.entity().downgrade();
         let can_apply = self.can_apply && !self.stale;
         // SimpleDiffViewer shows a change's arrow only toward a side that can be edited.
@@ -530,15 +795,7 @@ impl Render for ClipboardDiff {
             .flex()
             .flex_col()
             .bg(background)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .pr(px(jolt_ui::action_toolbar::INSET_X))
-                    .bg(theme.color_or("Panel.background", 0x26282C))
-                    .child(div().flex_1().child(toolbar))
-                    .child(status),
-            )
+            .child(header)
             .child(div().flex().border_b_1().border_color(divider).children([self.left.clone(), self.right.clone()].map(|title| {
                 div()
                     .flex_1()

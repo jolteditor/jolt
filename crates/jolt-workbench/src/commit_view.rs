@@ -503,7 +503,9 @@ impl CommitView {
     pub(crate) fn change_request(&self, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
         let repository = self.repository.as_ref()?;
         if let Some(change) = self.status.changes.iter().find(|change| change.path == path) {
-            return Some(crate::change_diff::ChangeRequest::local(repository.root(), change, repository.head().as_deref()));
+            let mut request = crate::change_diff::ChangeRequest::local(repository.root(), change, repository.head().as_deref());
+            request.included = Some(self.included.contains(path));
+            return Some(request);
         }
         self.status.unversioned.iter().any(|p| p == path).then(|| crate::change_diff::ChangeRequest::unversioned(repository.root(), path))
     }
@@ -544,21 +546,31 @@ impl CommitView {
         }
     }
 
-    /// The changes Show Diff moves between (`VcsTreeModelData`): with one file selected, every
-    /// file of its kind (changes or unversioned files) with that one shown first; with several,
-    /// those; with none, every change.
+    /// The changes Show Diff moves between (`ChangeViewDiffRequestProcessor.getSelectionStrategy`):
+    /// with one file selected, every file of the tree (the changes, then the unversioned files)
+    /// from that one; with several, those; with none, every change. Each request's group is the
+    /// tree group its file counts in (`getGroupOrMultiSelectionListSelection`): the changes or the
+    /// unversioned files, or the whole of a multiple selection.
     pub(crate) fn diff_chain(&self, selected: &[PathBuf]) -> (Vec<crate::change_diff::ChangeRequest>, usize) {
         let all_changes: Vec<PathBuf> = self.status.changes.iter().map(|change| change.path.clone()).collect();
         let (files, index) = match selected {
             [] => (all_changes, 0),
             [one] => {
-                let siblings = if self.status.unversioned.contains(one) { self.status.unversioned.clone() } else { all_changes };
-                let index = siblings.iter().position(|path| path == one).unwrap_or(0);
-                (siblings, index)
+                let all: Vec<PathBuf> = all_changes.into_iter().chain(self.status.unversioned.iter().cloned()).collect();
+                let index = all.iter().position(|path| path == one).unwrap_or(0);
+                (all, index)
             }
             many => (many.to_vec(), 0),
         };
-        let chain: Vec<_> = files.iter().filter_map(|path| self.change_request(path)).collect();
+        let single = selected.len() == 1;
+        let chain: Vec<_> = files
+            .iter()
+            .filter_map(|path| {
+                let mut request = self.change_request(path)?;
+                request.group = usize::from(single && self.status.unversioned.contains(path));
+                Some(request)
+            })
+            .collect();
         let index = index.min(chain.len().saturating_sub(1));
         (chain, index)
     }

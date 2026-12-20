@@ -41,6 +41,7 @@ pub mod popup_menu;
 pub mod scrollbar;
 pub mod search_field;
 pub mod search_text_area;
+pub mod segmented_button;
 mod size_aware;
 pub use size_aware::size_aware;
 pub mod splitter;
