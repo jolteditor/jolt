@@ -36,7 +36,7 @@ use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
-use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::colored_text::ColoredCell;
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::commit_details;
@@ -177,6 +177,14 @@ pub struct GitLogView {
     commit_changes: Vec<jolt_git::Change>,
     /// Every loaded commit; `commits` holds those the filters keep.
     all_commits: Vec<Commit>,
+    /// The branches tree's search field (`BranchesTreeSearchField`), the pattern the tree was
+    /// last filtered with (`BranchesFilteringSpeedSearch`, a `FILTER_DEBOUNCE_MS` after typing)
+    /// and the pending filtering.
+    branch_search: Entity<jolt_ui::text_field::TextField>,
+    branch_pattern: String,
+    branch_filtering: Option<gpui::Task<()>>,
+    /// Whether the filter left no ref, which the field shows (`noHits`).
+    branch_no_hits: bool,
     /// The text filter (`VcsLogTextFilter`) and its regex and match case options.
     text_filter: Entity<jolt_ui::text_field::TextField>,
     regex: bool,
@@ -215,9 +223,15 @@ impl GitLogView {
                 let Some(view) = view.upgrade() else { return div().into_any_element() };
                 let foreground = tree::foreground(cx.theme());
                 let cell = ColoredCell::new(state.row_height);
-                match view.read(cx).branch_cells.get(&row.id) {
-                    Some((Some(path), text)) => cell.icon(*path).append(Fragment::new(text.clone(), foreground)).into_any_element(),
-                    Some((None, text)) => cell.append(Fragment::new(text.clone(), foreground)).into_any_element(),
+                let view = view.read(cx);
+                // `SpeedSearchUtil.applySpeedSearchHighlighting`: the filter's matches in the text.
+                let text = |text: &String| {
+                    let ranges = view.branch_matcher().and_then(|matcher| matcher.match_ranges(text)).unwrap_or_default();
+                    crate::branches_popup::highlighted(text, &ranges, foreground)
+                };
+                match view.branch_cells.get(&row.id) {
+                    Some((Some(path), label)) => cell.icon(*path).append_all(text(label)).into_any_element(),
+                    Some((None, label)) => cell.append_all(text(label)).into_any_element(),
                     None => div().into_any_element(),
                 }
             };
@@ -283,6 +297,22 @@ impl GitLogView {
             module,
             branches_tree,
             branch_cells: HashMap::new(),
+            branch_search: {
+                let field = cx.new(jolt_ui::text_field::TextField::new);
+                cx.subscribe(&field, |this: &mut Self, field, _: &jolt_ui::text_field::TextFieldEvent, cx| {
+                    let pattern = field.read(cx).text().to_owned();
+                    // `filterPattern.debounce(GitBranchesTreeUtil.FILTER_DEBOUNCE_MS)`.
+                    this.branch_filtering = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(BRANCH_FILTER_DEBOUNCE).await;
+                        this.update(cx, |this, cx| this.filter_branches(pattern, cx)).ok();
+                    }));
+                })
+                .detach();
+                field
+            },
+            branch_pattern: String::new(),
+            branch_filtering: None,
+            branch_no_hits: false,
             changes_tree,
             measured_columns: Default::default(),
             fetching: false,
@@ -354,7 +384,7 @@ impl GitLogView {
                         this.current_branch = branch;
                         this.single_user = this.me_is_everyone(&me);
                         this.me = me;
-                        this.rebuild_branches(cx);
+                        let _ = this.rebuild_branches(cx);
                         this.apply_filters(cx);
                         this.error = None;
                     }
@@ -737,17 +767,41 @@ impl GitLogView {
     /// The branches tree's structure (`BranchesTreeModel`): the current branch's node, then the
     /// local branches, the remote ones and the tags, branch names split into folders at `/`. The
     /// tree starts expanded.
-    fn rebuild_branches(&mut self, cx: &mut Context<Self>) {
+    /// Builds the branches tree, filtered by the search field; returns the filter's best match.
+    fn rebuild_branches(&mut self, cx: &mut Context<Self>) -> Option<(i32, String)> {
         let mut cells: HashMap<String, (Option<&'static str>, String)> = HashMap::new();
         let mut roots = Vec::new();
         cells.insert("HEAD".into(), (None, "HEAD (Current Branch)".into()));
         roots.push(TreeNode::leaf("HEAD".to_string()));
+        // `FilteringTree.computeAcceptCache` with `BranchesFilteringSpeedSearch`: a ref shows when its
+        // name matches the filter; a folder (`Group`) when one of its refs does; a remote's folder
+        // (`RemoteGroup`) also when the remote's name does; HEAD and the top-level groups always.
+        let matcher = self.branch_matcher();
+        let accepted = |name: &str| matcher.as_ref().is_none_or(|matcher| matcher.match_ranges(name).is_some());
+        let mut best: Option<(i32, String)> = None;
         let groups = [("Local", RefKind::LocalBranch), ("Remote", RefKind::RemoteBranch), ("Tags", RefKind::Tag)];
         for (title, kind) in groups {
-            let names: Vec<&str> = self.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
-            if names.is_empty() {
+            let all: Vec<&str> = self.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
+            if all.is_empty() {
                 continue;
             }
+            // `onMatchingChecked`: the best single-fragment match, by its degree.
+            if let Some(matcher) = &matcher {
+                for name in &all {
+                    if let Some(degree) = matcher.single_match_degree(name)
+                        && best.as_ref().is_none_or(|(best, _)| degree > *best)
+                    {
+                        best = Some((degree, format!("{title}/{name}")));
+                    }
+                }
+            }
+            let names: Vec<&str> = all
+                .iter()
+                .copied()
+                .filter(|name| {
+                    accepted(name) || (kind == RefKind::RemoteBranch && name.split_once('/').is_some_and(|(remote, _)| accepted(remote)))
+                })
+                .collect();
             // Folders before branches, each sorted (`BranchTreeNodeComparator`).
             let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut leaves: Vec<&str> = Vec::new();
@@ -795,27 +849,88 @@ impl GitLogView {
             }
             children.extend(others.iter().map(|name| leaf(name, (*name).to_owned(), &mut cells)));
             cells.insert(title.into(), (None, title.into()));
-            roots.push(TreeNode::branch(title.to_string(), children));
+            // A group the filter emptied is a leaf.
+            roots.push(if children.is_empty() { TreeNode::leaf(title.to_string()) } else { TreeNode::branch(title.to_string(), children) });
         }
         self.branch_cells = cells;
+        // `updateSpeedSearchBackground`: no ref left (`isEmptyModel`).
+        self.branch_no_hits = matcher.is_some() && roots.iter().all(|root| root.children.is_empty());
+        let filtering = matcher.is_some();
         self.branches_tree.update(cx, |tree, cx| {
             let first = tree.roots().is_empty();
             tree.set_roots(roots, cx);
-            if first {
+            // `expandTreeOnSearchUpdateComplete`: every node while filtering.
+            if first || filtering {
                 tree.expand_all(cx);
             }
         });
+        best
     }
 
-    fn render_branches(&self) -> AnyElement {
+    /// The branches tree's filter (`BranchesTreeMatcher`), while its search field has a pattern.
+    fn branch_matcher(&self) -> Option<BranchesTreeMatcher> {
+        (!self.branch_pattern.trim().is_empty()).then(|| BranchesTreeMatcher::new(&self.branch_pattern))
+    }
+
+    /// `BranchesFilteringSpeedSearch.refilter`: the tree filtered with the search field's pattern,
+    /// then `updateSelection`: the best match selected when the pattern changed, unless the
+    /// selection matches as well.
+    fn filter_branches(&mut self, pattern: String, cx: &mut Context<Self>) {
+        let changed = pattern != self.branch_pattern;
+        self.branch_pattern = pattern;
+        let best = self.rebuild_branches(cx);
+        if let (true, Some(matcher), Some((degree, id))) = (changed, self.branch_matcher(), best) {
+            // `tree.getText(selection)`: a ref's name; other nodes have none.
+            let selected = self.branches_tree.read(cx).selected().cloned();
+            let selection_degree = selected
+                .as_deref()
+                .and_then(|id| id.split_once('/'))
+                .filter(|(_, name)| self.refs.iter().any(|r| r.name == *name))
+                .and_then(|(_, name)| matcher.degree(name))
+                .unwrap_or(i32::MIN);
+            if selection_degree < degree {
+                self.branches_tree.update(cx, |tree, cx| tree.select(Some(id), cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// `BranchesTreeSearchField.preprocessEventForTextField`: Up and Down go to the tree, as does
+    /// Escape in an empty field.
+    fn branch_search_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let empty = self.branch_search.read(cx).text().is_empty();
+        if !(matches!(key, "up" | "down") || (key == "escape" && empty)) {
+            return;
+        }
+        cx.stop_propagation();
+        window.focus(&gpui::Focusable::focus_handle(&self.branches_tree, cx), cx);
+        if key != "escape" {
+            self.branches_tree.update(cx, |tree, cx| tree.move_selection(key == "down", cx));
+        }
+    }
+
+    fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
+        // `FilteringSpeedSearch.noHits`: `LightColors.RED`, the theme's `SearchField.errorBackground`.
+        let theme = cx.theme();
+        let no_hits = theme.color_or("SearchField.errorBackground", if theme.is_dark() { 0x743A3A } else { 0xFFCCCC });
         div()
             .size_full()
             .flex()
             .flex_col()
-            // The search field (`BranchesTreeSearchField`).
-            .child(jolt_ui::unported::Unported::unported(
-                div().relative().flex_none().h(px(search_field::HEIGHT)).child(SearchFieldWithExtension::new("Branch or tag")),
-            ))
+            // The search field (`BranchesTreeSearchField`, a `SearchTextField` without history).
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(search_field::HEIGHT))
+                    .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.branch_search_key(event, window, cx)))
+                    .child(
+                        SearchFieldWithExtension::new("Branch or tag")
+                            .editor(self.branch_search.clone())
+                            .when(self.branch_no_hits, |field| field.background(no_hits)),
+                    ),
+            )
             .child(div().flex_1().min_h_0().child(self.branches_tree.clone()))
             .into_any_element()
     }
@@ -1247,7 +1362,7 @@ impl Render for GitLogView {
             return div().size_full().flex().items_center().justify_center().text_color(info).child(text).into_any_element();
         }
         let strip = self.render_strip();
-        let branches = self.render_branches();
+        let branches = self.render_branches(cx);
         let filters = self.render_filters(window, cx);
         let table = self.render_table(cx);
         let details = self.render_details(cx);
@@ -1680,5 +1795,54 @@ mod tests {
         };
         assert_eq!(author_presentation(&commit("GitHub")), "Chandler Newman*");
         assert_eq!(author_presentation(&commit("chandler.newman")), "Chandler Newman");
+    }
+}
+
+/// `GitBranchesTreeUtil.FILTER_DEBOUNCE_MS`.
+const BRANCH_FILTER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `GitBranchesMatcherWrapper.MATCH_OFFSET`.
+const MATCH_OFFSET: i32 = 10000;
+
+/// `BranchesTreeMatcher`: a matcher for each word of the pattern (`FixingLayoutMatcher("*word",
+/// IGNORE_CASE)` in a `GitBranchesMatcherWrapper`); a name matches when any word does, with the
+/// longest of their matches.
+struct BranchesTreeMatcher {
+    matchers: Vec<jolt_ui::name_matcher::MinusculeMatcher>,
+}
+
+impl BranchesTreeMatcher {
+    fn new(pattern: &str) -> Self {
+        let matcher =
+            |word: &str| jolt_ui::name_matcher::build_matcher(&format!("*{word}"), jolt_ui::name_matcher::MatchingMode::IgnoreCase);
+        let words: Vec<&str> = pattern.split(' ').filter(|word| !word.is_empty()).map(str::trim).collect();
+        let matchers = if words.is_empty() { vec![matcher("")] } else { words.into_iter().map(matcher).collect() };
+        Self { matchers }
+    }
+
+    /// `match`: the matched ranges, by characters, of the word that matches the most.
+    fn match_ranges(&self, name: &str) -> Option<Vec<std::ops::Range<usize>>> {
+        self.matchers
+            .iter()
+            .filter_map(|matcher| matcher.matching_fragments(name))
+            .max_by_key(|fragments| fragments.iter().map(|range| range.len()).sum::<usize>())
+    }
+
+    /// `matchingDegree`: one word's degree, raised the earlier its match starts; with more words,
+    /// a partial match's 1.
+    fn degree(&self, name: &str) -> Option<i32> {
+        let fragments = self.match_ranges(name)?;
+        Some(match self.matchers.as_slice() {
+            [matcher] => {
+                let degree = matcher.matching_degree_with_fragments(name, false, Some(&fragments));
+                fragments.first().map_or(degree, |first| degree + MATCH_OFFSET - first.start as i32)
+            }
+            _ => 1,
+        })
+    }
+
+    /// The degree of a name that matches in one fragment (`onMatchingChecked`'s `singleMatch`).
+    fn single_match_degree(&self, name: &str) -> Option<i32> {
+        (self.match_ranges(name)?.len() == 1).then(|| self.degree(name)).flatten()
     }
 }

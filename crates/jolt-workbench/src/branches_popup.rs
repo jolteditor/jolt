@@ -1745,7 +1745,7 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
 }
 
 /// The text with its matched ranges (by characters) on the search match's background.
-fn highlighted(text: &str, ranges: &[std::ops::Range<usize>], color: Hsla) -> Vec<Fragment> {
+pub(crate) fn highlighted(text: &str, ranges: &[std::ops::Range<usize>], color: Hsla) -> Vec<Fragment> {
     if ranges.is_empty() {
         return vec![Fragment::new(text.to_owned(), color)];
     }
