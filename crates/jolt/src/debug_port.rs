@@ -341,6 +341,11 @@ impl State {
                     list(&jolt_ui::popup_menu::ActionGroups::entries(id, cx), 0, &mut out);
                     return Ok(out.join(" | "));
                 }
+                "fieldstate" => {
+                    // fieldstate: the focused text field's selection, caret and text, as the
+                    // reference's `textfield` reports them.
+                    return jolt_ui::text_field::describe_focused(window, cx).ok_or_else(|| "no focused text field".into());
+                }
                 "logsel" => {
                     // logsel: the Git log table's selection, as the reference's `tablesel`.
                     return jolt_workbench::log_selection(window, cx).ok_or_else(|| "no workbench".into());
@@ -499,6 +504,15 @@ impl State {
                     return Ok("ok".into());
                 }
                 #[cfg(target_os = "macos")]
+                // place X Y: moves the window's top left to a screen point, as the system's
+                // coordinates put it (from the primary screen's top left), to lay windows out for
+                // screen captures.
+                "place" => {
+                    let (Some(x), Some(y)) = (number(0), number(1)) else { return Err("expected X Y".into()) };
+                    let native = fake_key::native_window(window).ok_or("no native window")?;
+                    fake_key::place_window(native, x as f64, y as f64);
+                    return Ok(format!("placed at {x},{y}"));
+                }
                 "nswindow" => {
                     let native = fake_key::native_window(window).ok_or("no native window")?;
                     return Ok(fake_key::describe_window(native));
@@ -579,6 +593,27 @@ mod fake_key {
         // SAFETY: the view belongs to this live window on the AppKit main thread.
         let native: *mut AnyObject = unsafe { msg_send![view, window] };
         (!native.is_null()).then_some(native as usize)
+    }
+
+    /// Moves the window so that its frame's top left is at `(x, y)` in screen points from the
+    /// primary screen's top left (`setFrameTopLeftPoint:`, whose coordinates start at the
+    /// primary screen's bottom left).
+    pub(super) fn place_window(native: usize, x: f64, y: f64) {
+        use objc2_foundation::{NSPoint, NSRect};
+        let window = native as *mut AnyObject;
+        // SAFETY: a window `native_window` found a moment ago, on the AppKit main thread.
+        unsafe {
+            let screen: *mut AnyObject = msg_send![window, screen];
+            let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+            let primary: *mut AnyObject = msg_send![screens, firstObject];
+            let primary = if primary.is_null() { screen } else { primary };
+            if primary.is_null() {
+                return;
+            }
+            let frame: NSRect = msg_send![primary, frame];
+            let point = NSPoint::new(x, frame.size.height - y);
+            let _: () = msg_send![window, setFrameTopLeftPoint: point];
+        }
     }
 
     /// `class=… level=… hidesOnDeactivate=…` of the window.

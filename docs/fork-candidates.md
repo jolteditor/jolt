@@ -607,6 +607,20 @@ be rediscovered.
 - **Fork** could keep the journal and drop the conflict dialog for a file that didn't change
   since the journal was written.
 
+## Text fields
+
+### Two word rules in one text field
+
+- **IntelliJ:** a text field's word moves and deletes (Alt+arrows, Alt+Backspace) are the
+  editor's actions running on the field (`TextComponentEditorAction`), so they stop where the
+  editor's caret stops are (`EditorActionUtil`: identifier runs, other characters one by one),
+  while a double click selects by the JDK's word `BreakIterator` (`DefaultCaret.selectWord`),
+  which joins letters across `.`, `-`, `'` and `_` and digits across `,` and `.`. In
+  `beta.gamma`, Alt+Right stops at the full stop while a double click selects the whole of it.
+- **Jolt** keeps both (`jolt_ui::words`: `next_word_end` and `previous_word_start` for the
+  actions, `java_word_at` for the double click).
+- **Fork** could pick one rule for both, the editor's, which users also meet in editors.
+
 ## Tables and lists
 
 ### Page moves and arrow moves start from different rows

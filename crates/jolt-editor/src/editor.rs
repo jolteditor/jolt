@@ -38,6 +38,7 @@ use gpui::{
 };
 use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
+use jolt_ui::words::{CharClass, char_class};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::annotation::GutterAnnotation;
@@ -1589,18 +1590,9 @@ impl Editor {
         let last = self.document.line_count() - 1;
         loop {
             let len = self.document.line_len(line);
-            while column < len && self.document.char_at(line, column).map(char_class) == Some(CharClass::Space) {
-                column += 1;
-            }
-            if column < len {
-                let class = self.document.char_at(line, column).map(char_class);
-                if class == Some(CharClass::Other) {
-                    return Position { line, column: column + 1 };
-                }
-                while column < len && self.document.char_at(line, column).map(char_class) == class {
-                    column += 1;
-                }
-                return Position { line, column };
+            match jolt_ui::words::next_word_end(len, |i| self.document.char_at(line, i), column) {
+                Some(end) => return Position { line, column: end },
+                None => column = len,
             }
             if line == last || (Position { line, column }) != from {
                 return Position { line, column };
@@ -1619,19 +1611,7 @@ impl Editor {
         if column == 0 {
             return if line == 0 { from } else { Position { line: line - 1, column: self.document.line_len(line - 1) } };
         }
-        while column > 0 && self.document.char_at(line, column - 1).map(char_class) == Some(CharClass::Space) {
-            column -= 1;
-        }
-        if column == 0 {
-            return Position { line, column };
-        }
-        let class = self.document.char_at(line, column - 1).map(char_class);
-        if class == Some(CharClass::Other) {
-            return Position { line, column: column - 1 };
-        }
-        while column > 0 && self.document.char_at(line, column - 1).map(char_class) == class {
-            column -= 1;
-        }
+        column = jolt_ui::words::previous_word_start(|i| self.document.char_at(line, i), column);
         Position { line, column }
     }
 
@@ -3226,23 +3206,6 @@ fn scroll_ranges(
         offset: scroll.x,
     };
     (vertical, horizontal)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CharClass {
-    Identifier,
-    Space,
-    Other,
-}
-
-fn char_class(ch: char) -> CharClass {
-    if ch.is_alphanumeric() || ch == '_' {
-        CharClass::Identifier
-    } else if ch.is_whitespace() {
-        CharClass::Space
-    } else {
-        CharClass::Other
-    }
 }
 
 /// `EditorPainter.getBorderShape`: a one pixel frame inside `row`, its outer corners rounded by

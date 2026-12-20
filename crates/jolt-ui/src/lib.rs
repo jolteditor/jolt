@@ -66,6 +66,7 @@ mod theme;
 pub mod uniform_list;
 pub mod unported;
 pub mod validation_popup;
+pub mod words;
 pub mod wrapped_text;
 
 pub use action_button::{ActionButton, ActionButtonWithText, on_press_with_bounds, with_bounds};

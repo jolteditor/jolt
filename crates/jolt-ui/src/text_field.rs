@@ -148,71 +148,15 @@ pub fn bind_keys(cx: &mut App) {
     );
 }
 
-/// What a `BreakIterator` word instance makes of a character: a word's (letters, digits, `_`),
-/// whitespace, or anything else, each of which is a segment of its own.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Segment {
-    Word,
-    Space,
-    Other,
-}
+use crate::words::{java_next_word as next_word, java_previous_word as previous_word, java_word_at as word_at};
 
-fn segment(ch: char) -> Segment {
-    if ch.is_alphanumeric() || ch == '_' {
-        Segment::Word
-    } else if ch.is_whitespace() {
-        Segment::Space
-    } else {
-        Segment::Other
-    }
-}
-
-/// The word boundaries of `chars`: 0, the end, and every place two segments meet.
-fn boundaries(chars: &[char]) -> Vec<usize> {
-    let mut boundaries = vec![0];
-    for i in 1..chars.len() {
-        let (a, b) = (segment(chars[i - 1]), segment(chars[i]));
-        if a != b || a == Segment::Other {
-            boundaries.push(i);
-        }
-    }
-    if !chars.is_empty() {
-        boundaries.push(chars.len());
-    }
-    boundaries
-}
-
-/// `Utilities.getNextWord`: the next boundary after `offset` that doesn't start whitespace (the
-/// next word's start), or the text's end.
-fn next_word(chars: &[char], offset: usize) -> usize {
-    let bounds = boundaries(chars);
-    for &b in bounds.iter().filter(|&&b| b > offset) {
-        if b >= chars.len() || !chars[b].is_whitespace() {
-            return b.min(chars.len());
-        }
-    }
-    chars.len()
-}
-
-/// `Utilities.getPreviousWord`: the last boundary before `offset` that doesn't start whitespace,
-/// or the text's start.
-fn previous_word(chars: &[char], offset: usize) -> usize {
-    let bounds = boundaries(chars);
-    for &b in bounds.iter().rev().filter(|&&b| b < offset) {
-        if b >= chars.len() || !chars[b].is_whitespace() {
-            return b;
-        }
-    }
-    0
-}
-
-/// `Utilities.getWordStart` and `getWordEnd`: the segment that holds `offset` (the one starting
-/// there when it is a boundary).
-fn word_at(chars: &[char], offset: usize) -> (usize, usize) {
-    let bounds = boundaries(chars);
-    let start = bounds.iter().rev().find(|&&b| b <= offset && b < chars.len()).copied().unwrap_or(0);
-    let end = bounds.iter().find(|&&b| b > start).copied().unwrap_or(chars.len());
-    (start, end)
+/// A change Swing's undo manager keeps as one step (`AbstractDocument.DefaultDocumentEvent` under
+/// `SwingUndoUtil`'s `UndoManager`): text inserted or removed at a character offset. Replacing
+/// text is a removal and an insertion (`AbstractDocument.replace`), two steps.
+#[derive(Clone, Debug)]
+enum Edit {
+    Insert { offset: usize, text: String },
+    Remove { offset: usize, text: String },
 }
 
 /// How the field draws its text.
@@ -242,6 +186,25 @@ pub enum PlaceholderShows {
     Unfocused,
 }
 
+thread_local! {
+    /// The fields alive, for [`describe_focused`].
+    static FIELDS: std::cell::RefCell<Vec<gpui::WeakEntity<TextField>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The focused field's state for the debug port, as the reference's inspection port reports a
+/// `JTextComponent`'s: its selection, caret (character offsets) and text.
+pub fn describe_focused(window: &Window, cx: &App) -> Option<String> {
+    let fields: Vec<_> = FIELDS.with_borrow(|fields| fields.iter().filter_map(|field| field.upgrade()).collect());
+    fields.into_iter().find(|field| field.read(cx).focus_handle.is_focused(window)).map(|field| {
+        let field = field.read(cx);
+        let (start, end) = match field.anchor {
+            Some(anchor) => (anchor.min(field.caret), anchor.max(field.caret)),
+            None => (field.caret, field.caret),
+        };
+        format!("selectionStart={start} selectionEnd={end} caretPos={} text='{}'", field.caret, field.text)
+    })
+}
+
 pub struct TextField {
     text: String,
     /// Character indexes.
@@ -255,8 +218,8 @@ pub struct TextField {
     /// The text's bounds and shaped line at the last paint, for hit testing.
     layout: Option<(Bounds<Pixels>, ShapedLine)>,
     dragging: bool,
-    undo: Vec<(String, usize)>,
-    redo: Vec<(String, usize)>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
     /// The caret's blink phase (`DefaultCaret`'s flasher), and the count that cancels a running
     /// blink.
     caret_visible: bool,
@@ -284,6 +247,11 @@ impl Focusable for TextField {
 
 impl TextField {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let field = cx.weak_entity();
+        FIELDS.with_borrow_mut(|fields| {
+            fields.retain(|field| field.upgrade().is_some());
+            fields.push(field);
+        });
         Self {
             text: String::new(),
             caret: 0,
@@ -405,9 +373,16 @@ impl TextField {
     fn replace(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
         // Line breaks are not part of a single-line field.
         let text = text.replace(['\n', '\r'], " ");
-        self.undo.push((self.text.clone(), self.caret));
-        self.redo.clear();
         let (start_byte, end_byte) = (self.byte(start), self.byte(end));
+        if end > start {
+            self.undo.push(Edit::Remove { offset: start, text: self.text[start_byte..end_byte].to_owned() });
+        }
+        if !text.is_empty() {
+            self.undo.push(Edit::Insert { offset: start, text: text.clone() });
+        }
+        if end > start || !text.is_empty() {
+            self.redo.clear();
+        }
         self.text.replace_range(start_byte..end_byte, &text);
         self.caret = start + text.chars().count();
         self.anchor = None;
@@ -481,10 +456,15 @@ impl TextField {
             "selection-previous-word" => self.move_to(previous_word(&chars, self.caret), true, cx),
             "selection-next-word" => self.move_to(next_word(&chars, self.caret), true, cx),
             // One line: its start and end are the text's, as are a page up and down's.
-            "caret-begin-line" | "caret-begin" | "aqua-page-up" => self.move_to(0, false, cx),
-            "caret-end-line" | "caret-end" | "aqua-page-down" => self.move_to(len, false, cx),
-            "selection-begin-line" | "selection-begin" | "selection-page-up" | "selection-page-left" => self.move_to(0, true, cx),
-            "selection-end-line" | "selection-end" | "selection-page-down" | "selection-page-right" => self.move_to(len, true, cx),
+            "caret-begin-line" | "caret-begin" => self.move_to(0, false, cx),
+            "caret-end-line" | "caret-end" => self.move_to(len, false, cx),
+            // Aqua's page moves in one line: none, and with Shift a selection to the start,
+            // either way (`VerticalPageAction` finds the start for a point a page off the line).
+            "aqua-page-up" | "aqua-page-down" => {}
+            "selection-begin-line" | "selection-begin" | "selection-page-up" | "selection-page-down" | "selection-page-left" => {
+                self.move_to(0, true, cx)
+            }
+            "selection-end-line" | "selection-end" | "selection-page-right" => self.move_to(len, true, cx),
             "select-all" => self.select_all(cx),
             "unselect" => self.move_to(self.caret, false, cx),
             "copy-to-clipboard" | "cut-to-clipboard" if has_selection => {
@@ -524,24 +504,41 @@ impl TextField {
         self.show_caret(cx);
     }
 
+    /// `UndoManager.undo`: the last change taken back. `DefaultCaret` puts the caret after text an
+    /// undo or redo inserts, and where text it removes was (`UndoRedoDocumentEvent`).
     fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some((text, caret)) = self.undo.pop() {
-            self.redo.push((std::mem::replace(&mut self.text, text), self.caret));
-            self.caret = caret.min(self.len());
-            self.anchor = None;
-            cx.emit(TextFieldEvent::Changed);
-            cx.notify();
+        if let Some(edit) = self.undo.pop() {
+            self.apply(&edit, true, cx);
+            self.redo.push(edit);
         }
     }
 
     fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some((text, caret)) = self.redo.pop() {
-            self.undo.push((std::mem::replace(&mut self.text, text), self.caret));
-            self.caret = caret.min(self.len());
-            self.anchor = None;
-            cx.emit(TextFieldEvent::Changed);
-            cx.notify();
+        if let Some(edit) = self.redo.pop() {
+            self.apply(&edit, false, cx);
+            self.undo.push(edit);
         }
+    }
+
+    /// Makes `edit` again, or takes it back with `inverse`.
+    fn apply(&mut self, edit: &Edit, inverse: bool, cx: &mut Context<Self>) {
+        let (offset, text, insert) = match edit {
+            Edit::Insert { offset, text } => (*offset, text, !inverse),
+            Edit::Remove { offset, text } => (*offset, text, inverse),
+        };
+        let start = self.byte(offset);
+        if insert {
+            self.text.insert_str(start, text);
+            self.caret = offset + text.chars().count();
+        } else {
+            let end = self.byte(offset + text.chars().count());
+            self.text.replace_range(start..end, "");
+            self.caret = offset;
+        }
+        self.anchor = None;
+        self.show_caret(cx);
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
     }
 
     fn move_to(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
@@ -555,18 +552,91 @@ impl TextField {
         cx.notify();
     }
 
-    /// The Edit menu's actions (`$Copy` and the rest, which IntelliJ's text components take); keys
-    /// come as [`TextFieldKey`]s, and other actions go on to the owner.
+    /// The keymap's editor actions that work in text components (`TextComponentEditorAction`,
+    /// through `TextComponentEditorImpl`), which take their keys before the field's input map:
+    /// word moves and deletes by the editor's rules (`EditorActionUtil`), line and text ends
+    /// (one line here), Backspace, Delete Line, Cut Line End, Toggle Case, and Select All, Copy,
+    /// Cut and Paste, which take the whole line without a selection (as the editor's handlers do);
+    /// and undo and redo. Other actions go on to the field's input map and the owner.
     fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let at = |i: usize| chars.get(i).copied();
+        let len = chars.len();
         let (start, end) = self.selection();
         let has_selection = start != end;
+        let next_word = |from: usize| crate::words::next_word_end(len, at, from).unwrap_or(len);
+        let previous_word = |from: usize| crate::words::previous_word_start(at, from);
         match action.id.as_ref() {
-            "$SelectAll" => self.select_all(cx),
-            "$Copy" | "$Cut" if has_selection => {
-                let text: String = self.text.chars().skip(start).take(end - start).collect();
-                crate::clipboard::write(text, cx);
-                if action.id.as_ref() == "$Cut" {
-                    self.replace(start, end, "", cx);
+            "EditorNextWord" => self.move_to(next_word(self.caret), false, cx),
+            "EditorNextWordWithSelection" => self.move_to(next_word(self.caret), true, cx),
+            "EditorPreviousWord" => self.move_to(previous_word(self.caret), false, cx),
+            "EditorPreviousWordWithSelection" => self.move_to(previous_word(self.caret), true, cx),
+            "EditorLineStart" | "EditorTextStart" => self.move_to(0, false, cx),
+            "EditorLineStartWithSelection" | "EditorTextStartWithSelection" => self.move_to(0, true, cx),
+            "EditorLineEnd" | "EditorTextEnd" => self.move_to(len, false, cx),
+            "EditorLineEndWithSelection" | "EditorTextEndWithSelection" => self.move_to(len, true, cx),
+            "$SelectAll" | "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => self.select_all(cx),
+            "EditorBackSpace" | "EditorHungryBackSpace" if has_selection => self.replace(start, end, "", cx),
+            "EditorBackSpace" | "EditorHungryBackSpace" => {
+                if self.caret > 0 {
+                    self.replace(self.caret - 1, self.caret, "", cx);
+                }
+            }
+            "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" if has_selection => self.replace(start, end, "", cx),
+            "EditorDeleteToWordStart" => {
+                let from = previous_word(self.caret);
+                if from < self.caret {
+                    self.replace(from, self.caret, "", cx);
+                }
+            }
+            "EditorDeleteToWordEnd" => {
+                let to = next_word(self.caret);
+                if to > self.caret {
+                    self.replace(self.caret, to, "", cx);
+                }
+            }
+            // The line, its start or its end: the field's text holds one line.
+            "EditorDeleteLine" if len > 0 => self.replace(0, len, "", cx),
+            "EditorDeleteToLineStart" if self.caret > 0 => self.replace(0, self.caret, "", cx),
+            "EditorDeleteToLineEnd" if self.caret < len => self.replace(self.caret, len, "", cx),
+            "EditorCutLineEnd" | "EditorCutLineBackward" => {
+                let (from, to) = if action.id.as_ref() == "EditorCutLineEnd" { (self.caret, len) } else { (0, self.caret) };
+                if to > from {
+                    crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
+                    self.replace(from, to, "", cx);
+                }
+            }
+            "EditorJoinLines" | "EditorDeleteLine" | "EditorDeleteToLineStart" | "EditorDeleteToLineEnd" => {}
+            // `ToggleCaseAction`: the selection, or the word at the caret, selected after.
+            "EditorToggleCase" => {
+                let (from, to) = if has_selection {
+                    (start, end)
+                } else {
+                    let from = if self.caret > 0
+                        && at(self.caret - 1).is_some_and(|ch| crate::words::char_class(ch) == crate::words::CharClass::Identifier)
+                    {
+                        previous_word(self.caret)
+                    } else {
+                        self.caret
+                    };
+                    (from, next_word(from).max(self.caret))
+                };
+                if to > from {
+                    let text: String = chars[from..to].iter().collect();
+                    let toggled = if text.chars().any(char::is_lowercase) { text.to_uppercase() } else { text.to_lowercase() };
+                    self.replace(from, to, &toggled, cx);
+                    self.anchor = Some(from);
+                    self.caret = from + toggled.chars().count();
+                }
+            }
+            // Without a selection the editor's copy and cut take the caret's line.
+            "$Copy" | "$Cut" => {
+                let (from, to) = if has_selection { (start, end) } else { (0, len) };
+                if to > from {
+                    crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
+                    if action.id.as_ref() == "$Cut" {
+                        self.replace(from, to, "", cx);
+                    }
                 }
             }
             "$Paste" => {
@@ -576,8 +646,12 @@ impl TextField {
             }
             "$Undo" => self.undo(cx),
             "$Redo" => self.redo(cx),
-            _ => cx.propagate(),
+            _ => {
+                cx.propagate();
+                return;
+            }
         }
+        self.show_caret(cx);
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
@@ -663,15 +737,16 @@ impl Render for TextField {
         }
         let caret_visible = self.caret_visible;
         let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
-        // The keymap's editor actions ("Editor") come after the field's own keys ("TextField").
-        div().size_full().when(enabled, |outer| outer.key_context("Editor")).child(
+        // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
+        // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
+        div().size_full().when(enabled, |outer| outer.key_context(KEY_CONTEXT)).child(
             div()
                 .id("text-field")
                 .size_full()
                 .overflow_hidden()
                 .when(enabled, |field| {
                     field
-                        .key_context(KEY_CONTEXT)
+                        .key_context("Editor")
                         .track_focus(&self.focus_handle)
                         // `BasicTextUI`: the text cursor.
                         .cursor(CursorStyle::IBeam)
