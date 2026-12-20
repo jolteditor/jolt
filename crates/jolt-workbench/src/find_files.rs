@@ -168,9 +168,18 @@ impl FindFiles {
     ) -> Self {
         let directory = cx.new(TextField::new);
         directory.update(cx, |f, cx| f.set_text(&directory_root.as_ref().unwrap_or(&root).display().to_string(), cx));
-        let replacement = cx.new(TextField::new);
+        let replacement = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            // The results move on Up and Down.
+            field.claim_keys(&["up", "down"]);
+            field
+        });
         replacement.update(cx, |f, _| f.set_placeholder("Replace"));
-        let field = cx.new(TextField::new);
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.claim_keys(&["up", "down"]);
+            field
+        });
         // `SearchTextArea`'s text area: its first line at the top, its empty text while unfocused.
         field.update(cx, |f, cx| {
             f.set_placeholder("Search");

@@ -220,6 +220,8 @@ impl ComboBox {
         let editor = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.set_text(text, cx);
+            // The combo box opens and moves its list on Up and Down (`BasicComboBoxUI.Handler`).
+            field.claim_keys(&["up", "down"]);
             if editor_kind == EditorKind::EditorTextField {
                 field.set_baseline(Some(EDITOR_TEXT_FIELD_BASELINE));
             }

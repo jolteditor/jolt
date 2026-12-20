@@ -49,12 +49,17 @@ fn margins() -> gpui::Edges<gpui::Pixels> {
     gpui::Edges { top: px(2.), left: px(6.), bottom: px(2.), right: px(6.) }
 }
 
+/// What the clear icon does after emptying the field.
+type ClearHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 pub struct SearchFieldWithExtension {
     placeholder: SharedString,
     history: bool,
     extension: Vec<AnyElement>,
     editor: Option<gpui::Entity<crate::text_field::TextField>>,
+    /// Run after the clear icon empties the field (`SearchTextField.onFieldCleared`).
+    on_clear: Option<ClearHandler>,
     background: Option<gpui::Hsla>,
     /// The text field's height (`SearchTextField`'s 28 unless set).
     field_height: f32,
@@ -68,6 +73,7 @@ impl SearchFieldWithExtension {
         Self {
             placeholder: placeholder.into(),
             history: false,
+            on_clear: None,
             extension: Vec::new(),
             editor: None,
             background: None,
@@ -102,6 +108,12 @@ impl SearchFieldWithExtension {
         self
     }
 
+    /// What the clear icon does after emptying the field (`SearchTextField.onFieldCleared`).
+    pub fn on_clear(mut self, on_clear: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_clear = Some(std::rc::Rc::new(on_clear));
+        self
+    }
+
     /// Whether the field keeps a search history, which its icon's arrow opens.
     pub fn history(mut self, history: bool) -> Self {
         self.history = history;
@@ -128,10 +140,14 @@ impl RenderOnce for SearchFieldWithExtension {
         let search = Extension::search(self.history);
         let text = self.editor.as_ref().map(|editor| editor.read(cx).text().to_owned()).unwrap_or_default();
         // `SearchTextField`'s clear extension, while there is text to clear.
+        let on_clear = self.on_clear.clone();
         let clear = self.editor.clone().map(|editor| {
             Extension::clear(!text.is_empty(), move |window, cx| {
                 editor.update(cx, |editor, cx| editor.set_text("", cx));
                 window.focus(&gpui::Focusable::focus_handle(editor.read(cx), cx), cx);
+                if let Some(on_clear) = &on_clear {
+                    on_clear(window, cx);
+                }
             })
         });
         let field_height = self.field_height;

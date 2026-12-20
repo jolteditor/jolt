@@ -32,6 +32,9 @@ fn main() {
         }
         jolt_workbench::init(cx);
         jolt_settings::init(cx);
+        // `MacUIUtil.hideCursor`: typing a character into an editor or a text field hides the
+        // pointer until it moves; other keys don't.
+        cx.set_cursor_hide_mode(gpui::CursorHideMode::OnTyping);
         menus::init(cx);
         sync_vcs_settings(cx);
         cx.observe_global::<jolt_settings::GitOptions>(sync_vcs_settings).detach();

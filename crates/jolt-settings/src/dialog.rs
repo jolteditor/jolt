@@ -141,7 +141,12 @@ impl SettingsDialog {
 
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = registry::build_tree(&registry::bundles());
-        let search = cx.new(TextField::new);
+        let search = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            // The tree's selection moves on Up and Down.
+            field.claim_keys(&["up", "down"]);
+            field
+        });
         let subscriptions = vec![cx.subscribe(&search, |this, _, _: &TextFieldEvent, cx| this.filter_changed(cx))];
         let page_scroll = ScrollHandle::new();
         let tree_view = cx.new(|cx| {

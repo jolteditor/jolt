@@ -365,6 +365,8 @@ impl ListPopup {
         let field = cx.new(|cx| {
             let mut field = crate::text_field::TextField::new(cx);
             field.set_placeholder(hint.to_owned());
+            // The list moves on Up and Down.
+            field.claim_keys(&["up", "down"]);
             field
         });
         let entries = self.entries.clone();

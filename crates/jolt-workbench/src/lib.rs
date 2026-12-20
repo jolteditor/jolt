@@ -20,6 +20,7 @@ mod git_operations;
 mod git_options;
 mod island;
 mod line_status_popup;
+mod log_filter;
 mod log_graph;
 mod log_view;
 pub mod main_menu;
@@ -86,6 +87,7 @@ pub fn init(cx: &mut App) {
     crate::log_view::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
+    jolt_ui::text_field::bind_keys(cx);
     search_everywhere::bind_keys(cx);
 }
 

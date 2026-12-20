@@ -1,20 +1,218 @@
-//! A single-line text field: text with a caret and a selection, typed through gpui's input handler
-//! and edited by the same IntelliJ action ids as the editor (its "Editor" key context), so the
-//! keymap's shortcuts work in it. Actions it does not handle (Enter, Escape, ...) go on to its
-//! owner, which also hears [`TextFieldEvent`]s.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/TextFieldWithPopupHandlerUI.java
+// - platform/util/ui/src/com/intellij/util/ui/SwingUndoUtil.java
+
+//! A single-line text field (`JTextField` under `DarculaTextFieldUI`): text with a caret and a
+//! selection, typed through gpui's input handler.
+//!
+//! It behaves as Swing's field does in IntelliJ: its keys are the look and feel's
+//! (`TextField.focusInputMap`, Aqua's on macOS and Basic's elsewhere, with IntelliJ's undo and redo
+//! from `SwingUndoUtil`), which IntelliJ's keymap leaves to it as its editor actions don't apply
+//! outside an editor; the caret blinks every `TextField.caretBlinkRate` (500 ms) while the field
+//! has the focus and shows again at each move; a double click selects a word and a triple click
+//! the line, on the look and feel's word boundaries (`BreakIterator`); the text scrolls to keep
+//! the caret in view; the pointer is the text cursor; text being composed is underlined. An owner
+//! that handles some of those keys itself, as a popup's list moves on Up and Down, claims them
+//! (`claim_keys`), as its listener would take them first in Swing. Keys the field doesn't bind
+//! (Enter, Escape, ...) go on to the owner as the keymap's actions, and the owner also hears
+//! [`TextFieldEvent`]s.
 
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Styled,
-    TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
+    App, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
+    ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, size,
 };
 
 use crate::{ActiveTheme, FontMetrics, PerformAction};
 
 pub enum TextFieldEvent {
     Changed,
+}
+
+/// A key the field binds, as its look and feel's input map does: the key, which its owner may
+/// claim, and the field's action for it (`DefaultEditorKit`'s names).
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = jolt, no_json)]
+pub struct TextFieldKey {
+    pub key: SharedString,
+    pub action: SharedString,
+}
+
+/// The field's key context, under the editor keymap's "Editor": its bindings come first.
+const KEY_CONTEXT: &str = "TextField";
+/// `TextField.caretBlinkRate`.
+const BLINK_RATE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// `TextField.focusInputMap` with IntelliJ's undo and redo (`SwingUndoUtil.addUndoRedoActions`):
+/// Aqua's on macOS, Basic's elsewhere.
+#[cfg(target_os = "macos")]
+const KEYS: &[(&str, &str)] = &[
+    ("alt-backspace", "delete-previous-word"),
+    ("alt-delete", "delete-next-word"),
+    ("alt-left", "caret-previous-word"),
+    ("alt-right", "caret-next-word"),
+    ("ctrl-a", "caret-begin-line"),
+    ("ctrl-b", "caret-backward"),
+    ("ctrl-c", "copy-to-clipboard"),
+    ("ctrl-d", "delete-next"),
+    ("ctrl-e", "caret-end-line"),
+    ("ctrl-f", "caret-forward"),
+    ("ctrl-h", "delete-previous"),
+    ("ctrl-insert", "copy-to-clipboard"),
+    ("ctrl-n", "caret-end"),
+    ("ctrl-p", "caret-begin"),
+    ("ctrl-v", "paste-from-clipboard"),
+    ("ctrl-w", "delete-previous-word"),
+    ("ctrl-x", "cut-to-clipboard"),
+    ("cmd-a", "select-all"),
+    ("cmd-\\", "unselect"),
+    ("cmd-c", "copy-to-clipboard"),
+    ("cmd-down", "caret-end"),
+    ("cmd-left", "caret-begin-line"),
+    ("cmd-right", "caret-end-line"),
+    ("cmd-up", "caret-begin"),
+    ("cmd-v", "paste-from-clipboard"),
+    ("cmd-x", "cut-to-clipboard"),
+    ("cmd-z", "undo"),
+    ("backspace", "delete-previous"),
+    ("delete", "delete-next"),
+    ("down", "caret-end-line"),
+    ("end", "caret-end"),
+    ("home", "caret-begin"),
+    ("left", "caret-backward"),
+    ("pagedown", "aqua-page-down"),
+    ("pageup", "aqua-page-up"),
+    ("right", "caret-forward"),
+    ("up", "caret-begin-line"),
+    ("shift-alt-left", "selection-previous-word"),
+    ("shift-alt-right", "selection-next-word"),
+    ("shift-cmd-down", "selection-end"),
+    ("shift-cmd-left", "selection-begin-line"),
+    ("shift-cmd-pagedown", "selection-page-right"),
+    ("shift-cmd-pageup", "selection-page-left"),
+    ("shift-cmd-right", "selection-end-line"),
+    ("shift-cmd-up", "selection-begin"),
+    ("shift-cmd-z", "redo"),
+    ("shift-backspace", "delete-previous"),
+    ("shift-delete", "cut-to-clipboard"),
+    ("shift-down", "selection-end-line"),
+    ("shift-end", "selection-end"),
+    ("shift-home", "selection-begin"),
+    ("shift-insert", "paste-from-clipboard"),
+    ("shift-left", "selection-backward"),
+    ("shift-pagedown", "selection-page-down"),
+    ("shift-pageup", "selection-page-up"),
+    ("shift-right", "selection-forward"),
+    ("shift-up", "selection-begin-line"),
+];
+#[cfg(not(target_os = "macos"))]
+const KEYS: &[(&str, &str)] = &[
+    ("ctrl-c", "copy-to-clipboard"),
+    ("ctrl-v", "paste-from-clipboard"),
+    ("ctrl-x", "cut-to-clipboard"),
+    ("ctrl-insert", "copy-to-clipboard"),
+    ("shift-insert", "paste-from-clipboard"),
+    ("shift-delete", "cut-to-clipboard"),
+    ("shift-left", "selection-backward"),
+    ("shift-right", "selection-forward"),
+    ("ctrl-left", "caret-previous-word"),
+    ("ctrl-right", "caret-next-word"),
+    ("ctrl-shift-left", "selection-previous-word"),
+    ("ctrl-shift-right", "selection-next-word"),
+    ("ctrl-a", "select-all"),
+    ("home", "caret-begin-line"),
+    ("end", "caret-end-line"),
+    ("shift-home", "selection-begin-line"),
+    ("shift-end", "selection-end-line"),
+    ("backspace", "delete-previous"),
+    ("shift-backspace", "delete-previous"),
+    ("ctrl-h", "delete-previous"),
+    ("delete", "delete-next"),
+    ("ctrl-delete", "delete-next-word"),
+    ("ctrl-backspace", "delete-previous-word"),
+    ("right", "caret-forward"),
+    ("left", "caret-backward"),
+    ("ctrl-\\", "unselect"),
+    ("ctrl-z", "undo"),
+    ("ctrl-shift-z", "redo"),
+];
+
+/// Binds the field's keys in its context.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(
+        KEYS.iter().map(|&(key, action)| KeyBinding::new(key, TextFieldKey { key: key.into(), action: action.into() }, Some(KEY_CONTEXT))),
+    );
+}
+
+/// What a `BreakIterator` word instance makes of a character: a word's (letters, digits, `_`),
+/// whitespace, or anything else, each of which is a segment of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Segment {
+    Word,
+    Space,
+    Other,
+}
+
+fn segment(ch: char) -> Segment {
+    if ch.is_alphanumeric() || ch == '_' {
+        Segment::Word
+    } else if ch.is_whitespace() {
+        Segment::Space
+    } else {
+        Segment::Other
+    }
+}
+
+/// The word boundaries of `chars`: 0, the end, and every place two segments meet.
+fn boundaries(chars: &[char]) -> Vec<usize> {
+    let mut boundaries = vec![0];
+    for i in 1..chars.len() {
+        let (a, b) = (segment(chars[i - 1]), segment(chars[i]));
+        if a != b || a == Segment::Other {
+            boundaries.push(i);
+        }
+    }
+    if !chars.is_empty() {
+        boundaries.push(chars.len());
+    }
+    boundaries
+}
+
+/// `Utilities.getNextWord`: the next boundary after `offset` that doesn't start whitespace (the
+/// next word's start), or the text's end.
+fn next_word(chars: &[char], offset: usize) -> usize {
+    let bounds = boundaries(chars);
+    for &b in bounds.iter().filter(|&&b| b > offset) {
+        if b >= chars.len() || !chars[b].is_whitespace() {
+            return b.min(chars.len());
+        }
+    }
+    chars.len()
+}
+
+/// `Utilities.getPreviousWord`: the last boundary before `offset` that doesn't start whitespace,
+/// or the text's start.
+fn previous_word(chars: &[char], offset: usize) -> usize {
+    let bounds = boundaries(chars);
+    for &b in bounds.iter().rev().filter(|&&b| b < offset) {
+        if b >= chars.len() || !chars[b].is_whitespace() {
+            return b;
+        }
+    }
+    0
+}
+
+/// `Utilities.getWordStart` and `getWordEnd`: the segment that holds `offset` (the one starting
+/// there when it is a boundary).
+fn word_at(chars: &[char], offset: usize) -> (usize, usize) {
+    let bounds = boundaries(chars);
+    let start = bounds.iter().rev().find(|&&b| b <= offset && b < chars.len()).copied().unwrap_or(0);
+    let end = bounds.iter().find(|&&b| b > start).copied().unwrap_or(chars.len());
+    (start, end)
 }
 
 /// How the field draws its text.
@@ -58,6 +256,14 @@ pub struct TextField {
     layout: Option<(Bounds<Pixels>, ShapedLine)>,
     dragging: bool,
     undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    /// The caret's blink phase (`DefaultCaret`'s flasher), and the count that cancels a running
+    /// blink.
+    caret_visible: bool,
+    blink_epoch: usize,
+    blinking: bool,
+    /// The keys the owner handles itself (see [`Self::claim_keys`]).
+    claimed: Vec<&'static str>,
     /// The text ends at the right edge (`JTextField.RIGHT`), as a spinner's does.
     align_right: bool,
     /// The placeholder is a `JBTextField`'s empty text, see [`Self::set_empty_text`].
@@ -91,6 +297,11 @@ impl TextField {
             layout: None,
             dragging: false,
             undo: Vec::new(),
+            redo: Vec::new(),
+            caret_visible: true,
+            blink_epoch: 0,
+            blinking: false,
+            claimed: Vec::new(),
             align_right: false,
             empty_text: false,
             baseline: None,
@@ -195,12 +406,142 @@ impl TextField {
         // Line breaks are not part of a single-line field.
         let text = text.replace(['\n', '\r'], " ");
         self.undo.push((self.text.clone(), self.caret));
+        self.redo.clear();
         let (start_byte, end_byte) = (self.byte(start), self.byte(end));
         self.text.replace_range(start_byte..end_byte, &text);
         self.caret = start + text.chars().count();
         self.anchor = None;
+        self.show_caret(cx);
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
+    }
+
+    /// The keys the owner handles itself: the field passes them on (as a key listener of the
+    /// owner's takes them before the field's bindings in Swing), to the keymap's actions and the
+    /// owner's own bindings. Names as gpui writes them: "up", "down", "pageup".
+    pub fn claim_keys(&mut self, keys: &[&'static str]) {
+        self.claimed.extend_from_slice(keys);
+    }
+
+    /// `DefaultCaret`: a move shows the caret and starts its blink over.
+    fn show_caret(&mut self, cx: &mut Context<Self>) {
+        self.caret_visible = true;
+        self.blink_epoch += 1;
+        self.blinking = false;
+        cx.notify();
+    }
+
+    /// Starts the caret blinking (`DefaultCaret.flasher`): its phase flips every `BLINK_RATE`
+    /// while the field has the focus, until a move starts it over.
+    fn start_blink(&mut self, cx: &mut Context<Self>) {
+        self.blinking = true;
+        let epoch = self.blink_epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK_RATE).await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.blink_epoch != epoch || !this.blinking {
+                            return false;
+                        }
+                        this.caret_visible = !this.caret_visible;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A key of the field's input map (`TextField.focusInputMap`), as `DefaultEditorKit` and
+    /// Aqua's actions do it.
+    fn on_key(&mut self, key: &TextFieldKey, _: &mut Window, cx: &mut Context<Self>) {
+        if self.claimed.iter().any(|claimed| *claimed == key.key.as_ref()) {
+            cx.propagate();
+            return;
+        }
+        let chars: Vec<char> = self.text.chars().collect();
+        let (start, end) = self.selection();
+        let has_selection = start != end;
+        let len = self.len();
+        match key.action.as_ref() {
+            // `NextVisualPositionAction`: a selection collapses to the side moved toward.
+            "caret-backward" if has_selection => self.move_to(start, false, cx),
+            "caret-forward" if has_selection => self.move_to(end, false, cx),
+            "caret-backward" => self.move_to(self.caret.saturating_sub(1), false, cx),
+            "caret-forward" => self.move_to(self.caret + 1, false, cx),
+            "selection-backward" => self.move_to(self.caret.saturating_sub(1), true, cx),
+            "selection-forward" => self.move_to(self.caret + 1, true, cx),
+            "caret-previous-word" => self.move_to(previous_word(&chars, self.caret), false, cx),
+            "caret-next-word" => self.move_to(next_word(&chars, self.caret), false, cx),
+            "selection-previous-word" => self.move_to(previous_word(&chars, self.caret), true, cx),
+            "selection-next-word" => self.move_to(next_word(&chars, self.caret), true, cx),
+            // One line: its start and end are the text's, as are a page up and down's.
+            "caret-begin-line" | "caret-begin" | "aqua-page-up" => self.move_to(0, false, cx),
+            "caret-end-line" | "caret-end" | "aqua-page-down" => self.move_to(len, false, cx),
+            "selection-begin-line" | "selection-begin" | "selection-page-up" | "selection-page-left" => self.move_to(0, true, cx),
+            "selection-end-line" | "selection-end" | "selection-page-down" | "selection-page-right" => self.move_to(len, true, cx),
+            "select-all" => self.select_all(cx),
+            "unselect" => self.move_to(self.caret, false, cx),
+            "copy-to-clipboard" | "cut-to-clipboard" if has_selection => {
+                let text: String = chars[start..end].iter().collect();
+                crate::clipboard::write(text, cx);
+                if key.action.as_ref() == "cut-to-clipboard" {
+                    self.replace(start, end, "", cx);
+                }
+            }
+            "paste-from-clipboard" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.replace(start, end, &text, cx);
+                }
+            }
+            // `DeletePrevCharAction` and `DeleteNextCharAction`: the selection, or a character.
+            "delete-previous" if has_selection => self.replace(start, end, "", cx),
+            "delete-previous" if self.caret > 0 => self.replace(self.caret - 1, self.caret, "", cx),
+            "delete-next" if has_selection => self.replace(start, end, "", cx),
+            "delete-next" if self.caret < len => self.replace(self.caret, self.caret + 1, "", cx),
+            // `DeleteWordAction`: from the selection's start to the word boundary before or after.
+            "delete-previous-word" => {
+                let from = previous_word(&chars, start);
+                if from < start {
+                    self.replace(from, start, "", cx);
+                }
+            }
+            "delete-next-word" => {
+                let to = next_word(&chars, start);
+                if to > start {
+                    self.replace(start, to, "", cx);
+                }
+            }
+            "undo" => self.undo(cx),
+            "redo" => self.redo(cx),
+            _ => {}
+        }
+        self.show_caret(cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some((text, caret)) = self.undo.pop() {
+            self.redo.push((std::mem::replace(&mut self.text, text), self.caret));
+            self.caret = caret.min(self.len());
+            self.anchor = None;
+            cx.emit(TextFieldEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        if let Some((text, caret)) = self.redo.pop() {
+            self.undo.push((std::mem::replace(&mut self.text, text), self.caret));
+            self.caret = caret.min(self.len());
+            self.anchor = None;
+            cx.emit(TextFieldEvent::Changed);
+            cx.notify();
+        }
     }
 
     fn move_to(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
@@ -210,53 +551,21 @@ impl TextField {
             self.anchor = None;
         }
         self.caret = target.min(self.len());
+        self.show_caret(cx);
         cx.notify();
     }
 
-    fn word_boundary(&self, from: usize, forward: bool) -> usize {
-        let chars: Vec<char> = self.text.chars().collect();
-        let word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut i = from;
-        if forward {
-            while i < chars.len() && !word(chars[i]) {
-                i += 1;
-            }
-            while i < chars.len() && word(chars[i]) {
-                i += 1;
-            }
-        } else {
-            while i > 0 && !word(chars[i - 1]) {
-                i -= 1;
-            }
-            while i > 0 && word(chars[i - 1]) {
-                i -= 1;
-            }
-        }
-        i
-    }
-
+    /// The Edit menu's actions (`$Copy` and the rest, which IntelliJ's text components take); keys
+    /// come as [`TextFieldKey`]s, and other actions go on to the owner.
     fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
-        let id = action.id.as_ref();
-        let (base, extend) = match id.strip_suffix("WithSelection") {
-            Some(base) => (base, true),
-            None => (id, false),
-        };
         let (start, end) = self.selection();
         let has_selection = start != end;
-        match base {
-            "EditorLeft" if has_selection && !extend => self.move_to(start, false, cx),
-            "EditorRight" if has_selection && !extend => self.move_to(end, false, cx),
-            "EditorLeft" => self.move_to(self.caret.saturating_sub(1), extend, cx),
-            "EditorRight" => self.move_to(self.caret + 1, extend, cx),
-            "EditorLineStart" | "EditorTextStart" => self.move_to(0, extend, cx),
-            "EditorLineEnd" | "EditorTextEnd" => self.move_to(self.len(), extend, cx),
-            "EditorPreviousWord" => self.move_to(self.word_boundary(self.caret, false), extend, cx),
-            "EditorNextWord" => self.move_to(self.word_boundary(self.caret, true), extend, cx),
+        match action.id.as_ref() {
             "$SelectAll" => self.select_all(cx),
             "$Copy" | "$Cut" if has_selection => {
                 let text: String = self.text.chars().skip(start).take(end - start).collect();
                 crate::clipboard::write(text, cx);
-                if base == "$Cut" {
+                if action.id.as_ref() == "$Cut" {
                     self.replace(start, end, "", cx);
                 }
             }
@@ -265,24 +574,8 @@ impl TextField {
                     self.replace(start, end, &text, cx);
                 }
             }
-            "$Undo" => {
-                if let Some((text, caret)) = self.undo.pop() {
-                    self.text = text;
-                    self.caret = caret.min(self.len());
-                    self.anchor = None;
-                    cx.emit(TextFieldEvent::Changed);
-                    cx.notify();
-                }
-            }
-            "EditorBackSpace" if has_selection => self.replace(start, end, "", cx),
-            "EditorBackSpace" if self.caret > 0 => self.replace(self.caret - 1, self.caret, "", cx),
-            "EditorDelete" if has_selection => self.replace(start, end, "", cx),
-            "EditorDelete" if self.caret < self.len() => self.replace(self.caret, self.caret + 1, "", cx),
-            "EditorDeleteToWordStart" => {
-                let from = if has_selection { start } else { self.word_boundary(self.caret, false) };
-                self.replace(from, end.max(self.caret), "", cx);
-            }
-            "EditorBackSpace" | "EditorDelete" => {}
+            "$Undo" => self.undo(cx),
+            "$Redo" => self.redo(cx),
             _ => cx.propagate(),
         }
     }
@@ -296,12 +589,25 @@ impl TextField {
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let index = self.index_at(event.position);
-        if event.click_count >= 2 {
-            self.anchor = Some(0);
-            self.caret = self.len();
-        } else {
-            self.move_to(index, event.modifiers.shift, cx);
-            self.dragging = true;
+        // `DefaultCaret`: a press puts the caret there (shift extends the selection), a second
+        // selects the word there (`selectWord`), a third the line (`selectLine`).
+        match event.click_count {
+            2 => {
+                let chars: Vec<char> = self.text.chars().collect();
+                let (start, end) = word_at(&chars, index);
+                self.anchor = Some(start);
+                self.caret = end;
+                self.show_caret(cx);
+            }
+            count if count >= 3 => {
+                self.anchor = Some(0);
+                self.caret = self.len();
+                self.show_caret(cx);
+            }
+            _ => {
+                self.move_to(index, event.modifiers.shift, cx);
+                self.dragging = true;
+            }
         }
         cx.notify();
     }
@@ -347,103 +653,144 @@ impl Render for TextField {
         // `StatusText.DEFAULT_ATTRIBUTES`: grayed (`NamedColorUtil.getInactiveTextColor`).
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
         let focus_handle = self.focus_handle.clone();
-        div()
-            .id("text-field")
-            .size_full()
-            .overflow_hidden()
-            .when(enabled, |field| {
-                field
-                    .key_context("Editor")
-                    .track_focus(&self.focus_handle)
-                    .on_action(cx.listener(Self::perform))
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
-            })
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, cx| {
-                        if enabled {
-                            window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
-                        }
-                        let family = style.font.family.clone();
-                        let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);
-                        let show_placeholder = text.is_empty()
-                            && match style.placeholder {
-                                PlaceholderShows::Always => true,
-                                PlaceholderShows::Focused => focused,
-                                PlaceholderShows::Unfocused => !focused,
+        // The caret blinks while the field has the focus.
+        if focused && !self.blinking {
+            self.start_blink(cx);
+        } else if !focused && self.blinking {
+            self.blinking = false;
+            self.caret_visible = true;
+            self.blink_epoch += 1;
+        }
+        let caret_visible = self.caret_visible;
+        let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
+        // The keymap's editor actions ("Editor") come after the field's own keys ("TextField").
+        div().size_full().when(enabled, |outer| outer.key_context("Editor")).child(
+            div()
+                .id("text-field")
+                .size_full()
+                .overflow_hidden()
+                .when(enabled, |field| {
+                    field
+                        .key_context(KEY_CONTEXT)
+                        .track_focus(&self.focus_handle)
+                        // `BasicTextUI`: the text cursor.
+                        .cursor(CursorStyle::IBeam)
+                        .on_action(cx.listener(Self::on_key))
+                        .on_action(cx.listener(Self::perform))
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                        .on_mouse_move(cx.listener(Self::on_mouse_move))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+                })
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            if enabled {
+                                window.handle_input(&focus_handle, ElementInputHandler::new(bounds, entity.clone()), cx);
+                            }
+                            let family = style.font.family.clone();
+                            let metrics = FontMetrics::new(&family, style.font_size, style.font.weight, cx);
+                            let show_placeholder = text.is_empty()
+                                && match style.placeholder {
+                                    PlaceholderShows::Always => true,
+                                    PlaceholderShows::Focused => focused,
+                                    PlaceholderShows::Unfocused => !focused,
+                                };
+                            let shown = if !text.is_empty() {
+                                text.clone()
+                            } else if show_placeholder {
+                                placeholder.to_string()
+                            } else {
+                                String::new()
                             };
-                        let shown = if !text.is_empty() {
-                            text.clone()
-                        } else if show_placeholder {
-                            placeholder.to_string()
-                        } else {
-                            String::new()
-                        };
-                        let color = match (text.is_empty(), empty_text) {
-                            (false, _) => style.color,
-                            (true, true) => empty_text_color,
-                            (true, false) => style.placeholder_color,
-                        };
-                        let run = TextRun {
-                            len: shown.len(),
-                            font: style.font.clone(),
-                            color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let shaped = window.text_system().shape_line(shown.into(), style.font_size, &[run], None);
-                        let height = f32::from(bounds.size.height) as i32;
-                        let baseline = match fixed_baseline {
-                            Some(baseline) => baseline,
-                            None if style.top_aligned => metrics.ascent,
-                            None => metrics.string_y(height),
-                        };
-                        let top = bounds.origin.y + metrics.top_for_baseline(baseline);
-                        // Right-aligned text ends a caret's width before the edge.
-                        let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };
-                        let x = bounds.origin.x + align - scroll_x;
-                        if focused && start_byte != end_byte && !text.is_empty() {
-                            // `FieldView.modelToView`: the line's rectangle, as tall as the font
-                            // (`FontMetrics.getHeight`, with its leading).
-                            let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
-                            window.paint_quad(fill(
-                                Bounds::new(point(x + x0, top), size(x1 - x0, px(metrics.height as f32))),
-                                style.selection,
-                            ));
-                        }
-                        if empty_text && text.is_empty() && !style.top_aligned {
-                            // Darcula's margin (2) less the colored component's ipad (1) on each
-                            // side, and the colored component's 1 pixel text border.
-                            let baseline = 1 + metrics.colored_component_baseline(height - 2);
-                            let origin = point(x + px(1.), bounds.origin.y + metrics.top_for_baseline(baseline));
-                            shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
-                        } else if show_placeholder && style.top_aligned {
-                            // A text area's empty text (`StatusText`) is a colored component's,
-                            // its text border a pixel below the first line's top.
-                            shaped.paint(point(x, top + px(1.)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
-                        } else {
-                            shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
-                        }
-                        if focused {
-                            // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
-                            // as the font (`FontMetrics.getHeight`), a pixel wide.
+                            let color = match (text.is_empty(), empty_text) {
+                                (false, _) => style.color,
+                                (true, true) => empty_text_color,
+                                (true, false) => style.placeholder_color,
+                            };
+                            let run = |len: usize, underline: Option<UnderlineStyle>| TextRun {
+                                len,
+                                font: style.font.clone(),
+                                color,
+                                background_color: None,
+                                underline,
+                                strikethrough: None,
+                            };
+                            // Text being composed is underlined (the input method's highlight).
+                            let runs = match marked.filter(|_| !text.is_empty()) {
+                                Some((start, end)) if start < end && end <= shown.len() => vec![
+                                    run(start, None),
+                                    run(end - start, Some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false })),
+                                    run(shown.len() - end, None),
+                                ]
+                                .into_iter()
+                                .filter(|run| run.len > 0)
+                                .collect(),
+                                _ => vec![run(shown.len(), None)],
+                            };
+                            let shaped = window.text_system().shape_line(shown.into(), style.font_size, &runs, None);
+                            let height = f32::from(bounds.size.height) as i32;
+                            let baseline = match fixed_baseline {
+                                Some(baseline) => baseline,
+                                None if style.top_aligned => metrics.ascent,
+                                None => metrics.string_y(height),
+                            };
+                            let top = bounds.origin.y + metrics.top_for_baseline(baseline);
+                            // Right-aligned text ends a caret's width before the edge.
+                            let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };
+                            // The view scrolls to keep the caret, a pixel wide, in it
+                            // (`JTextField.scrollRectToVisible` through its visibility model), and no
+                            // further than the text needs.
                             let caret_x = if text.is_empty() { px(0.) } else { shaped.x_for_index(caret_byte) };
-                            window.paint_quad(fill(
-                                Bounds::new(point(x + caret_x, top), size(px(1.), px(metrics.height as f32))),
-                                style.caret,
-                            ));
-                        }
-                        let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
-                        let layout = if text.is_empty() { None } else { Some((text_bounds, shaped)) };
-                        entity.update(cx, |this, _| this.layout = layout);
-                    },
-                )
-                .size_full(),
-            )
+                            let room = bounds.size.width - px(1.);
+                            let mut scroll_x = scroll_x.min((shaped.width + px(1.) - bounds.size.width).max(px(0.)));
+                            if caret_x - scroll_x > room {
+                                scroll_x = caret_x - room;
+                            } else if caret_x < scroll_x {
+                                scroll_x = caret_x;
+                            }
+                            let x = bounds.origin.x + align - scroll_x;
+                            if focused && start_byte != end_byte && !text.is_empty() {
+                                // `FieldView.modelToView`: the line's rectangle, as tall as the font
+                                // (`FontMetrics.getHeight`, with its leading).
+                                let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
+                                window.paint_quad(fill(
+                                    Bounds::new(point(x + x0, top), size(x1 - x0, px(metrics.height as f32))),
+                                    style.selection,
+                                ));
+                            }
+                            if empty_text && text.is_empty() && !style.top_aligned {
+                                // Darcula's margin (2) less the colored component's ipad (1) on each
+                                // side, and the colored component's 1 pixel text border.
+                                let baseline = 1 + metrics.colored_component_baseline(height - 2);
+                                let origin = point(x + px(1.), bounds.origin.y + metrics.top_for_baseline(baseline));
+                                shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                            } else if show_placeholder && style.top_aligned {
+                                // A text area's empty text (`StatusText`) is a colored component's,
+                                // its text border a pixel below the first line's top.
+                                shaped.paint(point(x, top + px(1.)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                            } else {
+                                shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                            }
+                            if focused && caret_visible {
+                                // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
+                                // as the font (`FontMetrics.getHeight`), a pixel wide.
+                                window.paint_quad(fill(
+                                    Bounds::new(point(x + caret_x, top), size(px(1.), px(metrics.height as f32))),
+                                    style.caret,
+                                ));
+                            }
+                            let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
+                            let layout = if text.is_empty() { None } else { Some((text_bounds, shaped)) };
+                            entity.update(cx, |this, _| {
+                                this.layout = layout;
+                                this.scroll_x = scroll_x;
+                            });
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
     }
 }
 

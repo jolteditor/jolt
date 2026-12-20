@@ -217,6 +217,9 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
             .size(px(ICON_SIZE))
             .child(div().absolute().group_hover(group.clone(), |s| s.invisible()).child(crate::icon(icon)))
             .child(div().absolute().invisible().group_hover(group, |s| s.visible()).child(crate::icon(hovered)))
+            // `TextFieldWithPopupHandlerUI.handleMouse`: the hand over an icon with an action (the
+            // history popup's included, though it isn't ported).
+            .when(on_click.is_some() || extension.unported, |d| d.cursor(gpui::CursorStyle::PointingHand))
             .when_some(on_click, |d, on_click| {
                 d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| on_click(window, cx))

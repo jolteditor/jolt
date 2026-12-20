@@ -235,7 +235,12 @@ impl SearchEverywhere {
     pub fn new(tab: &str, root: std::path::PathBuf, open_file: OpenFile, perform: PerformAction, cx: &mut Context<Self>) -> Self {
         let tabs = tabs();
         let selected = tabs.iter().position(|candidate| candidate.id == tab).unwrap_or(0);
-        let field = cx.new(TextField::new);
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            // The results move on Up and Down, their groups on Page Up and Page Down.
+            field.claim_keys(&["up", "down", "pageup", "pagedown"]);
+            field
+        });
         cx.subscribe(&field, |this, _, _: &TextFieldEvent, cx| this.search(cx)).detach();
         // The project's files, as the index would hold them: what git tracks and what it doesn't
         // ignore, or every file under the root outside a repository.

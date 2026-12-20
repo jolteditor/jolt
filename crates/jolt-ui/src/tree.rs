@@ -553,7 +553,12 @@ impl<T: TreeId> Tree<T> {
 
     pub fn start_search(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
         use crate::text_field::TextField;
-        let field = cx.new(TextField::new);
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            // The speed search moves between matches on Up and Down.
+            field.claim_keys(&["up", "down"]);
+            field
+        });
         cx.subscribe(&field, |this, field, _, cx| {
             let query = field.read(cx).text().to_owned();
             this.search_row(&query, 0, cx);

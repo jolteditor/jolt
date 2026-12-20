@@ -35,7 +35,7 @@ use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use jolt_ui::action_toolbar::ActionToolbar;
-use jolt_ui::colored_text::ColoredCell;
+use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::commit_details;
@@ -219,6 +219,13 @@ pub struct GitLogView {
     branch_no_hits: bool,
     /// The text filter (`VcsLogTextFilter`) and its regex and match case options.
     text_filter: Entity<jolt_ui::text_field::TextField>,
+    /// The text the filter applies (`TextFilterModel`), set on Enter, on leaving the field or by
+    /// its clear icon: with `vcs.log.filter.text.on.the.fly` off, typing doesn't filter. The
+    /// filter it makes, whose matches the subjects highlight, and whether the field had the
+    /// focus at the last frame.
+    applied_filter: String,
+    highlight: Option<crate::log_filter::TextFilter>,
+    filter_focused: std::cell::Cell<bool>,
     regex: bool,
     match_case: bool,
     error: Option<SharedString>,
@@ -371,11 +378,10 @@ impl GitLogView {
             details_cache: HashMap::new(),
             changes_cache: HashMap::new(),
             all_commits: Vec::new(),
-            text_filter: {
-                let field = cx.new(jolt_ui::text_field::TextField::new);
-                cx.subscribe(&field, |this, _, _: &jolt_ui::text_field::TextFieldEvent, cx| this.apply_filters(cx)).detach();
-                field
-            },
+            text_filter: cx.new(jolt_ui::text_field::TextField::new),
+            applied_filter: String::new(),
+            highlight: None,
+            filter_focused: Default::default(),
             regex: false,
             match_case: false,
             repository,
@@ -556,10 +562,30 @@ impl GitLogView {
 
     fn build_graph(&mut self) {
         let rows: HashMap<&str, usize> = self.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+        // A filtered log joins each shown commit to the nearest shown commits its parents lead to
+        // through hidden ones (`PermanentGraph.createVisibleGraph` with the matching commits).
+        let all: HashMap<&str, &Commit> = self.all_commits.iter().map(|commit| (commit.hash.as_str(), commit)).collect();
         let parents: Vec<Vec<usize>> = self
             .commits
             .iter()
-            .map(|commit| commit.parents.iter().filter_map(|parent| rows.get(parent.as_str()).copied()).collect())
+            .map(|commit| {
+                let mut found = Vec::new();
+                let mut seen: HashSet<&str> = HashSet::new();
+                let mut stack: Vec<&str> = commit.parents.iter().rev().map(String::as_str).collect();
+                while let Some(hash) = stack.pop() {
+                    if !seen.insert(hash) {
+                        continue;
+                    }
+                    if let Some(&row) = rows.get(hash) {
+                        if !found.contains(&row) {
+                            found.push(row);
+                        }
+                    } else if let Some(hidden) = all.get(hash) {
+                        stack.extend(hidden.parents.iter().rev().map(String::as_str));
+                    }
+                }
+                found
+            })
             .collect();
         // Each head's best reference (`RefsModel.getRefForHeadCommit`: the first of its references,
         // `HEAD` among them, by `getBranchLayoutComparator`), which colors its branch, and the
@@ -590,44 +616,45 @@ impl GitLogView {
         self.graph = log_graph::layout(&parents, &heads, |row| head_refs.get(&row).cloned());
         self.lanes =
             self.graph.iter().map(|row| row.edges.iter().map(|e| e.from.max(e.to)).max().unwrap_or(0).max(row.node) + 1).max().unwrap_or(1);
-        // The commits HEAD reaches.
+        // The commits HEAD reaches, through hidden ones too.
         self.on_current_branch.clear();
-        let mut stack: Vec<usize> = self.head.as_deref().and_then(|hash| rows.get(hash).copied()).into_iter().collect();
-        while let Some(row) = stack.pop() {
-            if self.on_current_branch.insert(row) {
-                stack.extend(&parents[row]);
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<&str> = self.head.as_deref().into_iter().collect();
+        while let Some(hash) = stack.pop() {
+            if !seen.insert(hash) {
+                continue;
+            }
+            if let Some(&row) = rows.get(hash) {
+                self.on_current_branch.insert(row);
+            }
+            if let Some(commit) = all.get(hash) {
+                stack.extend(commit.parents.iter().map(String::as_str));
             }
         }
     }
 
-    /// Selects a commit and reads its changes (`VcsLogChangesBrowser`).
-    /// `VcsLogTextFilterImpl.matches` and the hash filter (`VcsLogHashFilter`): the commits
-    /// whose message has the text (a regular expression with the option, case ignored unless
-    /// matched), or whose hash starts with it.
+    /// The filter over the loaded commits (`log_filter::filter` with the applied text and the
+    /// regular expression and match case options); the selection follows its commit while the
+    /// filter keeps it.
     fn apply_filters(&mut self, cx: &mut Context<Self>) {
-        let text = self.text_filter.read(cx).text().trim().to_owned();
         let selected = self.selected.and_then(|row| self.commits.get(row)).map(|commit| commit.hash.clone());
-        self.commits = if text.is_empty() {
-            self.all_commits.clone()
-        } else {
-            let pattern = regex::RegexBuilder::new(&if self.regex { text.clone() } else { regex::escape(&text) })
-                .case_insensitive(!self.match_case)
-                .build()
-                .ok();
-            let looks_like_hash = text.len() >= 4 && text.chars().all(|c| c.is_ascii_hexdigit());
-            self.all_commits
-                .iter()
-                .filter(|commit| {
-                    pattern.as_ref().is_some_and(|pattern| pattern.is_match(&commit.subject))
-                        || (looks_like_hash && commit.hash.starts_with(&text.to_ascii_lowercase()))
-                })
-                .cloned()
-                .collect()
-        };
+        let (commits, highlight) = crate::log_filter::filter(&self.all_commits, &self.applied_filter, self.regex, self.match_case);
+        self.commits = commits;
+        self.highlight = highlight;
         self.build_graph();
-        // The selection follows its commit while the filter keeps it.
         self.selected = selected.and_then(|hash| self.commits.iter().position(|commit| commit.hash == hash));
         cx.notify();
+    }
+
+    /// `TextFilterField.applyFilter`: the field's text becomes the filter's, unless it's the same
+    /// (`isSameFilterAs`, blank texts alike).
+    fn apply_text_filter(&mut self, cx: &mut Context<Self>) {
+        let text = self.text_filter.read(cx).text().to_owned();
+        let same = if text.trim().is_empty() { self.applied_filter.trim().is_empty() } else { text == self.applied_filter };
+        if !same {
+            self.applied_filter = text;
+            self.apply_filters(cx);
+        }
     }
 
     /// The selected commit, for the context menu's actions.
@@ -1107,6 +1134,12 @@ impl GitLogView {
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
 
+        // `onFocusLost`: leaving the field applies its text.
+        let focused = self.text_filter.read(cx).is_focused(window);
+        if self.filter_focused.replace(focused) && !focused {
+            cx.defer_in(window, |this, _, cx| this.apply_text_filter(cx));
+        }
+
         // `SearchFieldWithExtension`: the search field (shrinking first) and the text filter's
         // options at its right end.
         let options = TEXT_FILTER_OPTIONS.len() as f32 * jolt_ui::action_toolbar::BUTTON_WIDTH;
@@ -1116,27 +1149,49 @@ impl GitLogView {
             .flex_basis(px(text_filter_width))
             .min_w(px(2. * search_field::BORDER_INSET + 2. * search_field::CONTENT_INSET + options))
             .h(px(TOOLBAR_ROW_HEIGHT))
-            .child(SearchFieldWithExtension::new("Text or hash").editor(self.text_filter.clone()).history(true).extension(
-                div().flex().children(TEXT_FILTER_OPTIONS.iter().enumerate().map(|(index, (id, icon_path, action))| {
-                    let on = if index == 0 { self.regex } else { self.match_case };
-                    // The options' selected look, as the find bar's (`SearchOption.selectedBackground`).
-                    let selected_background = cx.theme().color_or("SearchOption.selectedBackground", 0x2E4D89);
-                    let selected_foreground = cx.theme().color_or("Label.foreground", 0xDFE1E5);
-                    div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(
-                        ActionButton::new(*id, *icon_path)
-                            .action(*action, None)
-                            .selected(on, selected_background, selected_foreground)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if index == 0 {
-                                    this.regex = !this.regex;
-                                } else {
-                                    this.match_case = !this.match_case;
-                                }
+            // `textEditor.addActionListener`: Enter applies the text.
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
+                if action.id.as_ref() == "EditorEnter" && this.text_filter.read(cx).is_focused(window) {
+                    this.apply_text_filter(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .child(
+                SearchFieldWithExtension::new("Text or hash")
+                    .editor(self.text_filter.clone())
+                    .history(true)
+                    // `onFieldCleared`: no filter at once.
+                    .on_clear({
+                        let view = cx.entity().downgrade();
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                this.applied_filter.clear();
                                 this.apply_filters(cx);
-                            })),
-                    )
-                })),
-            ));
+                            })
+                            .ok();
+                        }
+                    })
+                    .extension(div().flex().children(TEXT_FILTER_OPTIONS.iter().enumerate().map(|(index, (id, icon_path, action))| {
+                        let on = if index == 0 { self.regex } else { self.match_case };
+                        // The options' selected look, as the find bar's (`SearchOption.selectedBackground`).
+                        let selected_background = cx.theme().color_or("SearchOption.selectedBackground", 0x2E4D89);
+                        let selected_foreground = cx.theme().color_or("Label.foreground", 0xDFE1E5);
+                        div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(
+                            ActionButton::new(*id, *icon_path)
+                                .action(*action, None)
+                                .selected(on, selected_background, selected_foreground)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if index == 0 {
+                                        this.regex = !this.regex;
+                                    } else {
+                                        this.match_case = !this.match_case;
+                                    }
+                                    this.apply_filters(cx);
+                                })),
+                        )
+                    }))),
+            );
 
         // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
         // The toolbar is as tall as its tallest item, a filter, and its insets.
@@ -1438,6 +1493,8 @@ impl GitLogView {
                 };
                 let group = SharedString::from(format!("log-row-{index}"));
                 let is_me = self.highlights_author(commit);
+                let subject_matches =
+                    self.highlight.as_ref().map(|filter| filter.matching_ranges(&commit.subject)).filter(|ranges| !ranges.is_empty());
                 // A cell's content (`VcsLogNewUiCellWrapper`: the outer columns hold the New
                 // UI's gap on their outer side, before or after the cell's renderer).
                 let cell = |view: usize| -> AnyElement {
@@ -1474,8 +1531,34 @@ impl GitLogView {
                                 .w(px(ELEMENT_WIDTH * 8.))
                                 .h_full()
                             }))
-                            .child(
-                                div()
+                            .child(match subject_matches.clone() {
+                                // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
+                                // filter's matches (`vcs.log.filter.text.highlight.matches`).
+                                Some(ranges) => {
+                                    let subject = &commit.subject;
+                                    let mut fragments = Vec::new();
+                                    let mut at = 0;
+                                    for range in ranges {
+                                        if range.start > at {
+                                            fragments.push(Fragment::new(subject[at..range.start].to_owned(), row_foreground));
+                                        }
+                                        fragments.push(Fragment::new(subject[range.clone()].to_owned(), row_foreground).search_match(true));
+                                        at = range.end;
+                                    }
+                                    if at < subject.len() {
+                                        fragments.push(Fragment::new(subject[at..].to_owned(), row_foreground));
+                                    }
+                                    div()
+                                        .absolute()
+                                        .left(px(graph_width - jolt_ui::colored_text::TEXT_BORDER))
+                                        .right_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .overflow_hidden()
+                                        .child(ColoredCell::new(ROW_HEIGHT).ipad(0., 0.).append_all(fragments))
+                                        .into_any_element()
+                                }
+                                None => div()
                                     .absolute()
                                     .left(px(graph_width))
                                     .right_0()
@@ -1484,8 +1567,9 @@ impl GitLogView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_color(row_foreground)
-                                    .child(commit.subject.clone()),
-                            )
+                                    .child(commit.subject.clone())
+                                    .into_any_element(),
+                            })
                             .children(self.ref_label(&commit.hash).map(|label| render_label(label, row_background, window, cx)))
                             .into_any_element(),
                         LogColumn::Author => inner.child(text(author_presentation(commit).into(), is_me)).into_any_element(),
@@ -2250,6 +2334,7 @@ mod tests {
             committer: committer.into(),
             committer_email: "c@example.com".into(),
             subject: String::new(),
+            message: String::new(),
         };
         assert_eq!(author_presentation(&commit("GitHub")), "Chandler Newman*");
         assert_eq!(author_presentation(&commit("chandler.newman")), "Chandler Newman");

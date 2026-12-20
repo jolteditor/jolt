@@ -145,9 +145,15 @@ impl SearchBar {
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.set_text(text, cx);
+            // The occurrences move on Up and Down.
+            field.claim_keys(&["up", "down"]);
             field
         });
-        let replace = cx.new(TextField::new);
+        let replace = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.claim_keys(&["up", "down"]);
+            field
+        });
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Changed => this.schedule_search(cx),
