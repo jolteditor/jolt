@@ -187,6 +187,9 @@ impl<T: GitOption> Options<T> {
         let owner = cx.weak_entity();
         let root = popup.clone();
         let task = cx.open_window(window_options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = jolt_ui::popup_window::default_border(cx);
+            jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             root.update(cx, |_, cx| {
                 cx.observe_window_activation(window, move |_, window, cx| {
                     if !window.is_window_active() {

@@ -38,6 +38,7 @@ pub mod name_matcher;
 pub mod notification_balloon;
 pub mod owned_window;
 pub mod popup_menu;
+pub mod popup_window;
 pub mod scrollbar;
 pub mod search_field;
 pub mod search_text_area;

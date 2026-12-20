@@ -91,7 +91,12 @@ impl ValidationPopup {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        cx.open_window(options, move |_, cx| cx.new(|_| Self { lines, warning }))
+        cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`ComponentValidator.createPopup`): its own border color.
+            let (_, border, _) = colors(warning, cx);
+            crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+            cx.new(|_| Self { lines, warning })
+        })
     }
 }
 
@@ -101,9 +106,9 @@ impl Render for ValidationPopup {
         let theme = cx.theme();
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        // `WindowRoundedCornersManager.configure`: the window rounded, the border in the popup's
-        // own color where the platform shows the popups' border.
-        let (radius, frame_border, inner) = crate::popup_menu::window_frame(cx);
+        // `ComponentValidator`'s popup shows its border in its own color: on the window in a
+        // dark theme, else in the content (`popup_window`).
+        let border = crate::popup_window::content_border(Some(border), cx);
         let mut content = div().absolute().left(px(INSET_X)).top(px(INSET_Y));
         for line in &self.lines {
             for piece in &line.pieces {
@@ -125,11 +130,10 @@ impl Render for ValidationPopup {
         div()
             .size_full()
             .relative()
-            .rounded(px(radius))
             .bg(background)
             .child(content)
-            .children(frame_border.map(|_| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
-            .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
+            // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
+            .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
     }
 }
 

@@ -1036,20 +1036,6 @@ pub fn window_overlay(
     .into_any_element()
 }
 
-/// The frame of a real window that looks like a popup (`WindowRoundedCornersManager.configure`
-/// on an undecorated dialog): its corner radius, the border JBR draws inside it and, on macOS
-/// in the dark, the faint line JBR leaves inside that. The system draws the window's outline, its
-/// highlight over the border and its shadow itself; on macOS it also rounds the window's corners
-/// with its own radius, which gpui cannot set as JBR does.
-pub fn window_frame(cx: &App) -> (f32, Option<Hsla>, Option<Hsla>) {
-    let dark = cx.theme().is_dark();
-    let colors = Colors::new(cx.theme());
-    let chrome = Chrome::new(dark, &colors);
-    let border = if cfg!(target_os = "macos") { dark.then_some(colors.border) } else { chrome.border };
-    let inner = chrome.system_frame.then(|| gpui::hsla(0., 0., 1., SYSTEM_INNER_HIGHLIGHT_ALPHA));
-    (chrome.radius, border, inner)
-}
-
 /// A popup window's frame (`OurPopupFactory`, `WindowRoundedCornersManager`): its background, its
 /// corners, border and shadow as the platform draws them; and the border's width, which takes a
 /// pixel of the content's insets.

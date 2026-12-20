@@ -817,19 +817,17 @@ impl Render for ListPopup {
                 }
             })
             .collect();
-        // The platform draws the window's border over the content's outer pixels.
         let header = self.title.clone().map(|title| TitlePanel::new(title, false).render(width, window, cx));
         if self.style.own_window {
-            // A window of its own (`HeavyWeightWindow`): rounded by the platform, its border drawn
-            // over the content's outer pixels (`WindowRoundedCornersManager`).
-            let (radius, frame_border, inner) = crate::popup_menu::window_frame(cx);
+            // A window of its own (`HeavyWeightWindow`), rounded by the runtime; its border on the
+            // window in a dark theme, else the content's (`popup_window`).
+            let border = crate::popup_window::content_border(Some(crate::popup_window::default_border(cx)), cx);
             return div()
                 .track_focus(&self.focus_handle)
                 .key_context("ListPopup")
                 .on_key_down(cx.listener(Self::on_key_down))
                 .size_full()
                 .relative()
-                .rounded(px(radius))
                 .bg(background)
                 .font(font)
                 .text_size(font_size)
@@ -840,8 +838,8 @@ impl Render for ListPopup {
                         .when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET)))
                         .children(rows),
                 )
-                .children(frame_border.map(|border| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
-                .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
+                // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
+                .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
                 .into_any_element();
         }
         let (frame, border) = popup_frame(background, cx);
@@ -1056,6 +1054,9 @@ impl PopupWindow {
             }
         };
         let task = cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = crate::popup_window::default_border(cx);
+            crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             root.update(cx, |_, cx| {
                 // Clicking elsewhere closes it (`cancelOnClickOutside`).
                 cx.observe_window_activation(window, move |_, window, cx| {

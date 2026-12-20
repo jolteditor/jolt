@@ -743,6 +743,9 @@ impl BranchesPopup {
         };
         let owner = window.window_handle();
         cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = jolt_ui::popup_window::default_border(cx);
+            jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             let popup = cx.new(|cx| Self::new(repository, model, built, workbench, owner, window, cx));
             let focus = popup.read(cx).tree.focus_handle(cx);
             window.focus(&focus, cx);
@@ -982,6 +985,9 @@ impl BranchesPopup {
         let this = cx.weak_entity();
         let root = list.clone();
         let task = cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = jolt_ui::popup_window::default_border(cx);
+            jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             root.update(cx, |_, cx| {
                 cx.observe_window_activation(window, move |_, window, cx| {
                     if !window.is_window_active() {
@@ -1075,6 +1081,9 @@ impl BranchesPopup {
         let this = cx.weak_entity();
         let root = list.clone();
         let task = cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = jolt_ui::popup_window::default_border(cx);
+            jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             root.update(cx, |_, cx| {
                 cx.observe_window_activation(window, move |_, window, cx| {
                     if !window.is_window_active() {
@@ -1329,6 +1338,9 @@ impl BranchesPopup {
         let root = list.clone();
         let this = cx.weak_entity();
         let task = cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = jolt_ui::popup_window::default_border(cx);
+            jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             root.update(cx, |_, cx| {
                 cx.observe_window_activation(window, move |_, window, cx| {
                     if !window.is_window_active() {
@@ -1407,7 +1419,8 @@ impl Render for BranchesPopup {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let background = theme.color_chain(&["Popup.background", "List.background"], 0x26282C);
-        let (radius, frame_border, inner) = jolt_ui::popup_menu::window_frame(cx);
+        // The border on the window in a dark theme, else the content's (`popup_window`).
+        let border = jolt_ui::popup_window::content_border(Some(jolt_ui::popup_window::default_border(cx)), cx);
         let placeholder = "Search for branches and actions";
         let toolbar = ActionToolbar::new("branches-popup-toolbar")
             .insets_x(TOOLBAR_LEFT, 0.)
@@ -1415,6 +1428,8 @@ impl Render for BranchesPopup {
             .button(
                 ActionButton::new("branches-fetch", "expui/vcs/fetch.svg")
                     .action("Git.Fetch", None)
+                    // `GitFetch.update`: disabled without remotes or while a fetch runs.
+                    .disabled(!self.shared.borrow().model.refs.has_remotes || self.fetching)
                     .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
             )
             .button(
@@ -1446,7 +1461,6 @@ impl Render for BranchesPopup {
             .relative()
             .flex()
             .flex_col()
-            .rounded(px(radius))
             .bg(background)
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
@@ -1474,8 +1488,8 @@ impl Render for BranchesPopup {
                     .child(div().flex_none().w(px(toolbar_width)).h_full().child(toolbar)),
             )
             .child(div().flex_1().min_h_0().child(self.tree.clone()))
-            .children(frame_border.map(|border| div().absolute().inset_0().rounded(px(radius)).border_1().border_color(border)))
-            .children(inner.map(|inner| div().absolute().inset(px(1.)).rounded(px(radius - 1.)).border_1().border_color(inner)))
+            // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
+            .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
     }
 }
 

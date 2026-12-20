@@ -258,9 +258,30 @@ pub(crate) fn round_corners(window: &Window, radius: f32) {
     if let Some(layer) = Platform::view(window).and_then(|v| v.layer()) {
         layer.setCornerRadius(f64::from(radius));
         layer.setMasksToBounds(true);
+        // The layer and the window are see-through outside the rounded corners.
+        layer.setOpaque(false);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (window, radius);
+}
+
+/// Gives a window's view a border `width` pixels wide in `color`, inside its bounds and over its
+/// content (`CALayer.borderWidth`), as JBR's `RoundedCornersManager` does for a popup's window
+/// with a border color.
+pub(crate) fn border_layer(window: &Window, width: f32, color: gpui::Hsla) {
+    #[cfg(target_os = "macos")]
+    if let Some(layer) = Platform::view(window).and_then(|v| v.layer()) {
+        let rgba = color.to_rgb();
+        // In the device's color space, as the window's content is drawn: no color conversion.
+        let space = objc2_core_graphics::CGColorSpace::new_device_rgb();
+        let components = [rgba.r as f64, rgba.g as f64, rgba.b as f64, rgba.a as f64];
+        // SAFETY: the components are the device RGB space's three and an alpha.
+        let color = unsafe { objc2_core_graphics::CGColor::new(space.as_deref(), components.as_ptr()) };
+        layer.setBorderWidth(f64::from(width));
+        layer.setBorderColor(color.as_deref());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, width, color);
 }
 
 /// Makes a newly opened window an undecorated popup's (a `JWindow`, as `PopupFactory` makes
@@ -283,6 +304,8 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
             .spawn(async move {
                 use objc2_app_kit::NSWindowStyleMask;
                 native.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+                native.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+                native.setOpaque(false);
                 native.setHasShadow(shadow);
                 native.invalidateShadow();
                 native.setAlphaValue(1.);

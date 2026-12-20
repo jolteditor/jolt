@@ -888,6 +888,9 @@ pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, per
     };
     let root = content.clone();
     cx.open_window(options, move |window, cx| {
+        // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+        let border = jolt_ui::popup_window::default_border(cx);
+        jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
         root.update(cx, |_, cx| {
             // `cancelOnClickOutside`: the popup closes when another window takes the focus.
             cx.observe_window_activation(window, |_, window, _| {
