@@ -210,7 +210,7 @@ impl gpui::Global for Favorites {}
 
 /// `GitBranchManager.isFavorite`: marked by the user, or one of the default branches
 /// (`getDefaultBranchNames`) the user didn't unmark.
-fn is_favorite(kind: RefKind, name: &str, cx: &App) -> bool {
+pub(crate) fn is_favorite(kind: RefKind, name: &str, cx: &App) -> bool {
     let key = (kind, name.to_owned());
     let favorites = cx.try_global::<Favorites>();
     if favorites.is_some_and(|favorites| favorites.excluded.contains(&key)) {
@@ -224,7 +224,7 @@ fn is_favorite(kind: RefKind, name: &str, cx: &App) -> bool {
     predefined || favorites.is_some_and(|favorites| favorites.added.contains(&key))
 }
 
-fn toggle_favorite(kind: RefKind, name: &str, cx: &mut App) {
+pub(crate) fn toggle_favorite(kind: RefKind, name: &str, cx: &mut App) {
     let favorite = is_favorite(kind, name, cx);
     let favorites = cx.default_global::<Favorites>();
     let key = (kind, name.to_owned());

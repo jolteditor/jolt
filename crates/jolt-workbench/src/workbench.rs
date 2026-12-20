@@ -322,6 +322,53 @@ impl Workbench {
                 );
             }
             crate::log_view::LogRequest::CherryPick => this.apply_commits(true, window, cx),
+            // `BranchesDashboardActions` from the branches toolbar: New Branch from HEAD or the
+            // selected branch, Delete of each selected ref, Toggle Favorite of each.
+            crate::log_view::LogRequest::BranchToolbar { action, refs, head } => {
+                let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
+                let state = crate::branches_popup::RefsState::read(&repository);
+                let owner = window.window_handle();
+                match *action {
+                    "Git.New.Branch.In.Log" if *head => this.create_new_branch(window, cx),
+                    "Git.New.Branch.In.Log" => {
+                        if let Some((kind, name)) = refs.first() {
+                            let workbench = cx.weak_entity();
+                            crate::branches_popup::run_ref_action(
+                                repository,
+                                &state,
+                                workbench,
+                                owner,
+                                "GitCheckoutAsNewBranch",
+                                *kind,
+                                name,
+                                cx,
+                            );
+                        }
+                    }
+                    "Git.Delete.Branch" => {
+                        for (kind, name) in refs {
+                            let workbench = cx.weak_entity();
+                            crate::branches_popup::run_ref_action(
+                                repository.clone(),
+                                &state,
+                                workbench,
+                                owner,
+                                "GitDeleteRefAction",
+                                *kind,
+                                name,
+                                cx,
+                            );
+                        }
+                    }
+                    "Git.Toggle.Favorite" => {
+                        for (kind, name) in refs {
+                            crate::branches_popup::toggle_favorite(*kind, name, cx);
+                        }
+                        this.log_view.update(cx, |log, cx| log.refresh(cx));
+                    }
+                    _ => {}
+                }
+            }
             // A toolbar group's popup, in a window of its own (`HeavyWeightWindow`) as the
             // reference shows it.
             crate::log_view::LogRequest::ViewOptions(position) => {

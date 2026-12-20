@@ -177,6 +177,12 @@ const MAX_SELECTED_COMMITS: usize = 1000;
 /// cherry-pick (`VcsCherryPickAction`).
 pub enum LogRequest {
     ContextMenu(gpui::Point<Pixels>),
+    /// A branches toolbar action (`BranchesDashboardActions`) on the selected refs, or on HEAD.
+    BranchToolbar {
+        action: &'static str,
+        refs: Vec<(RefKind, String)>,
+        head: bool,
+    },
     /// The changes browser's presentation settings (`Vcs.Log.ChangesBrowser.PresentationSettings`),
     /// a list popup at a window position.
     ViewOptions(gpui::Point<Pixels>),
@@ -231,6 +237,9 @@ pub struct GitLogView {
     details: Vec<commit_details::Details>,
     details_requested: usize,
     details_refs: Vec<commit_details::RefsState>,
+    /// Whether a change of the selection has left it empty (`onEmptySelection`), which turns the
+    /// details' status from its first text to "No commits selected".
+    selection_emptied: bool,
     details_scroll: ScrollHandle,
     details_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
@@ -357,6 +366,10 @@ impl GitLogView {
         // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
         // the changes browser's (`Vcs.RepositoryChangesBrowserMenu`).
         cx.subscribe(&branches_tree, |this: &mut Self, _, event: &jolt_ui::tree::TreeEvent<String>, cx| {
+            // The branches toolbar's actions follow the tree's selection.
+            if let jolt_ui::tree::TreeEvent::SelectionChanged(_) = event {
+                cx.notify();
+            }
             if let jolt_ui::tree::TreeEvent::ContextMenu { id: Some(id), position } = event
                 && let Some((group, name)) = id.split_once('/')
             {
@@ -447,6 +460,7 @@ impl GitLogView {
             details: Vec::new(),
             details_requested: 0,
             details_refs: Vec::new(),
+            selection_emptied: false,
             details_scrollbar: jolt_ui::scrollbar::for_handle(&details_scroll, cx),
             details_scroll,
             error: None,
@@ -881,7 +895,10 @@ impl GitLogView {
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let hashes: Vec<String> = self.selected_commits().iter().map(|commit| commit.hash.clone()).collect();
         if hashes.is_empty() {
-            // `onEmptySelection`.
+            // `onEmptySelection`, for a selection change that left nothing selected.
+            if !self.shown.is_empty() {
+                self.selection_emptied = true;
+            }
             self.shown.clear();
             self.details.clear();
             self.details_requested = 0;
@@ -1190,7 +1207,65 @@ impl GitLogView {
     /// `BranchesDashboardTreeComponent.createActionGroup`), a vertical toolbar whose overflow hides
     /// behind the expand icon at its bottom. The branch actions wait for a selected branch; Update
     /// Selected shows only with remotes, and Fetch waits for one.
-    fn render_strip(&self, cx: &App) -> AnyElement {
+    /// The branches tree's selection (`BranchesTreeSelection`): the refs selected, and whether HEAD
+    /// is.
+    fn branch_selection(&self, cx: &App) -> (Vec<(RefKind, String)>, bool) {
+        let mut refs = Vec::new();
+        let mut head = false;
+        for id in self.branches_tree.read(cx).selection() {
+            if id == "HEAD" {
+                head = true;
+                continue;
+            }
+            let Some((group, name)) = id.split_once('/') else { continue };
+            let kind = match group {
+                "Local" => RefKind::LocalBranch,
+                "Remote" => RefKind::RemoteBranch,
+                "Tags" => RefKind::Tag,
+                _ => continue,
+            };
+            // A folder's node isn't a ref.
+            if self.refs.iter().any(|r| r.kind == kind && r.name == name) {
+                refs.push((kind, name.to_owned()));
+            }
+        }
+        (refs, head)
+    }
+
+    /// `NavigateLogToSelectedBranchAction` (`BranchesDashboardController.navigateLogToRef`): the
+    /// selected ref's commit, or HEAD's, selected and centered in the log.
+    fn navigate_log_to_selected_branch(&mut self, cx: &mut Context<Self>) {
+        let (refs, head) = self.branch_selection(cx);
+        let target = match refs.as_slice() {
+            [(kind, name)] => self.refs.iter().find(|r| r.kind == *kind && r.name == *name).map(|r| r.target.clone()),
+            [] if head => self.head.clone(),
+            _ => None,
+        };
+        let Some(row) = target.and_then(|hash| self.commits.iter().position(|commit| commit.hash == hash)) else { return };
+        self.scroll_to_row(row);
+        self.set_selection(ListSelection::single(row), cx);
+    }
+
+    fn render_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        // The actions' states for the tree's selection (`BranchesActionBase` and `RefActionBase`:
+        // something selected; New Branch for HEAD or one branch, Delete for refs none of which
+        // is current, Compare with Current for a branch that isn't, Navigate for one ref or HEAD).
+        let (refs, head) = self.branch_selection(cx);
+        let current =
+            |(kind, name): &(RefKind, String)| *kind == RefKind::LocalBranch && self.current_branch.as_deref() == Some(name.as_str());
+        let branches: Vec<&(RefKind, String)> = refs.iter().filter(|(kind, _)| *kind != RefKind::Tag).collect();
+        let new_branch = head && refs.is_empty() || (!head && branches.len() == 1 && refs.len() == 1);
+        let delete = !refs.is_empty() && !refs.iter().any(current);
+        let compare = branches.iter().any(|r| !current(r));
+        let favorite = !refs.is_empty();
+        let navigate = refs.len() == 1 && !head || refs.is_empty() && head;
+        let has_rows = !self.branches_tree.read(cx).rows().is_empty();
+        let emit = |action: &'static str| {
+            let (refs, head) = (refs.clone(), head);
+            cx.listener(move |_: &mut Self, _: &gpui::ClickEvent, _, cx: &mut Context<Self>| {
+                cx.emit(LogRequest::BranchToolbar { action, refs: refs.clone(), head });
+            })
+        };
         let toolbar = ActionToolbar::new("log-branches-toolbar")
             .vertical()
             .button(
@@ -1202,8 +1277,8 @@ impl GitLogView {
             .button(
                 ActionButton::new("Git.New.Branch.In.Log", general::ADD)
                     .help(branch_action_tooltip("DvcsBundle", "new.branch.action.text", Some("Git.New.Branch.In.Log"), cx))
-                    .disabled(true)
-                    .unported(),
+                    .disabled(!new_branch)
+                    .on_click(emit("Git.New.Branch.In.Log")),
             )
             .when(!self.remotes.is_empty(), |toolbar| {
                 // `UpdateSelectedBranchAction` (`AllIcons.Actions.CheckOut`).
@@ -1217,13 +1292,14 @@ impl GitLogView {
             .button(
                 ActionButton::new("Git.Delete.Branch", "expui/general/delete.svg")
                     .help(branch_action_tooltip("GitBundle", "action.Git.Delete.Branch.title", Some("SafeDelete"), cx))
-                    .disabled(true)
-                    .unported(),
+                    .disabled(!delete)
+                    .on_click(emit("Git.Delete.Branch")),
             )
+            // `ShowBranchDiffAction` opens the branch comparison, which isn't ported.
             .button(
                 ActionButton::new("Git.Compare.With.Current", "expui/vcs/diff.svg")
                     .help(branch_action_tooltip("GitBundle", "action.Git.Compare.With.Current.title", Some("Diff.ShowDiff"), cx))
-                    .disabled(true)
+                    .disabled(!compare)
                     .unported(),
             )
             .button(
@@ -1240,14 +1316,14 @@ impl GitLogView {
             .button(
                 ActionButton::new("Git.Toggle.Favorite", "expui/nodes/star.svg")
                     .help(branch_action_tooltip("GitBundle", "action.Git.Toggle.Favorite.title", None, cx))
-                    .disabled(true)
-                    .unported(),
+                    .disabled(!favorite)
+                    .on_click(emit("Git.Toggle.Favorite")),
             )
             .button(
                 ActionButton::new("Git.Log.Branches.Navigate.Log.To.Selected.Branch", general::LOCATE)
                     .action("Git.Log.Branches.Navigate.Log.To.Selected.Branch", None)
-                    .disabled(true)
-                    .unported(),
+                    .disabled(!navigate)
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate_log_to_selected_branch(cx))),
             )
             .separator()
             .button(
@@ -1256,8 +1332,19 @@ impl GitLogView {
                     .dropdown(true)
                     .unported(),
             )
-            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg").action("ExpandAll", None).unported())
-            .button(ActionButton::new("CollapseAll", "expui/general/collapseAll.svg").action("CollapseAll", None).unported());
+            // The tree's expander (`DefaultTreeExpander`): with rows.
+            .button(
+                ActionButton::new("ExpandAll", "expui/general/expandAll.svg")
+                    .action("ExpandAll", None)
+                    .disabled(!has_rows)
+                    .on_click(cx.listener(|this, _, _, cx| this.branches_tree.update(cx, |tree, cx| tree.expand_all(cx)))),
+            )
+            .button(
+                ActionButton::new("CollapseAll", "expui/general/collapseAll.svg")
+                    .action("CollapseAll", None)
+                    .disabled(!has_rows)
+                    .on_click(cx.listener(|this, _, _, cx| this.branches_tree.update(cx, |tree, cx| tree.collapse_all(cx)))),
+            );
         div().flex_none().w(px(STRIP_WIDTH)).h_full().flex().flex_col().child(toolbar).into_any_element()
     }
 
@@ -1266,6 +1353,12 @@ impl GitLogView {
     /// tree starts expanded.
     /// Builds the branches tree, filtered by the search field; returns the filter's best match.
     fn rebuild_branches(&mut self, cx: &mut Context<Self>) -> Option<(i32, String)> {
+        let favorites: HashSet<(RefKind, String)> = self
+            .refs
+            .iter()
+            .filter(|r| crate::branches_popup::is_favorite(r.kind, &r.name, cx))
+            .map(|r| (r.kind, r.name.clone()))
+            .collect();
         let mut cells: HashMap<String, (Option<&'static str>, String)> = HashMap::new();
         let mut roots = Vec::new();
         cells.insert("HEAD".into(), (None, "HEAD (Current Branch)".into()));
@@ -1309,14 +1402,10 @@ impl GitLogView {
                 }
             }
             // `GitBranchesTreeIconProvider.forRef`: the current branch (a favorite, as `main` and
-            // `master` are by default), favorites, tags, then other branches. The default
-            // favorites (`GitBranchManager.getDefaultBranchNames`) are master and main, and
-            // origin's.
-            let favorite = |name: &str| match kind {
-                RefKind::LocalBranch => matches!(name, "main" | "master"),
-                RefKind::RemoteBranch => matches!(name, "origin/master" | "origin/main"),
-                RefKind::Tag => false,
-            };
+            // `master` are by default), favorites, tags, then other branches. Favorites are the
+            // branches popup's (`GitBranchManager`: the default names, master and main and
+            // origin's, and those marked).
+            let favorite = |name: &str| favorites.contains(&(kind, name.to_owned()));
             let leaf_icon = |name: &str| {
                 let current = kind == RefKind::LocalBranch && self.current_branch.as_deref() == Some(name);
                 match kind {
@@ -1334,13 +1423,22 @@ impl GitLogView {
             };
             // Favorites first (`BranchTreeNodeComparator`), then folders, then the other names.
             leaves.sort();
-            let (favorites, others): (Vec<&str>, Vec<&str>) = leaves.into_iter().partition(|name| favorite(name));
+            // `BranchTreeNodeComparator`: the current branch, favorites, folders holding
+            // favorites, other folders, then the other refs, each by name.
+            let is_current = |name: &str| kind == RefKind::LocalBranch && self.current_branch.as_deref() == Some(name);
+            let (mut favorites, others): (Vec<&str>, Vec<&str>) = leaves.into_iter().partition(|name| favorite(name) || is_current(name));
+            favorites.sort_by_key(|name| !is_current(name));
             let mut children: Vec<TreeNode<String>> = favorites.iter().map(|name| leaf(name, (*name).to_owned(), &mut cells)).collect();
+            let mut folders: Vec<_> = folders.into_iter().collect();
+            folders.sort_by_key(|(folder, names)| !names.iter().any(|child| favorite(&format!("{folder}/{child}"))));
             for (folder, names) in folders {
                 let id = format!("{title}/{folder}");
                 cells.insert(id.clone(), (Some(nodes::FOLDER), folder.clone()));
                 let mut names = names;
-                names.sort_by_key(|child| !favorite(&format!("{folder}/{child}")));
+                names.sort_by_key(|child| {
+                    let name = format!("{folder}/{child}");
+                    (!is_current(&name), !favorite(&name))
+                });
                 let kids = names.into_iter().map(|child| leaf(&format!("{folder}/{child}"), child, &mut cells)).collect();
                 children.push(TreeNode::branch(id, kids));
             }
@@ -2152,12 +2250,13 @@ impl GitLogView {
     /// no commit selected.
     fn render_commit_details(&self, size: gpui::Size<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // `CommitDetailsListPanel`'s `StatusText`, shown above the center while no commit is shown:
-        // `vcs.log.changes.details.no.commits.selected.status` once the selection is empty
-        // (`VcsLogCommitSelectionListenerForDetails.onEmptySelection`).
+        // `vcs.log.commit.details.status` at first, and
+        // `vcs.log.changes.details.no.commits.selected.status` once a selection change leaves
+        // nothing selected (`VcsLogCommitSelectionListenerForDetails.onEmptySelection`).
         if self.details.is_empty() {
             let owner = size.map(f32::from);
-            let empty =
-                self.selection.is_empty().then(|| jolt_ui::status_text::status_text("No commits selected".into(), owner, true, window, cx));
+            let text = if self.selection_emptied { "No commits selected" } else { "Commit details" };
+            let empty = self.selection.is_empty().then(|| jolt_ui::status_text::status_text(text.into(), owner, true, window, cx));
             return div().relative().size_full().children(empty).into_any_element();
         }
         // `CommitDetailsPanel`'s toolbar holds only internal actions and the signature statuses,
