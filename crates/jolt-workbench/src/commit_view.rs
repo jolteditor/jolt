@@ -66,6 +66,16 @@ const STATUS_HEIGHT: f32 = 34.;
 const MESSAGE_INSET_Y: f32 = 6.;
 const MESSAGE_INSET_X: f32 = 14.;
 const ACTIONS_HEIGHT: f32 = 40.;
+/// `NonModalCommitPanel`: `mainPanel.withMinimumHeight(120)`, which the splitter keeps.
+const COMMIT_PANEL_MINIMUM_HEIGHT: f32 = 120.;
+/// The changes' minimum height, which the splitter keeps too: the toolbar's
+/// (`AutoLayoutStrategy.calcMinimumSize`) over the tree's panel, its 1 pixel top border and the
+/// scroll pane's (`ScrollPaneLayout.minimumLayoutSize`): the viewport's 4 (`ViewportLayout`), at
+/// least the vertical scroll bar's 5 (`JScrollBar.getMinimumSize`), and the horizontal scroll bar's
+/// thickness.
+fn changes_minimum_height() -> f32 {
+    jolt_ui::action_toolbar::MINIMUM_HEIGHT + 1. + 5. + f32::from(jolt_ui::scrollbar::THICKNESS)
+}
 
 /// What a refresh read: the changes, or the staging area's records.
 enum Refreshed {
@@ -1087,11 +1097,9 @@ impl Render for CommitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_panel = self.render_commit_panel(window, cx);
         let toolbar = if self.staging { self.render_stage_toolbar(cx) } else { self.render_toolbar(cx) };
-        let theme = cx.theme();
         let tree = if self.staging { self.stage_tree.clone().into_any_element() } else { self.changes_tree.clone().into_any_element() };
         let changes = div().id("changes-tree").flex_1().min_h_0().child(tree);
         let proportion = if self.staging { STAGE_PROPORTION } else { PROPORTION };
-        let divider = theme.color_or("OnePixelDivider.background", 0x26282C);
         let this = cx.weak_entity();
         div()
             .track_focus(&self.focus_handle)
@@ -1119,22 +1127,19 @@ impl Render for CommitView {
                 .left_0()
                 .size_full(),
             )
-            // The splitter (`Splitter.doLayout`): the toolbar and the tree take the proportion of
-            // the height less the divider, rounded, and the commit panel the rest.
-            .map(|view| {
-                let first = div().min_h_0().flex().flex_col().child(toolbar).child(changes);
-                let second = div().min_h_0().child(commit_panel);
-                let (first, second) = if self.height > 0. {
-                    let size = (proportion * (self.height - 1.)).round().max(0.);
-                    (first.flex_none().h(px(size)), second.flex_1())
-                } else {
-                    (
-                        first.flex_basis(px(0.)).flex_grow(proportion).flex_shrink(1.),
-                        second.flex_basis(px(0.)).flex_grow(1. - proportion).flex_shrink(1.),
-                    )
-                };
-                view.child(first).child(div().flex_none().h(px(1.)).bg(divider)).child(second)
-            })
+            // The splitter (`ChangesViewCommitPanelSplitter`, a `Splitter` in the Commit tool
+            // window): the toolbar and the tree take the proportion, each part kept to its
+            // minimum height.
+            .child(
+                jolt_ui::splitter::Splitter::new(
+                    if self.staging { "stage-commit-splitter" } else { "commit-splitter" },
+                    true,
+                    proportion,
+                    div().size_full().flex().flex_col().child(toolbar).child(changes),
+                    div().size_full().child(commit_panel),
+                )
+                .minimum_sizes(changes_minimum_height(), COMMIT_PANEL_MINIMUM_HEIGHT),
+            )
     }
 }
 

@@ -26,8 +26,15 @@ pub const INSET_Y: f32 = 5.;
 /// toolbar and 1 across it (`ActionToolbarImpl.getToolbarButtonInsets`): 26 along, 24 across.
 pub const BUTTON_INSET_X: f32 = 2.;
 pub const BUTTON_INSET_Y: f32 = 1.;
-pub const BUTTON_WIDTH: f32 = 22. + 2. * BUTTON_INSET_X;
-pub const BUTTON_HEIGHT: f32 = 22. + 2. * BUTTON_INSET_Y;
+pub const BUTTON_WIDTH: f32 = MINIMUM_BUTTON_SIZE + 2. * BUTTON_INSET_X;
+pub const BUTTON_HEIGHT: f32 = MINIMUM_BUTTON_SIZE + 2. * BUTTON_INSET_Y;
+/// `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`.
+pub const MINIMUM_BUTTON_SIZE: f32 = 22.;
+/// The expand icon (`AllIcons.Ide.Link`, where hidden actions go) is 16 square.
+const EXPAND_ICON_SIZE: f32 = 16.;
+/// A horizontal toolbar's minimum height (`AutoLayoutStrategy.calcMinimumSize`): the expand icon or
+/// a minimum button, the larger, in the insets.
+pub const MINIMUM_HEIGHT: f32 = if EXPAND_ICON_SIZE > MINIMUM_BUTTON_SIZE { EXPAND_ICON_SIZE } else { MINIMUM_BUTTON_SIZE } + 2. * INSET_Y;
 /// A vertical toolbar's preferred width.
 pub const VERTICAL_WIDTH: f32 = BUTTON_HEIGHT + 2. * INSET_X;
 /// The toolbar's preferred height.
