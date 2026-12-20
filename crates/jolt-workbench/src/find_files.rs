@@ -522,7 +522,20 @@ impl Render for FindFiles {
         // `NewLineAction`: multiline search isn't ported.
         let new_line =
             ActionButton::new("find-new-line", "expui/inline/newLine.svg").help(jolt_ui::search_text_area::new_line_tooltip(cx)).unported();
-        let mut field = jolt_ui::search_text_area::SearchTextArea::new("find-field", self.field.clone(), frame, history, new_line);
+        use jolt_ui::search_text_area::{FieldBorder, SearchTextArea, Style};
+        // `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the
+        // clear button's room.
+        let style = Style { islands: false, border: FieldBorder::SearchArea, reserve_clear: true };
+        let clear = (!self.field.read(cx).text().is_empty()).then(|| SearchTextArea::clear_button("find-clear", self.field.clone()));
+        let mut field = SearchTextArea::new(
+            "find-field",
+            self.field.clone(),
+            frame,
+            style,
+            SearchTextArea::button(history),
+            SearchTextArea::button(new_line),
+        )
+        .clear(clear);
         for (i, (icon, active, key)) in [
             ("expui/inline/matchCase.svg", self.options.case_sensitive, "find.popup.case.sensitive"),
             ("expui/inline/exactWords.svg", self.options.whole_words, "find.whole.words"),
@@ -532,18 +545,20 @@ impl Render for FindFiles {
         .enumerate()
         {
             let help = jolt_ui::search_text_area::option_tooltip(key, cx);
-            field = field.extra(ActionButton::new(("find-option", i), icon).help(help).selected(active, selected, fg).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    let option = match i {
-                        0 => &mut this.options.case_sensitive,
-                        1 => &mut this.options.whole_words,
-                        _ => &mut this.options.regex,
-                    };
-                    *option = !*option;
-                    TextField::focus(&this.field, window, cx);
-                    this.search(cx);
-                }),
-            ));
+            field = field.extra(
+                SearchTextArea::button(ActionButton::new(("find-option", i), icon)).help(help).selected(active, selected, fg).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        let option = match i {
+                            0 => &mut this.options.case_sensitive,
+                            1 => &mut this.options.whole_words,
+                            _ => &mut this.options.regex,
+                        };
+                        *option = !*option;
+                        TextField::focus(&this.field, window, cx);
+                        this.search(cx);
+                    }),
+                ),
+            );
         }
         let mask_toggle = cx.listener(|this, on: &bool, window, cx| {
             this.mask_on = *on;

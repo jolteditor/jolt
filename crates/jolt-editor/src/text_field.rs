@@ -14,7 +14,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render, Styled, Window, canvas, div, px,
 };
 use jolt_ui::ActiveTheme;
-use jolt_ui::java2d::{self, Segment, quad};
+use jolt_ui::java2d;
 
 use crate::{Document, Editor};
 
@@ -91,30 +91,6 @@ impl Focusable for EditorTextField {
     }
 }
 
-/// `DarculaUIUtil.doPaint` with no arc: the ring between a rectangle with corners of the focus
-/// width (quadratic curves) and the one the focus and line widths inside it.
-fn focus_ring(x: f32, y: f32, width: f32, height: f32) -> Vec<Segment> {
-    let arc = FOCUS_WIDTH;
-    let mut path = Vec::new();
-    let mut rounded = |inset: f32| {
-        let (left, top, right, bottom) = (x + inset, y + inset, x + width - inset, y + height - inset);
-        let (corner_x, corner_y) = (x + arc, y + arc);
-        let (far_x, far_y) = (x + width - arc, y + height - arc);
-        path.push(Segment::Move(far_x, top));
-        path.push(quad((far_x, top), (right, top), (right, corner_y)));
-        path.push(Segment::Line(right, far_y));
-        path.push(quad((right, far_y), (right, bottom), (far_x, bottom)));
-        path.push(Segment::Line(corner_x, bottom));
-        path.push(quad((corner_x, bottom), (left, bottom), (left, far_y)));
-        path.push(Segment::Line(left, corner_y));
-        path.push(quad((left, corner_y), (left, top), (corner_x, top)));
-        path.push(Segment::Close);
-    };
-    rounded(0.);
-    rounded(FOCUS_WIDTH + LINE_WIDTH);
-    path
-}
-
 impl Render for EditorTextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.editor.focus_handle(cx).contains_focused(window, cx);
@@ -145,7 +121,14 @@ impl Render for EditorTextField {
                             let y = f32::from(bounds.origin.y) + edge;
                             let width = f32::from(bounds.size.width) - 2. * edge;
                             let height = f32::from(bounds.size.height) - 2. * edge;
-                            java2d::fill_even_odd(&focus_ring(x, y, width, height), color, bounds, window, cx);
+                            // `DarculaUIUtil.doPaint` with no arc.
+                            java2d::fill_even_odd(
+                                &jolt_ui::darcula::do_paint(x, y, width, height, 0., FOCUS_WIDTH),
+                                color,
+                                bounds,
+                                window,
+                                cx,
+                            );
                         }
                     },
                 )

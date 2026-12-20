@@ -9,27 +9,28 @@
 
 use crate::action_button::ActionButton;
 use crate::text_field::TextField;
-use gpui::{App, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{
+    AnyElement, App, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
+};
 
 /// `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`: the field's buttons (`MyActionButton`).
-const BUTTON: f32 = 22.;
-/// `createHistoryButtonBorder` in the New UI without islands: `empty(2, 3, 0, 8)`.
-const HISTORY_BORDER: (f32, f32, f32) = (2., 3., 8.);
+pub const BUTTON: f32 = 22.;
 /// `BorderLayout(JBUIScale.scale(3), 0)`.
 const GAP: f32 = 3.;
-/// `createIconsPanelBorder` without islands: `emptyTop(2)`.
-const ICONS_TOP: f32 = 2.;
 /// The icons panel's `emptyRight(8)` in the New UI.
 const ICONS_RIGHT: f32 = 8.;
 /// The extra actions' grid: `GridLayout(1, n, 4, 0)` in `emptyRight(2)`.
 const EXTRA_GAP: f32 = 4.;
 const EXTRA_RIGHT: f32 = 2.;
-/// The text's line: the scroll pane's top inset (2) and the text area's (3) below the border,
-/// a text area's line high.
-const TEXT_TOP: f32 = 2. + 3.;
+/// The text pane's border (`EMPTY_SCROLL_BORDER`: `empty(2, 0, 2, 2)`), and a text area's line.
+const SCROLL_TOP: f32 = 2.;
+const SCROLL_RIGHT: f32 = 2.;
 const TEXT_HEIGHT: f32 = 18.;
 
-/// The field's frame: its border's insets (`getBorderInsets`), and the box the border paints.
+/// `SearchReplaceComponent.SEARCH_FIELD_EMPTY_INSETS`: around the find bar's ring.
+const SEARCH_FIELD_EMPTY_INSETS: f32 = 3.;
+
+/// The field's frame: its border's insets (`getBorderInsets`).
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub top: f32,
@@ -38,33 +39,76 @@ pub struct Frame {
     pub right: f32,
 }
 
+/// How the field's border paints its ring.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldBorder {
+    /// `DarculaTextBorder.paintDarculaSearchArea` (Find in Files): inside the field less a pixel
+    /// all round; focused, the focus ring there, `BW` (2) wide; then the outline `BW` further
+    /// in, a pixel wide, in `getOutlineColor`.
+    SearchArea,
+    /// `DarculaNewUIUtil.paintComponentBorder` inside the find bar's empty insets (3): focused,
+    /// the focus ring a pixel out from them, two wide; else the outline on them, one wide.
+    Component,
+}
+
+/// The field's layout in the theme: `setIslandsEnabled` (the find bar in Islands) moves the
+/// history button, the icons and the text up a pixel.
+#[derive(Clone, Copy)]
+pub struct Style {
+    pub islands: bool,
+    pub border: FieldBorder,
+    /// Whether the icons panel keeps the clear button's room while the button is hidden:
+    /// `updateIconsLayout` sizes the panel with both buttons when their visibility changes, and
+    /// with the buttons it holds on any other call.
+    pub reserve_clear: bool,
+}
+
 #[derive(IntoElement)]
 pub struct SearchTextArea {
     id: SharedString,
     editor: Entity<TextField>,
     frame: Frame,
-    history: ActionButton,
-    new_line: ActionButton,
-    extras: Vec<ActionButton>,
+    style: Style,
+    history: AnyElement,
+    clear: Option<AnyElement>,
+    new_line: AnyElement,
+    extras: Vec<AnyElement>,
     background: Option<Hsla>,
 }
 
 impl SearchTextArea {
     /// A field `id` editing `editor`, in a border with `frame`'s insets, with its history and new
-    /// line buttons.
+    /// line buttons, each `BUTTON` square.
     pub fn new(
         id: impl Into<SharedString>,
         editor: Entity<TextField>,
         frame: Frame,
-        history: ActionButton,
-        new_line: ActionButton,
+        style: Style,
+        history: impl IntoElement,
+        new_line: impl IntoElement,
     ) -> Self {
-        Self { id: id.into(), editor, frame, history, new_line, extras: Vec::new(), background: None }
+        Self {
+            id: id.into(),
+            editor,
+            frame,
+            style,
+            history: history.into_any_element(),
+            clear: None,
+            new_line: new_line.into_any_element(),
+            extras: Vec::new(),
+            background: None,
+        }
     }
 
-    /// The extra actions after the icons (`setExtraActions`).
-    pub fn extra(mut self, button: ActionButton) -> Self {
-        self.extras.push(button);
+    /// The clear button, shown while the field has text (`ClearAction`).
+    pub fn clear(mut self, clear: Option<impl IntoElement>) -> Self {
+        self.clear = clear.map(IntoElement::into_any_element);
+        self
+    }
+
+    /// An extra action after the icons (`setExtraActions`).
+    pub fn extra(mut self, button: impl IntoElement) -> Self {
+        self.extras.push(button.into_any_element());
         self
     }
 
@@ -73,74 +117,138 @@ impl SearchTextArea {
         self
     }
 
-    /// The field's height: the text's row (a 22 pixel text area in its pane's insets, or a
-    /// button and the icons' top inset) in the border.
-    pub fn height(frame: Frame) -> f32 {
-        frame.top + (2. + BUTTON + 2.) + frame.bottom
+    /// An action button sized as the field's (`MyActionButton`).
+    pub fn button(button: ActionButton) -> ActionButton {
+        button.size(px(BUTTON)).icon_size(px(16.))
+    }
+
+    /// `ClearAction`'s button: it clears the field and keeps the focus in it.
+    pub fn clear_button(id: impl Into<SharedString>, editor: Entity<TextField>) -> ActionButton {
+        Self::button(ActionButton::new(id.into(), "expui/general/closeSmall.svg")).on_click(move |_, window, cx| {
+            editor.update(cx, |field, cx| field.set_text("", cx));
+            TextField::focus(&editor, window, cx);
+        })
+    }
+
+    /// The field's height: a button in the icons' insets, in the border.
+    pub fn height(frame: Frame, style: Style) -> f32 {
+        let (top, bottom) = Self::icons_border(style);
+        frame.top + (top + BUTTON + bottom) + frame.bottom
+    }
+
+    /// `createHistoryButtonBorder` in the New UI: `empty(1, 3, 1, 8)` with islands, else
+    /// `empty(2, 3, 0, 8)`, as (top, left, right).
+    fn history_border(style: Style) -> (f32, f32, f32) {
+        if style.islands { (1., 3., 8.) } else { (2., 3., 8.) }
+    }
+
+    /// `createIconsPanelBorder`: `empty(1, 0)` with islands, else `emptyTop(2)`, as (top,
+    /// bottom).
+    fn icons_border(style: Style) -> (f32, f32) {
+        if style.islands { (1., 1.) } else { (2., 2.) }
+    }
+
+    /// The text area's top inset: 1 with islands, else 3 (`myTextArea`'s border).
+    fn text_inset(style: Style) -> f32 {
+        if style.islands { 1. } else { 3. }
     }
 
     /// The width the icons and extra actions take at the right.
-    fn icons_width(extras: usize) -> f32 {
-        let icons = BUTTON + BUTTON + ICONS_RIGHT;
+    pub fn icons_width(style: Style, clear: bool, extras: usize) -> f32 {
+        let clear = if clear || style.reserve_clear { BUTTON } else { 0. };
         let grid = if extras == 0 { 0. } else { extras as f32 * BUTTON + (extras - 1) as f32 * EXTRA_GAP + EXTRA_RIGHT };
-        icons + grid
+        clear + BUTTON + ICONS_RIGHT + grid
+    }
+
+    /// The field's preferred width (`BorderLayout`): the border, the history button's wrapper,
+    /// the text pane holding `text` pixels of text, and the icons, 3 between each.
+    pub fn preferred_width(frame: Frame, style: Style, text: f32, clear: bool, extras: usize) -> f32 {
+        Self::text_x(frame, style) + text + SCROLL_RIGHT + GAP + Self::icons_width(style, clear, extras) + frame.right
+    }
+
+    /// Where the text starts from the field's left.
+    pub fn text_x(frame: Frame, style: Style) -> f32 {
+        let (_, left, right) = Self::history_border(style);
+        frame.left + left + BUTTON + right + GAP
     }
 }
 
 impl RenderOnce for SearchTextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let frame = self.frame;
-        let text_empty = self.editor.read(cx).text().is_empty();
+        let (frame, style) = (self.frame, self.style);
         let focused = self.editor.read(cx).is_focused(window);
         let theme = crate::ActiveTheme::theme(cx);
-        // `DarculaTextBorder.paintDarculaSearchArea`: inside the component less a pixel all round;
-        // focused, the focus ring there, `BW` (2) wide (`DarculaNewUIUtil.paintComponentBorder`);
-        // then the outline `BW` further in, a pixel wide (`getOutlineColor`:
-        // `Component.focusedBorderColor` or `Component.borderColor`).
-        let radius = theme.int("Component.arc", 8) as f32 / 2.;
+        // `DarculaUIUtil.COMPONENT_ARC`.
+        let arc = theme.int("Component.arc", 8) as f32;
+        let focus_color = theme.color_or("Component.focusColor", 0x3871E1);
+        // `DarculaUIUtil.getOutlineColor`.
         let outline_color = if focused {
             theme.color_or("Component.focusedBorderColor", 0x87AFDA)
         } else {
             theme.color_or("Component.borderColor", 0x40434A)
         };
-        // The outline's outer corners keep the full arc (`RoundRectangle2D` with `arc`).
-        let outline = div().absolute().inset(px(3.)).rounded(px(radius)).border_1().border_color(outline_color);
-        let focus_ring = focused.then(|| {
-            div().absolute().inset(px(1.)).rounded(px(radius)).border_2().border_color(theme.color_or("Component.focusColor", 0x3871E1))
-        });
-        let history_x = frame.left + HISTORY_BORDER.1;
-        let text_x = frame.left + HISTORY_BORDER.1 + BUTTON + HISTORY_BORDER.2 + GAP;
-        let icons_width = Self::icons_width(self.extras.len());
-        let button = |b: ActionButton| b.size(px(BUTTON)).icon_size(px(16.));
-        let clear_editor = self.editor.clone();
-        // `ClearAction`: while there is text, it clears it and keeps the focus in the field.
-        let clear = (!text_empty).then(|| {
-            button(ActionButton::new(SharedString::from(format!("{}-clear", self.id)), "expui/general/closeSmall.svg")).on_click(
-                move |_, window, cx| {
-                    clear_editor.update(cx, |field, cx| field.set_text("", cx));
-                    TextField::focus(&clear_editor, window, cx);
-                },
-            )
-        });
+        // Light themes fill inside the ring (`JBColor.isBright()`) with
+        // `UIUtil.getTextFieldBackground`.
+        let inside = (!theme.is_dark()).then(|| theme.color_or("TextField.background", 0xFFFFFF));
+        let border_style = style.border;
+        let ring = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                use crate::darcula;
+                use crate::java2d::fill_even_odd;
+                let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                match border_style {
+                    // `FindPopupPanel`'s border: `paintDarculaSearchArea` with a custom focus
+                    // border.
+                    FieldBorder::SearchArea => {
+                        if let Some(inside) = inside {
+                            fill_even_odd(&darcula::search_area_inside(x, y, w, h, arc), inside, bounds, window, cx);
+                        }
+                        if focused {
+                            fill_even_odd(&darcula::search_area_focus(x, y, w, h, arc, true), focus_color, bounds, window, cx);
+                        }
+                        fill_even_odd(&darcula::search_area_outline(x, y, w, h, arc), outline_color, bounds, window, cx);
+                    }
+                    // `SearchReplaceComponent`'s Islands border: `paintComponentBorder` inside
+                    // `SEARCH_FIELD_EMPTY_INSETS`.
+                    FieldBorder::Component => {
+                        let inset = SEARCH_FIELD_EMPTY_INSETS;
+                        let (x, y, w, h) = (x + inset, y + inset, w - 2. * inset, h - 2. * inset);
+                        if let Some(inside) = inside {
+                            fill_even_odd(&darcula::inside_component_border(x, y, w, h, arc), inside, bounds, window, cx);
+                        }
+                        let color = if focused { focus_color } else { outline_color };
+                        fill_even_odd(&darcula::component_border(x, y, w, h, focused, darcula::BW, arc), color, bounds, window, cx);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let (history_top, history_left, _) = SearchTextArea::history_border(style);
+        let text_x = SearchTextArea::text_x(frame, style);
+        let icons_width = SearchTextArea::icons_width(style, self.clear.is_some(), self.extras.len());
+        let (icons_top, _) = SearchTextArea::icons_border(style);
         let mut extras = div().flex().gap(px(EXTRA_GAP)).pr(px(EXTRA_RIGHT));
         for extra in self.extras {
-            extras = extras.child(button(extra));
+            extras = extras.child(extra);
         }
+        let clear_slot = (self.clear.is_some() || style.reserve_clear).then(|| div().w(px(BUTTON)).h(px(BUTTON)).children(self.clear));
         div()
             .id(self.id.clone())
             .relative()
             .w_full()
-            .h(px(Self::height(frame)))
+            .h(px(SearchTextArea::height(frame, style)))
             .when_some(self.background, |d, bg| d.bg(bg))
-            .children(focus_ring)
-            .child(outline)
-            .child(div().absolute().left(px(history_x)).top(px(frame.top + HISTORY_BORDER.0)).child(button(self.history)))
+            .child(ring)
+            .child(div().absolute().left(px(frame.left + history_left)).top(px(frame.top + history_top)).child(self.history))
             .child(
                 div()
                     .absolute()
                     .left(px(text_x))
-                    .right(px(frame.right + icons_width + GAP))
-                    .top(px(frame.top + TEXT_TOP))
+                    .right(px(frame.right + icons_width + GAP + SCROLL_RIGHT))
+                    .top(px(frame.top + SCROLL_TOP + SearchTextArea::text_inset(style)))
                     .h(px(TEXT_HEIGHT))
                     .child(self.editor.clone()),
             )
@@ -148,10 +256,10 @@ impl RenderOnce for SearchTextArea {
                 div()
                     .absolute()
                     .right(px(frame.right))
-                    .top(px(frame.top + ICONS_TOP))
+                    .top(px(frame.top + icons_top))
                     .flex()
-                    .child(div().w(px(BUTTON)).h(px(BUTTON)).children(clear))
-                    .child(button(self.new_line))
+                    .children(clear_slot)
+                    .child(self.new_line)
                     .child(div().w(px(ICONS_RIGHT)))
                     .child(extras),
             )

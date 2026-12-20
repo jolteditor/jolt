@@ -21,7 +21,7 @@ use gpui::{
     px,
 };
 
-use crate::java2d::{self, Paint, Segment, Stroke};
+use crate::java2d::{self, Paint, Segment, Stroke, quad};
 use crate::link_label::LinkLabel;
 use crate::wrapped_text::{self, Run};
 use crate::{ActiveTheme, FontMetrics, Theme};
@@ -199,13 +199,6 @@ fn colors(kind: MessageType, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-/// A quadratic curve as the cubic one it is.
-fn quad(from: (f32, f32), control: (f32, f32), to: (f32, f32)) -> Segment {
-    let c1 = (from.0 + 2. / 3. * (control.0 - from.0), from.1 + 2. / 3. * (control.1 - from.1));
-    let c2 = (to.0 + 2. / 3. * (control.0 - to.0), to.1 + 2. / 3. * (control.1 - to.1));
-    Segment::Cubic([c1.0, c1.1, c2.0, c2.1, to.0, to.1])
-}
-
 /// `BalloonImpl.Position.AT_RIGHT`'s shape (`Shaper`), its corners quadratic curves, the pointer
 /// on the left edge with its tip `py` below the top; or, without a pointer, `RoundRectangle2D`.
 /// `(x, y)` is the content rectangle's origin.
@@ -230,31 +223,8 @@ fn shape(x: f32, y: f32, width: f32, height: f32, py: Option<f32>) -> Vec<Segmen
                 Segment::Close,
             ]
         }
-        None => {
-            // `RoundRectangle2D` (x, y, w - 1, h - 1) with an arc of twice the radius: its
-            // corners are quarter ellipses, as `ellipse` draws them.
-            let (rw, rh) = (w - 1., h - 1.);
-            let k = 0.552_284_8 * ARC;
-            vec![
-                Segment::Move(p(ARC, 0.).0, p(ARC, 0.).1),
-                Segment::Line(p(rw - ARC, 0.).0, p(rw - ARC, 0.).1),
-                Segment::Cubic([p(rw - ARC + k, 0.).0, y, p(rw, ARC - k).0, p(rw, ARC - k).1, p(rw, ARC).0, p(rw, ARC).1]),
-                Segment::Line(p(rw, rh - ARC).0, p(rw, rh - ARC).1),
-                Segment::Cubic([
-                    p(rw, rh - ARC + k).0,
-                    p(rw, rh - ARC + k).1,
-                    p(rw - ARC + k, rh).0,
-                    p(rw - ARC + k, rh).1,
-                    p(rw - ARC, rh).0,
-                    p(rw - ARC, rh).1,
-                ]),
-                Segment::Line(p(ARC, rh).0, p(ARC, rh).1),
-                Segment::Cubic([p(ARC - k, rh).0, p(ARC - k, rh).1, x, p(0., rh - ARC + k).1, x, p(0., rh - ARC).1]),
-                Segment::Line(x, p(0., ARC).1),
-                Segment::Cubic([x, p(0., ARC - k).1, p(ARC - k, 0.).0, y, p(ARC, 0.).0, y]),
-                Segment::Close,
-            ]
-        }
+        // `RoundRectangle2D` (x, y, w - 1, h - 1) with an arc of twice the radius.
+        None => java2d::round_rectangle(x, y, w - 1., h - 1., 2. * ARC, 2. * ARC),
     }
 }
 

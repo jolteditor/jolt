@@ -15,6 +15,7 @@ pub mod colored_text;
 pub mod combo_box;
 pub mod content_tab;
 pub mod current_theme;
+pub mod darcula;
 pub mod dialog;
 pub mod drag_image;
 pub mod field_extensions;

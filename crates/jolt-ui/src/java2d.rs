@@ -99,6 +99,31 @@ pub fn ellipse(x: f32, y: f32, width: f32, height: f32) -> Vec<Segment> {
     ]
 }
 
+/// `RoundRectangle2D`'s path: a rectangle whose corners are quarter ellipses `arc_width` by
+/// `arc_height` across (each at most the rectangle's size), drawn as cubic curves as `ellipse`
+/// draws them; nothing for a negative size.
+pub fn round_rectangle(x: f32, y: f32, width: f32, height: f32, arc_width: f32, arc_height: f32) -> Vec<Segment> {
+    if width < 0. || height < 0. {
+        return Vec::new();
+    }
+    const CONTROL: f32 = 0.552_284_8;
+    let (rx, ry) = (arc_width.abs().min(width) / 2., arc_height.abs().min(height) / 2.);
+    let (kx, ky) = (CONTROL * rx, CONTROL * ry);
+    let (right, bottom) = (x + width, y + height);
+    vec![
+        Segment::Move(x + rx, y),
+        Segment::Line(right - rx, y),
+        Segment::Cubic([right - rx + kx, y, right, y + ry - ky, right, y + ry]),
+        Segment::Line(right, bottom - ry),
+        Segment::Cubic([right, bottom - ry + ky, right - rx + kx, bottom, right - rx, bottom]),
+        Segment::Line(x + rx, bottom),
+        Segment::Cubic([x + rx - kx, bottom, x, bottom - ry + ky, x, bottom - ry]),
+        Segment::Line(x, y + ry),
+        Segment::Cubic([x, y + ry - ky, x + rx - kx, y, x + rx, y]),
+        Segment::Close,
+    ]
+}
+
 /// An antialiased path's coordinate under normalization: the center of the device pixel it falls
 /// in.
 pub fn normalize(v: f32) -> f32 {
