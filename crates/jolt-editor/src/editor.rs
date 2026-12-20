@@ -73,6 +73,10 @@ const ADDITIONAL_COLUMNS: f32 = 3.;
 /// the toolbar's 2px border around a traffic light button whose 2px insets hold the 18px
 /// `statusIconSize` label.
 const STATUS_PANEL_SIZE: Pixels = px(26.);
+/// The status panel without the inspection widget's toolbar (`showToolbar` off, as in a diff
+/// editor): the 16 pixel `smallIconLabel`, the panel kept `statusIconSize` high.
+const SMALL_STATUS_ICON: Pixels = px(16.);
+const STATUS_ICON_SIZE: Pixels = px(18.);
 const STATUS_TOOLBAR_BORDER: Pixels = px(2.);
 const STATUS_BUTTON_INSETS: Pixels = px(2.);
 /// `EditorSettingsExternalizable.VERTICAL_SCROLL_OFFSET`: lines kept visible around the caret.
@@ -269,6 +273,10 @@ pub struct Editor {
     mirrored: bool,
     /// `EditorFactory.createViewer`: the user can't change the text; the editor's owner can.
     viewer: bool,
+    /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
+    /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
+    /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
+    inspected: bool,
     /// An edit by the owner, which a viewer takes.
     programmatic: bool,
     /// A file's editor's icons area starts at `START_ICON_AREA_WIDTH` and a gap follows it; a
@@ -580,6 +588,7 @@ impl Editor {
     /// and paints mirrored, and the text keeps clear of the bar (`JBViewport.ViewBorder`).
     pub fn set_vertical_scrollbar_left(&mut self, left: bool, cx: &mut Context<Self>) {
         self.mirrored = left;
+        self.update_stripe_marks(cx);
         cx.notify();
     }
 
@@ -591,6 +600,13 @@ impl Editor {
 
     pub fn is_viewer(&self) -> bool {
         self.viewer
+    }
+
+    /// Whether the text gets the full analysis a project file's does (`minimumLevel`
+    /// `FORCE_HIGHLIGHTING`): a comparison's revision doesn't.
+    pub fn set_inspected(&mut self, inspected: bool, cx: &mut Context<Self>) {
+        self.inspected = inspected;
+        cx.notify();
     }
 
     /// What the editor is for, a file's editor unless told otherwise.
@@ -768,6 +784,7 @@ impl Editor {
             highlighters: Rc::default(),
             mirrored: false,
             viewer: false,
+            inspected: true,
             programmatic: false,
             kind: EditorKind::MainEditor,
         }
@@ -2218,7 +2235,32 @@ impl Editor {
     pub fn set_highlighters(&mut self, mut highlighters: Vec<crate::markup::RangeHighlighter>, cx: &mut Context<Self>) {
         highlighters.sort_by_key(|highlighter| highlighter.layer);
         self.highlighters = Rc::new(highlighters);
+        self.update_stripe_marks(cx);
         cx.notify();
+    }
+
+    /// The error stripe's marks: each highlighter with a stripe color, from its first line's top
+    /// to its last line's (`offsetsToYPositions` over its start and end offsets).
+    fn update_stripe_marks(&mut self, cx: &mut Context<Self>) {
+        let scroll = self.scroll.y;
+        let marks = self
+            .highlighters
+            .iter()
+            .filter_map(|highlighter| {
+                let color = highlighter.stripe_color?;
+                let (first, last) = match highlighter.target {
+                    crate::markup::TargetArea::Lines { start_line, end_line } => (start_line, end_line.saturating_sub(1).max(start_line)),
+                    crate::markup::TargetArea::Exact { start, end } => {
+                        (self.document.position_of(start).0, self.document.position_of(end.min(self.document.len_chars())).0)
+                    }
+                };
+                let top = f32::from(self.line_y(first, true, cx) + scroll);
+                let bottom = f32::from(self.line_y(last, true, cx) + scroll);
+                Some(error_stripe::StripeMark { top, bottom, color, thin: false, layer: highlighter.layer })
+            })
+            .collect();
+        let mirrored = self.mirrored;
+        self.stripe.update(cx, |stripe, cx| stripe.set_marks(marks, mirrored, cx));
     }
 
     /// The search matches on the visible lines, those parts of them outside the selection with
@@ -2274,6 +2316,11 @@ impl Render for Editor {
         let embedded = self.embedded.clone();
         let dragging = self.drag.is_some();
         let mirrored = self.mirrored;
+        // A diff editor's inspection widget shows no toolbar (its analyzer status has none).
+        let small_status = self.kind == EditorKind::Diff;
+        // `TrafficLightRenderer.getStatus` once analysis finished.
+        let status_icon =
+            if self.inspected { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
         // HintManagerImpl.showInformationHint, HintUtil.createHintBorder.
         let hint = self.hint.clone().map(|(message, anchor)| {
             let theme = cx.theme();
@@ -2377,7 +2424,7 @@ impl Render for Editor {
                             .absolute()
                             .when(mirrored, |d| d.left_0())
                             .when(!mirrored, |d| d.right_0())
-                            .top(STATUS_PANEL_SIZE)
+                            .top(if small_status { STATUS_ICON_SIZE } else { STATUS_PANEL_SIZE })
                             .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                             .w(error_stripe::WIDTH)
                             .child(self.stripe.clone()),
@@ -2386,29 +2433,47 @@ impl Render for Editor {
                     // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
                     // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
                     // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .when(mirrored, |d| d.left_0())
-                            .when(!mirrored, |d| d.right_0())
-                            .size(STATUS_PANEL_SIZE)
-                            .p(STATUS_TOOLBAR_BORDER)
-                            .child(
-                                div().id("traffic-light").group("traffic-light").size_full().p(STATUS_BUTTON_INSETS).child(
-                                    div()
-                                        .id("traffic-light-look")
-                                        .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(status_radius)
-                                        .group_hover("traffic-light", move |style| style.bg(status_hover))
-                                        .group_active("traffic-light", move |style| style.bg(status_pressed))
-                                        .child(jolt_ui::icon("expui/general/inspections/inspectionsOK.svg")),
+                    // Without the toolbar, the small icon label alone, centered in the panel's
+                    // height (`BoxLayout`), at the stripe's outer edge.
+                    .when(small_status, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .when(mirrored, |d| d.left_0())
+                                .when(!mirrored, |d| d.right_0())
+                                .w(SMALL_STATUS_ICON)
+                                .h(STATUS_ICON_SIZE)
+                                .flex()
+                                .items_center()
+                                .child(jolt_ui::icon(status_icon)),
+                        )
+                    })
+                    .when(!small_status, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .when(mirrored, |d| d.left_0())
+                                .when(!mirrored, |d| d.right_0())
+                                .size(STATUS_PANEL_SIZE)
+                                .p(STATUS_TOOLBAR_BORDER)
+                                .child(
+                                    div().id("traffic-light").group("traffic-light").size_full().p(STATUS_BUTTON_INSETS).child(
+                                        div()
+                                            .id("traffic-light-look")
+                                            .size_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(status_radius)
+                                            .group_hover("traffic-light", move |style| style.bg(status_hover))
+                                            .group_active("traffic-light", move |style| style.bg(status_pressed))
+                                            .child(jolt_ui::icon(status_icon)),
+                                    ),
                                 ),
-                            ),
-                    )
+                        )
+                    })
                     .child(
                         div()
                             .absolute()

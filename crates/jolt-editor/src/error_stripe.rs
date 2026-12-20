@@ -11,7 +11,8 @@
 //! - Legacy style: a fixed 8px pill (10px with its outline) that fades 250ms after a scroll over
 //!   about 450ms and stays bright while the pointer is over it.
 //!
-//! Marks will come with diagnostics.
+//! It marks the highlighters that have an error stripe color (`drawErrorStripeMarkers`), such as
+//! a comparison's changes; diagnostics' marks will come with them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -34,6 +35,27 @@ const THUMB_WIDTH: f32 = 7.;
 const THUMB_WIDTH_MAX: f32 = 10.;
 /// `getMinimumThumbSize()`: twice the thickness.
 const MIN_THUMB: f32 = 36.;
+/// `getThumbOffset` on macOS: the least mark height and 2, which the legacy thumb leaves to the
+/// marks.
+const THUMB_OFFSET: f32 = MIN_MARK_HEIGHT + 2.;
+/// `errorStripeMarkMinHeight` (`DaemonCodeAnalyzerSettings`, 2): the least mark height, and the
+/// thin marks' width.
+const MIN_MARK_HEIGHT: f32 = 2.;
+/// `thinGap` and `SCROLLBAR_WIDTH`: the wide marks start past the thin column and its gap.
+const THIN_GAP: f32 = 2.;
+const SCROLLBAR_WIDTH: f32 = 14.;
+
+/// A mark in the stripe: a highlighter's range of the editor's content, from the top of its first
+/// line to the top of its last, in its color (`getErrorStripeMarkColor`); thin marks keep to the
+/// thin column (`isThinErrorStripeMark`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StripeMark {
+    pub top: f32,
+    pub bottom: f32,
+    pub color: Hsla,
+    pub thin: bool,
+    pub layer: i32,
+}
 
 type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
@@ -79,6 +101,9 @@ pub struct ErrorStripe {
     paging: Option<(bool, Point<Pixels>)>,
     paging_scroll: Option<Pixels>,
     last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
+    /// The marks, by layer, lowest first, and whether the stripe is on the editor's left.
+    marks: Rc<Vec<StripeMark>>,
+    mirrored: bool,
 }
 
 impl ErrorStripe {
@@ -97,6 +122,18 @@ impl ErrorStripe {
             paging: None,
             paging_scroll: None,
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
+            marks: Rc::default(),
+            mirrored: false,
+        }
+    }
+
+    /// The marks to paint, and whether the stripe is on the editor's left (`isMirrored`).
+    pub fn set_marks(&mut self, mut marks: Vec<StripeMark>, mirrored: bool, cx: &mut Context<Self>) {
+        marks.sort_by_key(|mark| mark.layer);
+        if *self.marks != marks || self.mirrored != mirrored {
+            self.marks = Rc::new(marks);
+            self.mirrored = mirrored;
+            cx.notify();
         }
     }
 
@@ -297,7 +334,7 @@ impl ErrorStripe {
                 let more = this
                     .update(cx, |this, cx| {
                         let Some((reversed, mouse)) = this.paging else { return false };
-                        let geometry = Geometry::new(this.last.get().1, this.range.get(), this.expand, scrollbar::style(cx));
+                        let geometry = Geometry::new(this.last.get().1, this.range.get(), this.expand, scrollbar::style(cx), this.mirrored);
                         let Some(thumb) = geometry.thumb else { return false };
                         let past = if reversed { mouse.y < thumb.origin.y } else { mouse.y > thumb.bottom() };
                         if past {
@@ -342,7 +379,7 @@ struct Geometry {
 
 impl Geometry {
     /// `BasicScrollBarUI.layoutVScrollbar` with no buttons, then `getMacScrollBarBounds`.
-    fn new(bounds: Bounds<Pixels>, range: ScrollRange, expand: f32, style: Style) -> Self {
+    fn new(bounds: Bounds<Pixels>, range: ScrollRange, expand: f32, style: Style, mirrored: bool) -> Self {
         let track_h = f32::from(bounds.size.height);
         let content = f32::from(range.content);
         let extent = f32::from(range.viewport);
@@ -362,13 +399,17 @@ impl Geometry {
         let fill = thumb.map(|thumb| {
             let (x, width) = match style {
                 // `getMacScrollBarBounds`: centered on the wide marks, widening with the level.
+                // Mirrored, painted through a mirror transform (`paintThumb`).
                 Style::Overlay => {
                     let width = (THUMB_WIDTH + (expand * 7.) as i32 as f32).min(THUMB_WIDTH_MAX);
-                    (CENTER - (width as i32 / 2) as f32, width)
+                    let x = CENTER - (width as i32 / 2) as f32;
+                    (if mirrored { f32::from(WIDTH) - x - width } else { x }, width)
                 }
                 // `doPaintThumb`: offset by the thin marks and gap (4), at most 12 wide, centered
                 // in the 14 left, less the painter's margin.
-                Style::Legacy => (7., 8.),
+                // The offset is taken from the thumb's side away from the text: the left of a
+                // right stripe (`Alignment.RIGHT`), the right of a left one.
+                Style::Legacy => (if mirrored { 7. - THUMB_OFFSET } else { 7. }, 8.),
             };
             Bounds::new(point(bounds.origin.x + px(x), thumb.origin.y + px(2.)), size(px(width), thumb.size.height - px(4.)))
         });
@@ -411,12 +452,13 @@ impl Render for ErrorStripe {
         let entity = cx.entity();
         let range = self.range.clone();
         let last = self.last.clone();
+        let (marks, mirrored) = (self.marks.clone(), self.mirrored);
         div().size_full().child(
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
                     let range = range.get();
-                    let geometry = Geometry::new(bounds, range, expand, style);
+                    let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                     // A scroll or a resize brightens the thumb (the adjustment and resize listeners).
                     let (last_offset, last_bounds) = last.get();
                     if last_offset != range.offset || last_bounds.size.height != bounds.size.height {
@@ -427,6 +469,8 @@ impl Render for ErrorStripe {
                         let _ = first;
                         cx.defer(move |cx| entity.update(cx, |this, cx| this.brighten(cx)));
                     }
+                    // The marks under the thumb (`paintTrack`, `drawErrorStripeMarkers`).
+                    paint_marks(&marks, mirrored, bounds, range, window);
                     // `paintMacThumb` through `ScrollBarPainter.Thumb`: the outline 1px around the
                     // fill, both capsules, the colors mixed toward the hovered ones while bright.
                     if let Some(fill_bounds) = geometry.fill {
@@ -452,7 +496,7 @@ impl Render for ErrorStripe {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
-                        let geometry = Geometry::new(bounds, range, expand, style);
+                        let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                         handler.update(cx, |this, cx| {
                             if this.drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
                                 this.drag_to(event.position, &geometry, window, cx);
@@ -472,7 +516,7 @@ impl Render for ErrorStripe {
                             return;
                         }
                         // The strip always takes the press (`alwaysPaintThumb` makes `contains` true).
-                        let geometry = Geometry::new(bounds, range, expand, style);
+                        let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                         handler.update(cx, |this, cx| this.mouse_down(event.position, &geometry, window, cx));
                         cx.stop_propagation();
                     });
@@ -497,6 +541,36 @@ impl Render for ErrorStripe {
 }
 
 /// `MixedColorProducer.produce`.
+/// `offsetsToYPositions` and `drawSpot`: each mark at its content's height, one to one while the
+/// content is shorter than the track and scaled to it otherwise, at least `MIN_MARK_HEIGHT` high;
+/// wide marks past the thin column (at the left when mirrored), thin ones in it, stretched when
+/// short.
+fn paint_marks(marks: &[StripeMark], mirrored: bool, bounds: Bounds<Pixels>, range: ScrollRange, window: &mut Window) {
+    let target = f32::from(bounds.size.height).max(0.);
+    let source = f32::from(range.content);
+    let to_y = |y: f32| if source < target || source <= 0. { y.trunc() } else { (y / source * target).trunc() };
+    for mark in marks {
+        let mut start = to_y(mark.top);
+        let mut end = to_y(mark.bottom).max(start);
+        if end - start < MIN_MARK_HEIGHT {
+            end = start + MIN_MARK_HEIGHT;
+        }
+        let (x, width) = if mark.thin {
+            if end - start < 6. {
+                start -= 1.;
+                end += end - start - 1.;
+            }
+            (if mirrored { f32::from(WIDTH) - MIN_MARK_HEIGHT } else { 0. }, MIN_MARK_HEIGHT)
+        } else {
+            (if mirrored { 0. } else { MIN_MARK_HEIGHT + THIN_GAP }, SCROLLBAR_WIDTH)
+        };
+        window.paint_quad(gpui::fill(
+            Bounds::new(point(bounds.origin.x + px(x), bounds.origin.y + px(start)), size(px(width), px(end - start))),
+            mark.color,
+        ));
+    }
+}
+
 fn mix(first: Hsla, second: Hsla, mixer: f32) -> Hsla {
     if mixer <= 0. {
         return first;
@@ -535,10 +609,10 @@ mod tests {
     #[test]
     fn resting_thumb_is_seven_wide_around_x_eleven() {
         let range = ScrollRange { content: px(2000.), viewport: px(500.), offset: px(0.) };
-        let fill = Geometry::new(strip(500.), range, 0., Style::Overlay).fill.unwrap();
+        let fill = Geometry::new(strip(500.), range, 0., Style::Overlay, false).fill.unwrap();
         assert_eq!(fill.origin.x, px(8.));
         assert_eq!(fill.size.width, px(7.));
-        let wide = Geometry::new(strip(500.), range, 1., Style::Overlay).fill.unwrap();
+        let wide = Geometry::new(strip(500.), range, 1., Style::Overlay, false).fill.unwrap();
         assert_eq!(wide.origin.x, px(6.));
         assert_eq!(wide.size.width, px(10.));
     }
@@ -546,7 +620,7 @@ mod tests {
     #[test]
     fn thumb_follows_the_range() {
         let range = ScrollRange { content: px(2000.), viewport: px(500.), offset: px(750.) };
-        let thumb = Geometry::new(strip(500.), range, 0., Style::Overlay).thumb.unwrap();
+        let thumb = Geometry::new(strip(500.), range, 0., Style::Overlay, false).thumb.unwrap();
         assert_eq!(thumb.size.height, px(125.));
         // (500 - 125) * 750 / 1500 = 187.5, rounded.
         assert_eq!(thumb.origin.y, px(188.));

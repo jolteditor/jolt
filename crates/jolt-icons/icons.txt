@@ -78,6 +78,7 @@ platform/icons/src/expui/fileTypes/config.svg
 
 # Editor inspection widget (TrafficLightRenderer)
 platform/icons/src/expui/general/inspections/inspectionsOK.svg
+platform/icons/src/expui/general/inspections/inspectionsOKEmpty.svg
 
 # Editor find bar (SearchReplaceComponent)
 platform/icons/src/expui/inline/searchHistory.svg

@@ -238,6 +238,8 @@ impl SimpleDiffViewer {
                 // `DiffUtil.createEditor`: a diff editor, a viewer when it can't be changed.
                 editor.set_kind(EditorKind::Diff, cx);
                 editor.set_viewer(!editable, cx);
+                // A text of its own isn't a project file: less is analyzed.
+                editor.set_inspected(side.source.is_some(), cx);
                 editor
             })
         });
@@ -324,9 +326,7 @@ impl SimpleDiffViewer {
                 this.changes = Rc::new(changes.unwrap_or_default());
                 this.ready = true;
                 this.install_highlighters(cx);
-                if std::mem::take(&mut this.initial_scroll) {
-                    this.scroll_to_first_change(cx);
-                }
+                this.try_initial_scroll(cx);
                 cx.emit(());
                 cx.notify();
             })
@@ -451,6 +451,20 @@ impl SimpleDiffViewer {
             return;
         };
         self.editors[to].update(cx, |editor, cx| editor.replace_text(start, end, &text, cx));
+    }
+
+    /// `InitialScrollHelper`: the first comparison scrolls to its first change once the editors
+    /// are laid out, as their heights place it; until then, render asks again.
+    fn try_initial_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.initial_scroll || !self.ready {
+            return false;
+        }
+        if self.editors.iter().any(|editor| editor.read(cx).painted_bounds().size.height <= px(0.)) {
+            return true;
+        }
+        self.initial_scroll = false;
+        self.scroll_to_first_change(cx);
+        false
     }
 
     /// `doScrollToChange` for the first change (`ScrollToPolicy.FIRST_CHANGE`).
@@ -1016,6 +1030,13 @@ fn apply_modification(
 
 impl Render for SimpleDiffViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.initial_scroll && self.ready {
+            cx.on_next_frame(window, |this, _, cx| {
+                if this.try_initial_scroll(cx) {
+                    cx.notify();
+                }
+            });
+        }
         let theme = cx.theme();
         let background = jolt_ui::current_theme::editor::background(theme);
         let insets = title_insets(theme);

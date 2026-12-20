@@ -431,8 +431,11 @@ impl ClipboardDiff {
                     .absolute()
                     .left(px(left))
                     .top(px(top(toolbar_visual, INSET_Y)))
-                    .w(px(toolbar_width))
-                    .right(px(panel_side + status_right + status_width + HEADER_GAP))
+                    // Its preferred width while there's room; less, down to the status, hides its
+                    // last actions behind the expand icon (`AutoLayoutStrategy`).
+                    .max_w(px(toolbar_width))
+                    // `HEADER_GAP` from the status's visual bounds to its own, inside its insets.
+                    .right(px(panel_side + status_right + status_width + HEADER_GAP - INSET_X))
                     .overflow_hidden()
                     .child(toolbar),
             )
