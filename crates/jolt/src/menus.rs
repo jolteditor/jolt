@@ -147,10 +147,18 @@ fn install(cx: &mut App) {
     overrides.apply_to(&mut popup_system.keymap);
     let groups = std::rc::Rc::new(popup_system);
     let keymap = groups.clone();
+    let popup_texts = groups.clone();
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
         popup_entries(&groups, &groups.registry.menu_at(group, place))
     })));
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
+    let (texts, messages) = (popup_texts.clone(), popup_texts);
+    cx.set_global(jolt_ui::popup_menu::ActionTexts {
+        text: std::rc::Rc::new(move |id, place| {
+            texts.registry.get(id).and_then(|def| def.text_at(place)).map(|text| jolt_actions::strip_mnemonic(text).into())
+        }),
+        message: std::rc::Rc::new(move |bundle, key| messages.bundles.get(bundle, key).map(|text| text.to_owned().into())),
+    });
 
     // Find Action and the other lists of actions see them enabled as the menu bar does.
     cx.set_global(jolt_ui::popup_menu::ActionAvailability(std::rc::Rc::new(

@@ -37,7 +37,9 @@ use jolt_ui::content_tab::ContentTab;
 use jolt_ui::current_theme::{
     islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme,
 };
+use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, nodes};
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
 use crate::commit_view::CommitView;
@@ -3058,24 +3060,35 @@ impl Workbench {
             // `ShowMoreToolWindowsAction`: lists those without a stripe button, beside the stripe
             // level with the button.
             let bounds = self.stripe_bounds.clone();
+            // `MoreSquareStripeButton.updateToolTipText`: beside the button, at once.
+            let help = HelpTooltip::new(
+                ActionTexts::message("messages.UIBundle", "tool.window.new.stripe.more.title", &[], cx).unwrap_or_default(),
+            )
+            .location(if left { jolt_ui::help_tooltip::Alignment::Right } else { jolt_ui::help_tooltip::Alignment::Left })
+            .initial_delay(std::time::Duration::ZERO)
+            .hide_delay(std::time::Duration::ZERO);
             stripe = stripe.child(
-                stripe_cell(theme, left)
-                    .relative()
-                    .child(
-                        gpui::canvas(move |cell, _, _| _ = bounds.borrow_mut().insert(MORE_TOOL_WINDOWS, cell), |_, _, _, _| {})
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
-                    )
-                    .child(
-                        ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
-                            .size(stripe_button_size(theme, left))
-                            .icon_size(tool_window::stripe::icon_size(theme))
-                            .radius(tool_window::stripe::button_radius(theme))
-                            .hover_background(tool_window::stripe::button_hover_background(theme))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.show_more_tool_windows(window, cx))),
-                    ),
+                help.wrap(
+                    stripe_cell(theme, left)
+                        .id("stripe-more-cell")
+                        .relative()
+                        .child(
+                            gpui::canvas(move |cell, _, _| _ = bounds.borrow_mut().insert(MORE_TOOL_WINDOWS, cell), |_, _, _, _| {})
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        )
+                        .child(
+                            ActionButton::new("stripe-more", general::MORE_HORIZONTAL_20)
+                                .size(stripe_button_size(theme, left))
+                                .icon_size(tool_window::stripe::icon_size(theme))
+                                .radius(tool_window::stripe::button_radius(theme))
+                                .hover_background(tool_window::stripe::button_hover_background(theme))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.show_more_tool_windows(window, cx))),
+                        ),
+                    "stripe-more-cell",
+                ),
             );
         }
         // The bottom group stacks up from the bottom: its visual order is the reverse of its own.
@@ -3189,8 +3202,17 @@ impl Workbench {
         let active = tw.visible && self.is_active(id, window, cx);
         let bounds = self.stripe_bounds.clone();
         let (workbench, drag_icon) = (cx.weak_entity(), tw.icon);
-        stripe_cell(theme, left)
-            .id(SharedString::from(format!("drag-{id}")))
+        // `SquareStripeButton.updateToolTipText`: the title and the activation action's shortcut
+        // (`ActivateToolWindowAction.getActionIdForToolWindow`), beside the button (the whole
+        // cell) on the stripe's inner side, shown and hidden at once.
+        let help = jolt_ui::help_tooltip::HelpTooltip::new(tw.title.clone())
+            .shortcut(jolt_ui::popup_menu::ActionShortcuts::text(&format!("Activate{}ToolWindow", id.replace(' ', "")), cx))
+            .location(if left { jolt_ui::help_tooltip::Alignment::Right } else { jolt_ui::help_tooltip::Alignment::Left })
+            .initial_delay(std::time::Duration::ZERO)
+            .hide_delay(std::time::Duration::ZERO);
+        let cell_id = SharedString::from(format!("drag-{id}"));
+        let cell = stripe_cell(theme, left)
+            .id(cell_id.clone())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, _| this.stripe_press = Some(event.position)),
@@ -3234,10 +3256,6 @@ impl Workbench {
             .child(
                 ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
                     .draggable()
-                    .tooltip(tw.title.clone())
-                    // `SquareStripeButton`'s tooltip: the activation action's shortcut
-                    // (`ActivateToolWindowAction.getActionIdForToolWindow`).
-                    .tooltip_shortcut(jolt_ui::popup_menu::ActionShortcuts::text(&format!("Activate{}ToolWindow", id.replace(' ', "")), cx))
                     .size(stripe_button_size(theme, left))
                     .icon_size(tool_window::stripe::icon_size(theme))
                     .radius(tool_window::stripe::button_radius(theme))
@@ -3253,7 +3271,8 @@ impl Workbench {
                         tool_window::stripe::button_pushed_border(theme),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stripe_button_clicked(id, window, cx))),
-            )
+            );
+        help.wrap(cell, cell_id)
     }
 
     /// A tool window: header with title and actions over its content.
@@ -3415,13 +3434,24 @@ impl Workbench {
                     .when(!icons_visible, |d| d.hidden())
                     .when(is_project, |d| {
                         d.child(jolt_ui::with_bounds(
-                            div().flex_none().child(ActionButton::new("project-new", general::ADD).tooltip("New").dropdown(true)),
+                            div().flex_none().child(
+                                ActionButton::new("project-new", general::ADD)
+                                    // `NewElementAction.update` in the Project view.
+                                    .help(
+                                        HelpTooltip::new(
+                                            ActionTexts::message("messages.ActionsBundle", "action.NewElement.ProjectView.text", &[], cx)
+                                                .unwrap_or_default(),
+                                        )
+                                        .shortcut(ActionShortcuts::text("NewElement", cx)),
+                                    )
+                                    .dropdown(true),
+                            ),
                             cx.listener(|this, bounds, window, cx| this.project_new(*bounds, window, cx)),
                         ))
                         .child(toolbar_separator(theme))
                         .child(
                             ActionButton::new("project-locate", general::LOCATE)
-                                .tooltip("Select Opened File")
+                                .help(select_opened_file_tooltip(cx))
                                 .disabled(self.editors.read(cx).active_path().is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(path) = this.editors.read(cx).active_path().map(|path| this.root.join(path)) {
@@ -3432,7 +3462,23 @@ impl Workbench {
                         )
                         .child(
                             ActionButton::new("project-expand", general::EXPAND_ALL)
-                                .tooltip("Expand All")
+                                // `ExpandRecursivelyAction`'s button: Expand All's shortcut under
+                                // the title.
+                                .help({
+                                    let tooltip = HelpTooltip::for_action("ExpandRecursively", Some(TOOLWINDOW_TITLE), cx);
+                                    match ActionShortcuts::text("ProjectViewExpandAll", cx) {
+                                        Some(all) => tooltip.description(
+                                            ActionTexts::message(
+                                                "messages.ActionsBundle",
+                                                "action.ExpandRecursively.shortcutHint",
+                                                &[&all],
+                                                cx,
+                                            )
+                                            .unwrap_or_default(),
+                                        ),
+                                        None => tooltip,
+                                    }
+                                })
                                 .disabled(self.project_view.read(cx).selected(cx).is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
@@ -3441,7 +3487,7 @@ impl Workbench {
                         )
                         .child(
                             ActionButton::new("project-collapse", general::COLLAPSE_ALL)
-                                .tooltip("Collapse All")
+                                .help(HelpTooltip::for_action("CollapseAll", Some(TOOLWINDOW_TITLE), cx))
                                 .disabled(self.project_view.read(cx).is_empty(cx))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
@@ -3453,7 +3499,10 @@ impl Workbench {
                     .when(tw.floating, |toolbar| {
                         toolbar.child(
                             ActionButton::new(SharedString::from(format!("{id}-dock")), general::OPEN_IN_TOOL_WINDOW)
-                                .tooltip("Dock")
+                                .tooltip(
+                                    ActionTexts::message("messages.ActionsBundle", "action.DockToolWindow.text", &[], cx)
+                                        .unwrap_or_default(),
+                                )
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.tool_option_chosen(id, "DockPinnedMode", window, cx)
                                 })),
@@ -3468,7 +3517,13 @@ impl Workbench {
                     })
                     .child(
                         ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE)
-                            .tooltip("Hide")
+                            // `ToolWindowHeader.HideAction`, with `HideActiveWindow`'s shortcuts.
+                            .help(
+                                HelpTooltip::new(
+                                    ActionTexts::message("messages.UIBundle", "tool.window.hide.action.name", &[], cx).unwrap_or_default(),
+                                )
+                                .shortcut(ActionShortcuts::text("HideActiveWindow", cx)),
+                            )
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.hide_tool_window(id, window, cx))),
                     ),
             );
@@ -3633,7 +3688,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut crumbs = vec![Crumb { icon: nodes::MODULE_8X8, text: self.toolbar.project_name.clone() }];
         let active_path = self.editors.read(cx).active_path().map(|path| path.to_path_buf());
         if let Some(path) = &active_path {
@@ -3664,7 +3719,7 @@ impl Workbench {
                     );
                 }),
             )
-            .child(status_bar::render(crumbs, widgets, &self.editors, cx))
+            .child(status_bar::render(crumbs, widgets, &self.editors, window, cx))
     }
 }
 
@@ -3870,6 +3925,7 @@ impl Render for Workbench {
         if self.stripe_drag.is_some() && !cx.has_active_drag() {
             self.stripe_drag = None;
         }
+        let status_bar = self.render_status_bar(window, cx);
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4053,7 +4109,7 @@ impl Render for Workbench {
                     )
                     .child(self.render_stripe(Anchor::Right, window, cx)),
             )
-            .child(self.render_status_bar(cx))
+            .child(status_bar)
             .children(self.render_stripe_drag_overlay(window, cx))
             .children(self.context_menu.render(window))
     }
@@ -4642,4 +4698,24 @@ impl Workbench {
             cx.defer_in(window, move |this, window, cx| this.open_floating(id, window, cx));
         }
     }
+}
+
+/// `ActionPlaces.TOOLWINDOW_TITLE`, where a tool window header's toolbar presents its actions.
+const TOOLWINDOW_TITLE: &str = "ToolwindowTitle";
+
+/// Select Opened File's tooltip (`SelectFileActionServiceImpl.update`): without a shortcut of its
+/// own, its text names Select In's and the Project view's place among Select In's targets, the
+/// first.
+fn select_opened_file_tooltip(cx: &App) -> HelpTooltip {
+    // In the Project view the action presents itself as `SelectOpenedFileInProjectView`
+    // (`ActionsBundle.actionText`); the button's shortcut is the registered action's,
+    // `SelectInProjectView`.
+    let id = "SelectOpenedFileInProjectView";
+    let mut text = ActionTexts::message("messages.ActionsBundle", &format!("action.{id}.text"), &[], cx).unwrap_or_default().to_string();
+    if ActionShortcuts::text(id, cx).is_none()
+        && let Some(select_in) = ActionShortcuts::text("SelectIn", cx)
+    {
+        text = format!("{text} ({select_in}, 1)");
+    }
+    HelpTooltip::new(text).shortcut(ActionShortcuts::text("SelectInProjectView", cx))
 }

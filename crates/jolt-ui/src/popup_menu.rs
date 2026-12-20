@@ -168,6 +168,40 @@ impl ActionShortcuts {
     }
 }
 
+/// Actions' texts for buttons and tooltips built outside the action groups: an action's text at a
+/// place (`Presentation.getText` after `applyTextOverride`), without its mnemonic, and messages of
+/// the bundles their code takes texts from.
+#[derive(Clone)]
+pub struct ActionTexts {
+    pub text: ActionTextLookup,
+    pub message: MessageLookup,
+}
+
+/// An action's text at a place, by its id.
+pub type ActionTextLookup = std::rc::Rc<dyn Fn(&str, Option<&str>) -> Option<SharedString>>;
+/// A bundle's message, by the bundle's name and the key.
+pub type MessageLookup = std::rc::Rc<dyn Fn(&str, &str) -> Option<SharedString>>;
+
+impl gpui::Global for ActionTexts {}
+
+impl ActionTexts {
+    /// The text of the action `id` at `place`, if the app has set the registry.
+    pub fn text(id: &str, place: Option<&str>, cx: &App) -> Option<SharedString> {
+        cx.try_global::<Self>().and_then(|texts| (texts.text)(id, place))
+    }
+
+    /// The message `key` of `bundle` (`messages.ActionsBundle`), its `{0}`, `{1}`... replaced by
+    /// `args` (`MessageFormat`).
+    pub fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> Option<SharedString> {
+        let text = cx.try_global::<Self>().and_then(|texts| (texts.message)(bundle, key))?;
+        let mut text = text.to_string();
+        for (index, arg) in args.iter().enumerate() {
+            text = text.replace(&format!("{{{index}}}"), arg);
+        }
+        Some(text.into())
+    }
+}
+
 pub enum PopupMenuEvent {
     /// An enabled item without a submenu was chosen.
     Chosen(SharedString),
@@ -1096,6 +1130,12 @@ fn mac_key_text(key: &str) -> String {
         "right" => "\u{2192}".into(),
         "enter" => "\u{23CE}".into(),
         "insert" => "Insert".into(),
+        // The keypad's plus and minus read as the main keys'; its other keys get the keypad sign.
+        "numpad_add" => "+".into(),
+        "numpad_subtract" => "-".into(),
+        "numpad_multiply" => "\u{2328} *".into(),
+        "numpad_divide" => "\u{2328}/".into(),
+        key if key.starts_with("numpad") => format!("\u{2328}{}", &key["numpad".len()..]),
         key if key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit()) => key.to_uppercase(),
         key => key.to_uppercase(),
     }

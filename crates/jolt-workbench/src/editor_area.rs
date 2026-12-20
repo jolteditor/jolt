@@ -1221,7 +1221,7 @@ impl EditorArea {
             // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
             .child(
                 div().absolute().right(actions.right - px(2.)).top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor()).child(
-                    ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).tooltip("Show Options Menu").on_click(
+                    ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action("EditorTabsEntryPoint", None).on_click(
                         cx.listener(move |this, event: &ClickEvent, window, cx| {
                             if let Some(index) = this.selected(side) {
                                 this.choose_side(index, side);

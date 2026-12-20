@@ -37,6 +37,8 @@ const CORE_DESCRIPTORS: &[&str] =
 pub struct ActionSystem {
     pub registry: ActionRegistry,
     pub keymap: ResolvedKeymap,
+    /// The message bundles the descriptors' texts came from, for texts actions set in code.
+    pub bundles: Bundles,
 }
 
 impl ActionSystem {
@@ -77,7 +79,7 @@ impl ActionSystem {
             ResolvedKeymap::default()
         });
         keymap.bind(&registry.shortcut_bindings);
-        Self { registry, keymap }
+        Self { registry, keymap, bundles }
     }
 }
 

@@ -416,6 +416,11 @@ impl State {
                         .collect();
                     return Ok(format!("width={} {}", f32::from(width), chars.join(" ")));
                 }
+                // The help tooltips showing: title, shortcut, description and bounds.
+                "tooltips" => {
+                    let shown = jolt_ui::help_tooltip::describe_shown(cx);
+                    return Ok(if shown.is_empty() { "none".into() } else { shown.join("\n") });
+                }
                 "textwidth" => {
                     let text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
                     let theme = jolt_ui::ActiveTheme::theme(cx);

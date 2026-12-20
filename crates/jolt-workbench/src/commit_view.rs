@@ -685,21 +685,40 @@ impl CommitView {
             }
         };
         ActionToolbar::new("stage-toolbar")
-            .button(ActionButton::new("stage-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
+            .button(
+                ActionButton::new("stage-refresh", "expui/general/refresh.svg")
+                    .action("ChangesView.Refresh", STAGE_TOOLBAR)
+                    .on_click(action(|view, cx| view.refresh(cx))),
+            )
             .button(
                 ActionButton::new("stage-add-tracked", general::ADD)
+                    .action("Git.Stage.Add.Tracked", STAGE_TOOLBAR)
                     .disabled(!has_unstaged)
                     .on_click(action(|view, cx| view.stage_tracked(cx))),
             )
-            .button(ActionButton::new("stage-stash", "new/stash.svg").disabled(!has_changes).on_click(action(|view, cx| view.stash(cx))))
+            .button(
+                ActionButton::new("stage-stash", "new/stash.svg")
+                    .action("Git.Stash.Silently", STAGE_TOOLBAR)
+                    .disabled(!has_changes)
+                    .on_click(action(|view, cx| view.stash(cx))),
+            )
             // `Git.Stage.Ui.Settings`, a popup group: its button has the dropdown mark.
-            .button(ActionButton::new("stage-view-options", "expui/general/show.svg").dropdown(true).unported())
-            .button(ActionButton::new("stage-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
-                view.stage_tree.update(cx, |tree, cx| tree.expand_all(cx));
-            })))
-            .button(ActionButton::new("stage-collapse", general::COLLAPSE_ALL).on_click(action(|view, cx| {
-                view.stage_tree.update(cx, |tree, cx| tree.collapse_all(cx));
-            })))
+            .button(
+                ActionButton::new("stage-view-options", "expui/general/show.svg")
+                    .action("Git.Stage.Ui.Settings", STAGE_TOOLBAR)
+                    .dropdown(true)
+                    .unported(),
+            )
+            .button(ActionButton::new("stage-expand", general::EXPAND_ALL).action("ExpandAll", STAGE_TOOLBAR).on_click(action(
+                |view, cx| {
+                    view.stage_tree.update(cx, |tree, cx| tree.expand_all(cx));
+                },
+            )))
+            .button(ActionButton::new("stage-collapse", general::COLLAPSE_ALL).action("CollapseAll", STAGE_TOOLBAR).on_click(action(
+                |view, cx| {
+                    view.stage_tree.update(cx, |tree, cx| tree.collapse_all(cx));
+                },
+            )))
             .into_any_element()
     }
 
@@ -774,37 +793,60 @@ impl CommitView {
             None => !self.status.changes.is_empty(),
         };
         ActionToolbar::new("changes-toolbar")
-            .button(ActionButton::new("changes-refresh", "expui/general/refresh.svg").on_click(action(|view, cx| view.refresh(cx))))
+            .button(
+                ActionButton::new("changes-refresh", "expui/general/refresh.svg")
+                    .action("ChangesView.Refresh", CHANGES_VIEW_TOOLBAR)
+                    .on_click(action(|view, cx| view.refresh(cx))),
+            )
             // `RollbackAction`: while the project has changes. Diff and `ShelveSilentlyAction`: with
             // changes to act on, under the selection or else all of them.
             .button(
                 ActionButton::new("changes-revert", "expui/vcs/revert.svg")
+                    .action("ChangesView.Revert", CHANGES_VIEW_TOOLBAR)
                     .disabled(self.status.changes.is_empty())
                     .on_click(action(|view, cx| view.rollback(cx))),
             )
             .button(
                 ActionButton::new("changes-diff", "expui/vcs/diff.svg")
+                    .action("Diff.ShowDiff", CHANGES_VIEW_TOOLBAR)
                     .disabled(!has_selected_changes)
                     .on_click(action(|view, cx| view.show_diff(cx))),
             )
-            .button(ActionButton::new("changes-shelve", "expui/vcs/shelve.svg").disabled(!has_selected_changes).unported())
+            .button(
+                ActionButton::new("changes-shelve", "expui/vcs/shelve.svg")
+                    .action("ChangesView.ShelveSilently", CHANGES_VIEW_TOOLBAR)
+                    .disabled(!has_selected_changes)
+                    .unported(),
+            )
             // `ChangesView.ViewOptions`, a popup group: its button has the dropdown mark.
-            .button(ActionButton::new("changes-view-options", "expui/general/show.svg").dropdown(true).unported())
+            .button(
+                ActionButton::new("changes-view-options", "expui/general/show.svg")
+                    .action("ChangesView.ViewOptions", CHANGES_VIEW_TOOLBAR)
+                    .dropdown(true)
+                    .unported(),
+            )
             .separator()
             // `SelectInChangesViewAction`: the last active editor's file, when the tree has it.
-            .button(ActionButton::new("changes-locate", general::LOCATE).disabled(self.locatable().is_none()).on_click(action(
+            .button(
+                ActionButton::new("changes-locate", general::LOCATE)
+                    .action("ChangesView.SelectFile", CHANGES_VIEW_TOOLBAR)
+                    .disabled(self.locatable().is_none())
+                    .on_click(action(|view, cx| {
+                        if let Some(node) = view.locatable() {
+                            view.changes_tree.update(cx, |tree, cx| tree.select(Some(node), cx));
+                        }
+                    })),
+            )
+            .button(ActionButton::new("changes-expand", general::EXPAND_ALL).action("ExpandAll", CHANGES_VIEW_TOOLBAR).on_click(action(
                 |view, cx| {
-                    if let Some(node) = view.locatable() {
-                        view.changes_tree.update(cx, |tree, cx| tree.select(Some(node), cx));
-                    }
+                    view.changes_tree.update(cx, |tree, cx| tree.expand_all(cx));
                 },
             )))
-            .button(ActionButton::new("changes-expand", general::EXPAND_ALL).on_click(action(|view, cx| {
-                view.changes_tree.update(cx, |tree, cx| tree.expand_all(cx));
-            })))
-            .button(ActionButton::new("changes-collapse", general::COLLAPSE_ALL).on_click(action(|view, cx| {
-                view.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx));
-            })))
+            .button(ActionButton::new("changes-collapse", general::COLLAPSE_ALL).action("CollapseAll", CHANGES_VIEW_TOOLBAR).on_click(
+                action(|view, cx| {
+                    view.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx));
+                }),
+            ))
             .into_any_element()
     }
 
@@ -1125,3 +1167,8 @@ pub(crate) fn status_color(status: Option<FileStatus>, theme: &jolt_ui::Theme) -
     };
     theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into())
 }
+
+/// `ActionPlaces.CHANGES_VIEW_TOOLBAR`.
+const CHANGES_VIEW_TOOLBAR: Option<&str> = Some("ChangesViewToolbar");
+/// `GitStagePanel`'s toolbar place (`GIT_STAGE_PANEL_PLACE`).
+const STAGE_TOOLBAR: Option<&str> = Some("GitStagePanelPlace");

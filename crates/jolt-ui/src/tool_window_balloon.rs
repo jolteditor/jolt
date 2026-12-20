@@ -63,8 +63,8 @@ const MAX_POINTER_OFFSET: i32 = 20;
 /// `IdeTooltipManager`: text wider than this share of the window wraps.
 const MAX_WIDTH_SHARE: f32 = 0.8;
 /// The fade-in and fade-out (`BalloonPopupBuilderImpl`'s 500 ms animation cycle, in 8 frames).
-pub(crate) const FADE_FRAMES: u32 = 8;
-pub(crate) const FADE_CYCLE: Duration = Duration::from_millis(500);
+const FADE_FRAMES: u32 = 8;
+const FADE_CYCLE: Duration = Duration::from_millis(500);
 /// `BalloonImpl`: clicks in the first 100 ms after showing don't hide it.
 const CLICK_GUARD: Duration = Duration::from_millis(100);
 

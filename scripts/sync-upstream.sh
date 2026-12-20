@@ -79,8 +79,11 @@ descriptors="$(git -C "$upstream" grep -l '<actions' HEAD -- 'platform/*.xml' 'p
 for path in $descriptors; do
   copy "$path" "$actions_dst/$path"
 done
-bundles="ActionsBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
+# UIBundle, IdeBundle, ExecutionBundle and CodeStyleBundle hold texts the UI's code sets (tooltips,
+# widget names) beside the descriptors' own bundles.
+bundles="ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
   | grep -o 'resource-bundle="messages\.[A-Za-z0-9_]*"' | sed 's/.*messages\.\(.*\)"/\1/' | sort -u)"
+bundles="$(tr ' ' '\n' <<< "$bundles" | sort -u | tr '\n' ' ')"
 all_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- $action_roots)"
 for bundle in $bundles; do
   path="$(grep -E "/messages/$bundle\.properties$" <<< "$all_files" | grep -v -E '/(test|testData)/' | head -1)"

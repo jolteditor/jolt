@@ -43,9 +43,9 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'st
 pub struct ActionButton {
     /// Shown with the unported mark (`unported`): it doesn't work yet.
     unported: bool,
-    help: Option<SharedString>,
-    /// The shortcut the tooltip shows after its title (`HelpTooltip.setShortcut`).
-    help_shortcut: Option<SharedString>,
+    help: Option<crate::help_tooltip::HelpTooltip>,
+    /// The action the button presents, and the place it presents it at, for its tooltip.
+    action: Option<(SharedString, Option<&'static str>)>,
     id: ElementId,
     icon: SharedString,
     icon_size: Pixels,
@@ -82,7 +82,7 @@ impl ActionButton {
             draggable: false,
             unported: false,
             help: None,
-            help_shortcut: None,
+            action: None,
             id: id.into(),
             icon: icon.into(),
             icon_size: px(16.),
@@ -99,14 +99,21 @@ impl ActionButton {
         }
     }
 
-    /// The tooltip's shortcut after its title.
-    pub fn tooltip_shortcut(mut self, shortcut: Option<SharedString>) -> Self {
-        self.help_shortcut = shortcut;
+    /// The action the button presents at `place` (`ActionPlaces`): its tooltip is the action's
+    /// text there and its first keyboard shortcut (`ActionButton.updateToolTipText`).
+    pub fn action(mut self, id: impl Into<SharedString>, place: Option<&'static str>) -> Self {
+        self.action = Some((id.into(), place));
+        self
+    }
+
+    /// A help tooltip set up beyond its title: a shortcut, an alignment, delays.
+    pub fn help(mut self, help: crate::help_tooltip::HelpTooltip) -> Self {
+        self.help = Some(help);
         self
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
-        self.help = Some(text.into());
+        self.help = Some(crate::help_tooltip::HelpTooltip::new(text));
         self
     }
     pub fn icon_size(mut self, size: Pixels) -> Self {
@@ -173,7 +180,7 @@ impl ActionButton {
 }
 
 impl ActionButton {
-    fn render_inner(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let radius = self.radius.unwrap_or_else(|| action_button::radius(theme));
         let hover = self.hover_background.unwrap_or_else(|| action_button::hover_background(theme));
@@ -205,13 +212,19 @@ impl ActionButton {
             .bottom(inset_y)
             .rounded(radius);
         let mut button =
-            div().id(self.id).group(group.clone()).relative().flex().flex_none().items_center().justify_center().w(width).h(height);
+            div().id(self.id.clone()).group(group.clone()).relative().flex().flex_none().items_center().justify_center().w(width).h(height);
         // The drop-down mark shows whether or not the button is enabled, dimmed with it
         // (`ActionButton.paintButtonLook`, `getEnableOrDisable`).
         let dropdown = self.dropdown;
         let icon_size = self.icon_size;
-        if let Some(text) = self.help {
-            button = crate::help_tooltip::with_help_shortcut(button, text, self.help_shortcut.clone());
+        // `updateToolTipText`: no tooltip for an action without text.
+        let help = self.help.or_else(|| {
+            let (id, place) = self.action.as_ref()?;
+            crate::popup_menu::ActionTexts::text(id, *place, cx)?;
+            Some(crate::help_tooltip::HelpTooltip::for_action(id, *place, cx))
+        });
+        if let Some(help) = help {
+            button = help.install_on(button, self.id.clone(), window, cx);
         }
         let disabled = self.disabled;
         let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {

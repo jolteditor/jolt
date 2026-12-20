@@ -106,6 +106,16 @@ be rediscovered.
 
 ## Layout
 
+### A moving pointer keeps a tooltip up for good
+
+- **IntelliJ:** `HelpTooltip` keeps one alarm (`popupAlarm`) for showing and hiding. Once the tooltip
+  shows, every `mouseMoved` over its owner asks to show it again (`scheduleShow` with
+  `ide.tooltip.reshowDelay`), which replaces the 10 second dismissal; the show then finds the tooltip
+  up and does nothing. A tooltip whose owner the pointer keeps moving over never hides by itself.
+  A cursor tooltip also stays where the pointer entered the owner, not where it rests.
+- **Jolt:** `State::mouse_moved` and `schedule_show` in `crates/jolt-ui/src/help_tooltip.rs`.
+- **Fork:** start the dismissal when the pointer stops, and place a cursor tooltip by where it rests.
+
 ### Buttons without an icon keep the icon's gap
 
 - **IntelliJ:** `ActionButtonWithText.getFallbackIcon` returns `EmptyIcon.ICON_0` when the action has

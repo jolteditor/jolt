@@ -118,6 +118,22 @@ fn key_name(name: &str) -> Option<&'static str> {
         "CLOSE_BRACKET" => "]",
         "QUOTE" => "'",
         "BACK_QUOTE" => "`",
+        // The numeric keypad's keys, named apart from the main keys they share signs with (and
+        // without gpui's separators), so their shortcuts keep their places in the keymap.
+        "ADD" => "numpad_add",
+        "SUBTRACT" => "numpad_subtract",
+        "MULTIPLY" => "numpad_multiply",
+        "DIVIDE" => "numpad_divide",
+        "NUMPAD0" => "numpad0",
+        "NUMPAD1" => "numpad1",
+        "NUMPAD2" => "numpad2",
+        "NUMPAD3" => "numpad3",
+        "NUMPAD4" => "numpad4",
+        "NUMPAD5" => "numpad5",
+        "NUMPAD6" => "numpad6",
+        "NUMPAD7" => "numpad7",
+        "NUMPAD8" => "numpad8",
+        "NUMPAD9" => "numpad9",
         _ => return None,
     })
 }
@@ -261,7 +277,8 @@ mod tests {
         assert_eq!(KeyStroke::parse("control alt BACK_SPACE").unwrap().to_string(), "ctrl-alt-backspace");
         assert_eq!(KeyStroke::parse("F12").unwrap().to_string(), "f12");
         assert_eq!(KeyStroke::parse("meta SLASH").unwrap().to_string(), "cmd-/");
-        assert!(KeyStroke::parse("control NUMPAD5").is_none());
+        assert_eq!(KeyStroke::parse("control NUMPAD5").unwrap().to_string(), "ctrl-numpad5");
+        assert_eq!(KeyStroke::parse("control ADD").unwrap().to_string(), "ctrl-numpad_add");
     }
 
     #[test]

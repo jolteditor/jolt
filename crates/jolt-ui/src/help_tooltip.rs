@@ -4,54 +4,553 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java
 // - platform/platform-impl/src/com/intellij/ide/IdeTooltipManager.kt
 
-use crate::{
-    ActiveTheme, Insets,
-    tool_window_balloon::{FADE_CYCLE, FADE_FRAMES},
+use crate::{ActiveTheme, Insets};
+use gpui::{
+    App, Bounds, Context, ElementId, IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, canvas, deferred, div, point, px, size,
 };
-use gpui::{Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use std::time::Duration;
 
-// registry.properties: ide.tooltip.initialDelay and ide.helptooltip.regular.dismissDelay
-pub(crate) const DELAY: Duration = Duration::from_millis(1200);
-const DISMISS: Duration = Duration::from_millis(10000);
+// registry.properties: the delay before a help tooltip shows when its owner set none
+// (`myInitialDelay == -1`), and again when the pointer moves over the owner once it has shown
+// or hidden.
+const INITIAL_RESHOW_DELAY: Duration = Duration::from_millis(500);
+const RESHOW_DELAY: Duration = Duration::from_millis(500);
+// ide.tooltip.initialDelay.highlighter: the delay before it hides when its owner set none.
+const HIDE_DELAY: Duration = Duration::from_millis(150);
+// ide.helptooltip.regular.dismissDelay
+const DISMISS_DELAY: Duration = Duration::from_millis(10000);
+/// A tooltip's own window floats above the frame's popups.
+const TOOLTIP_PRIORITY: usize = 20;
 
-pub(crate) struct Help {
-    label: SharedString,
-    shortcut: Option<SharedString>,
-    opacity: f32,
+/// Where a tooltip shows relative to its owner (`HelpTooltip.Alignment`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alignment {
+    Right,
+    Left,
+    Top,
+    Bottom,
+    /// Below the point where the pointer entered the owner, the default.
+    #[default]
+    Cursor,
 }
-impl Help {
-    pub(crate) fn new(label: SharedString, cx: &mut Context<Self>) -> Self {
-        Self::with_shortcut(label, None, cx)
+
+impl Alignment {
+    /// The tooltip's location in its owner (`getPointFor`), shifted by the theme's
+    /// `HelpTooltip.xOffset` and `yOffset`.
+    fn point_for(self, owner: gpui::Size<Pixels>, popup: gpui::Size<Pixels>, mouse: Point<Pixels>, cx: &App) -> Point<Pixels> {
+        let theme = cx.theme();
+        let x_offset = px(theme.int("HelpTooltip.xOffset", 0) as f32);
+        let y_offset = px(theme.int("HelpTooltip.yOffset", 0) as f32);
+        let gap = px(5.);
+        match self {
+            Alignment::Right => point(owner.width + gap - x_offset, px(1.) + y_offset),
+            Alignment::Left => point(-popup.width - gap + x_offset, px(1.) + y_offset),
+            Alignment::Top => point(px(1.) + x_offset, -gap - popup.height + y_offset),
+            Alignment::Bottom => point(px(1.) + x_offset, gap + owner.height - y_offset),
+            Alignment::Cursor => point(mouse.x, mouse.y + px(theme.int("HelpTooltip.mouseCursorOffset", 20) as f32)),
+        }
+    }
+}
+
+/// A tooltip with a title and an optional shortcut, shown when the pointer rests on its owner
+/// (`HelpTooltip`). Build it, then [`install_on`](Self::install_on) an element.
+#[derive(Clone)]
+pub struct HelpTooltip {
+    title: SharedString,
+    shortcut: Option<SharedString>,
+    description: Option<SharedString>,
+    alignment: Alignment,
+    initial_delay: Duration,
+    hide_delay: Duration,
+}
+
+impl HelpTooltip {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            shortcut: None,
+            description: None,
+            alignment: Alignment::Cursor,
+            initial_delay: INITIAL_RESHOW_DELAY,
+            hide_delay: HIDE_DELAY,
+        }
     }
 
-    pub(crate) fn with_shortcut(label: SharedString, shortcut: Option<SharedString>, cx: &mut Context<Self>) -> Self {
+    /// An action button's tooltip (`ActionButton.updateToolTipText`): the action's text at
+    /// `place` and its first keyboard shortcut.
+    pub fn for_action(id: &str, place: Option<&str>, cx: &App) -> Self {
+        let title = crate::popup_menu::ActionTexts::text(id, place, cx).unwrap_or_default();
+        Self::new(title).shortcut(crate::popup_menu::ActionShortcuts::text(id, cx))
+    }
+
+    /// The shortcut after the title (`setShortcut`).
+    pub fn shortcut(mut self, shortcut: Option<SharedString>) -> Self {
+        self.shortcut = shortcut;
+        self
+    }
+
+    /// Text under the title, its paragraphs split at `<p>` (`setDescription`).
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Where it shows relative to its owner (`setLocation`).
+    pub fn location(mut self, alignment: Alignment) -> Self {
+        self.alignment = alignment;
+        self
+    }
+
+    /// How long the pointer rests on the owner before it shows (`setInitialDelay`).
+    pub fn initial_delay(mut self, delay: Duration) -> Self {
+        self.initial_delay = delay;
+        self
+    }
+
+    /// How long it stays once the pointer leaves the owner (`setHideDelay`).
+    pub fn hide_delay(mut self, delay: Duration) -> Self {
+        self.hide_delay = delay;
+        self
+    }
+
+    /// Shows the tooltip for `element` (`installOn`), keeping its state under `id`, the element's
+    /// own id.
+    pub fn install_on<E>(self, element: E, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> E
+    where
+        E: StatefulInteractiveElement + ParentElement,
+    {
+        let state = window.use_keyed_state(id.into(), cx, |_, cx| {
+            let weak = cx.weak_entity();
+            STATES.with(|states| {
+                let mut states = states.borrow_mut();
+                states.retain(|state| state.upgrade().is_some());
+                states.push(weak);
+            });
+            State::default()
+        });
+        let shown = state.read(cx).popup.as_ref().map(|popup| (popup.owner, popup.mouse));
+        let tooltip = std::rc::Rc::new(self);
+        let mut element = element
+            .on_hover({
+                let (state, tooltip) = (state.clone(), tooltip.clone());
+                move |hovered, window, cx| {
+                    let mouse = window.mouse_position();
+                    state.update(
+                        cx,
+                        |state, cx| if *hovered { state.mouse_entered(&tooltip, mouse, cx) } else { state.mouse_exited(&tooltip, cx) },
+                    )
+                }
+            })
+            .on_mouse_move({
+                let state = state.clone();
+                move |event, _, cx| state.update(cx, |state, cx| state.mouse_moved(event.position, cx))
+            })
+            // `ActionButton.actionPerformed` hides it (`HelpTooltip.hide`).
+            .on_click({
+                let state = state.clone();
+                move |_, _, cx| state.update(cx, |state, cx| state.hide_popup(cx))
+            })
+            .child({
+                let state = state.clone();
+                canvas(move |bounds, _, cx| state.update(cx, |state, _| state.owner = bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+            });
+        if let Some((owner, mouse)) = shown {
+            let layout = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), window, cx);
+            let popup = layout.size();
+            let mut origin = owner.origin + tooltip.alignment.point_for(owner.size, popup, mouse, cx);
+            // `AbstractPopup.show` fits the window on the screen (`ScreenUtil.moveToFit`); here the
+            // tooltip stays inside the frame. A cursor tooltip that would cover the pointer goes
+            // above it.
+            let viewport = window.viewport_size();
+            origin.x = origin.x.min(viewport.width - popup.width).max(px(0.));
+            origin.y = origin.y.min(viewport.height - popup.height).max(px(0.));
+            let pointer = owner.origin + mouse;
+            if tooltip.alignment == Alignment::Cursor && Bounds::new(origin, popup).contains(&pointer) {
+                origin.y = pointer.y - popup.height - px(5.);
+            }
+            let shown_as = format!(
+                "{}\t{}\t{}\t{},{} {}x{}\towner {:?}",
+                tooltip.title,
+                tooltip.shortcut.as_deref().unwrap_or(""),
+                tooltip.description.as_deref().unwrap_or(""),
+                f32::from(origin.x),
+                f32::from(origin.y),
+                f32::from(popup.width),
+                f32::from(popup.height),
+                owner
+            );
+            state.update(cx, |state, _| state.shown_as = shown_as);
+            let painted = state.clone();
+            let panel = div().flex_none().relative().child(layout.render(cx)).child(
+                canvas(move |bounds, _, cx| painted.update(cx, |state, _| state.painted = bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            );
+            // Laid out from the owner's corner rather than where its own layout would centre it:
+            // gpui snaps edges in window coordinates, so a half-pixel start would cost the
+            // tooltip a pixel of width.
+            element = element.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(deferred(anchored().position(origin).snap_to_window().child(panel)).with_priority(TOOLTIP_PRIORITY)),
+            );
+        }
+        element
+    }
+}
+
+impl HelpTooltip {
+    /// [`install_on`](Self::install_on) for an element built where the window and the app can't
+    /// be changed: the tooltip installs itself when the element lays out.
+    pub fn wrap<E>(self, element: E, id: impl Into<ElementId>) -> WithHelp<E>
+    where
+        E: StatefulInteractiveElement + ParentElement + IntoElement + 'static,
+    {
+        WithHelp { element, id: id.into(), help: self }
+    }
+}
+
+/// An element with its help tooltip, from [`HelpTooltip::wrap`].
+#[derive(gpui::IntoElement)]
+pub struct WithHelp<E: StatefulInteractiveElement + ParentElement + IntoElement + 'static> {
+    element: E,
+    id: ElementId,
+    help: HelpTooltip,
+}
+
+impl<E: StatefulInteractiveElement + ParentElement + IntoElement + 'static> gpui::RenderOnce for WithHelp<E> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.help.install_on(self.element, self.id, window, cx)
+    }
+}
+
+/// A shown tooltip: its owner's bounds and the pointer in them when it showed.
+struct Popup {
+    owner: Bounds<Pixels>,
+    mouse: Point<Pixels>,
+}
+
+thread_local! {
+    /// The tooltips' states, for `describe_shown`.
+    static STATES: std::cell::RefCell<Vec<gpui::WeakEntity<State>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The help tooltips showing, for development tools: one line each, as
+/// `TITLE\tSHORTCUT\tDESCRIPTION\tX,Y WxH` in window coordinates.
+pub fn describe_shown(cx: &App) -> Vec<String> {
+    STATES.with(|states| {
+        let states = states.borrow();
+        let live: Vec<_> = states.iter().filter_map(|state| state.upgrade()).collect();
+        live.iter()
+            .filter(|state| state.read(cx).popup.is_some())
+            .map(|state| {
+                let state = state.read(cx);
+                let painted = state.painted;
+                format!(
+                    "{}\tpainted {},{} {}x{}",
+                    state.shown_as,
+                    f32::from(painted.origin.x),
+                    f32::from(painted.origin.y),
+                    f32::from(painted.size.width),
+                    f32::from(painted.size.height)
+                )
+            })
+            .collect()
+    })
+}
+
+#[derive(Default)]
+struct State {
+    /// The last shown tooltip as `describe_shown` lists it.
+    shown_as: String,
+    /// Where the panel was laid out, inside its border.
+    painted: Bounds<Pixels>,
+    owner: Bounds<Pixels>,
+    popup: Option<Popup>,
+    hovered: bool,
+    initial_show_scheduled: bool,
+    /// The pending request of `popupAlarm`, a single scheduler: each request replaces the last.
+    alarm: u64,
+}
+
+impl State {
+    fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        self.hovered = true;
+        self.popup = None;
+        self.initial_show_scheduled = true;
+        self.schedule_show(mouse, tooltip.initial_delay, cx);
+        cx.notify();
+    }
+
+    fn mouse_exited(&mut self, tooltip: &HelpTooltip, cx: &mut Context<Self>) {
+        self.hovered = false;
+        self.schedule_hide(tooltip.hide_delay, cx);
+    }
+
+    /// `mouseMoved`: once the first show has run, a move asks again; a tooltip already showing
+    /// stays, but the request replaces its dismissal.
+    fn mouse_moved(&mut self, mouse: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.hovered && !self.initial_show_scheduled {
+            self.schedule_show(mouse, RESHOW_DELAY, cx);
+        }
+    }
+
+    fn schedule_show(&mut self, mouse: Point<Pixels>, delay: Duration, cx: &mut Context<Self>) {
+        self.alarm += 1;
+        let alarm = self.alarm;
         cx.spawn(async move |this, cx| {
-            for frame in 1..=FADE_FRAMES {
-                cx.background_executor().timer(FADE_CYCLE / FADE_FRAMES).await;
-                if this
-                    .update(cx, |tip, cx| {
-                        tip.opacity = frame as f32 / FADE_FRAMES as f32;
-                        cx.notify()
-                    })
-                    .is_err()
-                {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let _ = this.update(cx, |state, cx| {
+                if state.alarm != alarm {
                     return;
                 }
-            }
-            cx.background_executor().timer(DISMISS - FADE_CYCLE).await;
-            let _ = this.update(cx, |tip, cx| {
-                tip.opacity = 0.;
-                cx.notify()
+                state.initial_show_scheduled = false;
+                // A drag in progress keeps the pointer's events with the dragged component.
+                if state.popup.is_some() || cx.has_active_drag() {
+                    return;
+                }
+                // `HelpTooltip`'s popup shows at once (`AbstractPopup` has no fade).
+                state.popup = Some(Popup { owner: state.owner, mouse: mouse - state.owner.origin });
+                state.schedule_hide(DISMISS_DELAY, cx);
+                cx.notify();
             });
         })
         .detach();
-        Self { label, shortcut, opacity: 0. }
+    }
+
+    fn schedule_hide(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.alarm += 1;
+        let alarm = self.alarm;
+        cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let _ = this.update(cx, |state, cx| {
+                if state.alarm == alarm {
+                    state.hide_popup(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn hide_popup(&mut self, cx: &mut Context<Self>) {
+        self.initial_show_scheduled = false;
+        self.alarm += 1;
+        if self.popup.take().is_some() {
+            cx.notify();
+        }
     }
 }
-impl Render for Help {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().opacity(self.opacity).child(panel_with_shortcut(self.label.clone(), self.shortcut.clone(), window, cx))
+
+/// A tooltip's rows as `createTipPanel` lays them out: the title with its shortcut (`Header`),
+/// then the description's paragraphs (`Paragraph`), in a `VerticalLayout` with
+/// `HelpTooltip.verticalGap` between them, inside the text border.
+struct TipLayout {
+    rows: Vec<TipRow>,
+    /// `isMultiline`: the text border and the corners are a multiline tooltip's.
+    multiline: bool,
+    insets: Insets,
+    width: Pixels,
+    height: i32,
+}
+
+/// A line of the tooltip: the title's or a paragraph's, its shortcut at the end of the title's
+/// last line.
+struct TipRow {
+    text: SharedString,
+    shortcut: Option<SharedString>,
+    font_size: Pixels,
+    color: gpui::Hsla,
+    metrics: crate::FontMetrics,
+    /// The space above it: `HelpTooltip.verticalGap` before a component, none between the lines
+    /// of one.
+    gap_before: i32,
+}
+
+/// The lines of a label's HTML: `<br>` and list items (`<ul>`, `<li>`, unstyled and unindented as
+/// the tooltips' lists ask) break them; other tags are dropped and entities decoded.
+fn html_lines(html: &str) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        lines.last_mut().unwrap().push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else { break };
+        let tag = rest[open + 1..open + close].trim().to_ascii_lowercase();
+        let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or("");
+        let breaks = matches!(name, "br" | "ul" | "li") && !(name == "li" && tag.starts_with('/'));
+        if breaks && !lines.last().unwrap().trim().is_empty() {
+            lines.push(String::new());
+        }
+        rest = &rest[open + close + 1..];
+    }
+    lines.last_mut().unwrap().push_str(rest);
+    lines
+        .into_iter()
+        .map(|line| line.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// Breaks `text` into lines at most `max` wide at its spaces, as an HTML label in a `<div
+/// width=max>` does; non-breaking spaces hold words together.
+fn wrap(text: &str, max: Pixels, measure: &impl Fn(&str) -> Pixels) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        match lines.last_mut() {
+            Some(line) if measure(&format!("{line} {word}")) <= max => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+impl TipLayout {
+    fn new(title: &SharedString, shortcut: Option<&SharedString>, description: Option<&SharedString>, window: &Window, cx: &App) -> Self {
+        let t = cx.theme();
+        let base = t.ui_font_size;
+        let foreground = t.color_chain(&["ToolTip.foreground", "Label.foreground"], 0xDFE1E5);
+        // `deriveHeaderFont` and `deriveDescriptionFont`.
+        let header_size = base + px(t.int("HelpTooltip.fontSizeDelta", 0) as f32);
+        let description_size = base + px(t.int("HelpTooltip.descriptionSizeDelta", 0) as f32);
+        // `INFO_COLOR`: `ToolTip.infoForeground`, else `ContextHelp.FOREGROUND`.
+        let info = t.color_chain(&["ToolTip.infoForeground", "Label.infoForeground"], if t.is_dark() { 0x8C8C8C } else { 0x787878 });
+        let font = crate::fonts::ui_font(&t.ui_font_family);
+        let gap = t.int("HelpTooltip.verticalGap", 4);
+        // `HelpTooltip.maxWidth`: a label wider than this wraps in a `<div>` this wide.
+        let max_width = px(t.int("HelpTooltip.maxWidth", 250) as f32);
+        let mut rows = Vec::new();
+        let mut width = px(0.);
+        let mut multiline = false;
+        // A component (`Header` or `Paragraph`): its lines, each as wide as Swing measures it
+        // (integer glyph advances).
+        let mut component = |lines: Vec<String>, shortcut: Option<&SharedString>, font_size: Pixels, color| {
+            let measure = |text: &str| crate::text_metrics::java_string_width(text, &font, font_size, window);
+            let mut wrapped = Vec::new();
+            for line in lines {
+                if measure(&line) > max_width {
+                    width = width.max(max_width);
+                    wrapped.extend(wrap(&line, max_width, &measure));
+                } else {
+                    width = width.max(measure(&line));
+                    wrapped.push(line);
+                }
+            }
+            // `hasSeveralRows`.
+            multiline |= wrapped.len() > 1;
+            let metrics = crate::FontMetrics::new(&t.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx);
+            let count = wrapped.len();
+            for (index, line) in wrapped.into_iter().enumerate() {
+                // The title's HTML ends with two non-breaking spaces and the shortcut
+                // (`getShortcutAsHtml`), which then paints in its own colour.
+                let shortcut = shortcut.filter(|_| index + 1 == count);
+                let text = match shortcut {
+                    Some(shortcut) => line.strip_suffix(&format!("\u{a0}\u{a0}{shortcut}")).unwrap_or(&line).to_owned(),
+                    None => line,
+                };
+                let gap_before = if index == 0 && !rows.is_empty() { gap } else { 0 };
+                rows.push(TipRow { text: text.into(), shortcut: shortcut.cloned(), font_size, color, metrics, gap_before });
+            }
+        };
+        if !title.is_empty() {
+            let text = match shortcut {
+                Some(shortcut) => format!("{title}\u{a0}\u{a0}{shortcut}"),
+                None => title.to_string(),
+            };
+            component(vec![text], shortcut, header_size, foreground);
+        }
+        // Paragraphs split at `<p>` (`PARAGRAPH_SPLITTER`).
+        let paragraphs: Vec<&str> = description.map(|d| d.split("<p>").filter(|p| !p.is_empty()).collect()).unwrap_or_default();
+        let several = paragraphs.len() > 1;
+        for paragraph in paragraphs {
+            component(html_lines(paragraph), None, description_size, if title.is_empty() { foreground } else { info });
+        }
+        // `textBorder`: a title with a description is multiline.
+        multiline |= several || !title.is_empty() && description.is_some_and(|d| !d.is_empty());
+        let insets = if multiline {
+            t.defaults().insets("HelpTooltip.defaultTextBorderInsets").unwrap_or(Insets::new(12, 16, 16, 16))
+        } else {
+            t.defaults().insets("HelpTooltip.smallTextBorderInsets").unwrap_or(Insets::new(8, 12, 9, 12))
+        };
+        let height = rows.iter().map(|row| row.metrics.height + row.gap_before).sum::<i32>();
+        Self { rows, multiline, insets, width, height }
+    }
+
+    fn size(&self) -> gpui::Size<Pixels> {
+        size(
+            self.width + px((self.insets.left + self.insets.right) as f32),
+            px((self.height + self.insets.top + self.insets.bottom) as f32),
+        )
+    }
+
+    fn render(self, cx: &App) -> gpui::Div {
+        let t = cx.theme();
+        let shortcut_color = t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 });
+        let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
+        // The window's border is drawn over the content, so it takes a pixel of the insets. Its
+        // corners are a tooltip's (`PopupCornerType.RoundedTooltip`: `ToolTip.borderCornerRadius`),
+        // or a multiline one's (`RoundedMultilineTooltip`: `ToolTip.multilineBorderCornerRadius`,
+        // else the same).
+        let radius = t.int("ToolTip.borderCornerRadius", 4);
+        let radius = if self.multiline { t.int("ToolTip.multilineBorderCornerRadius", radius) } else { radius } as f32;
+        let (frame, border) = crate::popup_menu::popup_frame_with_radius(bg, radius, cx);
+        let insets = self.insets;
+        // The window is the panel's preferred size, whatever room its owner has (gpui's
+        // `anchored` is a flex row that would shrink it).
+        let window_size = self.size();
+        frame
+            .flex_none()
+            .w(window_size.width)
+            .h(window_size.height)
+            .pt(px(insets.top as f32 - border))
+            .pb(px(insets.bottom as f32 - border))
+            .pl(px(insets.left as f32 - border))
+            .pr(px(insets.right as f32 - border))
+            .font(crate::fonts::ui_font(&t.ui_font_family))
+            .whitespace_nowrap()
+            .flex()
+            .flex_col()
+            // Swing labels: each as high as its font (`FontMetrics.getHeight`), its baseline at the
+            // ascent.
+            .children(self.rows.into_iter().map(move |row| {
+                let text: gpui::AnyElement = match row.shortcut {
+                    Some(shortcut) => div()
+                        .flex()
+                        .child(format!("{}\u{a0}\u{a0}", row.text))
+                        .child(div().text_color(shortcut_color).child(shortcut))
+                        .into_any_element(),
+                    None => row.text.into_any_element(),
+                };
+                div()
+                    .relative()
+                    .mt(px(row.gap_before as f32))
+                    .w(self.width)
+                    .h(px(row.metrics.height as f32))
+                    .text_size(row.font_size)
+                    .text_color(row.color)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(row.metrics.top_for_baseline(row.metrics.ascent))
+                            .line_height(row.metrics.line_height())
+                            .child(text),
+                    )
+            }))
     }
 }
 
@@ -60,69 +559,18 @@ pub fn panel(label: SharedString, window: &Window, cx: &gpui::App) -> gpui::Div 
     panel_with_shortcut(label, None, window, cx)
 }
 
-/// A help tooltip with a title and its shortcut (`HelpTooltip.setShortcut`): the title's HTML
-/// gets two non-breaking spaces and the shortcut in `ToolTip.shortcutForeground`
-/// (`getShortcutAsHtml`).
+/// A help tooltip with a title and its shortcut (`HelpTooltip.setShortcut`).
 pub fn panel_with_shortcut(label: SharedString, shortcut: Option<SharedString>, window: &Window, cx: &gpui::App) -> gpui::Div {
-    let t = cx.theme();
-    let text = match &shortcut {
-        Some(shortcut) => format!("{label}\u{a0}\u{a0}{shortcut}"),
-        None => label.to_string(),
-    };
-    // The label's width as Swing measures it (integer glyph advances), which sizes the window.
-    let font = crate::fonts::ui_font(&t.ui_font_family);
-    let width = crate::text_metrics::java_string_width(&text, &font, t.ui_font_size, window);
-    let shortcut_color = t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 });
-    let label: gpui::AnyElement = match shortcut {
-        Some(shortcut) => {
-            div().flex().child(format!("{label}\u{a0}\u{a0}")).child(div().text_color(shortcut_color).child(shortcut)).into_any_element()
-        }
-        None => label.into_any_element(),
-    };
-    let insets = t.defaults().insets("HelpTooltip.smallTextBorderInsets").unwrap_or(Insets::new(8, 12, 9, 12));
-    let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
-    // The window's border is drawn over the content, so it takes a pixel of the insets. Its corners
-    // are a tooltip's (`PopupCornerType.RoundedTooltip`: `ToolTip.borderCornerRadius`).
-    let radius = t.int("ToolTip.borderCornerRadius", 4) as f32;
-    let (frame, border) = crate::popup_menu::popup_frame_with_radius(bg, radius, cx);
-    frame
-        .pt(px(insets.top as f32 - border))
-        .pb(px(insets.bottom as f32 - border))
-        .pl(px(insets.left as f32 - border))
-        .pr(px(insets.right as f32 - border))
-        .font(crate::fonts::ui_font(&t.ui_font_family))
-        .text_size(t.ui_font_size)
-        .text_color(t.color_chain(&["ToolTip.foreground", "Label.foreground"], 0xDFE1E5))
-        .whitespace_nowrap()
-        // A Swing label: as high as the font (`FontMetrics.getHeight`), its baseline at the ascent.
-        .child({
-            let metrics = crate::FontMetrics::new(&t.ui_font_family, t.ui_font_size, gpui::FontWeight::NORMAL, cx);
-            div().relative().w(width).h(px(metrics.height as f32)).child(
-                div().absolute().left_0().top(metrics.top_for_baseline(metrics.ascent)).line_height(metrics.line_height()).child(label),
-            )
-        })
+    TipLayout::new(&label, shortcut.as_ref(), None, window, cx).render(cx)
 }
 
-/// [`with_help`] with a shortcut after the title (`HelpTooltip.setShortcut`).
-pub fn with_help_shortcut<T: gpui::StatefulInteractiveElement>(
-    element: T,
+/// The help tooltip shared by toolbar buttons and status widgets: a title shown below the pointer.
+pub fn with_help<E: StatefulInteractiveElement + ParentElement>(
+    element: E,
+    id: impl Into<ElementId>,
     text: impl Into<SharedString>,
-    shortcut: Option<SharedString>,
-) -> T {
-    use gpui::AppContext as _;
-    let text = text.into();
-    element.tooltip_show_delay(DELAY).tooltip(move |_, cx| {
-        let (label, shortcut) = (text.clone(), shortcut.clone());
-        cx.new(|cx| Help::with_shortcut(label, shortcut, cx)).into()
-    })
-}
-
-/// The delayed help tooltip shared by toolbar buttons and status widgets.
-pub fn with_help<T: gpui::StatefulInteractiveElement>(element: T, text: impl Into<SharedString>) -> T {
-    use gpui::AppContext as _;
-    let text = text.into();
-    element.tooltip_show_delay(DELAY).tooltip(move |_, cx| {
-        let label = text.clone();
-        cx.new(|cx| Help::new(label, cx)).into()
-    })
+    window: &mut Window,
+    cx: &mut App,
+) -> E {
+    HelpTooltip::new(text).install_on(element, id, window, cx)
 }

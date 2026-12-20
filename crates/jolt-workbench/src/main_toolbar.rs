@@ -19,7 +19,9 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::{main_toolbar, run_widget, window as window_theme};
+use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, run};
+use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`: 26 + 52).
@@ -150,10 +152,17 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
                 ))
                 // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
                 // cannot run. The run widget draws its icons as strokes.
-                .child(run_widget_button("run", run::RUN, theme, |b| b.stroke(run_color).disabled(true).unported()))
-                .child(run_widget_button("debug", run::DEBUG, theme, |b| b.stroke(run_color).disabled(true).unported()))
+                .child(run_widget_button("run", run::RUN, theme, |b| {
+                    b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Run", cx))
+                }))
+                .child(run_widget_button("debug", run::DEBUG, theme, |b| {
+                    b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Debug", cx))
+                }))
                 .child(clickable(
-                    run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| b.stroke(icon_color)),
+                    // `MoreRunToolbarActions`.
+                    run_widget_button("run-more", general::MORE_VERTICAL, theme, |b| {
+                        b.stroke(icon_color).help(HelpTooltip::new(bundle("IdeBundle", "inline.actions.more.actions.text", &[], cx)))
+                    }),
                     ToolbarWidget::RunMore,
                     &on_click,
                 ))
@@ -164,8 +173,43 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
                     div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height),
                 )),
         )
-        .child(clickable(main_toolbar_button("search-everywhere", general::SEARCH_20, theme), ToolbarWidget::SearchEverywhere, &on_click))
-        .child(clickable(main_toolbar_button("settings", general::SETTINGS_20, theme), ToolbarWidget::Settings, &on_click))
+        .child(clickable(
+            main_toolbar_button("search-everywhere", general::SEARCH_20, theme, search_everywhere_tooltip(cx)),
+            ToolbarWidget::SearchEverywhere,
+            &on_click,
+        ))
+        .child(clickable(
+            main_toolbar_button(
+                "settings",
+                general::SETTINGS_20,
+                theme,
+                HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx)),
+            ),
+            ToolbarWidget::Settings,
+            &on_click,
+        ))
+}
+
+/// A message of one of the bundled message bundles.
+fn bundle(name: &str, key: &str, args: &[&str], cx: &App) -> String {
+    ActionTexts::message(&format!("messages.{name}"), key, args, cx).unwrap_or_default().to_string()
+}
+
+/// Run's and Debug's tooltip while the editor's file can't run (`ExecutorAction`'s status for the
+/// current file, with no run configuration for it), and the executor action's shortcut.
+fn not_runnable_tooltip(action: &str, cx: &App) -> HelpTooltip {
+    HelpTooltip::new(bundle("ExecutionBundle", "run.button.on.toolbar.tooltip.current.file.not.runnable", &[], cx))
+        .shortcut(ActionShortcuts::text(action, cx))
+}
+
+/// `SearchEverywhereAction`'s button: its text, the double Shift gesture
+/// (`KeymapTextContext.getModifierDoubleClickText`: the key twice) and what it searches, the
+/// classes under their plural name (`GotoClassPresentationUpdater.getActionTitlePluralized`).
+fn search_everywhere_tooltip(cx: &App) -> HelpTooltip {
+    let classes = bundle("IdeBundle", "go.to.class.kind.text.pluralized", &[], cx);
+    HelpTooltip::new(ActionTexts::text("SearchEverywhere", Some("MainToolbar"), cx).unwrap_or_default())
+        .shortcut(Some("\u{21E7} \u{21E7}".into()))
+        .description(bundle("IdeBundle", "search.everywhere.action.tooltip.description.text", &[&classes], cx))
 }
 
 /// Where the frame gradient peaks (`ProjectWidgetGradientLocationService`):
@@ -527,8 +571,9 @@ fn run_widget_button(id: &'static str, path: &'static str, theme: &Theme, config
 
 /// A main toolbar button (`MyActionToolbarImpl`): the toolbar's minimum button size inside
 /// `MainToolbar.Icon.insets`, with a 20px icon (`HeaderToolbarButtonLook`).
-fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme) -> Div {
+fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme, help: HelpTooltip) -> Div {
     let button = ActionButton::new(id, path)
+        .help(help)
         .size(main_toolbar::button_size(theme))
         .icon_size(px(20.))
         .radius(main_toolbar::button_radius(theme))

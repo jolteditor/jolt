@@ -12,7 +12,7 @@
 //! The status bar: breadcrumbs of the open file on the left, text widgets on the right.
 
 use gpui::{
-    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::status_bar;
@@ -48,16 +48,21 @@ pub(crate) fn render(
     crumbs: Vec<Crumb>,
     widgets: Vec<Widget>,
     editors: &gpui::Entity<crate::editor_area::EditorArea>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let font_size = theme.ui_font_size + px(theme.int("StatusBar.fontSizeOffset", 0) as f32);
-    let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
-
-    // `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
-    // `TextPanel.computeTextHeight()` with the widget insets.
-    let top_border = theme.int("StatusBar.topBorderWidth", 1);
+    let font_size = cx.theme().ui_font_size + px(cx.theme().int("StatusBar.fontSizeOffset", 0) as f32);
+    let metrics = FontMetrics::new(&cx.theme().ui_font_family.clone(), font_size, FontWeight::NORMAL, cx);
+    let top_border = cx.theme().int("StatusBar.topBorderWidth", 1);
     let content_height = MIN_ICON_HEIGHT.max(metrics.height + WIDGET_INSETS.top + WIDGET_INSETS.bottom);
+    let widgets: Vec<_> = widgets
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| widget(index, text, content_height, &metrics, editors.clone(), window, cx).into_any_element())
+        .collect();
+    let theme = cx.theme();
+    // `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
+    // `TextPanel.computeTextHeight()` with the widget insets (above).
 
     div()
         .h(px((top_border + content_height) as f32))
@@ -72,9 +77,7 @@ pub(crate) fn render(
         .child(jolt_ui::unported::Unported::unported(breadcrumbs(crumbs, &metrics, theme).relative()))
         .child(div().flex_1())
         // `rightPanel.border = JBUI.Borders.emptyLeft(1)`.
-        .child(div().flex().pl(px(1.)).children(
-            widgets.into_iter().enumerate().map(|(index, text)| widget(index, text, content_height, &metrics, theme, editors.clone())),
-        ))
+        .child(div().flex().pl(px(1.)).children(widgets))
 }
 
 /// The breadcrumbs (`NewNavBarPanel`): a `FlowLayout(LEFT, 0, 0)` row inside
@@ -133,24 +136,30 @@ fn widget(
     widget: Widget,
     height: i32,
     metrics: &FontMetrics,
-    theme: &Theme,
     editors: gpui::Entity<crate::editor_area::EditorArea>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     let hover_insets = theme.defaults().insets("StatusBar.Widget.hoverInsets").unwrap_or(Insets::new(3, 4, 1, 4));
     let hover_background = status_bar::widget_hover_background(theme);
     let hover_foreground = status_bar::widget_hover_foreground(theme);
+    let foreground = status_bar::widget_foreground(theme);
     let group = SharedString::from(format!("status-widget-{index}"));
     let id = ("status-widget", index);
     let (item, content) = match widget {
         Widget::Position(text) => {
-            let item = jolt_ui::with_help(div().id(id), "Go to Line").on_click(move |_, window, cx| {
+            // `PositionPanel.getTooltipText` and its shortcut, Go to Line's.
+            let help = jolt_ui::help_tooltip::HelpTooltip::new(ui_message("go.to.line.command.name", cx))
+                .shortcut(jolt_ui::popup_menu::ActionShortcuts::text("GotoLine", cx));
+            let item = help.install_on(div().id(id), id, window, cx).on_click(move |_, window, cx| {
                 editors.update(cx, |area, cx| area.perform_goto_line(window, cx));
             });
             (item, text_at_baseline(text, metrics.string_y(height), metrics).into_any_element())
         }
         Widget::ReadOnly(locked) => {
             let help = if locked { "Make file writable" } else { "Make file read-only" };
-            let item = jolt_ui::with_help(div().id(id), help).on_click(move |_, window, cx| {
+            let item = jolt_ui::with_help(div().id(id), id, help, window, cx).on_click(move |_, window, cx| {
                 editors.update(cx, |area, cx| area.toggle_read_only(window, cx));
             });
             let path = if locked { "expui/general/locked.svg" } else { "expui/general/unlocked.svg" };
@@ -167,7 +176,29 @@ fn widget(
             let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
             // `IndentStatusBarWidget`'s popup and the file's detected indent aren't ported.
             let unported = matches!(widget, Widget::Indent(_));
-            (item.id(id), jolt_ui::unported::wrap(label, unported))
+            let help = match widget {
+                // `LineSeparatorPanel`: the separator escaped (`StringUtil.escapeLineBreak`).
+                Widget::Endings(text) => {
+                    let separator = match text {
+                        "CRLF" => "\\r\\n",
+                        "CR" => "\\r",
+                        _ => "\\n",
+                    };
+                    ide_message("tooltip.line.separator", &[separator], cx)
+                }
+                // `EncodingPanel.getWidgetState`.
+                Widget::Encoding(text) => ide_message("status.bar.text.file.encoding", &[text], cx),
+                // `IndentStatusBarUIContributor.createTooltip`.
+                _ => format!(
+                    "{} {text}",
+                    jolt_ui::popup_menu::ActionTexts::message("messages.CodeStyleBundle", "indent.status.bar.indent.tooltip", &[], cx)
+                        .unwrap_or_default()
+                ),
+            };
+            (
+                jolt_ui::help_tooltip::HelpTooltip::new(help).install_on(item.id(id), id, window, cx),
+                jolt_ui::unported::wrap(label, unported),
+            )
         }
     };
     item.group(group.clone())
@@ -177,7 +208,7 @@ fn widget(
         .flex_none()
         .pl(px(WIDGET_INSETS.left as f32))
         .pr(px(WIDGET_INSETS.right as f32))
-        .text_color(status_bar::widget_foreground(theme))
+        .text_color(foreground)
         .hover(move |s| s.text_color(hover_foreground))
         .child(
             div()
@@ -196,4 +227,14 @@ fn widget(
 /// Single-line text placed so its baseline is `baseline` pixels below the top of its row.
 fn text_at_baseline(text: SharedString, baseline: i32, metrics: &FontMetrics) -> impl IntoElement {
     div().flex_none().whitespace_nowrap().mt(metrics.top_for_baseline(baseline)).line_height(metrics.line_height()).child(text)
+}
+
+/// A message of UIBundle.
+fn ui_message(key: &str, cx: &App) -> String {
+    jolt_ui::popup_menu::ActionTexts::message("messages.UIBundle", key, &[], cx).unwrap_or_default().to_string()
+}
+
+/// A message of IdeBundle with its arguments.
+fn ide_message(key: &str, args: &[&str], cx: &App) -> String {
+    jolt_ui::popup_menu::ActionTexts::message("messages.IdeBundle", key, args, cx).unwrap_or_default().to_string()
 }
