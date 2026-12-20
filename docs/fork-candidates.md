@@ -537,3 +537,21 @@ be rediscovered.
 - **Fork** could measure the text the button shows, so the same button has one width whichever
   bundle its text comes from.
 
+### A failed save is lost on IntelliJ's asynchronous writes
+
+- **Community**'s `FileDocumentManagerImpl` collects save errors and shows them in the Cannot Save
+  Files dialog (`handleErrorsOnSave`). With `vfs.async-content-write.enabled` (on by default,
+  `AsyncableFileSystemWrapper.kt`), the write runs on a worker after the document counts as saved:
+  `SafeFileOutputStream`'s failure (an unwritable folder: "Unable to create a backup file") only
+  reaches the internal errors indicator, the file stays unchanged and no dialog shows.
+- **Jolt** doesn't reproduce that: it writes as the synchronous path does and shows the dialog
+  (`editor_area::file_dialogs::show_save_failures`), keeping the document unsaved.
+- **Fork** could keep that, and also report a failed write that happens late.
+
+### A file's change is its stamp, not its content
+
+- **Community** treats a changed timestamp or length as a content change
+  (`FileDocumentManagerImpl.needsRefresh`, the refresh's content events), so touching a file with
+  unsaved changes in memory asks `ConflictResolverDialog` even when the content is the same.
+- **Jolt** does the same in `editor_area::files` (`content_changed`).
+- **Fork** could compare the content before asking.

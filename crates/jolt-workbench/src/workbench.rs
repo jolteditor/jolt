@@ -4042,7 +4042,9 @@ impl Render for Workbench {
                         .to_owned();
                         this.editors.update(cx, |ed, cx| ed.find_in(root, String::new(), action.id == "ReplaceInPath", window, cx));
                     }
+                    // `SynchronizeAction`: saves every document, then refreshes the files.
                     "Synchronize" => {
+                        this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx));
                         this.project_view.update(cx, |view, cx| view.refresh(cx));
                         this.editors.update(cx, |ed, cx| ed.synchronize(window, cx));
                         this.refresh_vcs(cx);

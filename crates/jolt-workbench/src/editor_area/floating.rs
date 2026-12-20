@@ -33,7 +33,7 @@ impl Satellite {
                     area.save_all(false, window, cx);
                 }
                 "SaveDocument" => {
-                    area.save_one(i, None, window, cx);
+                    area.save_one(i, window, cx);
                 }
                 "ChangeFileEncodingAction" => area.format_menu(false, window.mouse_position(), window, cx),
                 "PinActiveEditorTab" | "ConfigureEditorTabs" => {
@@ -142,7 +142,7 @@ impl EditorArea {
     pub(super) fn close_floating(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.selected(side) else { return true };
         if self.tabs[i].mirrors.is_empty() {
-            if !self.save_one(i, None, window, cx) {
+            if !self.save_one(i, window, cx) {
                 return false;
             }
             self.close(i, cx);

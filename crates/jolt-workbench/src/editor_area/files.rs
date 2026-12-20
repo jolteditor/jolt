@@ -17,6 +17,16 @@ use std::{
 };
 use storage::{Failure, FileState, Journal};
 
+use super::file_dialogs;
+
+/// How a save of a document went.
+enum SaveOutcome {
+    Saved,
+    /// The save didn't happen: a conflict or the file's deletion stopped it (`SaveVetoException`).
+    Vetoed,
+    Failed(PathBuf, std::io::Error),
+}
+
 pub(super) fn recovery_dir(root: &Path) -> Option<PathBuf> {
     let mut hash = DefaultHasher::new();
     root.hash(&mut hash);
@@ -143,119 +153,179 @@ impl EditorArea {
         self.tabs.iter().filter(|tab| tab.dirty()).map(|tab| tab.path.clone()).collect()
     }
 
+    /// `FileDocumentManagerImpl.saveAllDocuments`: saves each unsaved document, the errors of
+    /// those that fail in one Cannot Save Files dialog. A recovered document waits for an explicit
+    /// save. False when any stays unsaved.
     pub(crate) fn save_all(&mut self, automatic: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.prompting {
-            return false;
-        }
         let mut ok = true;
+        let mut failures = Vec::new();
         for i in 0..self.tabs.len() {
-            if automatic && self.tabs[i].file.as_ref().is_some_and(|s| s.recovered) {
+            if automatic && self.tabs.get(i).and_then(|tab| tab.file.as_ref()).is_some_and(|s| s.recovered) {
                 continue;
             }
-            ok &= self.save_one(i, None, window, cx);
+            match self.save_document(i, window, cx) {
+                SaveOutcome::Saved => {}
+                SaveOutcome::Vetoed => ok = false,
+                SaveOutcome::Failed(path, error) => {
+                    ok = false;
+                    failures.push((path, error));
+                }
+            }
         }
+        self.show_save_failures(failures, window, cx);
         ok
     }
 
-    // An explicit conflict resolution authorizes replacing only the version the user saw.
-    pub(super) fn save_one(&mut self, i: usize, approved: Option<Option<Vec<u8>>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(tab) = self.tabs.get_mut(i) else { return false };
-        if !tab.dirty() {
-            return true;
+    /// Saves one document (`saveDocument`); false when it stays unsaved.
+    pub(super) fn save_one(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.save_document(i, window, cx) {
+            SaveOutcome::Saved => true,
+            SaveOutcome::Vetoed => false,
+            SaveOutcome::Failed(path, error) => {
+                self.show_save_failures(vec![(path, error)], window, cx);
+                false
+            }
         }
-        let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return false };
+    }
+
+    /// `doSaveDocument`: a file changed on disk since it was read is refreshed first
+    /// (`needsRefresh`), which closes its editors if it was deleted or queues its conflict; a
+    /// queued conflict vetoes the save (`maySaveDocument`). The write replaces only the content
+    /// the document was read from, or that Keep Memory Changes kept it over; another content
+    /// there is a conflict too.
+    fn save_document(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
+        let Some(tab) = self.tabs.get(i) else { return SaveOutcome::Saved };
+        if !tab.dirty() {
+            return SaveOutcome::Saved;
+        }
+        let path = tab.path.clone();
+        if content_changed(tab.stamp, stamp(&path)) {
+            self.refresh_files(std::slice::from_ref(&path), false, window, cx);
+        }
+        if self.conflicts.contains(&path) {
+            return SaveOutcome::Vetoed;
+        }
+        let Some(i) = self.tabs.iter().position(|tab| tab.path == path) else { return SaveOutcome::Vetoed };
+        let tab = &mut self.tabs[i];
+        let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return SaveOutcome::Vetoed };
         let doc = ed.read(cx).document().clone();
         let bytes = state.format.encode(&doc);
-        let result = if state.recovered && approved.is_none() {
-            storage::read(&tab.path).map_err(Failure::Write).and_then(|current| Err(Failure::Conflict(current)))
-        } else {
-            let expected = approved.unwrap_or_else(|| Some(state.original.encode(&state.saved)));
-            storage::write(&tab.path, expected.as_deref(), &bytes)
-        };
-        if let Err(error) = result {
-            self.warn(i, error, window, cx);
-            return false;
+        let expected = state.kept_over.clone().unwrap_or_else(|| Some(state.original.encode(&state.saved)));
+        match storage::write(&tab.path, expected.as_deref(), &bytes) {
+            Ok(()) => {}
+            Err(Failure::Conflict) => {
+                tab.stamp = stamp(&tab.path);
+                self.queue_conflict(path, window, cx);
+                return SaveOutcome::Vetoed;
+            }
+            Err(Failure::Write(error)) => return SaveOutcome::Failed(path, error),
         }
         state.saved = doc;
         state.original = state.format;
         state.recovered = false;
+        state.kept_over = None;
         state.dirty = false;
         state.clear();
         tab.stamp = stamp(&tab.path);
         cx.emit(EditorAreaEvent::Saved);
         cx.notify();
-        true
+        SaveOutcome::Saved
     }
 
-    fn warn(&mut self, i: usize, error: Failure, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompting {
+    /// The Cannot Save Files dialog for `failures` (`handleErrorsOnSave`, later, out of the save);
+    /// Revert Changes reloads each failed document from its file.
+    fn show_save_failures(&mut self, failures: Vec<(PathBuf, std::io::Error)>, window: &mut Window, cx: &mut Context<Self>) {
+        if failures.is_empty() {
             return;
         }
-        let tab = &self.tabs[i];
-        let TabContent::Editor(ed) = &tab.content else { return };
-        let snapshot = ed.read(cx).document().clone();
-        let path = tab.path.clone();
-        let (title, message, options, approved) = match error {
-            Failure::Conflict(current) => {
-                let (message, keep) = if current.is_none() {
-                    ("The file has been deleted from disk.", "Recreate File")
-                } else if tab.file.as_ref().unwrap().recovered {
-                    ("The recovered document differs from the file on disk.", "Keep Memory Changes")
-                } else {
-                    ("Changes have been made to this file both in memory and on disk.", "Keep Memory Changes")
-                };
-                (
-                    "File Cache Conflict",
-                    message.to_owned(),
-                    vec![if current.is_none() { "Discard Changes" } else { "Load File System Changes" }, keep, "Cancel"],
-                    Some(current),
-                )
-            }
-            Failure::Write(err) => ("Cannot Save File", err.to_string(), vec!["Discard Changes", "Cancel"], None),
-        };
+        // `StringUtil.join(failures.values(), Throwable::getMessage, "\n")`.
+        let errors = failures.iter().map(|(path, error)| format!("{} ({error})", path.display())).collect();
+        let paths: Vec<PathBuf> = failures.into_iter().map(|(path, _)| path).collect();
         let weak = cx.weak_entity();
         let handle = window.window_handle();
-        self.prompting = true;
-        AlertDialog::show(
-            AlertOptions {
-                title: title.into(),
-                message: format!("{}\n{}", path.display(), message).into(),
-                default: options.len() - 1,
-                options: options.into_iter().map(Into::into).collect(),
-                icon: AlertIcon::Warning,
-                help: false,
-                do_not_ask: None,
-            },
-            window,
-            move |choice, cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    weak.update(cx, |this, cx| {
-                        this.prompting = false;
-                        let Some(index) = this.tabs.iter().position(|t| {
-                            t.path == path && matches!(&t.content,TabContent::Editor(e) if Arc::ptr_eq(e.read(cx).document(),&snapshot))
-                        }) else {
-                            return;
-                        };
-                        match choice {
-                            Some(0) => {
-                                this.tabs[index].file.as_mut().unwrap().clear();
-                                if !path.exists() {
-                                    this.close(index, cx);
-                                    this.focus_active(window, cx);
-                                } else {
+        cx.defer_in(window, move |_, window, cx| {
+            file_dialogs::show_save_failures(
+                errors,
+                window,
+                move |cx| {
+                    _ = handle.update(cx, |_, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            for path in &paths {
+                                if let Some(index) = this.tabs.iter().position(|tab| &tab.path == path) {
                                     this.replace(index, window, cx);
                                 }
                             }
-                            Some(1) if approved.is_some() => {
-                                this.save_one(index, approved, window, cx);
+                        })
+                    });
+                },
+                cx,
+            );
+        });
+    }
+
+    /// `scheduleConflictDialog`: queues the file's conflict unless it is queued, and shows the
+    /// dialogs once the save or refresh is over.
+    fn queue_conflict(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.conflicts.contains(&path) {
+            self.conflicts.push(path);
+        }
+        cx.defer_in(window, |this, window, cx| this.show_queued_conflicts(window, cx));
+    }
+
+    /// `showQueuedConflictDialogs`: asks, a file at a time, whether to reload each document whose
+    /// file still differs from it.
+    fn show_queued_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompting {
+            return;
+        }
+        while let Some(path) = self.conflicts.first().cloned() {
+            let Some(index) = self.tabs.iter().position(|tab| tab.path == path && tab.dirty()) else {
+                self.conflicts.remove(0);
+                continue;
+            };
+            let tab = &self.tabs[index];
+            let disk = storage::read(&path).ok().flatten();
+            let disk_text = disk.as_deref().and_then(jolt_editor::document::decode).map(|doc| doc.contents()).unwrap_or_default();
+            let editor = match &tab.content {
+                TabContent::Editor(editor) => Some(editor.clone()),
+                TabContent::Notice(_) => None,
+            };
+            self.prompting = true;
+            let weak = cx.weak_entity();
+            let handle = window.window_handle();
+            let shown = path.clone();
+            file_dialogs::ask_reload_from_disk(
+                &path.display().to_string(),
+                disk_text,
+                editor,
+                window,
+                move |choice, cx| {
+                    _ = handle.update(cx, |_, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.prompting = false;
+                            this.conflicts.retain(|path| path != &shown);
+                            if let Some(index) = this.tabs.iter().position(|tab| tab.path == shown) {
+                                match choice {
+                                    file_dialogs::ConflictChoice::LoadFileSystemChanges => this.replace(index, window, cx),
+                                    // The document stays unsaved; its next save replaces what is
+                                    // on disk now.
+                                    file_dialogs::ConflictChoice::KeepMemoryChanges => {
+                                        let tab = &mut this.tabs[index];
+                                        tab.stamp = stamp(&tab.path);
+                                        if let Some(state) = &mut tab.file {
+                                            state.kept_over = Some(disk);
+                                        }
+                                    }
+                                }
                             }
-                            _ => {}
-                        }
-                    })
-                });
-            },
-            cx,
-        );
+                            this.show_queued_conflicts(window, cx);
+                        })
+                    });
+                },
+                cx,
+            );
+            return;
+        }
     }
 
     fn replace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -293,10 +363,14 @@ impl EditorArea {
         self.refresh_files(paths, false, window, cx);
     }
 
+    /// A refresh of the open files (`VirtualFileManager` refreshing them, and
+    /// `FileDocumentManagerImpl`'s content changes): a file whose stamp changed reloads its
+    /// document, or, when the document has unsaved changes, queues their conflict; a deleted
+    /// file's editors close (`FileEditorManagerImpl`'s `beforeFileDeletion`). `force` (Synchronize)
+    /// also reads the files whose stamp stayed, which a change within the stamp's resolution
+    /// leaves the same.
     fn refresh_files(&mut self, paths: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompting {
-            return;
-        }
+        let mut deleted = Vec::new();
         for index in 0..self.tabs.len() {
             let tab = &self.tabs[index];
             if !paths.is_empty() && !paths.iter().any(|p| tab.path.starts_with(p)) {
@@ -306,26 +380,35 @@ impl EditorArea {
             if current.map(|s| s.readonly) != tab.stamp.map(|s| s.readonly) {
                 cx.notify();
             }
-            if !force && current == tab.stamp {
+            if current.is_none() {
+                deleted.push(tab.path.clone());
                 continue;
             }
-            if let Some(state) = &tab.file {
-                let Ok(bytes) = storage::read(&tab.path) else { continue };
-                if bytes.as_deref() == Some(&state.original.encode(&state.saved)) {
-                    self.tabs[index].stamp = current;
+            if !content_changed(tab.stamp, current) {
+                self.tabs[index].stamp = current;
+                let tab = &self.tabs[index];
+                // Synchronize: a change the stamp missed shows in the content.
+                let changed = force
+                    && tab.file.as_ref().is_some_and(|state| {
+                        storage::read(&tab.path).ok().flatten().is_some_and(|bytes| bytes != state.original.encode(&state.saved))
+                    });
+                if !changed {
                     continue;
                 }
-                if state.dirty {
-                    self.tabs[index].stamp = current;
-                    self.warn(index, Failure::Conflict(bytes), window, cx);
-                    break;
-                }
             }
-            if current.is_some() {
+            let path = self.tabs[index].path.clone();
+            self.tabs[index].stamp = current;
+            if self.tabs[index].dirty() {
+                self.queue_conflict(path, window, cx);
+            } else {
                 self.replace(index, window, cx);
             }
         }
-        self.close_missing(cx);
+        for path in deleted {
+            while let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+                self.close(index, cx);
+            }
+        }
     }
 }
 
@@ -376,7 +459,7 @@ impl EditorArea {
                 state.format = *new;
                 tab.preview = false;
                 tab.record(this.recovery_dir.as_deref(), cx);
-                this.save_one(index, None, window, cx);
+                this.save_one(index, window, cx);
                 cx.notify();
             },
             window,

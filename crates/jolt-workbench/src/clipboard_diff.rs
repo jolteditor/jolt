@@ -163,6 +163,22 @@ impl ClipboardDiff {
         .into();
         diff
     }
+    /// A `SimpleDiffRequest` of `left` and the document `editor` shows, in a panel of its own
+    /// (`DiffRequestPanel`): nothing to step to, and no source to jump to.
+    pub fn request(
+        title: String,
+        titles: [String; 2],
+        left: String,
+        editor: &gpui::Entity<jolt_editor::Editor>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let place = ChainPlace { chain: (0, 1), counter: (0, 1), source_path: None, included: None };
+        let mut diff = Self::change(title, titles, [left, String::new()], Some(editor), place, cx);
+        diff.chain = None;
+        diff.counter = None;
+        diff
+    }
+
     /// A change's revisions (`ChangeDiffRequestProducer.createRequest`): `title` and each side's
     /// title, and their text. When `editor` shows the right side's file, the comparison follows
     /// its document and the arrows change it; a revision can't be changed.

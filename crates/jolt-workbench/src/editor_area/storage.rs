@@ -22,7 +22,8 @@ use tempfile::NamedTempFile;
 
 #[derive(Debug)]
 pub(super) enum Failure {
-    Conflict(Option<Vec<u8>>),
+    /// The file doesn't hold the content the write was to replace.
+    Conflict,
     Write(io::Error),
 }
 
@@ -73,7 +74,7 @@ pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result
         return Ok(());
     }
     if current.as_deref() != expected {
-        return Err(Failure::Conflict(current));
+        return Err(Failure::Conflict);
     }
     let target = if expected.is_some() { path.canonicalize()? } else { path.to_owned() };
     let parent = target.parent().ok_or_else(|| io::Error::other("Missing parent directory"))?;
@@ -95,7 +96,7 @@ pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result
     if expected.is_some() {
         let current = read(&target)?;
         if current.as_deref() != expected || path.canonicalize()? != target {
-            return Err(Failure::Conflict(current));
+            return Err(Failure::Conflict);
         }
         staged.persist(&target).map_err(|e| e.error)?;
     } else {
@@ -115,11 +116,22 @@ pub(super) struct FileState {
     pub dirty: bool,
     pub recovered: bool,
     pub recovery: Arc<Recovery>,
+    /// The file's content when Keep Memory Changes kept the document over it, which the next save
+    /// replaces; none when the file holds what was last saved.
+    pub kept_over: Option<Option<Vec<u8>>>,
 }
 
 impl FileState {
     pub fn new(saved: Arc<Document>) -> Self {
-        Self { original: saved.format, format: saved.format, saved, dirty: false, recovered: false, recovery: Arc::default() }
+        Self {
+            original: saved.format,
+            format: saved.format,
+            saved,
+            dirty: false,
+            recovered: false,
+            recovery: Arc::default(),
+            kept_over: None,
+        }
     }
     pub fn changed(&mut self, doc: &Document) {
         self.dirty = self.recovered || self.original != self.format || !self.saved.same_text(doc);
@@ -245,12 +257,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("text");
         fs::write(&path, b"two").unwrap();
-        assert!(matches!(write(&path, Some(b"one"), b"new"), Err(Failure::Conflict(Some(_)))));
+        assert!(matches!(write(&path, Some(b"one"), b"new"), Err(Failure::Conflict)));
         assert_eq!(fs::read(&path).unwrap(), b"two");
         write(&path, Some(b"two"), b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
         fs::remove_file(&path).unwrap();
-        assert!(matches!(write(&path, Some(b"new"), b"more"), Err(Failure::Conflict(None))));
+        assert!(matches!(write(&path, Some(b"new"), b"more"), Err(Failure::Conflict)));
         assert!(!path.exists());
         write(&path, None, b"restore").unwrap();
     }

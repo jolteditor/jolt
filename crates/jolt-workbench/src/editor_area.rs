@@ -27,6 +27,7 @@
 
 //! The editor area: editor tabs over the open file's editor.
 
+mod file_dialogs;
 mod files;
 mod floating;
 mod groups;
@@ -140,6 +141,10 @@ pub struct EditorArea {
     groups: groups::Groups,
     history: workspace::History,
     prompting: bool,
+    /// The files whose conflict between their document and their changed file waits for its
+    /// dialog (`MemoryDiskConflictResolver`'s conflict queue), in the order they came; a save of
+    /// one of them, or of the one whose dialog shows, is vetoed.
+    conflicts: Vec<PathBuf>,
     recovery_dir: Option<PathBuf>,
     root: PathBuf,
     tabs: Vec<EditorTab>,
@@ -209,6 +214,7 @@ impl EditorArea {
             groups: Default::default(),
             history: Default::default(),
             prompting: false,
+            conflicts: Vec::new(),
             recovery_dir: files::recovery_dir(&root),
             root,
             tabs: Vec::new(),
@@ -618,7 +624,7 @@ impl EditorArea {
         if self.close_view(index, window, cx) {
             return;
         }
-        if !self.save_one(index, None, window, cx) {
+        if !self.save_one(index, window, cx) {
             return;
         }
         self.close(index, cx);
@@ -640,7 +646,7 @@ impl EditorArea {
                     self.normalize_groups();
                     continue;
                 }
-                if !self.save_one(index, None, window, cx) {
+                if !self.save_one(index, window, cx) {
                     break;
                 }
                 self.close(index, cx);
@@ -697,8 +703,10 @@ impl EditorArea {
     }
 
     /// Closes the editors of files that are gone (`FileEditorManagerImpl` on a file's deletion).
+    /// Closes the editors of deleted files, unsaved changes and all, as `FileEditorManagerImpl`
+    /// closes a file's editors before its deletion.
     pub(crate) fn close_missing(&mut self, cx: &mut Context<Self>) {
-        while let Some(index) = self.tabs.iter().position(|tab| !tab.dirty() && !tab.path.exists()) {
+        while let Some(index) = self.tabs.iter().position(|tab| !tab.path.exists()) {
             self.close(index, cx);
         }
     }
@@ -876,7 +884,7 @@ impl EditorArea {
             if self.close_view(index, window, cx) {
                 return;
             }
-            if !self.save_one(index, None, window, cx) {
+            if !self.save_one(index, window, cx) {
                 return;
             }
             self.close(index, cx);
@@ -1589,6 +1597,13 @@ struct FileStamp {
     len: u64,
     readonly: bool,
 }
+/// Whether the file's content may have changed between two stamps: its timestamp or length
+/// (`needsRefresh`, and what a refresh reports as a content change); its writability is a
+/// property of its own.
+fn content_changed(old: Option<FileStamp>, new: Option<FileStamp>) -> bool {
+    old.map(|s| (s.modified, s.len)) != new.map(|s| (s.modified, s.len))
+}
+
 fn stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
     Some(FileStamp { modified: metadata.modified().ok()?, len: metadata.len(), readonly: metadata.permissions().readonly() })
