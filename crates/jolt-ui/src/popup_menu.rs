@@ -942,8 +942,21 @@ pub fn popup_frame_with_border(background: Hsla, border: Hsla, cx: &App) -> (gpu
     frame(background, colors, cx)
 }
 
+/// [`popup_frame`] for a window with its own corner radius (`WindowRoundedCornersManager` with a
+/// `PopupCornerType`, such as a tooltip's `ToolTip.borderCornerRadius`).
+pub fn popup_frame_with_radius(background: Hsla, radius: f32, cx: &App) -> (gpui::Div, f32) {
+    frame_with(background, Colors::new(cx.theme()), Some(radius), cx)
+}
+
 fn frame(background: Hsla, colors: Colors, cx: &App) -> (gpui::Div, f32) {
-    let chrome = Chrome::new(cx.theme().is_dark(), &colors);
+    frame_with(background, colors, None, cx)
+}
+
+fn frame_with(background: Hsla, colors: Colors, radius: Option<f32>, cx: &App) -> (gpui::Div, f32) {
+    let mut chrome = Chrome::new(cx.theme().is_dark(), &colors);
+    if let (Some(radius), true) = (radius, chrome.radius > 0.) {
+        chrome.radius = radius;
+    }
     let border = if chrome.border.is_some() { 1. } else { 0. };
     let frame = div()
         .occlude()

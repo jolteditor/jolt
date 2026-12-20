@@ -126,20 +126,26 @@ impl Render for StripeDragImage {
         let cell = tool_window::stripe::button_size(theme);
         let padding = tool_window::stripe::icon_padding(theme, self.left);
         let background = theme.color_or("ToolWindow.Button.DragAndDrop.buttonFloatingBackground", 0x393B40);
-        // With islands the image's window has round corners (`isRoundedTabDuringDrag`:
-        // `PopupCornerType.RoundedWindow`, `PopupMenu.borderCornerRadius`), wider than the button
-        // look's arc it clips; without, the image is filled square. The window is `THUMB_OPACITY`
-        // opaque.
-        let radius = if theme.is_islands() { jolt_ui::popup_menu::window_corner_radius(theme) } else { px(0.) };
-        div().relative().w(cell.width).h(cell.height).ml(self.shift.x).mt(self.shift.y).opacity(THUMB_OPACITY).child(
-            div()
+        let area = size(cell.width - padding.left - padding.right, cell.height - padding.top - padding.bottom);
+        let image = if theme.is_islands() {
+            // `isRoundedTabDuringDrag`: a window with round corners (`PopupCornerType.RoundedWindow`)
+            // and the system's frame and shadow, without a border of its own, `THUMB_OPACITY`
+            // opaque under the frame.
+            // The system's highlight lies over the content's edge, which the frame blends into the
+            // border color it is given; the window's opacity takes the system's frame and shadow too.
+            let (frame, _) = jolt_ui::popup_menu::popup_frame_with_border(background, background, cx);
+            frame.opacity(THUMB_OPACITY)
+        } else {
+            // Filled square, in a plain window.
+            div().bg(background).opacity(THUMB_OPACITY)
+        };
+        div().relative().w(cell.width).h(cell.height).ml(self.shift.x).mt(self.shift.y).child(
+            image
                 .absolute()
-                .rounded(radius)
                 .left(padding.left)
                 .top(padding.top)
-                .w(cell.width - padding.left - padding.right)
-                .h(cell.height - padding.top - padding.bottom)
-                .bg(background)
+                .w(area.width)
+                .h(area.height)
                 .flex()
                 .items_center()
                 .justify_center()

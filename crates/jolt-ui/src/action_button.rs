@@ -44,6 +44,8 @@ pub struct ActionButton {
     /// Shown with the unported mark (`unported`): it doesn't work yet.
     unported: bool,
     help: Option<SharedString>,
+    /// The shortcut the tooltip shows after its title (`HelpTooltip.setShortcut`).
+    help_shortcut: Option<SharedString>,
     id: ElementId,
     icon: SharedString,
     icon_size: Pixels,
@@ -80,6 +82,7 @@ impl ActionButton {
             draggable: false,
             unported: false,
             help: None,
+            help_shortcut: None,
             id: id.into(),
             icon: icon.into(),
             icon_size: px(16.),
@@ -94,6 +97,12 @@ impl ActionButton {
             dropdown: false,
             on_click: None,
         }
+    }
+
+    /// The tooltip's shortcut after its title.
+    pub fn tooltip_shortcut(mut self, shortcut: Option<SharedString>) -> Self {
+        self.help_shortcut = shortcut;
+        self
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
@@ -202,7 +211,7 @@ impl ActionButton {
         let dropdown = self.dropdown;
         let icon_size = self.icon_size;
         if let Some(text) = self.help {
-            button = crate::with_help(button, text);
+            button = crate::help_tooltip::with_help_shortcut(button, text, self.help_shortcut.clone());
         }
         let disabled = self.disabled;
         let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {

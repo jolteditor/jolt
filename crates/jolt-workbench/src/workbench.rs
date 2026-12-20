@@ -3235,6 +3235,9 @@ impl Workbench {
                 ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
                     .draggable()
                     .tooltip(tw.title.clone())
+                    // `SquareStripeButton`'s tooltip: the activation action's shortcut
+                    // (`ActivateToolWindowAction.getActionIdForToolWindow`).
+                    .tooltip_shortcut(jolt_ui::popup_menu::ActionShortcuts::text(&format!("Activate{}ToolWindow", id.replace(' ', "")), cx))
                     .size(stripe_button_size(theme, left))
                     .icon_size(tool_window::stripe::icon_size(theme))
                     .radius(tool_window::stripe::button_radius(theme))
