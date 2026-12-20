@@ -2810,16 +2810,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-diff"
+version = "0.1.0"
+
+[[package]]
 name = "jolt-editor"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "jolt-diff",
  "jolt-theme",
  "jolt-ui",
  "log",
  "regex",
  "ropey",
- "similar",
 ]
 
 [[package]]

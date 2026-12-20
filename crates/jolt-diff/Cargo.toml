@@ -1,0 +1,9 @@
+[package]
+name = "jolt-diff"
+description = "Text comparison: lines, words and characters, as IntelliJ's diff compares them (com.intellij.diff.comparison)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

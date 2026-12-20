@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 jolt-actions = { path = "crates/jolt-actions" }
+jolt-diff = { path = "crates/jolt-diff" }
 jolt-editor = { path = "crates/jolt-editor" }
 jolt-git = { path = "crates/jolt-git" }
 jolt-icons = { path = "crates/jolt-icons" }

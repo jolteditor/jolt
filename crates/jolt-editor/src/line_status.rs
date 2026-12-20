@@ -8,8 +8,6 @@
 //! The lines a document changed against its VCS base (`LineStatusTracker`'s ranges), and how
 //! the gutter marks them in the New UI: rounded bars beside the folding outline.
 
-use similar::{DiffTag, TextDiff};
-
 /// A changed range (`Range`): the document's lines `line1..line2` replace the base's
 /// `vcs_line1..vcs_line2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,28 +48,13 @@ impl LineStatusRange {
 }
 
 /// `RangesBuilder.createRanges`: the changed line ranges between the base and the document's
-/// text, line separators normalized.
+/// text, line separators normalized as a document's are (`jolt_diff::line_status_ranges`).
 pub fn compute(base: &str, current: &str) -> Vec<LineStatusRange> {
-    let normalize = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
-    let (base, current) = (normalize(base), normalize(current));
-    let diff = TextDiff::configure().timeout(std::time::Duration::from_secs(1)).diff_lines(&base, &current);
-    let mut ranges: Vec<LineStatusRange> = Vec::new();
-    for op in diff.ops() {
-        if op.tag() == DiffTag::Equal {
-            continue;
-        }
-        let (old, new) = (op.old_range(), op.new_range());
-        let range = LineStatusRange { line1: new.start, line2: new.end, vcs_line1: old.start, vcs_line2: old.end };
-        // Adjacent deletions and insertions are one modification.
-        match ranges.last_mut() {
-            Some(last) if last.line2 == range.line1 && last.vcs_line2 == range.vcs_line1 => {
-                last.line2 = range.line2;
-                last.vcs_line2 = range.vcs_line2;
-            }
-            _ => ranges.push(range),
-        }
-    }
-    ranges
+    let normalize = |text: &str| -> Vec<u16> { text.replace("\r\n", "\n").replace('\r', "\n").encode_utf16().collect() };
+    jolt_diff::line_status_ranges(&normalize(current), &normalize(base))
+        .into_iter()
+        .map(|range| LineStatusRange { line1: range.start2, line2: range.end2, vcs_line1: range.start1, vcs_line2: range.end1 })
+        .collect()
 }
 
 /// `Registry gutter.vcs.changes.width`'s default, the `Gutter.VcsChanges.width` theme key's.

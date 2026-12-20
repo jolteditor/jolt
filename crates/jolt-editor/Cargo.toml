@@ -10,7 +10,7 @@ publish.workspace = true
 debug-port = []
 
 [dependencies]
-similar = "2"
+jolt-diff.workspace = true
 gpui.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
