@@ -192,6 +192,9 @@ pub enum EditorEvent {
     /// A click on a VCS marker (`LineStatusMarkerRendererWithPopupController.doAction`): the
     /// range, and where its popup shows in window coordinates, as wide as the text area there.
     LineStatusPopup { range: crate::line_status::LineStatusRange, anchor: Point<Pixels>, width: Pixels },
+    /// A mouse button went down in the editor (`EditorMouseListener.mousePressed`), before
+    /// anything it does.
+    MousePressed,
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -236,6 +239,9 @@ pub struct Editor {
     annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
     /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
     line_status: Option<Rc<Vec<crate::line_status::LineStatusRange>>>,
+    /// The pointer's height in the gutter's free painters area, which widens the VCS marker
+    /// under it (`EditorGutterComponentImpl.updateFreePainters`, `getHoveredFreeMarkersY`).
+    marker_hover_y: Option<Pixels>,
     /// An `EditorTextField`'s font, from the look and feel, its lines a font height apart; else the
     /// editor font.
     field_font: Option<(gpui::Font, Pixels)>,
@@ -418,6 +424,7 @@ struct Frame {
     annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
     /// The lines changed against the VCS base (`LineStatusTracker`), marked in the gutter.
     line_status: Option<Rc<Vec<crate::line_status::LineStatusRange>>>,
+    marker_hover_y: Option<Pixels>,
 }
 
 impl Editor {
@@ -581,6 +588,7 @@ impl Editor {
             embedded: None,
             annotation: None,
             line_status: None,
+            marker_hover_y: None,
             field_font: None,
             one_line: false,
             caret_width: CARET_WIDTH,
@@ -614,6 +622,11 @@ impl Editor {
 
     pub fn document(&self) -> &Arc<Document> {
         &self.document
+    }
+
+    /// The scroll position (`ScrollingModel`'s visible area's origin).
+    pub fn scroll_position(&self) -> Point<Pixels> {
+        self.scroll
     }
 
     pub fn caret(&self) -> Position {
@@ -1127,6 +1140,7 @@ impl Editor {
     }
 
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::MousePressed);
         if self.embedded.is_some() {
             return;
         }
@@ -1152,6 +1166,7 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::MousePressed);
         window.focus(&self.focus_handle, cx);
         // A click on a VCS marker shows its popup under the clicked line
         // (`LineStatusMarkerPopupService.showPopupAt` with the mouse position).
@@ -1882,6 +1897,7 @@ impl Editor {
             rounded: EditorSettings::get(cx).rounded_highlighting,
             annotation: self.annotation.clone(),
             line_status: self.line_status.clone(),
+            marker_hover_y: self.marker_hover_y,
         }
     }
 
@@ -1997,7 +2013,37 @@ impl Render for Editor {
                 horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
             // In the legacy style the horizontal bar is opaque and takes its height from the view.
-            .child(div().size_full().pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) }).child(frame.canvas(gutter, dragging)))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
+                    .child(frame.canvas(gutter, dragging))
+                    // `updateFreePainters`: the pointer's height while it is over the extra right
+                    // free painters area, where the VCS markers are.
+                    .when(self.line_status.is_some() && embedded.is_none(), |d| {
+                        d.child(
+                            div()
+                                .id("marker-hover")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(gutter.extra_right_free_painters_x()))
+                                .w(px(gutter.extra_right_free_painters_width()))
+                                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                                    if this.marker_hover_y != Some(event.position.y) {
+                                        this.marker_hover_y = Some(event.position.y);
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                    if !*hovered && this.marker_hover_y.take().is_some() {
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            )
             // An embedded editor has none of the file editor's decorations.
             .when(embedded.is_none(), |main| {
                 main
@@ -2173,7 +2219,47 @@ impl Frame {
             let width = theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32;
             let x = bounds.origin.x + px(gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET);
             let visual_line = |line: usize| self.projection.as_ref().map_or(line, |p| p.visual(Position { line, column: 0 }).line);
-            for range in ranges.iter() {
+            // `LineStatusMarkerDrawUtil.groupBlocks`: the block under the pointer's height in the
+            // free painters area is painted wider by `getHoveredMarkerExtraWidth` to the left. A
+            // block is a run of touching ranges (`VisibleRangeMerger`); a deletion's place counts
+            // a third of a line either side (`getTriangleAimGap`, `isBlockUnderY`).
+            let hovered: std::collections::HashSet<usize> = self
+                .marker_hover_y
+                .map(|y| {
+                    let gap = (f32::from(line_height) as i32 / 3) as f32;
+                    let span = |range: &crate::line_status::LineStatusRange| {
+                        let top = line_top(visual_line(range.line1));
+                        if range.line1 == range.line2 {
+                            (top - px(gap), top + px(gap))
+                        } else {
+                            let last = range.line2 - 1;
+                            let end = self
+                                .projection
+                                .as_ref()
+                                .map_or(last, |p| p.visual(Position { line: last, column: self.document.line_len(last) }).line);
+                            (top, line_top(end) + line_height)
+                        }
+                    };
+                    let mut blocks: Vec<Vec<usize>> = Vec::new();
+                    for (i, range) in ranges.iter().enumerate() {
+                        match blocks.last_mut() {
+                            Some(block) if ranges[*block.last().unwrap()].line2 == range.line1 => block.push(i),
+                            _ => blocks.push(vec![i]),
+                        }
+                    }
+                    blocks
+                        .into_iter()
+                        .find(|block| {
+                            let (start, _) = span(&ranges[block[0]]);
+                            let (_, end) = span(&ranges[*block.last().unwrap()]);
+                            start <= y && y < end
+                        })
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (index, range) in ranges.iter().enumerate() {
                 let Some(color) = theme.scheme_color(range.color_key()) else { continue };
                 let (top, bottom) = if range.line1 == range.line2 {
                     let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
@@ -2190,7 +2276,12 @@ impl Frame {
                 if bottom <= top || bottom < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
                     continue;
                 }
-                window.paint_quad(fill(Bounds::new(point(x, top), size(px(width), bottom - top)), color).corner_radii(px(width / 2.)));
+                let extra = if hovered.contains(&index) { crate::line_status::HOVERED_MARKER_EXTRA_WIDTH } else { 0. };
+                let marker_width = width + extra;
+                window.paint_quad(
+                    fill(Bounds::new(point(x - px(extra), top), size(px(marker_width), bottom - top)), color)
+                        .corner_radii(px(marker_width / 2.)),
+                );
             }
         }
 

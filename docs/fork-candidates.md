@@ -125,6 +125,17 @@ be rediscovered.
 - **Jolt:** `CommitView::diff_chain` and `change_diff::counter` in `crates/jolt-workbench`.
 - **Fork:** count what the arrows move over, or scope the arrows to the group too.
 
+### The commit field's width depends on timing
+
+- **IntelliJ:** `CommitChunkPanel` widens the line status popup's commit field from `DEFAULT_WIDTH`
+  (255) towards `MAX_WIDTH` (660) with an `Animator` of 20 frames over 150 ms, each frame
+  `(MAX_WIDTH - DEFAULT_WIDTH) / totalFrames * frame + DEFAULT_WIDTH` in integers. The last frame
+  painted is at most the 19th (635), and `Animator` ends the cycle without painting when a tick
+  comes late, so the field stops at 615 or 635 or less depending on the timer, never at 660.
+- **Jolt:** `LineStatusPopup::widen` in `crates/jolt-workbench/src/line_status_popup.rs`, with the
+  same frame selection (`jolt_ui::animator`).
+- **Fork:** animate to the maximum width itself, whatever the frame timing.
+
 ### A moving pointer keeps a tooltip up for good
 
 - **IntelliJ:** `HelpTooltip` keeps one alarm (`popupAlarm`) for showing and hiding. Once the tooltip

@@ -168,6 +168,30 @@ impl ActionShortcuts {
     }
 }
 
+/// Each one-stroke shortcut of an action, in gpui's keystroke syntax.
+#[derive(Clone)]
+pub struct ActionKeystrokes(pub std::rc::Rc<dyn Fn(&str) -> Vec<String>>);
+
+impl gpui::Global for ActionKeystrokes {}
+
+impl ActionKeystrokes {
+    /// Whether `keystroke` is one of the action `id`'s shortcuts.
+    pub fn matches(id: &str, keystroke: &gpui::Keystroke, cx: &App) -> bool {
+        let Some(strokes) = cx.try_global::<Self>() else { return false };
+        let os = if cfg!(target_os = "macos") {
+            gpui::OperatingSystem::Mac
+        } else if cfg!(target_os = "windows") {
+            gpui::OperatingSystem::Windows
+        } else {
+            gpui::OperatingSystem::Linux
+        };
+        (strokes.0)(id).iter().any(|text| {
+            gpui::Keystroke::parse_with_os(text, os)
+                .is_ok_and(|stroke| stroke.modifiers == keystroke.modifiers && stroke.key == keystroke.key)
+        })
+    }
+}
+
 /// Actions' texts for buttons and tooltips built outside the action groups: an action's text at a
 /// place (`Presentation.getText` after `applyTextOverride`), without its mnemonic, and messages of
 /// the bundles their code takes texts from.

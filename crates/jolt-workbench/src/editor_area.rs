@@ -153,6 +153,12 @@ pub struct EditorArea {
     _chain_subscription: Option<gpui::Subscription>,
     /// The comparison's Jump to Source.
     _jump_subscription: Option<gpui::Subscription>,
+    /// The change markers' commit field: its message, kept between popups, and each file's
+    /// amend state and width (`CommitChunkService`'s components, one per tracker).
+    pub(crate) chunk_commit: crate::line_status_popup::ChunkCommitState,
+    /// The open change marker popup, a hint in the window (`LineStatusMarkerPopupService`'s
+    /// `LightweightHint`, forced lightweight).
+    pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
     comparison_active: bool,
     context_menu: ContextMenu,
     find_files: Option<Entity<crate::find_files::FindFiles>>,
@@ -167,6 +173,9 @@ pub struct EditorArea {
 /// What the editor area asks of the window it is in.
 pub enum EditorAreaEvent {
     Saved,
+    /// An operation here changed the repository (a commit from a change marker's popup): the Git
+    /// views read it again.
+    VcsChanged,
     /// A tab was right-clicked (`EditorTabbedContainer`'s popup, `EditorTabPopupMenu`).
     TabContextMenu {
         index: usize,
@@ -210,6 +219,8 @@ impl EditorArea {
             change_chain: Vec::new(),
             _chain_subscription: None,
             _jump_subscription: None,
+            chunk_commit: Default::default(),
+            line_status_popup: None,
             comparison_active: false,
             context_menu: ContextMenu::default(),
             find_files: None,
@@ -448,6 +459,8 @@ impl EditorArea {
                             cx.notify();
                         }
                     }
+                    // `trackMouseClick`: a press in the editor closes the marker popup.
+                    EditorEvent::MousePressed => this.close_line_status_popup(cx),
                     EditorEvent::LineStatusPopup { range, anchor, width } => {
                         let (range, anchor, width) = (*range, *anchor, *width);
                         let Some(path) = this
@@ -529,6 +542,8 @@ impl EditorArea {
 
     /// Selects tab `index` and focuses its editor.
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // `trackFileEditorChange`: another tab closes the marker popup.
+        self.close_line_status_popup(cx);
         self.comparison_active = index == self.tabs.len() && self.comparison.is_some();
         if self.comparison_active {
             window.focus(&self.focus_handle, cx);
@@ -1319,9 +1334,23 @@ impl Render for EditorArea {
         let area = self.groups.area.clone();
         // The editor starts below the tab row (`JBTabsImpl.layoutComp`: the layout insets plus the
         // header height).
+        // The marker popup over everything in the window, where the editor puts it.
+        let line_status_popup = self.line_status_popup.as_ref().map(|host| {
+            gpui::deferred(
+                gpui::anchored().position(host.origin).position_mode(gpui::AnchoredPositionMode::Window).child(host.popup.clone()),
+            )
+            .with_priority(1)
+        });
         div()
             .id("editor-area")
             .child(canvas(|_, _, _| {}, move |bounds, _, _, _| area.set(bounds)).absolute().size_full())
+            .children(line_status_popup)
+            // `LineStatusMakerEscEditorHandler`: Escape in an editor closes the marker popup first.
+            .capture_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| {
+                if action.id == "EditorEscape" {
+                    this.close_line_status_popup(cx);
+                }
+            }))
             .capture_key_down(cx.listener(Self::cancel_drag))
             .on_drag_move(cx.listener(|area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
                 if let Some(image) = &area.groups.image {

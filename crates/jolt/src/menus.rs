@@ -151,7 +151,13 @@ fn install(cx: &mut App) {
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
         popup_entries(&groups, &groups.registry.menu_at(group, place))
     })));
+    let strokes = keymap.clone();
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
+    // Each one-stroke shortcut of an action in gpui's keystroke syntax, for a component's own
+    // shortcuts (`registerCustomShortcutSet`).
+    cx.set_global(jolt_ui::popup_menu::ActionKeystrokes(std::rc::Rc::new(move |id| {
+        strokes.keymap.shortcuts(id).iter().filter(|shortcut| shortcut.second.is_none()).map(|shortcut| shortcut.to_string()).collect()
+    })));
     let (texts, messages) = (popup_texts.clone(), popup_texts);
     cx.set_global(jolt_ui::popup_menu::ActionTexts {
         text: std::rc::Rc::new(move |id, place| {

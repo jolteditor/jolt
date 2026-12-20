@@ -58,12 +58,19 @@ pub struct NotificationAction {
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
     /// `NotificationAction.createSimpleExpiring`: running it expires the notification.
     pub expire: bool,
+    /// Shows but does nothing yet (the unported mark).
+    pub unported: bool,
 }
 
 impl NotificationAction {
     /// `NotificationAction.createSimpleExpiring`.
     pub fn expiring(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { text: text.into(), run: Rc::new(run), expire: true }
+        Self { text: text.into(), run: Rc::new(run), expire: true, unported: false }
+    }
+
+    /// An action that isn't ported: its link or button shows, marked, and does nothing.
+    pub fn unported(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), run: Rc::new(|_, _| {}), expire: false, unported: true }
     }
 }
 
@@ -852,21 +859,23 @@ impl NotificationBalloons {
             let element: AnyElement = match item {
                 ActionItem::Button(index) => {
                     let action = notification.actions[*index].clone();
-                    Button::new(("balloon-button", id), action.text.clone())
+                    let unported = action.unported;
+                    let button = Button::new(("balloon-button", id), action.text.clone())
                         .colors(
                             theme.color_or("Notification.Button.background", 0x33353B),
                             theme.color_opt("Notification.Button.borderColor").unwrap_or_else(|| rgba(0xFFFFFF3B).into()),
                             theme.color_or("Notification.Button.foreground", 0xD1D3D9),
                         )
-                        .on_click(self.action_handler(id, action, cx))
-                        .into_any_element()
+                        .on_click(self.action_handler(id, action, cx));
+                    crate::unported::wrap(button, unported)
                 }
                 ActionItem::Link(index) => {
                     let action = notification.actions[*index].clone();
-                    LinkLabel::new(("balloon-link", id * 100 + *index as u64), action.text.clone())
+                    let unported = action.unported;
+                    let link = LinkLabel::new(("balloon-link", id * 100 + *index as u64), action.text.clone())
                         .color(link_color)
-                        .on_click(self.action_handler(id, action, cx))
-                        .into_any_element()
+                        .on_click(self.action_handler(id, action, cx));
+                    crate::unported::wrap(link, unported)
                 }
                 ActionItem::More(hidden) => {
                     let actions: Vec<NotificationAction> = hidden.iter().map(|&index| notification.actions[index].clone()).collect();

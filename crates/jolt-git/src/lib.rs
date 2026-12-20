@@ -756,6 +756,49 @@ impl Repository {
         })
     }
 
+    /// Commits `content` as the state of `path`, and nothing else (`GitCheckinEnvironment`'s
+    /// partial commit: `addPartialChangesToIndex`, then `commitUsingIndex`): the content is
+    /// written as a blob through the path's filters with its staged mode (`GitIndexUtil.write`)
+    /// into an index read from `HEAD`, which is committed. Other staged files stay out of the
+    /// commit and staged, as `GitStagingAreaStateManager` keeps them; the index then holds the
+    /// committed content for `path`, as IntelliJ's is left.
+    pub fn commit_partial(&self, message: &str, path: &Path, content: &[u8], amend: bool) -> Result<()> {
+        use std::io::Write as _;
+        let relative = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let staged = self.run(self.git().args(["ls-files", "-s", "--"]).arg(&relative))?;
+        let mode = String::from_utf8_lossy(&staged.stdout).split_whitespace().next().unwrap_or("100644").to_owned();
+        let mut hash = self.git();
+        hash.args(["hash-object", "-w", "--stdin", "--path"]).arg(&relative);
+        hash.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = hash.spawn().map_err(|error| Error(format!("cannot run git: {error}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(content).map_err(|error| Error(error.to_string()))?;
+        }
+        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
+        if !output.status.success() {
+            return Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        }
+        let blob = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let cacheinfo = format!("{mode},{blob},{relative}");
+        static INDEXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = INDEXES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let index = self.git_dir.join(format!("jolt-partial-commit-index-{}-{n}", std::process::id()));
+        let result = (|| {
+            let head = self.run(self.git().args(["rev-parse", "--verify", "-q", "HEAD"])).is_ok();
+            let mut read = self.git();
+            read.env("GIT_INDEX_FILE", &index).arg("read-tree");
+            read.arg(if head { "HEAD" } else { "--empty" });
+            self.run(&mut read)?;
+            self.run(self.git().env("GIT_INDEX_FILE", &index).args(["update-index", "--add", "--cacheinfo", &cacheinfo]))?;
+            self.run_commit(message, amend, |command| {
+                command.env("GIT_INDEX_FILE", &index).arg("--");
+            })
+        })();
+        std::fs::remove_file(&index).ok();
+        result?;
+        self.run(self.git().args(["update-index", "--add", "--cacheinfo", &cacheinfo])).map(|_| ())
+    }
+
     /// Commits what the index holds (`GitRepositoryCommitter.commitStaged`), as the staging area
     /// does.
     pub fn commit_staged(&self, message: &str, amend: bool) -> Result<()> {
@@ -767,7 +810,11 @@ impl Repository {
     /// `git commit -F file`, the message written to a file (`runWithMessageFile`), with the
     /// options and the paths `finish` adds.
     fn run_commit(&self, message: &str, amend: bool, finish: impl FnOnce(&mut Command)) -> Result<()> {
-        let file = std::env::temp_dir().join(format!("jolt-commit-message-{}.txt", std::process::id()));
+        // A file of its own per commit: commits can run at once (the Commit view's and a change
+        // marker's).
+        static COMMITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("jolt-commit-message-{}-{n}.txt", std::process::id()));
         std::fs::write(&file, message).map_err(|error| Error(format!("cannot write the commit message: {error}")))?;
         let mut command = self.git();
         command.args(["commit", "-F"]).arg(&file);
@@ -1826,6 +1873,46 @@ mod tests {
         assert_eq!(repository.file_content("HEAD", &dir.join("a.txt")).unwrap(), b"a\n");
         assert_eq!(repository.file_content("", &dir.join("c.txt")).unwrap(), b"c\n");
         assert!(repository.file_content("HEAD", &dir.join("c.txt")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn commits_one_files_content_alone() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in
+            [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")]
+        {
+            git(&["config", key, value]);
+        }
+        std::fs::write(dir.join("a.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("a.txt"), "1\nX\n3\nY\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "staged\n").unwrap();
+        git(&["add", "b.txt"]);
+
+        let repository = Repository::discover(&dir.join("a.txt")).unwrap();
+        repository.commit_partial("part", &dir.join("a.txt"), b"1\nX\n3\n", false).unwrap();
+        assert_eq!(git(&["show", "HEAD:a.txt"]), "1\nX\n3\n");
+        assert_eq!(git(&["show", "HEAD:b.txt"]), "b\n");
+        assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part");
+        // The rest of the file's changes stay in the work tree; the other file stays staged.
+        assert_eq!(git(&["diff", "--name-only"]).trim(), "a.txt");
+        assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "b.txt");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\nX\n3\nY\n");
+
+        repository.commit_partial("part, amended", &dir.join("a.txt"), b"1\nX\n3\nY\n", true).unwrap();
+        assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "2");
+        assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "part, amended");
+        assert_eq!(git(&["diff", "--name-only"]).trim(), "");
         std::fs::remove_dir_all(&dir).ok();
     }
 

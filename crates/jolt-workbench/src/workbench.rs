@@ -328,6 +328,7 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
+            crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
             crate::editor_area::EditorAreaEvent::Saved => {
                 this.refresh_vcs(cx);
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
@@ -4518,6 +4519,45 @@ pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, messa
     );
     notification.display_id = Some(display_id.to_owned().into());
     notification.sticky = true;
+    notify(window, notification, cx);
+}
+
+/// `ShowNotificationCommitResultHandler.reportResult`: in the important group's balloon, how many
+/// files the commit took and its message, or that it failed and why.
+pub(crate) fn notify_commit_result(window: &Window, files: usize, message: &str, result: Result<(), String>, cx: &mut App) {
+    let vcs = |key: &str, args: &[&str]| {
+        jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
+    };
+    let (title, content, kind, display_id) = match result {
+        Ok(()) => (
+            vcs("vcs.commit.files.committed", &[&files.to_string()]),
+            jolt_ui::notification_balloon::escape_html(message),
+            jolt_ui::notification_balloon::NotificationType::Information,
+            "vcs.commit.finished",
+        ),
+        Err(error) => (
+            vcs("message.text.commit.failed.with.error", &["1"]),
+            [message, &error]
+                .iter()
+                .filter(|text| !text.is_empty())
+                .map(|text| jolt_ui::notification_balloon::escape_html(text))
+                .collect::<Vec<_>>()
+                .join("<br/>"),
+            jolt_ui::notification_balloon::NotificationType::Error,
+            "vcs.commit.failed",
+        ),
+    };
+    let mut notification = Notification::new("Vcs Important Notifications", title, content, kind);
+    notification.display_id = Some(display_id.into());
+    // The group's `STICKY_BALLOON`.
+    notification.sticky = true;
+    // `GitCommitSuccessNotificationRewordProvider`: Edit Commit Message for the new head, which
+    // isn't ported (no reword).
+    if kind == jolt_ui::notification_balloon::NotificationType::Information {
+        let reword = jolt_ui::popup_menu::ActionTexts::message("messages.GitBundle", "action.Git.Reword.Commit.text", &[], cx)
+            .unwrap_or_else(|| "Edit Commit Message…".into());
+        notification.actions.push(jolt_ui::notification_balloon::NotificationAction::unported(reword));
+    }
     notify(window, notification, cx);
 }
 

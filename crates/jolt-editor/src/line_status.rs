@@ -81,6 +81,9 @@ pub const MARKER_WIDTH: i32 = 4;
 pub const MARKER_OFFSET: f32 = 1. + 2.;
 /// `getTriangleHeight` in the New UI: a deletion's marker reaches this far either side of its line.
 pub const DELETED_MARKER_HALF_HEIGHT: f32 = 5.;
+/// `LineStatusMarkerDrawUtil.getHoveredMarkerExtraWidth`: a hovered marker's extra width, to the
+/// left.
+pub const HOVERED_MARKER_EXTRA_WIDTH: f32 = 3.;
 
 #[cfg(test)]
 mod tests {

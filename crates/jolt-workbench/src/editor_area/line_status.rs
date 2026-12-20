@@ -77,7 +77,8 @@ impl EditorArea {
     }
 
     /// Shows a marker's popup (`LineStatusMarkerPopupService.showPopupAt`) at `anchor` in the
-    /// window, as wide as given, or under the range's last line.
+    /// window, as wide as given, or under the range's last line: a hint inside the window
+    /// (`LightweightHint` with `setForceLightweightPopup`), replacing any other.
     pub(crate) fn show_line_status_popup(
         &mut self,
         editor: &Entity<Editor>,
@@ -87,41 +88,45 @@ impl EditorArea {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_line_status_popup(cx);
         let Some(base) = self.line_status.bases.get(path).cloned().flatten() else { return };
         let (anchor, width) = anchor.unwrap_or_else(|| editor.read(cx).line_status_anchor(&range, cx));
         let ranges = editor.read(cx).line_status();
-        let main = window.window_handle();
         let owner = cx.weak_entity();
+        // With changelists (`ChangelistsLocalLineStatusTracker`), not the staging area's tracker,
+        // the popup has the changelists group and the commit field.
+        let changelists = !crate::VcsSettings::get(cx).staging_area;
+        let commit = changelists.then_some(&mut self.chunk_commit);
         let popup = cx.new(|_| {
-            crate::line_status_popup::LineStatusPopup::new(editor.downgrade(), owner, main, path.to_path_buf(), range, ranges, &base)
+            crate::line_status_popup::LineStatusPopup::new(
+                editor.downgrade(),
+                owner,
+                (path.to_path_buf(), base),
+                (range, ranges),
+                f32::from(width),
+                commit,
+            )
         });
-        let height = popup.read(cx).height(cx);
-        let origin = window.bounds().origin + anchor;
-        let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(width, gpui::px(height))))),
-            titlebar: None,
-            focus: true,
-            kind: gpui::WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        cx.open_window(options, move |window, cx| {
-            // A hint closes as soon as the user moves on (`HintManager.HIDE_BY_ANY_KEY`, clicks
-            // elsewhere).
-            popup.update(cx, |_, cx| {
-                cx.observe_window_activation(window, |_, window, _| {
-                    if !window.is_window_active() {
-                        window.remove_window();
-                    }
-                })
-                .detach();
-            });
-            popup
-        })
-        .detach();
+        popup.update(cx, |popup, cx| popup.init_commit(window, cx));
+        // `setupEditorListeners`: the popup closes when the editor's text, selection, caret or
+        // scroll position changes (which a mouse press in it does too).
+        let snapshot = |editor: &Editor| (editor.document().clone(), editor.caret(), editor.selection(), editor.scroll_position());
+        let opened = snapshot(editor.read(cx));
+        let watch = cx.observe(editor, move |this, editor, cx| {
+            let now = snapshot(editor.read(cx));
+            if !Arc::ptr_eq(&now.0, &opened.0) || now.1 != opened.1 || now.2 != opened.2 || now.3 != opened.3 {
+                this.close_line_status_popup(cx);
+            }
+        });
+        self.line_status_popup = Some(crate::line_status_popup::PopupHost { popup, origin: anchor, _watch: watch });
+        cx.notify();
+    }
+
+    /// `LineStatusMarkerPopupService.closeActivePopup`.
+    pub(crate) fn close_line_status_popup(&mut self, cx: &mut Context<Self>) {
+        if self.line_status_popup.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read
