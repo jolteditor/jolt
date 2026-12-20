@@ -33,6 +33,10 @@ pub struct ToolWindowInfo {
     pub on_stripe: bool,
     /// The icon its list rows show (the tool window's 16 pixel icon).
     pub small_icon: &'static str,
+    /// It shows in a window of its own (`ToolWindowType.FLOATING`), whether shown or hidden.
+    pub floating: bool,
+    /// Where its floating window was last (`WindowInfo.floatingBounds`).
+    pub floating_bounds: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 impl ToolWindowInfo {
@@ -48,6 +52,8 @@ impl ToolWindowInfo {
             top_toolbar: false,
             on_stripe: true,
             small_icon: icon,
+            floating: false,
+            floating_bounds: None,
         }
     }
 

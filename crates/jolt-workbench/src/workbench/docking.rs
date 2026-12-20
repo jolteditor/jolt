@@ -5,82 +5,62 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/ToolWindowMoveAction.java
 
 use super::*;
-use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui::{Bounds, TitlebarOptions, WindowBounds, WindowOptions, point};
 
 pub(super) struct ToolDrag(pub &'static str);
-/// A floating tool window (`FloatingDecorator`): its header, with the title, the gear menu and
-/// Hide, over its content, as the docked decorator has them.
+/// A floating tool window (`FloatingDecorator`): the decorator it has when docked, header and
+/// content, in a window of its own.
 pub(super) struct Detached {
-    content: gpui::AnyView,
     tool: &'static str,
-    title: SharedString,
     owner: gpui::WeakEntity<Workbench>,
-    /// The main window, where the gear menu's choices run.
-    main: gpui::AnyWindowHandle,
-    menu: jolt_ui::popup_menu::ContextMenu,
 }
 impl Detached {
-    fn show_options(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let tool = self.tool;
-        let Some(entries) = self.owner.upgrade().and_then(|owner| owner.read(cx).tool_options_entries(tool, cx)) else { return };
-        jolt_ui::popup_menu::ContextMenu::show(
-            self,
-            |this| &mut this.menu,
-            entries,
-            position,
-            move |this, id, _, cx| {
-                let owner = this.owner.clone();
-                let _ = this
-                    .main
-                    .update(cx, |_, window, cx| owner.update(cx, |workbench, cx| workbench.tool_option_chosen(tool, &id, window, cx)));
-            },
-            window,
-            cx,
-        );
+    fn new(tool: &'static str, owner: gpui::WeakEntity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // It shows the workbench's state, so it redraws as that changes.
+        if let Some(workbench) = owner.upgrade() {
+            cx.observe(&workbench, |_, _, cx| cx.notify()).detach();
+        }
+        // `FloatingDecorator`'s component listener and `movedOrResized`: the tool window keeps the
+        // bounds its window moves or resizes to.
+        cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
+            let (tool, bounds) = (this.tool, window.bounds());
+            let _ = this.owner.update(cx, |workbench, _| {
+                if let Some(tw) = workbench.tool_windows.iter_mut().find(|tw| tw.id == tool) {
+                    tw.floating_bounds = Some(bounds);
+                }
+            });
+        })
+        .detach();
+        Self { tool, owner }
     }
 }
 impl Render for Detached {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let tool = self.tool;
-        let header = div()
-            .flex_none()
-            .h(tool_window::header_height(theme))
-            .flex()
-            .items_center()
-            .pl(tool_window::header_toolbar_insets(theme).right)
-            .pr(tool_window::header_toolbar_insets(theme).right)
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(self.title.clone()))
-            .child(
-                ActionButton::new(SharedString::from(format!("{tool}-floating-options")), general::MORE_VERTICAL)
-                    .tooltip("Options")
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.show_options(event.position(), window, cx))),
-            )
-            .child(
-                // `HideAction` on a floating tool window: it docks again, hidden.
-                ActionButton::new(SharedString::from(format!("{tool}-floating-hide")), general::HIDE).tooltip("Hide").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let owner = this.owner.clone();
-                        let _ = this.main.update(cx, |_, window, cx| {
-                            owner.update(cx, |workbench, cx| {
-                                workbench.redock(tool, window, cx);
-                                workbench.hide_tool_window(tool, window, cx);
-                            })
-                        });
-                    }),
-                ),
-            );
+        let decorator = self
+            .owner
+            .update(cx, |workbench, cx| {
+                let tw = workbench.tool_windows.iter().find(|tw| tw.id == tool).cloned()?;
+                Some(workbench.render_tool_window(&tw, window, cx))
+            })
+            .ok()
+            .flatten();
+        let theme = cx.theme();
+        // `IslandsUICustomization.decorateAndReturnHolder`: the holder keeps its insets
+        // (`Island.ToolWindow.insets`) in every mode, and paints the island border only for a
+        // docked tool window (`type.isInternal`).
+        let insets = if theme.is_islands() { islands::tool_window_insets(theme) } else { gpui::Edges::default() };
         div()
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(window_theme::background(theme))
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .bg(tool_window::background(theme))
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
             .text_color(window_theme::foreground(theme))
-            .child(header)
-            .child(div().flex_1().min_h_0().child(self.content.clone()))
-            .children(self.menu.render(window))
+            .children(decorator)
     }
 }
 impl Workbench {
@@ -94,61 +74,128 @@ impl Workbench {
         }
         self.show_tool_window(id, window, cx);
     }
+    /// `DockToolWindowAction` and the Dock Pinned view mode: the tool window goes back to its place
+    /// in the frame, shown if it was.
     pub(super) fn redock(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(float) = self.floating.remove(id) {
-            let _ = float.update(cx, |_, w, _| w.remove_window());
+        let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) else { return };
+        if !tool.floating {
+            return;
+        }
+        tool.floating = false;
+        let shown = std::mem::replace(&mut tool.visible, false);
+        self.close_floating(id, cx);
+        if shown {
             self.show_tool_window(id, window, cx);
         }
+        cx.notify();
     }
+
+    /// The Float view mode (`setToolWindowType(FLOATING)`): a shown tool window moves to a window
+    /// of its own; a hidden one floats when it shows next.
     pub(super) fn float_tool(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.floating.contains_key(id) {
+        let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) else { return };
+        if tool.floating {
+            return;
+        }
+        tool.floating = true;
+        if tool.visible {
+            // The frame's focus can't stay in a tool window that left it: it goes back to the
+            // editor, and the tool window is active in its own window.
+            if self.is_active(id, window, cx) {
+                self.editors.focus_handle(cx).focus(window, cx);
+            }
+            self.open_floating(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the floating window of `id`, if it shows.
+    pub(super) fn close_floating(&mut self, id: &'static str, cx: &mut App) {
+        if let Some(float) = self.floating.remove(id) {
+            let _ = float.update(cx, |_, w, _| w.remove_window());
+        }
+    }
+
+    /// `ToolWindowManagerDecorators.addFloatingDecorator`: opens the floating window of `id`.
+    pub(super) fn open_floating(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(float) = self.floating.get(id) {
+            let _ = float.update(cx, |_, w, _| w.activate_window());
             return;
         }
         let Some(tool) = self.tool_windows.iter().find(|t| t.id == id) else { return };
-        let content: gpui::AnyView = match id {
-            layout::PROJECT => self.project_view.clone().into(),
-            "Commit" => self.commit_view.clone().into(),
-            "Version Control" => self.log_view.clone().into(),
-            _ => return,
-        };
-        let mut size = window.viewport_size();
-        match tool.anchor {
-            Anchor::Left => size.width = self.left_width,
-            Anchor::Right => size.width = self.right_width,
-            Anchor::Bottom => size.height = self.bottom_height,
+        // `setExternalDecoratorBounds`: the bounds it last had, else its docked size centered on the frame.
+        let bounds = tool.floating_bounds.unwrap_or_else(|| {
+            let docked = self.docked_sizes.borrow().get(id).copied();
+            let size = docked.unwrap_or_else(|| {
+                let mut size = window.viewport_size();
+                match tool.anchor {
+                    Anchor::Left => size.width = self.left_width,
+                    Anchor::Right => size.width = self.right_width,
+                    Anchor::Bottom => size.height = self.bottom_height,
+                }
+                size
+            });
+            let bounds = Bounds::centered_at(window.bounds().center(), size);
+            Bounds::new(point(bounds.origin.x.round(), bounds.origin.y.round()), bounds.size)
+        });
+        // `visibleWindowBounds = bounds`: the tool window keeps them from the start.
+        if let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) {
+            tool.floating_bounds = Some(bounds);
         }
-        let bounds = Bounds::centered_at(window.bounds().center(), size);
+        let Some(tool) = self.tool_windows.iter().find(|t| t.id == id) else { return };
+        let merged = cfg!(target_os = "macos");
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some(tool.title.clone()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some(tool.title.clone()),
+                // On macOS the header is the title bar row (`mergeToolWindowHeaderIntoMacTitleBar`).
+                appears_transparent: merged,
+                traffic_light_position: merged.then(|| crate::traffic_light_position(tool_window::header_height(cx.theme()))),
+            }),
+            app_owns_titlebar_drag: merged,
+            // A dialog the frame owns (`FloatingDecorator` is a `JDialog`): a normal window, which the
+            // frame's activation orders above it.
+            kind: gpui::WindowKind::Normal,
             ..Default::default()
         };
-        let title = tool.title.clone();
-        self.hide_tool_window(id, window, cx);
         let owner = cx.weak_entity();
-        let weak_owner = owner.clone();
-        let handle = window.window_handle();
+        let main = window.window_handle();
         let task = cx.open_window(options, move |window, cx| {
-            window.on_window_should_close(cx, move |_, cx| {
-                let _ = handle.update(cx, |_, parent, cx| {
-                    owner.update(cx, |this, cx| {
-                        this.floating.remove(id);
-                        this.show_tool_window(id, parent, cx);
-                    })
+            let closing = owner.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                // `FloatingDecorator.windowClosing`: it keeps its bounds and hides, still floating.
+                let (bounds, owner) = (window.bounds(), closing.clone());
+                cx.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, cx| {
+                        owner.update(cx, |this, cx| {
+                            this.floating.remove(id);
+                            if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == id) {
+                                tw.floating_bounds = Some(bounds);
+                            }
+                            this.hide_tool_window(id, window, cx);
+                        })
+                    });
                 });
                 true
             });
-            let title = title.clone();
-            cx.new(|_| Detached { content, tool: id, title, owner: weak_owner, main: handle, menu: Default::default() })
+            cx.new(|cx| Detached::new(id, owner, window, cx))
         });
         cx.spawn_in(window, async move |this, cx| {
             let opened = task.await;
             let _ = this.update_in(cx, |this, window, cx| match opened {
                 Ok(handle) => {
                     this.floating.insert(id, handle);
+                    // `addFloatingDecorator` shows it, and showing activates it.
+                    if let Some(focus) = this.focus_handle_of(id, cx) {
+                        let _ = handle.update(cx, |_, window, cx| focus.focus(window, cx));
+                    }
                     cx.notify();
                 }
                 Err(e) => {
+                    if let Some(tw) = this.tool_windows.iter_mut().find(|tw| tw.id == id) {
+                        tw.floating = false;
+                        tw.visible = false;
+                    }
                     this.show_tool_window(id, window, cx);
                     notify_error(window, "tool.window", "Cannot float tool window", &e.to_string(), cx);
                 }

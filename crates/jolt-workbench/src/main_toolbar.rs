@@ -23,7 +23,7 @@ use jolt_ui::icons::{general, run};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
 /// Width kept free for the macOS window buttons (`macWindowButtonsGap`: 26 + 52).
-const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
+pub(crate) const MAC_WINDOW_BUTTONS_GAP: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
 
 /// `MainToolbar`'s `layoutGap`: its `HorizontalLayout` gap, of which it keeps four out of the width
 /// it shares among its toolbars.
@@ -121,7 +121,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
         })
         // The header leaves `macWindowButtonsGap` free; the left toolbar (`MainToolbarLeft`) starts
         // there, its widgets side by side.
-        .child(div().w(px(TRAFFIC_LIGHTS_WIDTH)).flex_none())
+        .child(div().w(px(MAC_WINDOW_BUTTONS_GAP)).flex_none())
         .child(clickable(
             combo_cell(
                 "project-widget",
@@ -172,7 +172,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
 /// `WidgetPositionListeners.updatePosition` takes the widget's x, its margin and half the project
 /// icon, leaving out the widget's border, so the peak is that far left of the icon's center.
 pub fn project_icon_center(theme: &Theme) -> Pixels {
-    px(TRAFFIC_LIGHTS_WIDTH) + main_toolbar::dropdown::border_insets(theme).left + px(PROJECT_ICON_SIZE / 2.)
+    px(MAC_WINDOW_BUTTONS_GAP) + main_toolbar::dropdown::border_insets(theme).left + px(PROJECT_ICON_SIZE / 2.)
 }
 
 /// The Islands frame gradient (`IslandsGradientPainter.doGradientPaint`): behind the toolbar and
@@ -286,7 +286,7 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         + px_i(run_widget::TOOLBAR_RIGHT_INSET)
         + icon_buttons
         + (0..combos.len()).filter(|i| !resizable.contains(i)).map(|i| preferred[i]).sum::<i32>();
-    let toolbar_width = px_i(window.viewport_size().width) - TRAFFIC_LIGHTS_WIDTH as i32 - 4 * LAYOUT_GAP;
+    let toolbar_width = px_i(window.viewport_size().width) - MAC_WINDOW_BUTTONS_GAP as i32 - 4 * LAYOUT_GAP;
     let widths = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
 
     let mut shown: Vec<SharedString> = combos.iter().map(|(text, _)| SharedString::from(text.clone())).collect();

@@ -35,6 +35,7 @@ pub mod link_label;
 pub mod list_popup;
 pub mod name_matcher;
 pub mod notification_balloon;
+pub mod owned_window;
 pub mod popup_menu;
 pub mod scrollbar;
 pub mod search_field;

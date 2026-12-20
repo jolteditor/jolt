@@ -87,6 +87,10 @@ pub struct Workbench {
     double_shift: crate::search_everywhere::DoubleShift,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
+    /// The project frame's window, where docking runs even when a floating tool window asks.
+    main_window: gpui::AnyWindowHandle,
+    /// Each docked tool window's size as last laid out, which it keeps when it floats.
+    docked_sizes: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Size<Pixels>>>>,
     /// The window's notification balloons.
     notifications: Entity<NotificationBalloons>,
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
@@ -120,6 +124,10 @@ impl Workbench {
         cx.observe_window_bounds(window, |this, window, _| this.frame_bounds = window.bounds()).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // The floating tool windows are the frame's (`FloatingDecorator` is its dialog):
+                // they come to the front with it.
+                let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).collect();
+                jolt_ui::owned_window::order_above_owner(window, floats, cx);
                 this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
                 crate::main_menu::refresh(this.root.clone(), cx);
                 // Files, nesting and last-modified details can change outside the IDE.
@@ -310,6 +318,8 @@ impl Workbench {
             toolbar_popup: None,
             double_shift: Default::default(),
             hovered_tool_window: None,
+            main_window: window.window_handle(),
+            docked_sizes: Default::default(),
             notifications,
             tool_window_balloon,
             stripe_bounds,
@@ -1631,8 +1641,7 @@ impl Workbench {
         // `TW.ViewModeGroup` (`ToolWindowViewModeAction.ViewMode`), ActionsBundle `action.*Mode.text`:
         // Dock Pinned and Float work; the others are unported.
         let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
-        mode.enabled = matches!(tool, layout::PROJECT | "Commit" | "Version Control");
-        let floating = self.floating.contains_key(tool);
+        let floating = self.tool_windows.iter().any(|tw| tw.id == tool && tw.floating);
         mode.submenu = Some(
             [
                 ("DockPinnedMode", "Dock Pinned", !floating, true),
@@ -1692,6 +1701,14 @@ impl Workbench {
 
     /// Runs a gear menu choice in the main window.
     pub(super) fn tool_option_chosen(&mut self, tool: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // From a floating tool window's header: the choice runs in the frame's window.
+        if window.window_handle() != self.main_window {
+            let (main, this, id) = (self.main_window, cx.entity(), id.to_owned());
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| this.update(cx, |this, cx| this.tool_option_chosen(tool, &id, window, cx)));
+            });
+            return;
+        }
         let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
         let anchor = current.anchor;
         let moves = [
@@ -1753,7 +1770,7 @@ impl Workbench {
             self.resize_docked(anchor, size + delta * if grow { 5. } else { -5. }, window, cx)
         } else {
             self.activate(tool, window, cx);
-            self.project_view.update(cx, |view, cx| view.option(&id, window, cx));
+            self.project_view.update(cx, |view, cx| view.option(id, window, cx));
         }
     }
 
@@ -2669,12 +2686,17 @@ impl Workbench {
     /// A stripe button click: shows and activates a hidden tool window (hiding the one sharing its
     /// place), activates a visible one, and hides the active one, returning focus to the editor.
     fn stripe_button_clicked(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(float) = self.floating.get(id) {
-            let _ = float.update(cx, |_, w, _| w.activate_window());
+        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };
+        // A floating tool window shows in its window, leaving the docked ones as they are.
+        if let Some(float) = self.floating.get(id).copied() {
+            if float.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false) {
+                self.hide_tool_window(id, window, cx);
+            } else {
+                let _ = float.update(cx, |_, w, _| w.activate_window());
+            }
             return;
         }
-        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };
-        if target.visible && self.is_active(id, window, cx) {
+        if !target.floating && target.visible && self.is_active(id, window, cx) {
             self.hide_tool_window(id, window, cx);
             return;
         }
@@ -2683,6 +2705,14 @@ impl Workbench {
         }
         if id == "Version Control" && !target.visible {
             self.log_view.update(cx, |view, cx| view.refresh(cx));
+        }
+        if target.floating {
+            if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
+                tw.visible = true;
+            }
+            self.open_floating(id, window, cx);
+            cx.notify();
+            return;
         }
         if !target.visible {
             // `ToolWindowPane.setWeight`: the area takes its weight of the frame's size.
@@ -2696,7 +2726,7 @@ impl Workbench {
         for tw in &mut self.tool_windows {
             if tw.id == id {
                 tw.visible = true;
-            } else if tw.anchor == target.anchor && tw.split == target.split {
+            } else if tw.anchor == target.anchor && tw.split == target.split && !tw.floating {
                 tw.visible = false;
             }
         }
@@ -2706,6 +2736,10 @@ impl Workbench {
 
     /// `ToolWindow.activate`: shows the tool window if hidden and activates it, never hiding it.
     fn show_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(float) = self.floating.get(id) {
+            let _ = float.update(cx, |_, w, _| w.activate_window());
+            return;
+        }
         if self.tool_windows.iter().any(|tw| tw.id == id && tw.visible) {
             self.activate(id, window, cx);
             cx.notify();
@@ -2718,19 +2752,37 @@ impl Workbench {
         self.show_tool_window("Commit", window, cx);
     }
 
-    fn hide_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let was_active = self.is_active(id, window, cx);
+    pub(super) fn hide_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        // From a floating tool window's header: it runs in the frame's window.
+        if window.window_handle() != self.main_window {
+            let (main, this) = (self.main_window, cx.entity());
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| this.update(cx, |this, cx| this.hide_tool_window(id, window, cx)));
+            });
+            return;
+        }
+        // A floating tool window closes its window and stays floating, to float again when shown.
+        let float = self.floating.get(id).copied();
+        let was_active = match float {
+            Some(float) => float.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false),
+            None => self.is_active(id, window, cx),
+        };
+        self.close_floating(id, cx);
         if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
             tw.visible = false;
         }
         if was_active {
+            if float.is_some() {
+                window.activate_window();
+            }
             self.editors.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
 
     fn visible(&self, anchor: Anchor) -> Vec<&ToolWindowInfo> {
-        let mut visible: Vec<&ToolWindowInfo> = self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible).collect();
+        let mut visible: Vec<&ToolWindowInfo> =
+            self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible && !tw.floating).collect();
         visible.sort_by_key(|tw| tw.split);
         visible
     }
@@ -2912,7 +2964,7 @@ impl Workbench {
     }
 
     /// A tool window: header with title and actions over its content.
-    fn render_tool_window(&self, tw: &ToolWindowInfo, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_tool_window(&self, tw: &ToolWindowInfo, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let active = self.is_active(tw.id, window, cx);
         let group = SharedString::from(format!("tool-window-{}", tw.id));
@@ -2935,9 +2987,29 @@ impl Workbench {
         // tool window at the bottom, one whose content starts with a toolbar, or one scrolled
         // away from its top.
         let bottom_line = tw.anchor == Anchor::Bottom || tw.top_toolbar || (is_project && self.project_view.read(cx).is_scrolled(cx));
+        // In a floating window the header is the window's title bar row on macOS
+        // (`mergeToolWindowHeaderIntoMacTitleBar`): it leaves the window buttons their gap and
+        // moves the window, a double click zooming it.
+        let in_float = window.window_handle() != self.main_window;
+        let merged = in_float && cfg!(target_os = "macos");
         let header = div()
             .id(SharedString::from(format!("drag-header-{id}")))
-            .on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag))
+            .when(!in_float, |header| header.on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag)))
+            .when(merged, |header| {
+                // `EmptyBorder(0, leadingInset - headerX, 0, 0)`: with Islands the header starts
+                // after its holder's inset.
+                let header_x = if theme.is_islands() { islands::tool_window_insets(theme).left } else { px(0.) };
+                header.pl((px(crate::main_toolbar::MAC_WINDOW_BUTTONS_GAP) - header_x).max(px(0.))).on_mouse_down(
+                    MouseButton::Left,
+                    |event: &gpui::MouseDownEvent, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    },
+                )
+            })
             .h(header_height)
             .flex_none()
             .relative()
@@ -3049,6 +3121,16 @@ impl Workbench {
                                 })),
                         )
                     })
+                    // `ToolWindowHeader`'s common actions: `DockToolWindowAction` while floating.
+                    .when(tw.floating, |toolbar| {
+                        toolbar.child(
+                            ActionButton::new(SharedString::from(format!("{id}-dock")), general::OPEN_IN_TOOL_WINDOW)
+                                .tooltip("Dock")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.tool_option_chosen(id, "DockPinnedMode", window, cx)
+                                })),
+                        )
+                    })
                     .child({
                         let button =
                             ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL).tooltip("Options");
@@ -3108,6 +3190,14 @@ impl Workbench {
                     }
                 }),
             )
+            .when(!in_float, |decorator| {
+                let sizes = self.docked_sizes.clone();
+                decorator.child(
+                    gpui::canvas(move |bounds, _, _| _ = sizes.borrow_mut().insert(id, bounds.size), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+            })
             .child(header)
             .child(div().flex_1().min_h_0().child(content))
             .into_any_element()
@@ -3936,16 +4026,19 @@ impl Workbench {
         self.editors.read(cx).persist(cx);
         let b = self.frame_bounds;
         let bounds = [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
-        let floats: Vec<_> = self.floating.keys().copied().collect();
         let windows: Vec<_> = self
             .tool_windows
             .iter()
-            .map(|t| serde_json::json!([t.id, format!("{:?}", t.anchor), t.split, t.visible, t.on_stripe]))
+            .map(|t| {
+                let floating_bounds =
+                    t.floating_bounds.map(|b| [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()]);
+                serde_json::json!([t.id, format!("{:?}", t.anchor), t.split, t.visible, t.on_stripe, t.floating, floating_bounds])
+            })
             .collect();
         jolt_settings::ProjectProperties::set(
             &self.root,
             "layout",
-            serde_json::json!({"frame":bounds,"floating":floats,"weights":[self.left_weight,self.right_weight,self.bottom_weight],"windows":windows}),
+            serde_json::json!({"frame":bounds,"weights":[self.left_weight,self.right_weight,self.bottom_weight],"windows":windows}),
         );
     }
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3962,13 +4055,6 @@ impl Workbench {
             self.right_width = size.width * r;
             self.bottom_height = size.height * b;
         }
-        if let Some(floats) = data["floating"].as_array() {
-            for name in floats {
-                if let Some(id) = self.tool_windows.iter().find(|t| name == t.id).map(|t| t.id) {
-                    cx.defer_in(window, move |this, window, cx| this.float_tool(id, window, cx));
-                }
-            }
-        }
         if let Some(rows) = data["windows"].as_array() {
             for row in rows {
                 if let Some(t) = self.tool_windows.iter_mut().find(|t| row[0] == t.id) {
@@ -3980,8 +4066,22 @@ impl Workbench {
                     t.split = row[2] == true;
                     t.visible = row[3] == true;
                     t.on_stripe = row[4] == true;
+                    t.floating = row[5] == true;
+                    t.floating_bounds = serde_json::from_value::<[f32; 4]>(row[6].clone())
+                        .ok()
+                        .map(|[x, y, w, h]| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))));
                 }
             }
+        }
+        // Saved before floating was kept per tool window: the floating ones, then shown.
+        if let Some(floats) = data["floating"].as_array() {
+            for t in self.tool_windows.iter_mut().filter(|t| floats.iter().any(|name| name == t.id)) {
+                t.floating = true;
+                t.visible = true;
+            }
+        }
+        for id in self.tool_windows.iter().filter(|t| t.floating && t.visible).map(|t| t.id).collect::<Vec<_>>() {
+            cx.defer_in(window, move |this, window, cx| this.open_floating(id, window, cx));
         }
     }
 }

@@ -20,6 +20,11 @@
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
 //! - `windows`: how many windows are open; `use N`: the window the commands act on, by the order
 //!   they opened (0, the first, by default).
+//! - `close`: closes the window as its close button does, through its should-close handler.
+//! - `nswindow`: the native window's class, level and whether it hides while the application is
+//!   inactive.
+//! - `buttons`: the frames of the macOS window buttons (close, minimize, zoom) in window points
+//!   from the top left, which captures don't show.
 
 mod trace;
 
@@ -392,6 +397,25 @@ impl State {
                     self.fake_key = Some(fake_key::native_window(window).ok_or("no native window")?);
                     return Ok("ok".into());
                 }
+                // Clicks the window's close button (`performClose:`). It runs from the run loop, as
+                // a real click does: inside an update the should-close handler can't run, and the
+                // window would close without it.
+                #[cfg(target_os = "macos")]
+                "close" => {
+                    let native = fake_key::native_window(window).ok_or("no native window")?;
+                    cx.foreground_executor().spawn(async move { fake_key::perform_close(native) }).detach();
+                    return Ok("ok".into());
+                }
+                #[cfg(target_os = "macos")]
+                "nswindow" => {
+                    let native = fake_key::native_window(window).ok_or("no native window")?;
+                    return Ok(fake_key::describe_window(native));
+                }
+                #[cfg(target_os = "macos")]
+                "buttons" => {
+                    let native = fake_key::native_window(window).ok_or("no native window")?;
+                    return Ok(fake_key::window_buttons(native));
+                }
                 // Brings the application and this window to the front, so that it draws as active.
                 "activate" => {
                     cx.activate(true);
@@ -463,6 +487,53 @@ mod fake_key {
         // SAFETY: the view belongs to this live window on the AppKit main thread.
         let native: *mut AnyObject = unsafe { msg_send![view, window] };
         (!native.is_null()).then_some(native as usize)
+    }
+
+    /// `class=… level=… hidesOnDeactivate=…` of the window.
+    pub(super) fn describe_window(native: usize) -> String {
+        let window = native as *mut AnyObject;
+        // SAFETY: a window `native_window` found a moment ago, on the AppKit main thread.
+        unsafe {
+            let class = (*window).class().name().to_string_lossy().into_owned();
+            let level: isize = msg_send![window, level];
+            let hides: Bool = msg_send![window, hidesOnDeactivate];
+            format!("class={class} level={level} hidesOnDeactivate={}", hides.as_bool())
+        }
+    }
+
+    /// The close, minimize and zoom buttons' frames as `x,y,w,h`, in points from the window
+    /// content's top left.
+    pub(super) fn window_buttons(native: usize) -> String {
+        use objc2_foundation::NSRect;
+        let window = native as *mut AnyObject;
+        let mut frames = Vec::new();
+        // SAFETY: a window `native_window` found a moment ago, on the AppKit main thread;
+        // `standardWindowButton:` takes `NSWindowButton` values 0 to 2.
+        unsafe {
+            let content: *mut AnyObject = msg_send![window, contentView];
+            let content_frame: NSRect = msg_send![content, frame];
+            for kind in 0usize..3 {
+                let button: *mut AnyObject = msg_send![window, standardWindowButton: kind];
+                if button.is_null() {
+                    frames.push("none".to_string());
+                    continue;
+                }
+                let frame: NSRect = msg_send![button, frame];
+                let superview: *mut AnyObject = msg_send![button, superview];
+                let in_window: NSRect = msg_send![superview, convertRect: frame, toView: std::ptr::null::<AnyObject>()];
+                let top = content_frame.size.height - (in_window.origin.y + in_window.size.height);
+                frames.push(format!("{},{},{},{}", in_window.origin.x, top, in_window.size.width, in_window.size.height));
+            }
+        }
+        frames.join(" ")
+    }
+
+    /// `performClose:` on the window: what a click on its close button does.
+    pub(super) fn perform_close(native: usize) {
+        // SAFETY: a window `native_window` found a moment ago, on the AppKit main thread.
+        unsafe {
+            let _: () = msg_send![native as *mut AnyObject, performClose: std::ptr::null::<AnyObject>()];
+        }
     }
 
     /// Marks the window key (and no other), and tells the delegates as AppKit would.

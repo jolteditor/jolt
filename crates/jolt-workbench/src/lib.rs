@@ -117,12 +117,15 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
     open_project(root, true, cx).detach();
 }
 
+/// Where the window buttons go in a title bar row of `height`: centered in it vertically.
+pub(crate) fn traffic_light_position(height: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
+    point(px(14.), (height - px(14.)) / 2.)
+}
+
 /// Opens a window for the project at `root`.
 pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    // Center the traffic lights vertically in the main toolbar.
     let toolbar_height = toolbar_theme::height(cx.theme());
-    let traffic_light_y = (toolbar_height - px(14.)) / 2.;
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.
     let mut bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
@@ -146,7 +149,7 @@ pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Re
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(14.), traffic_light_y)),
+            traffic_light_position: Some(traffic_light_position(toolbar_height)),
         }),
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(640.), px(400.))),

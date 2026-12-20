@@ -43,6 +43,7 @@ icons! {
         DROPDOWN = "expui/general/dropdown.svg",
         MORE_VERTICAL = "expui/general/moreVertical.svg",
         HIDE = "expui/general/hide.svg",
+        OPEN_IN_TOOL_WINDOW = "expui/general/openInToolWindow.svg",
         LOCATE = "expui/general/locate.svg",
         EXPAND_ALL = "expui/general/expandAll.svg",
         COLLAPSE_ALL = "expui/general/collapseAll.svg",
