@@ -38,11 +38,19 @@ pub struct ActionDef {
     pub text: Option<String>,
     pub description: Option<String>,
     pub icon: Option<String>,
+    /// Texts for particular places (`<override-text place>`, `AnAction.addTextOverride`), with
+    /// their mnemonic markers.
+    pub text_overrides: Vec<(String, String)>,
 }
 
 impl ActionDef {
     pub fn is_group(&self) -> bool {
         matches!(self.kind, ActionKind::Group { .. })
+    }
+
+    /// The text at `place` (`AnAction.applyTextOverride`): its override there, else its text.
+    pub fn text_at(&self, place: Option<&str>) -> Option<&str> {
+        place.and_then(|place| self.text_overrides.iter().find(|(p, _)| p == place).map(|(_, text)| text.as_str())).or(self.text.as_deref())
     }
 }
 
@@ -179,6 +187,7 @@ impl ActionRegistry {
             text: context.text("action", &id, element.attribute("text")),
             description: context.description("action", &id, element.attribute("description")),
             icon: element.attribute("icon").map(str::to_owned),
+            text_overrides: context.text_overrides("action", &id, element),
         };
         if !self.register(def, element) {
             return Some(id);
@@ -216,6 +225,7 @@ impl ActionRegistry {
             text: context.text("group", &id, element.attribute("text")),
             description: context.description("group", &id, element.attribute("description")),
             icon: element.attribute("icon").map(str::to_owned),
+            text_overrides: context.text_overrides("group", &id, element),
         };
         if !self.register(def, element) {
             return Some(id);
@@ -311,6 +321,28 @@ impl Context<'_> {
     /// `computeActionText`: `<type>.<id>.text` from the bundle, else the `text` attribute.
     fn text(&self, element_type: &str, id: &str, text: Option<&str>) -> Option<String> {
         self.bundles.get(self.bundle, &format!("{element_type}.{id}.text")).or(text).filter(|text| !text.is_empty()).map(str::to_owned)
+    }
+
+    /// `processOverrideTextNode` for each `<override-text>` child: its `text`, else
+    /// `<type>.<id>.<place>.text` from the bundle; `use-text-of-place` copies an override read
+    /// before it (`copyActionTextOverride`).
+    fn text_overrides(&self, element_type: &str, id: &str, element: Node) -> Vec<(String, String)> {
+        let mut overrides: Vec<(String, String)> = Vec::new();
+        for child in element.children().filter(|node| node.has_tag_name("override-text")) {
+            let Some(place) = child.attribute("place") else { continue };
+            let text = match child.attribute("use-text-of-place") {
+                Some(from) => overrides.iter().find(|(p, _)| p == from).map(|(_, text)| text.clone()),
+                None => child
+                    .attribute("text")
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.bundles.get(self.bundle, &format!("{element_type}.{id}.{place}.text")).map(str::to_owned)),
+            };
+            if let Some(text) = text {
+                overrides.push((place.to_owned(), text));
+            }
+        }
+        overrides
     }
 
     fn description(&self, element_type: &str, id: &str, description: Option<&str>) -> Option<String> {

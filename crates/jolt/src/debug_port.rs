@@ -8,6 +8,10 @@
 //! - `cursor`: the cursor requested at the mouse position (the system cursor is absent from PNGs).
 //! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
 //!   or dispatch a named action to the focused element.
+//! - `unsaved`: the files with unsaved changes in the window's editors.
+//! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`.
+//! - `menu PATH`: writes the entries of the popup menus and list popups alive, newest first, as
+//!   the reference build's `menutree` writes a group's.
 //! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
 //! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`; `type TEXT`: types the text.
 //! - `capture PATH [X Y WIDTH HEIGHT]`: renders the current frame offscreen and saves it as a PNG, which works when
@@ -137,6 +141,52 @@ impl State {
                 let mut out = Vec::new();
                 list(&menu.items, 0, &mut out);
                 return out.join(" | ");
+            }
+            "mainmenu" => {
+                // mainmenu PATH: writes the whole menu bar as `menu` writes a popup's entries, a submenu's
+                // id being its name and an unported item's "(unported)" a flag.
+                fn list(items: &[gpui::OwnedMenuItem], depth: usize, out: &mut String) {
+                    for item in items {
+                        let indent = "  ".repeat(depth);
+                        match item {
+                            gpui::OwnedMenuItem::Separator => out.push_str(&format!("{indent}---\n")),
+                            gpui::OwnedMenuItem::SystemMenu(menu) => out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name)),
+                            gpui::OwnedMenuItem::Submenu(menu) => {
+                                out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name));
+                                list(&menu.items, depth + 1, out);
+                            }
+                            gpui::OwnedMenuItem::Action { name, action, checked, disabled, .. } => {
+                                let id = action
+                                    .as_any()
+                                    .downcast_ref::<jolt_ui::PerformAction>()
+                                    .map_or_else(|| action.name().to_owned(), |action| action.id.to_string());
+                                let (text, unported) = name.strip_suffix(" (unported)").map_or((name.as_str(), false), |text| (text, true));
+                                let mut flags = Vec::new();
+                                if *disabled {
+                                    flags.push("disabled");
+                                }
+                                if *checked {
+                                    flags.push("checked");
+                                }
+                                if unported {
+                                    flags.push("unported");
+                                }
+                                let flags = if flags.is_empty() { String::new() } else { format!("\t({})", flags.join(",")) };
+                                out.push_str(&format!("{indent}{text}{flags}\t#{id}\n"));
+                            }
+                        }
+                    }
+                }
+                let Some(path) = args.first() else { return "error: expected PATH".into() };
+                let mut out = String::new();
+                for menu in cx.get_menus().unwrap_or_default() {
+                    out.push_str(&format!("{} >\t#{}\n", menu.name, menu.name));
+                    list(&menu.items, 1, &mut out);
+                }
+                return match std::fs::write(path, out) {
+                    Ok(()) => "ok".into(),
+                    Err(error) => format!("error: {error}"),
+                };
             }
             "trace-stop" => {
                 return self.trace.take().map(|t| t.finish(cx)).unwrap_or_else(|| "error: no active trace".into());
@@ -288,6 +338,25 @@ impl State {
                     let mut out = Vec::new();
                     list(&jolt_ui::popup_menu::ActionGroups::entries(id, cx), 0, &mut out);
                     return Ok(out.join(" | "));
+                }
+                "unsaved" => {
+                    // unsaved: the files with unsaved changes in the window's editors, `|`-separated.
+                    let Some(files) = jolt_workbench::unsaved_files(window, cx) else { return Err("no workbench".into()) };
+                    return Ok(format!(
+                        "{} unsaved{}",
+                        files.len(),
+                        files.iter().map(|f| format!(" | {}", f.display())).collect::<String>()
+                    ));
+                }
+                "menu" => {
+                    // menu PATH: writes the entries of the popup menus and list popups alive, newest
+                    // first, separated by `===` lines (`jolt_ui::popup_menu::describe_open`).
+                    let path = args.first().ok_or("expected PATH")?;
+                    let menus = jolt_ui::popup_menu::describe_open(cx);
+                    let count = menus.len();
+                    let text = menus.into_iter().rev().collect::<Vec<_>>().join("===\n");
+                    std::fs::write(path, text).map_err(|error| error.to_string())?;
+                    return Ok(format!("ok {count} popups"));
                 }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.

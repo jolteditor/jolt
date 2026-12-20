@@ -82,16 +82,16 @@ impl ActionSystem {
 }
 
 /// Applies the shortcuts action descriptors add to keymaps. When a keymap does not list the
-/// action yet, it starts from what it inherits, as `KeymapImpl.addShortcut` does.
+/// action yet, it starts from what it inherits, as `KeymapImpl.addShortcut` does: its parent's
+/// shortcuts as the keymap sees them (`getParentShortcuts`), Control and Command swapped for a
+/// macOS keymap (`MacOSDefaultKeymap.convertShortcutFromParent`), so that a removal there matches.
 fn apply_keymap_operations(keymaps: &mut [Keymap], operations: &[KeymapOperation]) {
     for operation in operations {
         let Some(index) = keymaps.iter().position(|keymap| keymap.name == operation.keymap) else { continue };
         if !keymaps[index].shortcuts.contains_key(&operation.action_id) {
-            let inherited = keymaps[index]
-                .parent
-                .clone()
-                .and_then(|parent| ResolvedKeymap::resolve(&parent, keymaps))
-                .map(|parent| parent.shortcuts(&operation.action_id).to_vec())
+            // The keymap doesn't list the action, so what it resolves to is what it inherits.
+            let inherited = ResolvedKeymap::resolve(&operation.keymap, keymaps)
+                .map(|keymap| keymap.shortcuts(&operation.action_id).to_vec())
                 .unwrap_or_default();
             keymaps[index].shortcuts.insert(operation.action_id.clone(), inherited);
         }
@@ -141,5 +141,13 @@ mod tests {
         assert!(menu.iter().any(|entry| matches!(entry, MenuEntry::Action { id, text } if id == "SaveAll" && text == "Save All")));
         let shortcuts: Vec<String> = system.keymap.shortcuts("SaveAll").iter().map(ToString::to_string).collect();
         assert!(shortcuts.contains(&"cmd-s".to_owned()), "{shortcuts:?}");
+    }
+
+    #[test]
+    fn mac_keymaps_remove_the_shortcuts_they_inherit() {
+        // `intellij.vcs.git.backend.xml` gives Git.Branches `control shift BACK_QUOTE` and removes
+        // `meta shift BACK_QUOTE`, the macOS keymaps' conversion of it, from them.
+        assert!(ActionSystem::load_bundled(MAC_KEYMAP).keymap.shortcuts("Git.Branches").is_empty());
+        assert!(!ActionSystem::load_bundled(DEFAULT_KEYMAP).keymap.shortcuts("Git.Branches").is_empty());
     }
 }

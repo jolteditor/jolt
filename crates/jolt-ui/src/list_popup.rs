@@ -96,6 +96,8 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
     use crate::popup_menu::{MenuEntry, MenuIcon};
     entries
         .into_iter()
+        // A group that would compute its children, left without any (`hideIfNoVisibleChildren`).
+        .filter(|entry| !matches!(entry, MenuEntry::Item(item) if item.submenu.as_ref().is_some_and(Vec::is_empty)))
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
@@ -267,6 +269,48 @@ impl ListStyle {
     }
 }
 
+thread_local! {
+    /// The list popups made, for `describe_open`.
+    static OPEN_LISTS: std::cell::RefCell<Vec<gpui::WeakEntity<ListPopup>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The entries of the list popups alive, as `crate::popup_menu::describe_open` lists them, each
+/// headed by the popup's title.
+pub(crate) fn describe_open(cx: &App) -> Vec<String> {
+    let lists = OPEN_LISTS.with_borrow(|lists| lists.iter().filter_map(|list| list.upgrade()).collect::<Vec<_>>());
+    lists
+        .into_iter()
+        .map(|list| {
+            let list = list.read(cx);
+            let mut out = list.title.as_ref().map(|title| format!("title: {title}\n")).unwrap_or_default();
+            for entry in &list.entries {
+                match entry {
+                    ListEntry::Separator => out.push_str("---\n"),
+                    ListEntry::Header(text) => out.push_str(&format!("--- {text}\n")),
+                    ListEntry::Item(item) => {
+                        let mut flags = Vec::new();
+                        if !item.enabled {
+                            flags.push("disabled");
+                        }
+                        if item.unported {
+                            flags.push("unported");
+                        }
+                        out.push_str(&crate::popup_menu::describe_line(
+                            "",
+                            &item.text,
+                            item.submenu,
+                            item.shortcut.as_deref(),
+                            &flags,
+                            &item.id,
+                        ));
+                    }
+                }
+            }
+            out
+        })
+        .collect()
+}
+
 pub struct ListPopup {
     search: Option<gpui::Entity<crate::text_field::TextField>>,
     style: ListStyle,
@@ -290,6 +334,10 @@ impl Focusable for ListPopup {
 
 impl ListPopup {
     pub fn new(title: Option<SharedString>, entries: Vec<ListEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
+        OPEN_LISTS.with_borrow_mut(|lists| {
+            lists.retain(|list| list.upgrade().is_some());
+            lists.push(cx.weak_entity());
+        });
         let entries = tidy(entries);
         let selected = entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled));
         Self {

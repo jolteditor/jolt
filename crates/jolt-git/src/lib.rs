@@ -549,6 +549,11 @@ impl Repository {
         parse_status(&String::from_utf8_lossy(&output.stdout))
     }
 
+    /// Whether git ignores `path` (`git check-ignore`), as `ChangeListManager.isIgnoredFile` reports.
+    pub fn is_ignored(&self, path: &Path) -> bool {
+        self.git().args(["check-ignore", "-q", "--"]).arg(path).output().is_ok_and(|output| output.status.success())
+    }
+
     /// Whether git tracks `path` (`git ls-files --error-unmatch`).
     pub fn is_tracked(&self, path: &Path) -> bool {
         self.git().args(["ls-files", "--error-unmatch", "--"]).arg(path).output().is_ok_and(|output| output.status.success())

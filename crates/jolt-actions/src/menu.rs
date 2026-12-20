@@ -15,12 +15,18 @@ impl ActionRegistry {
     /// The entries of the group `group_id`. Actions and groups with no text, unknown ids, and
     /// groups that only compute their children at runtime are left out, as are empty submenus.
     pub fn menu(&self, group_id: &str) -> Vec<MenuEntry> {
+        self.menu_at(group_id, None)
+    }
+
+    /// The entries of the group `group_id` shown at `place` (an `ActionPlaces` value), with the
+    /// texts the actions override there.
+    pub fn menu_at(&self, group_id: &str, place: Option<&str>) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
-        self.expand(group_id, &mut entries, 0);
+        self.expand(group_id, place, &mut entries, 0);
         tidy_separators(entries)
     }
 
-    fn expand(&self, group_id: &str, out: &mut Vec<MenuEntry>, depth: usize) {
+    fn expand(&self, group_id: &str, place: Option<&str>, out: &mut Vec<MenuEntry>, depth: usize) {
         let Some(ActionKind::Group { children, .. }) = self.get(group_id).map(|def| &def.kind) else { return };
         if depth > 16 {
             return;
@@ -44,14 +50,14 @@ impl ActionRegistry {
                 // An action without a text gets one when it shows (`copyFrom`, `update`): it
                 // stays, with an empty text, for whoever presents the menu.
                 ActionKind::Action => {
-                    out.push(MenuEntry::Action { id: id.clone(), text: def.text.as_deref().map(strip_mnemonic).unwrap_or_default() });
+                    out.push(MenuEntry::Action { id: id.clone(), text: def.text_at(place).map(strip_mnemonic).unwrap_or_default() });
                 }
-                ActionKind::Group { popup, .. } => {
+                ActionKind::Group { popup, children } => {
                     if *popup {
                         let mut children = Vec::new();
-                        self.expand(id, &mut children, depth + 1);
+                        self.expand(id, place, &mut children, depth + 1);
                         let children = tidy_separators(children);
-                        match (&def.text, children.is_empty()) {
+                        match (def.text_at(place), children.is_empty()) {
                             (Some(text), false) => {
                                 out.push(MenuEntry::Submenu { id: id.clone(), text: strip_mnemonic(text), children });
                             }
@@ -60,13 +66,22 @@ impl ActionRegistry {
                             // presents the menu to fill.
                             (text, true) if def.class.is_some() => out.push(MenuEntry::Submenu {
                                 id: id.clone(),
-                                text: text.as_deref().map(strip_mnemonic).unwrap_or_default(),
+                                text: text.map(strip_mnemonic).unwrap_or_default(),
                                 children,
                             }),
                             _ => {}
                         }
+                    } else if def.class.is_some() && children.is_empty() {
+                        // A group that computes its children, and whether it is a popup, when it
+                        // shows (`GitIgnoreFileActionGroup`): it stays for whoever presents the
+                        // menu to fill.
+                        out.push(MenuEntry::Submenu {
+                            id: id.clone(),
+                            text: def.text_at(place).map(strip_mnemonic).unwrap_or_default(),
+                            children: Vec::new(),
+                        });
                     } else {
-                        self.expand(id, out, depth + 1);
+                        self.expand(id, place, out, depth + 1);
                     }
                 }
             }

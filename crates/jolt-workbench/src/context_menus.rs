@@ -42,6 +42,12 @@ pub(crate) struct FileContext {
     pub vcs: Option<VcsContext>,
     /// Whether the file's editor shows its annotation (`AnnotateToggleAction.isSelected`).
     pub annotated: bool,
+    /// Whether it is the project's own folder.
+    pub is_project_root: bool,
+    /// The selected editor's file (`FileEditorManager.getSelectedFiles`), where it matters.
+    pub active_editor: Option<PathBuf>,
+    /// All the selected files (`VIRTUAL_FILE_ARRAY`) when there are more than `path`.
+    pub selection: Vec<PathBuf>,
 }
 
 /// The file's repository and its state there.
@@ -57,6 +63,12 @@ pub(crate) struct VcsContext {
     pub state: RepositoryState,
     /// "Enable staging area" (`GitVcsApplicationSettings.isStagingAreaEnabled`).
     pub staging: bool,
+    /// Whether git ignores the file (`ChangeListManager.isIgnoredFile`).
+    pub ignored: bool,
+    /// Whether the repository has changes anywhere (`ChangeListManager.getAllChanges`).
+    pub has_changes: bool,
+    /// Whether anything is stashed (`GitStashTracker.isNotEmpty`).
+    pub has_stashes: bool,
 }
 
 impl FileContext {
@@ -69,6 +81,9 @@ impl FileContext {
                 repository.status_of(if relative.as_os_str().is_empty() { Path::new(".") } else { &relative }).unwrap_or_default();
             let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
             let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
+            let has_changes = repository
+                .status_of(Path::new("."))
+                .is_ok_and(|records| records.iter().any(|record| !record.is_untracked() && !record.is_ignored()));
             VcsContext {
                 tracked: is_directory || repository.is_tracked(&relative),
                 untracked,
@@ -76,11 +91,14 @@ impl FileContext {
                 conflicted: records.iter().any(|record| record.is_conflicted()),
                 state: repository.state(),
                 staging,
+                ignored: !relative.as_os_str().is_empty() && repository.is_ignored(&relative),
+                has_changes,
+                has_stashes: repository.has_stashes(),
                 repository,
                 relative,
             }
         });
-        Self { path: path.to_path_buf(), is_directory, vcs, annotated }
+        Self { path: path.to_path_buf(), is_directory, vcs, annotated, is_project_root: false, active_editor: None, selection: Vec::new() }
     }
 
     fn is_file(&self) -> bool {
@@ -88,11 +106,16 @@ impl FileContext {
     }
 }
 
+/// `ActionPlaces.PROJECT_VIEW_POPUP`.
+const PROJECT_VIEW_POPUP: &str = "ProjectViewPopup";
+
 /// The Project view's popup menu (`IdeActions.GROUP_PROJECT_VIEW_POPUP`) for a file or folder.
 pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
-    let new_group = ActionGroups::entries("NewGroup", cx);
-    let git_group = ActionGroups::entries("Git.ContextMenu", cx);
-    present(ActionGroups::entries("ProjectViewPopupMenu", cx), &|item| present_project_view(item, context, &new_group, &git_group))
+    let new_group = ActionGroups::entries_at("NewGroup", PROJECT_VIEW_POPUP, cx);
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", PROJECT_VIEW_POPUP, cx);
+    present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| {
+        present_project_view(item, context, &new_group, &git_group)
+    })
 }
 
 pub(crate) fn new_items(context: &FileContext, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
@@ -113,10 +136,10 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.set_enabled(true);
             item.icon = MenuIcon::Path(jolt_ui::icons::file_types::TEXT.into())
         }
-        // `action.NewScratchFile.text.with.new`, and `CreateDirectoryOrPackageAction` outside
-        // source roots.
+        // `ScratchFileActions.NewFileAction`: its plain text inside the New popup
+        // (`isActionInNewPopupMenu`), "New Scratch File" elsewhere.
         "NewScratchFile" => {
-            item.text = "New Scratch File".into();
+            item.text = "Scratch File".into();
             item.set_enabled(true);
             item.icon = MenuIcon::Path(jolt_ui::icons::file_types::TEXT.into())
         }
@@ -151,12 +174,21 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.set_enabled(!file);
             return !file;
         }
+        // Rename is in the menu itself, and Inline (`BaseRefactoringAction.hideOrDisableAction`)
+        // hides in popups where it can't run, as on files and folders.
         "RefactoringMenu" => {
             item.set_enabled(true);
-            item.text = "Refactor".into()
+            item.text = "Refactor".into();
+            if let Some(children) = &mut item.submenu {
+                children.retain(|child| !matches!(child, MenuEntry::Item(child) if child.id == "RenameElement" || child.id == "Inline"));
+            }
         }
-        "CopyElement" => item.set_enabled(true),
-        "Inline" | "SafeDelete" => {}
+        // `CopyFilesOrDirectoriesHandler.getActionName`.
+        "CopyElement" => {
+            item.set_enabled(true);
+            item.text = if file { "Copy File\u{2026}" } else { "Copy Directory\u{2026}" }.into();
+        }
+        "SafeDelete" => {}
         "Move" => {
             item.set_enabled(true);
             item.text = if file { "Move File\u{2026}" } else { "Move Directory\u{2026}" }.into()
@@ -164,17 +196,41 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "popup@ExpandableBookmarkContextMenu" => {}
         // A file without a bookmark gets one.
         "ToggleBookmark" => item.text = "Add Bookmark".into(),
+        // `DeleteAction`: not the project's own folder.
         "$Delete" => {
             item.text = "Delete\u{2026}".into();
             item.set_enabled(true);
+            return !context.is_project_root;
         }
         "OpenInRightSplit" => {
             item.set_enabled(file);
             return file;
         }
         "OverrideFileTypeAction" => return file,
-        "OpenInAssociatedApplication" if !file => return false,
-        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
+        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, true),
+        // `InspectCodeAction`: any selection in a project.
+        "InspectCode" => {}
+        // `CompareFileWithEditorAction`: a file other than the selected editor's.
+        "CompareFileWithEditor" => return file && context.active_editor.as_deref().is_some_and(|editor| editor != context.path),
+        // `MarkRootActionBase`'s group: a folder's source root types, or excluding the file.
+        "MarkRootGroup" => {
+            item.text = if file { "Mark File As" } else { "Mark Directory As" }.into();
+            let mut roots: Vec<(&str, &str)> = Vec::new();
+            if !file {
+                roots.extend([
+                    ("MarkSourceRootAction", "Sources Root"),
+                    ("MarkSourceRootAction", "Test Sources Root"),
+                    ("MarkSourceRootAction", "Resources Root"),
+                    ("MarkSourceRootAction", "Test Resources Root"),
+                ]);
+            }
+            roots.push(("MarkExcludeRoot", "Excluded"));
+            item.submenu = Some(roots.into_iter().map(|(id, text)| MenuEntry::Item(MenuItem::new(id, text))).collect());
+        }
+        "MarkSourceRootAction" | "MarkExcludeRoot" => {
+            item.enabled = false;
+            item.unported = true;
+        }
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {}
         // `VcsGroupsWrapper`: the file's version control's own group.
         "VcsFileGroupPopup" => {
@@ -200,15 +256,52 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
 
 /// EditorImpl.DefaultPopupHandler uses EditorPopupMenu with ActionPlaces.EDITOR_POPUP.
 /// The generic inspection popup uses a different place, which always shows Cut and Copy.
-pub(crate) fn editor_menu(can_fold: bool, selection: bool, column_mode: bool, cx: &App) -> Vec<MenuEntry> {
-    present(ActionGroups::entries("EditorPopupMenu", cx), &|item| {
-        if item.id.as_ref() == "CollapseSelection" {
-            item.set_enabled(can_fold);
-            true
-        } else {
-            present_editor(item, selection, column_mode)
+/// The editor's popup menu (`EditorPopupMenu`), and the ids of its file actions (the version
+/// control group's), which act on the editor's file.
+pub(crate) fn editor_menu(
+    can_fold: bool,
+    selection: bool,
+    column_mode: bool,
+    file: Option<&FileContext>,
+    cx: &App,
+) -> (Vec<MenuEntry>, std::collections::HashSet<gpui::SharedString>) {
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", "EditorPopup", cx);
+    let mut file_actions = std::collections::HashSet::new();
+    collect_ids(&git_group, &mut file_actions);
+    let entries = present(ActionGroups::entries_at("EditorPopupMenu", "EditorPopup", cx), &|item| {
+        match item.id.as_ref() {
+            "CollapseSelection" => {
+                item.set_enabled(can_fold);
+                true
+            }
+            // `VcsGroupsWrapper`: the file's version control's own group.
+            "VcsFileGroupPopup" => {
+                if file.is_none_or(|file| file.vcs.is_none()) {
+                    return false;
+                }
+                item.text = "Git".into();
+                item.submenu = Some(git_group.clone());
+                item.set_enabled(true);
+                true
+            }
+            // `SelectedBlockHistoryAction`: the editor's selected lines, or its caret's.
+            "Vcs.ShowHistoryForBlock" => file.is_some_and(|file| file.vcs.as_ref().is_some_and(|vcs| vcs.tracked)),
+            id if file_actions.contains(id) => file.is_some_and(|file| present_git(item, file)),
+            _ => present_editor(item, selection, column_mode),
         }
-    })
+    });
+    (entries, file_actions)
+}
+
+fn collect_ids(entries: &[MenuEntry], ids: &mut std::collections::HashSet<gpui::SharedString>) {
+    for entry in entries {
+        if let MenuEntry::Item(item) = entry {
+            ids.insert(item.id.clone());
+            if let Some(children) = &item.submenu {
+                collect_ids(children, ids);
+            }
+        }
+    }
 }
 
 fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bool {
@@ -219,7 +312,8 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
             return selection;
         }
         "$Paste" | "EditorPasteSimple" | "CopyReference" | "Copy.Paste.Special" => item.set_enabled(true),
-        "LocalHistory.ShowSelectionHistory" => return selection,
+        // `ShowSelectionHistoryAction`: shown in the editor, for its selection.
+        "LocalHistory.ShowSelectionHistory" => {}
         "EditorToggleColumnMode" => {
             item.set_enabled(true);
             item.icon = if column_mode { MenuIcon::Checked } else { MenuIcon::Unchecked };
@@ -240,30 +334,35 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         | "GotoSuperMethod"
         | "GotoRelated"
         | "Refactorings.QuickListPopupAction"
-        | "Move"
-        | "CopyElement"
         | "SafeDelete"
         | "CollapseBlock"
         | "LocalHistory.ShowHistory"
+        | "LocalHistory.ShowProjectHistory"
         | "LocalHistory.PutLabel"
         | "RecentChanges" => {}
         "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => {
             item.set_enabled(true)
         }
         id if id.starts_with("Expand") || id.starts_with("Collapse") => item.set_enabled(item.submenu.is_some()),
-        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item),
+        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, false),
+        // `MoveAction` and `CopyElementAction` on the editor's file (`CopyFilesOrDirectoriesHandler.getActionName`).
+        "Move" => item.text = "Move File\u{2026}".into(),
+        "CopyElement" => item.text = "Copy File\u{2026}".into(),
         _ => return false,
     }
     true
 }
 
-fn present_open_in(item: &mut MenuItem) {
+/// The Open In group (`RevealGroup`); `path_popup` where `ShowFilePathAction` calls itself "Path
+/// Popup" (the Project view's, editor tabs' and bookmarks' popups).
+fn present_open_in(item: &mut MenuItem, path_popup: bool) {
     match item.id.as_ref() {
         "RevealGroup" | "OpenInAssociatedApplication" => item.set_enabled(true),
         "RevealIn" => {
             item.text = file_manager_name().into();
             item.set_enabled(true);
         }
+        "ShowFilePath" if path_popup => item.text = "Path Popup".into(),
         _ => {}
     }
 }
@@ -309,8 +408,8 @@ impl TabContext {
 
 /// An editor tab's popup menu (`IdeActions.GROUP_EDITOR_TAB_POPUP`).
 pub(crate) fn editor_tab_menu(context: &TabContext, cx: &App) -> Vec<MenuEntry> {
-    let git_group = ActionGroups::entries("Git.ContextMenu", cx);
-    present(ActionGroups::entries("EditorTabPopupMenu", cx), &|item| present_editor_tab(item, context, &git_group))
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", "EditorTabPopup", cx);
+    present(ActionGroups::entries_at("EditorTabPopupMenu", "EditorTabPopup", cx), &|item| present_editor_tab(item, context, &git_group))
 }
 
 fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry]) -> bool {
@@ -376,9 +475,9 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
         "Scratch.ChangeLanguage" | "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
         // `RenameFileAction`: the Rename dialog for the file.
         "RenameFile" => item.set_enabled(true),
-        // The bookmarks group has no bookmark to act on from a tab.
+        // `ExpandableBookmarkContextMenu`: the file's bookmark, added or removed from its tab.
         "popup@ExpandableBookmarkContextMenu" => {
-            item.set_enabled(false);
+            item.set_enabled(true);
             return true;
         }
         // The file's own actions, as the Project view presents them.
@@ -391,22 +490,26 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
 fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
     let Some(vcs) = &context.vcs else { return false };
     let file = context.is_file();
-    let changed = !vcs.statuses.is_empty();
     match item.id.as_ref() {
         // `CommitFilesAction` gives way to the staging area's actions.
         "CheckinFiles" => {
             item.text = if file { "Commit File\u{2026}" } else { "Commit Directory\u{2026}" }.into();
             return !vcs.staging;
         }
-        // `ScheduleForAdditionAction` with `GitAdd.isStatusForAddition`.
+        // `ScheduleForAdditionAction` with `GitAdd.isStatusForAddition`: an unversioned file, or a
+        // folder that isn't ignored, since git doesn't version folders (`isFileUnversioned`).
         "Git.Add" => {
             item.set_enabled(
                 vcs.untracked
+                    || (context.is_directory && !vcs.ignored)
                     || vcs.statuses.iter().any(|status| {
                         matches!(status, FileStatus::Modified | FileStatus::Conflict | FileStatus::Added | FileStatus::Deleted)
                     }),
             );
         }
+        // `GitIgnoreFileActionGroup` (`IgnoreFileActionGroup.createActionsFor`).
+        "Git.Ignore.File" => return present_ignore_group(item, context, vcs),
+        "IgnoreFileAction" | "CreateNewIgnoreFileAction" | "AddToGitExcludeAction" => {}
         "Git.RemoveFromVcs" => return vcs.tracked,
         // `AnnotateToggleAction`: a tracked file's annotation, a toggle.
         "Annotate" => {
@@ -417,17 +520,24 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
             item.set_enabled(true);
             item.icon = if context.annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
         }
-        // `CompareWithTheSameVersionAction`.
+        // `CompareWithTheSameVersionAction` (`AbstractShowDiffAction.updateDiffAction`): shown with a
+        // version control that diffs, enabled for one file it tracks (`fileInVcsByFileStatus`:
+        // neither unversioned, added nor ignored), changed or not.
         "Compare.SameVersion" => {
             item.text = "Show Diff".into();
-            item.set_enabled(true);
-            return file && vcs.tracked && changed;
+            item.set_enabled(file && vcs.tracked && !vcs.statuses.contains(&FileStatus::Added));
         }
-        "Compare.Selected" | "Show.Current.Revision" => return file && vcs.tracked,
-        "Git.CompareWithBranch" | "Vcs.ShowTabbedFileHistory" => return vcs.tracked,
+        // `CompareWithSelectedRevisionAction` and `ShowBaseRevisionAction`: shown for files and
+        // folders alike.
+        "Compare.Selected" | "Show.Current.Revision" => {}
+        // `GitCompareWithRefAction` and `TabbedShowHistoryAction`: shown with Git, for files it tracks.
+        "Git.CompareWithBranch" | "Vcs.ShowTabbedFileHistory" => {}
+        // `RollbackAction.update`: shown with a version control, enabled while the project has
+        // changes anywhere (`hasReversibleFiles`); for a selection without changes it offers them
+        // all.
         "ChangesView.Revert" => {
-            item.set_enabled(true);
-            return changed;
+            item.text = "Rollback\u{2026}".into();
+            item.set_enabled(vcs.has_changes);
         }
         // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
         "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => {
@@ -440,8 +550,8 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Stash" => item.set_enabled(true),
         // `VcsPushAction` and `CommonUpdateProjectAction`: any repository.
         "Vcs.Push" | "Vcs.UpdateProject" => item.set_enabled(true),
-        // `GitPull`: with a remote.
-        "Git.Pull" => item.set_enabled(vcs.repository.has_remotes()),
+        // `GitPull` (`GitRepositoryAction.update`): any repository, its dialog chooses the remote.
+        "Git.Pull" => item.set_enabled(true),
         // `GitMerge.update`: hidden while merging, enabled on a branch or a detached head.
         "Git.Merge" => {
             item.set_enabled(matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached));
@@ -462,8 +572,9 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Configure.Remotes" => item.set_enabled(true),
         "Git.Clone" => {}
         "Git.Fetch" => {}
-        // `GitUnstash` (`GitRepositoryAction`): any repository.
-        "Git.Unstash" => item.set_enabled(true),
+        // `GitUnstash.update`: disabled while the Stashes tab is hidden, which it is without
+        // stashes (`GitStashUIHandler.isStashTabVisible`).
+        "Git.Unstash" => item.set_enabled(vcs.has_stashes),
         // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
         "Git.Merge.Commit" => {
             item.set_enabled(true);
@@ -494,6 +605,63 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
     true
 }
 
+/// `GitIgnoreFileActionGroup`: for an unversioned file, or a folder that isn't ignored, the
+/// `.gitignore` files that cover it (named from the project's folder), or else a new one in the
+/// repository's root, and `.git/info/exclude` (`AddToGitExcludeAction`). One action shows as
+/// itself (`isPerformGroup`), more as a submenu.
+fn present_ignore_group(item: &mut MenuItem, context: &FileContext, vcs: &VcsContext) -> bool {
+    let unversioned = vcs.untracked || (context.is_directory && !vcs.ignored);
+    if !unversioned {
+        return false;
+    }
+    let root = vcs.repository.root();
+    // `findSuitableIgnoreFiles`: those in a file's folder or a folder above it, for every file.
+    let suitable = |path: &Path| {
+        let mut found = Vec::new();
+        let mut folder = path.parent();
+        while let Some(dir) = folder.filter(|dir| dir.starts_with(root)) {
+            if dir.join(".gitignore").is_file() {
+                found.push(dir.join(".gitignore"));
+            }
+            folder = dir.parent();
+        }
+        found
+    };
+    let selection = if context.selection.is_empty() { std::slice::from_ref(&context.path) } else { context.selection.as_slice() };
+    let mut ignore_files = suitable(&selection[0]);
+    for path in &selection[1..] {
+        let others = suitable(path);
+        ignore_files.retain(|file| others.contains(file));
+    }
+    let mut actions: Vec<MenuItem> = ignore_files
+        .iter()
+        .map(|path| MenuItem::new("IgnoreFileAction", path.strip_prefix(root).unwrap_or(path).display().to_string()))
+        .collect();
+    // `createNewIgnoreFileAction`: none for the root itself (`getCommonIgnoreFileRoot`), nor when
+    // the root has one.
+    if actions.is_empty() && !vcs.relative.as_os_str().is_empty() && !root.join(".gitignore").exists() {
+        actions.push(MenuItem::new("CreateNewIgnoreFileAction", "Add to .gitignore"));
+    }
+    actions.push(MenuItem::new("AddToGitExcludeAction", ".git/info/exclude"));
+    for action in &mut actions {
+        action.enabled = false;
+        action.unported = true;
+        action.icon = MenuIcon::Path(jolt_ui::icons::file_types::IGNORED.into());
+    }
+    match actions.len() {
+        1 => {
+            let action = actions.remove(0);
+            *item = action;
+        }
+        _ => {
+            item.text = "Add to .gitignore".into();
+            item.icon = MenuIcon::Path(jolt_ui::icons::file_types::IGNORED.into());
+            item.submenu = Some(actions.into_iter().map(MenuEntry::Item).collect());
+        }
+    }
+    true
+}
+
 /// What a right click in the Commit tool window's changes tree selected (`ChangesListView`).
 pub(crate) enum ChangesNode {
     /// The changelist, "Changes".
@@ -515,13 +683,14 @@ pub(crate) struct ChangesContext {
 
 /// The changes tree's popup menu (`ChangesViewPopupMenu`).
 pub(crate) fn changes_view_menu(context: &ChangesContext, cx: &App) -> Vec<MenuEntry> {
-    let git_group = ActionGroups::entries("Git.ContextMenu", cx);
-    present(ActionGroups::entries("ChangesViewPopupMenu", cx), &|item| present_changes_view(item, context, &git_group))
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", "ChangesViewPopup", cx);
+    present(ActionGroups::entries_at("ChangesViewPopupMenu", "ChangesViewPopup", cx), &|item| {
+        present_changes_view(item, context, &git_group)
+    })
 }
 
 fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group: &[MenuEntry]) -> bool {
     let single = context.files.len() == 1;
-    let file_node = matches!(context.node, ChangesNode::Change { .. } | ChangesNode::Unversioned);
     let deleted = matches!(context.node, ChangesNode::Change { deleted: true });
     let changelist = matches!(context.node, ChangesNode::Changelist);
     let in_changelist = changelist || matches!(context.node, ChangesNode::Change { .. });
@@ -536,18 +705,20 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
             item.text = "Show Diff in a New Tab".into();
             item.set_enabled(!context.files.is_empty());
         }
+        // `MoveChangesToAnotherListAction`: "Files" with changelists selected.
         "ChangesView.Move" => {
-            item.text = if single { "Move to Another Changelist\u{2026}" } else { "Move Files to Another Changelist\u{2026}" }.into()
+            item.text = if changelist { "Move Files to Another Changelist\u{2026}" } else { "Move to Another Changelist\u{2026}" }.into()
         }
         // `ChangesViewPopupJumpToSourceAction`, as `EditSource`.
+        // A group node's files are the selection too (`VcsTreeModelData.mapToVirtualFile`).
         "ChangesView.EditSource" => {
             item.text = "Jump to Source".into();
-            item.set_enabled(file_node && on_disk);
+            item.set_enabled(!context.files.is_empty() && on_disk);
             return on_disk;
         }
         "CopyReferencePopupGroup" => {
             item.submenu = None;
-            item.set_enabled(file_node);
+            item.set_enabled(!context.files.is_empty());
             return on_disk;
         }
         "$Delete" => {
@@ -555,13 +726,14 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
             return on_disk;
         }
         // `ScheduleForAdditionAction`: unversioned files, or changes `GitAdd` adds.
-        "ChangesView.AddUnversioned" => item.set_enabled(!changelist),
+        "ChangesView.AddUnversioned" => item.set_enabled(true),
         "ChangesView.NewChangeList" | "ChangesView.Rename" => return in_changelist,
         "ChangesView.RemoveChangeList" => return changelist,
         "ChangesView.CreatePatch" | "ChangesView.CreatePatchToClipboard" | "ChangesView.Shelve" => {}
         "ChangesView.Refresh" => item.set_enabled(true),
+        // `LocalHistoryGroup`: one file selected, a group's only file included.
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
-            if !(file_node && on_disk) {
+            if !(single && on_disk) {
                 return false;
             }
         }
@@ -983,7 +1155,15 @@ mod tests {
     #[test]
     fn copies_a_files_paths() {
         let root = Path::new("/work/demo");
-        let context = FileContext { path: root.join("src/main.rs"), is_directory: false, vcs: None, annotated: false };
+        let context = FileContext {
+            path: root.join("src/main.rs"),
+            is_directory: false,
+            vcs: None,
+            annotated: false,
+            is_project_root: false,
+            active_editor: None,
+            selection: Vec::new(),
+        };
         assert_eq!(copy_reference("CopyAbsolutePath", &context, root).as_deref(), Some("/work/demo/src/main.rs"));
         assert_eq!(copy_reference("CopyFileName", &context, root).as_deref(), Some("main.rs"));
         assert_eq!(copy_reference("CopyContentRootPath", &context, root).as_deref(), Some("src/main.rs"));

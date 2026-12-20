@@ -170,6 +170,11 @@ pub enum EditorAreaEvent {
         index: usize,
         position: gpui::Point<Pixels>,
     },
+    /// A file action was chosen in an editor's popup menu, for its file.
+    FileAction {
+        id: gpui::SharedString,
+        path: PathBuf,
+    },
 }
 
 impl gpui::EventEmitter<EditorAreaEvent> for EditorArea {}
@@ -452,14 +457,30 @@ impl EditorArea {
                                     if let Some(line) = gutter {
                                         this.show_gutter_popup(editor, line, position, window, cx);
                                     } else {
+                                        // The editor's file (`CommonDataKeys.VIRTUAL_FILE`), for the
+                                        // menu's file actions.
+                                        let path = this
+                                            .tabs
+                                            .iter()
+                                            .find(|tab| {
+                                                std::iter::once(&tab.content)
+                                                    .chain(tab.mirrors.values())
+                                                    .any(|c| matches!(c, TabContent::Editor(e) if *e == editor))
+                                            })
+                                            .map(|tab| tab.path.clone());
+                                        let file = path.map(|path| {
+                                            let staging = crate::VcsSettings::get(cx).staging_area;
+                                            crate::context_menus::FileContext::read(&path, this.is_annotated(&path, cx), staging)
+                                        });
                                         let ed = editor.read(cx);
-                                        let entries = crate::context_menus::editor_menu(
+                                        let (entries, file_actions) = crate::context_menus::editor_menu(
                                             ed.can_fold_selection(),
                                             ed.has_selection(),
                                             ed.column_mode(),
+                                            file.as_ref(),
                                             cx,
                                         );
-                                        this.show_popup(entries, position, window, cx);
+                                        this.show_editor_popup(entries, file_actions, file.map(|f| f.path), position, window, cx);
                                     }
                                 });
                             });
@@ -716,7 +737,7 @@ impl EditorArea {
         let in_git = jolt_git::Repository::discover(&tab.path).is_some();
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
-        let entries = present(ActionGroups::entries("EditorGutterPopupMenu", cx), &|item| {
+        let entries = present(ActionGroups::entries_at("EditorGutterPopupMenu", "ICON_NAVIGATION_SECONDARY_BUTTON", cx), &|item| {
             match item.id.as_ref() {
                 "Annotate" if in_git => {
                     item.text = "Annotate with Git Blame".into();
@@ -773,20 +794,26 @@ impl EditorArea {
         );
     }
 
-    fn show_popup(
+    /// The editor's popup menu: its file actions (the Git group's) go to the workbench with the
+    /// editor's file, the others to the editor, which takes them or leaves them to the IDE.
+    fn show_editor_popup(
         &mut self,
         entries: Vec<jolt_ui::popup_menu::MenuEntry>,
+        file_actions: std::collections::HashSet<gpui::SharedString>,
+        path: Option<PathBuf>,
         position: gpui::Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The chosen action goes to the editor, which takes it or leaves it to the IDE.
         ContextMenu::show(
             self,
             |this| &mut this.context_menu,
             entries,
             position,
-            |_, id, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
+            move |_, id, window, cx| match &path {
+                Some(path) if file_actions.contains(&id) => cx.emit(EditorAreaEvent::FileAction { id, path: path.clone() }),
+                _ => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
+            },
             window,
             cx,
         );

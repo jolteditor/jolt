@@ -271,6 +271,45 @@ impl Workbench {
         });
         let log_requests = cx.subscribe_in(&log_view, window, |this, _, request: &crate::log_view::LogRequest, window, cx| match request {
             crate::log_view::LogRequest::ContextMenu(position) => this.show_log_menu(*position, window, cx),
+            crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
+                let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
+                let refs = crate::branches_popup::RefsState::read(&repository);
+                let entries = crate::branches_popup::ref_menu(*kind, name, &refs, cx);
+                let (kind, name) = (*kind, name.clone());
+                jolt_ui::popup_menu::ContextMenu::show(
+                    this,
+                    |this| &mut this.context_menu,
+                    entries,
+                    *position,
+                    move |_, id, window, cx| {
+                        let workbench = cx.weak_entity();
+                        crate::branches_popup::run_ref_action(
+                            repository.clone(),
+                            &refs,
+                            workbench,
+                            window.window_handle(),
+                            &id,
+                            kind,
+                            &name,
+                            cx,
+                        );
+                    },
+                    window,
+                    cx,
+                );
+            }
+            crate::log_view::LogRequest::ChangesMenu { selected, position } => {
+                let entries = log_changes_menu(*selected, cx);
+                jolt_ui::popup_menu::ContextMenu::show(
+                    this,
+                    |this| &mut this.context_menu,
+                    entries,
+                    *position,
+                    |_, id, _, _| log::info!("action {id} is not ported yet"),
+                    window,
+                    cx,
+                );
+            }
             crate::log_view::LogRequest::CherryPick => this.apply_commit(true, window, cx),
         });
         let log_diff = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
@@ -283,6 +322,11 @@ impl Workbench {
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
             }
             crate::editor_area::EditorAreaEvent::TabContextMenu { index, position } => this.show_tab_menu(*index, *position, window, cx),
+            crate::editor_area::EditorAreaEvent::FileAction { id, path } => {
+                let annotated = this.editors.read(cx).is_annotated(path, cx);
+                let context = FileContext::read(path, annotated, crate::VcsSettings::get(cx).staging_area);
+                this.perform_on_file(id, &context, window, cx);
+            }
         });
         editors.focus_handle(cx).focus(window, cx);
 
@@ -1597,8 +1641,15 @@ impl Workbench {
         cx.notify();
     }
 
-    fn tool_options(&mut self, tool: &'static str, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(items) = self.tool_options_entries(tool, cx) else { return };
+    fn tool_options(
+        &mut self,
+        tool: &'static str,
+        kind: ToolMenu,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(items) = self.tool_options_entries(tool, kind, cx) else { return };
         self.header_menu_tool = Some(tool);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
@@ -1611,33 +1662,100 @@ impl Workbench {
         );
     }
 
-    /// The gear menu's entries (`ToolWindowImpl.createPopupGroup`), for the docked and the
-    /// floating header alike.
-    pub(super) fn tool_options_entries(&self, tool: &'static str, cx: &App) -> Option<Vec<jolt_ui::popup_menu::MenuEntry>> {
-        use jolt_ui::popup_menu::{ActionShortcuts, MenuEntry, MenuIcon, MenuItem};
-        // ToolWindowImpl.GearActionGroup adds the tool window's secondary actions first.
+    /// A tool window's menus, for the docked and the floating header alike: the gear's
+    /// (`ToolWindowImpl.createPopupGroup(true)`), the header's and a content tab's
+    /// (`ToolWindowContentUi.showContextMenu`: `ToolWindowContextMenu`, the tab's actions, then
+    /// `createPopupGroup(false)`), and the stripe button's (`ToolWindowStripeButtonPopup`).
+    pub(super) fn tool_options_entries(&self, tool: &'static str, kind: ToolMenu, cx: &App) -> Option<Vec<jolt_ui::popup_menu::MenuEntry>> {
+        use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, MenuEntry, MenuIcon, MenuItem};
         let current = self.tool_windows.iter().find(|tw| tw.id == tool)?;
         let anchor = current.anchor;
-        let mut items = if tool == layout::PROJECT { self.project_view.read(cx).options(cx) } else { vec![] };
+        // `ToolWindowMoveAction`: each place with its icon, the current one disabled.
         let moves = [
-            ("Left Top", Anchor::Left, false),
-            ("Left Bottom", Anchor::Left, true),
-            ("Bottom Left", Anchor::Bottom, false),
-            ("Bottom Right", Anchor::Bottom, true),
-            ("Right Bottom", Anchor::Right, true),
-            ("Right Top", Anchor::Right, false),
+            ("Left Top", Anchor::Left, false, jolt_ui::icons::actions::MOVE_TO_LEFT_TOP),
+            ("Left Bottom", Anchor::Left, true, jolt_ui::icons::actions::MOVE_TO_LEFT_BOTTOM),
+            ("Bottom Left", Anchor::Bottom, false, jolt_ui::icons::actions::MOVE_TO_BOTTOM_LEFT),
+            ("Bottom Right", Anchor::Bottom, true, jolt_ui::icons::actions::MOVE_TO_BOTTOM_RIGHT),
+            ("Right Bottom", Anchor::Right, true, jolt_ui::icons::actions::MOVE_TO_RIGHT_BOTTOM),
+            ("Right Top", Anchor::Right, false, jolt_ui::icons::actions::MOVE_TO_RIGHT_TOP),
         ];
         let mut dock = MenuItem::new("ToolWindowMove", "Move to");
         dock.submenu = Some(
             moves
                 .iter()
-                .map(|&(label, side, split)| {
+                .map(|&(label, side, split, path)| {
                     let mut item = MenuItem::new(label, label);
-                    item.icon = if side == anchor && split == current.split { MenuIcon::Checked } else { MenuIcon::Unchecked };
+                    item.icon = MenuIcon::Path(path.into());
+                    item.set_enabled(!(side == anchor && split == current.split));
                     MenuEntry::Item(item)
                 })
                 .collect(),
         );
+        // `ToolWindowStripeButtonPopup`: Hide, Move to, Show Tool Window Names.
+        if kind == ToolMenu::Stripe {
+            return Some(vec![
+                MenuEntry::Item(MenuItem::new("HideToolWindowStripeButton", "Hide")),
+                MenuEntry::Separator,
+                MenuEntry::Item(dock),
+                MenuEntry::Separator,
+                // `ToolWindowShowNamesAction`: the stripe buttons' names under their icons.
+                MenuEntry::Item(MenuItem {
+                    enabled: false,
+                    unported: true,
+                    icon: MenuIcon::Unchecked,
+                    ..MenuItem::new("ToolWindowShowNamesAction", "Show Tool Window Names")
+                }),
+            ]);
+        }
+        // `ActionPlaces.TOOLWINDOW_POPUP`, `TOOLWINDOW_HEADER_EMPTY_SPACE_POPUP` and
+        // `TOOLWINDOW_TAB_POPUP`: the texts the actions override there.
+        let place = match kind {
+            ToolMenu::Gear | ToolMenu::Stripe => "ToolwindowPopup",
+            ToolMenu::Header => "ToolwindowHeaderEmptySpacePopup",
+            ToolMenu::Tab => "ToolwindowTabPopup",
+        };
+        let mut items = Vec::new();
+        // A content tab's actions (`initContentActionGroup`): the Log tab can't close, and is
+        // the only one.
+        if kind == ToolMenu::Tab {
+            for (id, text) in [("TW.CloseAllTabs", "Close All Tabs"), ("TW.CloseOtherTabs", "Close Other Tabs")] {
+                let mut item = MenuItem::new(id, text);
+                item.set_enabled(false);
+                items.push(MenuEntry::Item(item));
+            }
+            items.push(MenuEntry::Separator);
+            for (id, text) in [("NextTab", "Select Next Tab"), ("PreviousTab", "Select Previous Tab")] {
+                let mut item = MenuItem::new(id, text);
+                item.shortcut = ActionShortcuts::text(id, cx);
+                item.set_enabled(false);
+                items.push(MenuEntry::Item(item));
+            }
+            items.push(MenuEntry::Separator);
+        }
+        // `GearActionGroup`: the tool window's own gear actions first (`additionalGearActions`).
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        let present_gear = |item: &mut MenuItem| {
+            match item.id.as_ref() {
+                // `ShowOnDoubleClickToggleAction`: a changes tree's double click shows the diff, as
+                // `VcsApplicationSettings.SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK` does by default.
+                "CommitView.ShowOnDoubleClick.EditorPreview" => item.icon = MenuIcon::Checked,
+                "CommitView.ShowOnDoubleClick.Source" => item.icon = MenuIcon::Unchecked,
+                // `GitStageEnableAction`/`GitStageDisableAction`: the changes' display.
+                "Git.Stage.Enable" => item.icon = if staging { MenuIcon::Checked } else { MenuIcon::Unchecked },
+                "Git.Stage.Disable" => item.icon = if staging { MenuIcon::Unchecked } else { MenuIcon::Checked },
+                _ => {}
+            }
+            true
+        };
+        let additional = match tool {
+            layout::PROJECT => self.project_view.read(cx).options(cx),
+            "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
+            VCS_TOOL_WINDOW => {
+                jolt_ui::popup_menu::present(ActionGroups::entries_at("LocalChangesView.GearActions", place, cx), &present_gear)
+            }
+            _ => Vec::new(),
+        };
+        items.extend(additional);
         // `TW.ViewModeGroup` (`ToolWindowViewModeAction.ViewMode`), ActionsBundle `action.*Mode.text`:
         // Dock Pinned and Float work; the others are unported.
         let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
@@ -1665,38 +1783,64 @@ impl Workbench {
         // The Project view's options already hold it, working.
         let has_speed_search = items.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.text.as_ref() == "Speed Search"));
         if !has_speed_search {
-            if !items.is_empty() {
+            if matches!(items.last(), Some(MenuEntry::Item(_))) {
                 items.push(MenuEntry::Separator);
             }
-            items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("SpeedSearch", "Speed Search") }));
+            items.push(MenuEntry::Item(MenuItem {
+                enabled: false,
+                unported: true,
+                shortcut: ActionShortcuts::text("SpeedSearch", cx),
+                ..MenuItem::new("SpeedSearch", "Speed Search")
+            }));
         }
         items.push(MenuEntry::Separator);
         items.push(MenuEntry::Item(mode));
         items.push(MenuEntry::Item(dock));
+        // `ResizeActionGroup`: the four stretches and Maximize Tool Window.
         let mut resize = MenuItem::new("Resize", "Resize");
-        resize.submenu = Some(
-            [
-                ("ResizeToolWindowLeft", "Stretch to Left", false),
-                ("ResizeToolWindowRight", "Stretch to Right", false),
-                ("ResizeToolWindowUp", "Stretch to Top", true),
-                ("ResizeToolWindowDown", "Stretch to Bottom", true),
-            ]
-            .into_iter()
-            .map(|(id, label, vertical)| {
-                let mut item = MenuItem::new(id, label);
-                item.shortcut = ActionShortcuts::text(id, cx);
-                item.set_enabled(vertical == (anchor == Anchor::Bottom));
-                MenuEntry::Item(item)
-            })
-            .collect(),
-        );
+        let mut stretches: Vec<MenuEntry> = [
+            ("ResizeToolWindowLeft", "Stretch to Left", false),
+            ("ResizeToolWindowRight", "Stretch to Right", false),
+            ("ResizeToolWindowUp", "Stretch to Top", true),
+            ("ResizeToolWindowDown", "Stretch to Bottom", true),
+        ]
+        .into_iter()
+        .map(|(id, label, vertical)| {
+            let mut item = MenuItem::new(id, label);
+            item.shortcut = ActionShortcuts::text(id, cx);
+            item.set_enabled(vertical == (anchor == Anchor::Bottom));
+            MenuEntry::Item(item)
+        })
+        .collect();
+        stretches.push(MenuEntry::Item(MenuItem {
+            enabled: false,
+            unported: true,
+            shortcut: ActionShortcuts::text("MaximizeToolWindow", cx),
+            ..MenuItem::new("MaximizeToolWindow", "Maximize Tool Window")
+        }));
+        resize.submenu = Some(stretches);
         items.push(MenuEntry::Item(resize));
         items.push(MenuEntry::Separator);
         items.push(MenuEntry::Item(MenuItem::new("RemoveStripeButton", "Remove from Sidebar")));
-        // `ToolWindowImpl.createPopupGroup` ends with `HelpAction`, IntelliJ's web help.
-        items.push(MenuEntry::Separator);
-        items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("HelpTopics", "Help") }));
+        // `createPopupGroup(isGearPopup)`: Hide in the header's and tabs' menus, not the gear's.
+        if kind != ToolMenu::Gear {
+            items.push(MenuEntry::Separator);
+            let mut hide = MenuItem::new("HideAction", "Hide");
+            hide.shortcut = ActionShortcuts::text("HideActiveWindow", cx);
+            items.push(MenuEntry::Item(hide));
+        }
+        // `ToolWindowImpl.HelpAction`: IntelliJ's web help, where the tool window has a help topic
+        // (the Git tool window has none).
+        if tool != VCS_TOOL_WINDOW {
+            items.push(MenuEntry::Separator);
+            items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("HelpTopics", "Help") }));
+        }
         Some(items)
+    }
+
+    /// The files with unsaved changes in the editors.
+    pub(crate) fn unsaved_files(&self, cx: &App) -> Vec<PathBuf> {
+        self.editors.read(cx).unsaved_paths()
     }
 
     /// Runs a gear menu choice in the main window.
@@ -1721,6 +1865,11 @@ impl Workbench {
         ];
         if id == "FloatMode" {
             self.float_tool(tool, window, cx);
+            return;
+        }
+        // `HideToolWindowStripeButton` and the header's `HideAction`.
+        if id == "HideToolWindowStripeButton" || id == "HideAction" {
+            self.hide_tool_window(tool, window, cx);
             return;
         }
         if id == "DockPinnedMode" {
@@ -1803,7 +1952,15 @@ impl Workbench {
     fn project_new(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
         // NewGroup needs the destination only. Avoid querying Git on the UI thread.
-        let context = FileContext { path: path.to_owned(), is_directory: path.is_dir(), annotated: false, vcs: None };
+        let context = FileContext {
+            path: path.to_owned(),
+            is_directory: path.is_dir(),
+            annotated: false,
+            vcs: None,
+            is_project_root: false,
+            active_editor: None,
+            selection: Vec::new(),
+        };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
         self.header_menu_tool = Some(layout::PROJECT);
@@ -1828,7 +1985,9 @@ impl Workbench {
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let context = FileContext::read(&path, annotated, staging);
+        let mut context = FileContext::read(&path, annotated, staging);
+        context.is_project_root = path == self.root;
+        context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
         let mut entries = context_menus::project_view_menu(&context, cx);
         self.present_fetch(&mut entries, cx);
         jolt_ui::popup_menu::ContextMenu::show(
@@ -1890,14 +2049,21 @@ impl Workbench {
     /// The changes tree's popup menu (`ChangesViewPopupMenu`) for its selection.
     fn show_changes_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((node, files)) = self.commit_view.read(cx).changes_selection(cx) else { return };
-        // A file's own state for its Git actions; a group's, as the project's folder.
-        let path = match (&node, files.as_slice()) {
-            (ChangesNode::Change { .. } | ChangesNode::Unversioned, [file]) => file.clone(),
+        // The selection's files (`VIRTUAL_FILE_ARRAY`): one file's own state for its Git actions,
+        // more as the project's folder.
+        let path = match files.as_slice() {
+            [file] => file.clone(),
             _ => self.commit_view.read(cx).root().to_path_buf(),
         };
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let context = ChangesContext { node, files, file: FileContext::read(&path, annotated, staging) };
+        let mut file = FileContext::read(&path, annotated, staging);
+        if let (ChangesNode::UnversionedGroup, Some(vcs)) = (&node, &mut file.vcs) {
+            vcs.tracked = false;
+            vcs.untracked = true;
+        }
+        file.selection = files.clone();
+        let context = ChangesContext { node, files, file };
         let entries = context_menus::changes_view_menu(&context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
@@ -2572,20 +2738,58 @@ impl Workbench {
         let Some(commit) = self.log_view.read(cx).selected_commit().cloned() else { return };
         // `VcsCherryPickAction` and `GitRevertAction` don't take merge commits.
         let merge = commit.parents.len() > 1;
-        let entries = jolt_ui::popup_menu::present(jolt_ui::popup_menu::ActionGroups::entries("Vcs.Log.ContextMenu", cx), &|item| {
-            match item.id.as_ref() {
-                "Vcs.CopyRevisionNumberAction" | "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.set_enabled(true),
-                // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle
-                // `cherry.pick.action.text`).
-                "Vcs.CherryPick" => {
-                    item.text = "Cherry-Pick".into();
-                    item.set_enabled(!merge);
+        let branches = self.log_view.read(cx).checkout_branches(&commit.hash);
+        let short = commit.hash.chars().take(8).collect::<String>();
+        let entries = jolt_ui::popup_menu::present(
+            jolt_ui::popup_menu::ActionGroups::entries_at("Vcs.Log.ContextMenu", "Vcs.Log.ContextMenu", cx),
+            &|item| {
+                use jolt_ui::popup_menu::{MenuEntry, MenuItem};
+                match item.id.as_ref() {
+                    // `GitCheckoutActionGroup`: the commit's other local branches and the revision, in
+                    // a submenu when there are branches, else the revision alone (Checkout Revision,
+                    // `GitCheckoutRevisionAction`'s own text).
+                    "Git.CheckoutGroup" => {
+                        if branches.is_empty() {
+                            *item =
+                                MenuItem { enabled: false, unported: true, ..MenuItem::new("Git.CheckoutRevision", "Checkout Revision") };
+                        } else {
+                            let mut children: Vec<MenuEntry> = branches
+                                .iter()
+                                .map(|branch| {
+                                    MenuEntry::Item(MenuItem {
+                                        enabled: false,
+                                        unported: true,
+                                        ..MenuItem::new("GitCheckoutAction", branch.clone())
+                                    })
+                                })
+                                .collect();
+                            children.push(MenuEntry::Item(MenuItem {
+                                enabled: false,
+                                unported: true,
+                                ..MenuItem::new("Git.CheckoutRevision", format!("Revision '{short}'"))
+                            }));
+                            item.text = "Checkout".into();
+                            item.submenu = Some(children);
+                        }
+                    }
+                    "Git.CheckoutRevision" | "GitCheckoutAction" => {}
+                    // `VcsLogCompareRevisionsAction` and `GitSquashLogAction` take two commits or more.
+                    "Vcs.Log.CompareRevisions" | "Git.Squash.Commits" => return false,
+                    // `GitDropLogAction`: `rebase.log.drop.action.custom.text` for one commit.
+                    "Git.Drop.Commits" => item.text = "Drop Commit".into(),
+                    "Vcs.CopyRevisionNumberAction" | "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.set_enabled(true),
+                    // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle
+                    // `cherry.pick.action.text`).
+                    "Vcs.CherryPick" => {
+                        item.text = "Cherry-Pick".into();
+                        item.set_enabled(!merge);
+                    }
+                    "Git.Revert.In.Log" => item.set_enabled(!merge),
+                    _ => {}
                 }
-                "Git.Revert.In.Log" => item.set_enabled(!merge),
-                _ => {}
-            }
-            true
-        });
+                true
+            },
+        );
         jolt_ui::popup_menu::ContextMenu::show(
             self,
             |this| &mut this.context_menu,
@@ -2926,7 +3130,9 @@ impl Workbench {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| this.tool_options(id, event.position, window, cx)),
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.tool_options(id, ToolMenu::Stripe, event.position, window, cx)
+                }),
             )
             .relative()
             // Where the button is, for the balloons that point at it.
@@ -2995,6 +3201,14 @@ impl Workbench {
         let header = div()
             .id(SharedString::from(format!("drag-header-{id}")))
             .when(!in_float, |header| header.on_drag(docking::ToolDrag(id), |_, _, _, cx| cx.new(|_| DividerDrag)))
+            // `ToolWindowContentUi`'s `PopupHandler` on the header's empty space and title.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.tool_options(id, ToolMenu::Header, event.position, window, cx)
+                }),
+            )
             .when(merged, |header| {
                 // `EmptyBorder(0, leadingInset - headerX, 0, 0)`: with Islands the header starts
                 // after its holder's inset.
@@ -3060,16 +3274,33 @@ impl Workbench {
                     // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the
                     // drop-down of the other tab actions.
                     .when(id == "Version Control", |header| {
-                        header.child(ContentTab::new("vcs-tab-log", "Log").selected(true).active(active)).child(
-                            div()
-                                .flex_none()
-                                .when(!icons_visible, |d| d.hidden())
-                                .self_start()
-                                .mt(((header_height - button_size) / 2.).floor())
-                                .flex()
-                                .child(ActionButton::new("vcs-add-tab", general::ADD).unported())
-                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
-                        )
+                        header
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    // A content tab's `PopupHandler`: its own menu.
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.tool_options(id, ToolMenu::Tab, event.position, window, cx)
+                                        }),
+                                    )
+                                    .child(ContentTab::new("vcs-tab-log", "Log").selected(true).active(active)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .when(!icons_visible, |d| d.hidden())
+                                    .self_start()
+                                    .mt(((header_height - button_size) / 2.).floor())
+                                    .flex()
+                                    .child(ActionButton::new("vcs-add-tab", general::ADD).unported())
+                                    .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
+                            )
                     }),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
@@ -3134,9 +3365,9 @@ impl Workbench {
                     .child({
                         let button =
                             ActionButton::new(SharedString::from(format!("{id}-options")), general::MORE_VERTICAL).tooltip("Options");
-                        button.on_click(
-                            cx.listener(move |this, event: &ClickEvent, window, cx| this.tool_options(id, event.position(), window, cx)),
-                        )
+                        button.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.tool_options(id, ToolMenu::Gear, event.position(), window, cx)
+                        }))
                     })
                     .child(
                         ActionButton::new(SharedString::from(format!("{id}-hide")), general::HIDE)
@@ -3306,8 +3537,159 @@ impl Workbench {
         }
         // The editor widgets: caret position, line separator, encoding, indent.
         let widgets = self.editors.read(cx).status_widgets(None, cx);
-        status_bar::render(crumbs, widgets, &self.editors, cx)
+        div()
+            .w_full()
+            .flex_none()
+            // `IdeStatusBarImpl`'s `PopupHandler`: `StatusBarWidgetsActionGroup` at `STATUS_BAR_PLACE`.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    let entries = status_bar_menu();
+                    jolt_ui::popup_menu::ContextMenu::show(
+                        this,
+                        |this| &mut this.context_menu,
+                        entries,
+                        event.position,
+                        |_, id, _, _| log::info!("action {id} is not ported yet"),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .child(status_bar::render(crumbs, widgets, &self.editors, cx))
     }
+}
+
+/// The log's changes browser popup (`VcsLogChangesBrowser`: its Show Diff, then
+/// `Vcs.Log.ChangesBrowser.Popup`), for the selected changes; none of it works yet.
+fn log_changes_menu(selected: bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, MenuEntry, MenuItem};
+    let mut entries = vec![MenuEntry::Item(MenuItem {
+        enabled: false,
+        unported: true,
+        shortcut: ActionShortcuts::text("Diff.ShowDiff", cx),
+        ..MenuItem::new("Diff.ShowDiff", "Show Diff")
+    })];
+    entries.extend(jolt_ui::popup_menu::present(
+        ActionGroups::entries_at("Vcs.Log.ChangesBrowser.Popup", "Vcs.Log.ChangesBrowser.Popup", cx),
+        &|item| match item.id.as_ref() {
+            // `ShowChangesFromParentsAction`: a toggle, off by default.
+            "Vcs.Log.ShowChangesFromParents" => {
+                item.icon = jolt_ui::popup_menu::MenuIcon::Unchecked;
+                true
+            }
+            // `OpenRepositoryVersionAction`'s text (VcsBundle `open.repository.version.text`).
+            "Vcs.OpenRepositoryVersion" => {
+                item.text = "Open Repository Version".into();
+                true
+            }
+            // Shown for selected changes only, as the reference build shows them.
+            "Vcs.EditSource"
+            | "Git.InMemory.Extract.Selected.Changes"
+            | "Git.Drop.Selected.Changes"
+            | "Vcs.GetVersion"
+            | "Vcs.ShowHistoryForRevision" => selected,
+            _ => true,
+        },
+    ));
+    entries
+}
+
+/// The main toolbar's popup menu (`CustomizationUtil.installToolbarCustomizationHandler` with
+/// `ToolbarPopupActions.MainToolbarNewUI`): Customize Toolbar…, the quick actions to add
+/// (`ToolbarAddQuickActionInfo`s: `MainToolbarQuickActions.kt` and Git's `GitQuickActions.kt`, by
+/// their groups' order), the project color (`ChangeProjectColorActionGroup`, the current one
+/// marked), the project icon and the gradient (`UseProjectColorsCheckboxAction`). None work yet.
+fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
+    let unported = |id: &str, text: &str| MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new(id, text) });
+    let icon = |reference: &str| jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
+    let mut quick = MenuItem::new("MainToolbarQuickActions", "Add Action to Main Toolbar");
+    quick.submenu = Some(
+        [
+            ("Back / Forward", "AllIcons.Actions.Back"),
+            ("Update Project / Push", "AllIcons.Actions.CheckOut"),
+            ("Commit\u{2026}", "AllIcons.Actions.Commit"),
+            ("Show History\u{2026}", "AllIcons.Vcs.History"),
+            ("Rollback\u{2026}", "AllIcons.Diff.Revert"),
+            ("Build", "AllIcons.Actions.Compile"),
+            ("Save All", "AllIcons.Actions.MenuSaveall"),
+        ]
+        .into_iter()
+        .map(|(text, reference)| {
+            MenuEntry::Item(MenuItem {
+                enabled: false,
+                unported: true,
+                icon: icon(reference),
+                ..MenuItem::new("ToolbarAddQuickActionsAction", text)
+            })
+        })
+        .collect(),
+    );
+    // `ChangeProjectColorActionGroup.getChildren`: the palette's names in its order, by index.
+    let mut colors: Vec<MenuEntry> =
+        [("Amber", 0), ("Rust", 1), ("Olive", 2), ("Grass", 8), ("Ocean", 7), ("Sky", 3), ("Cobalt", 4), ("Violet", 6), ("Plum", 5)]
+            .into_iter()
+            .map(|(name, index)| {
+                // `action.ChangeProjectColorAction.Current.title`.
+                let text = if index + 1 == color_index { format!("{name} (Current)") } else { name.to_owned() };
+                unported("ChangeProjectColorAction", &text)
+            })
+            .collect();
+    colors.push(MenuEntry::Separator);
+    colors.push(unported("ChooseCustomProjectColorAction", "Custom Color\u{2026}"));
+    let mut color = MenuItem::new("ChangeProjectColorActionGroup", "Change Project Color");
+    color.submenu = Some(colors);
+    vec![
+        unported("CustomizeMainToolbarAction", "Customize Toolbar\u{2026}"),
+        MenuEntry::Item(quick),
+        MenuEntry::Separator,
+        MenuEntry::Item(color),
+        unported("WelcomeScreen.ChangeProjectIcon", "Set Custom Project Icon\u{2026}"),
+        MenuEntry::Item(MenuItem {
+            icon: MenuIcon::Checked,
+            ..MenuItem { enabled: false, unported: true, ..MenuItem::new("ColoredHeaderAction", "Show Project Gradient") }
+        }),
+    ]
+}
+
+/// `StatusBarWidgetsActionGroup` (`ViewStatusBarWidgetsGroup`) at the status bar: Status Text,
+/// the navigation bar's place (`NavBarLocationGroup`, the New UI's), then a toggle for each
+/// configurable widget in the order their factories register (`StatusBarWidgetsManager`), checked
+/// while it shows. A dev build's Dev Build Info isn't a release's. None of them work yet.
+fn status_bar_menu() -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
+    let toggle = |id: &str, text: &str, checked: bool| {
+        MenuEntry::Item(MenuItem {
+            enabled: false,
+            unported: true,
+            icon: if checked { MenuIcon::Checked } else { MenuIcon::Unchecked },
+            ..MenuItem::new(id, text)
+        })
+    };
+    let mut navigation_bar = MenuItem::new("NavbarLocationGroup", "Navigation Bar");
+    navigation_bar.submenu = Some(vec![
+        toggle("NavBarLocationTop", "Top", false),
+        toggle("NavBarLocationBottom", "In Status Bar", true),
+        toggle("NavBarLocationHide", "Don't Show", false),
+        MenuEntry::Separator,
+        toggle("ShowMembersInNavigationBar", "Show Members", true),
+    ]);
+    vec![
+        toggle("StatusTextModeAction", "Status Text", false),
+        MenuEntry::Item(navigation_bar),
+        MenuEntry::Separator,
+        toggle("StatusBarWidgets.Toggle.VfsRefresh", "File System Sync", false),
+        toggle("StatusBarWidgets.Toggle.Position", "Line:Column Number", true),
+        toggle("StatusBarWidgets.Toggle.LanguageServiceStatusBarWidget", "Language Services", true),
+        toggle("StatusBarWidgets.Toggle.LineSeparator", "Line Separator", true),
+        toggle("StatusBarWidgets.Toggle.Encoding", "File Encoding", true),
+        toggle("StatusBarWidgets.Toggle.PowerSaveMode", "Power Save Mode", false),
+        toggle("StatusBarWidgets.Toggle.CodeStyleStatusBarWidget", "Indentation", true),
+        toggle("StatusBarWidgets.Toggle.git", "Git Branch", false),
+        toggle("StatusBarWidgets.Toggle.ReadOnlyAttribute", "Read-Only Attribute", true),
+        toggle("StatusBarWidgets.Toggle.Memory", "Memory Indicator", false),
+    ]
 }
 
 /// The divider being dragged, by the docked area it resizes.
@@ -3480,7 +3862,28 @@ impl Render for Workbench {
             .font_features(jolt_ui::fonts::ui_font_features())
             .text_size(font_size)
             .text_color(foreground)
-            .child(toolbar)
+            // `MyActionToolbarImpl.installPopupHandler`: the customization menu on every part of
+            // the main toolbar.
+            .child(
+                div()
+                    .flex_none()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                            let entries = main_toolbar_menu(this.toolbar.color_index());
+                            jolt_ui::popup_menu::ContextMenu::show(
+                                this,
+                                |this| &mut this.context_menu,
+                                entries,
+                                event.position,
+                                |_, id, _, _| log::info!("action {id} is not ported yet"),
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(toolbar),
+            )
             .child(
                 div()
                     .flex()
@@ -3515,6 +3918,19 @@ impl Render for Workbench {
             .child(self.render_status_bar(cx))
             .children(self.context_menu.render(window))
     }
+}
+
+/// Which of a tool window's menus to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToolMenu {
+    /// The header's gear (Options) button.
+    Gear,
+    /// A right click on the header's title or empty space.
+    Header,
+    /// A right click on a content tab.
+    Tab,
+    /// A right click on the stripe button.
+    Stripe,
 }
 
 /// What a branch operation does (`GitBranchCheckoutOperation`'s choices).

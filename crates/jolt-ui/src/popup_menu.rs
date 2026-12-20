@@ -122,15 +122,21 @@ pub enum MenuIcon {
 #[derive(Clone)]
 pub struct ActionGroups(pub std::rc::Rc<GroupEntries>);
 
-/// A group's entries by its id.
-pub type GroupEntries = dyn Fn(&str) -> Vec<MenuEntry>;
+/// A group's entries by its id, with the texts its actions override at a place.
+pub type GroupEntries = dyn Fn(&str, Option<&str>) -> Vec<MenuEntry>;
 
 impl gpui::Global for ActionGroups {}
 
 impl ActionGroups {
     /// The entries of a group, or none when the app has not set the groups.
     pub fn entries(group: &str, cx: &App) -> Vec<MenuEntry> {
-        cx.try_global::<Self>().map(|groups| (groups.0)(group)).unwrap_or_default()
+        cx.try_global::<Self>().map(|groups| (groups.0)(group, None)).unwrap_or_default()
+    }
+
+    /// The entries of a group shown at `place` (an `ActionPlaces` value): the texts its actions
+    /// override there (`<override-text place>`).
+    pub fn entries_at(group: &str, place: &str, cx: &App) -> Vec<MenuEntry> {
+        cx.try_global::<Self>().map(|groups| (groups.0)(group, Some(place))).unwrap_or_default()
     }
 }
 
@@ -169,6 +175,62 @@ pub enum PopupMenuEvent {
     Dismissed,
 }
 
+thread_local! {
+    /// The popup menus made, for `describe_open`.
+    static OPEN_MENUS: std::cell::RefCell<Vec<gpui::WeakEntity<PopupMenu>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The entries of the popup menus and list popups that are alive (shown, or kept by a view until it
+/// shows another), oldest first, for development tools: one line per entry, indented by submenu
+/// depth, as `TEXT[ >]\t[SHORTCUT]\t(disabled,checked,unported)\t#ID`, `---` for a separator.
+pub fn describe_open(cx: &App) -> Vec<String> {
+    fn walk(entries: &[MenuEntry], depth: usize, out: &mut String) {
+        for entry in entries {
+            let indent = "  ".repeat(depth);
+            match entry {
+                MenuEntry::Separator => out.push_str(&format!("{indent}---\n")),
+                MenuEntry::Item(item) => {
+                    let mut flags = Vec::new();
+                    if !item.enabled {
+                        flags.push("disabled");
+                    }
+                    if item.icon == MenuIcon::Checked {
+                        flags.push("checked");
+                    }
+                    if item.unported {
+                        flags.push("unported");
+                    }
+                    out.push_str(&describe_line(&indent, &item.text, item.submenu.is_some(), item.shortcut.as_deref(), &flags, &item.id));
+                    if let Some(children) = &item.submenu {
+                        walk(children, depth + 1, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>()) {
+        let mut text = String::new();
+        walk(&menu.read(cx).entries, 0, &mut text);
+        out.push(text);
+    }
+    out.extend(crate::list_popup::describe_open(cx));
+    out
+}
+
+/// A line of `describe_open`.
+pub(crate) fn describe_line(indent: &str, text: &str, submenu: bool, shortcut: Option<&str>, flags: &[&str], id: &str) -> String {
+    let mut line = format!("{indent}{text}{}", if submenu { " >" } else { "" });
+    if let Some(shortcut) = shortcut.filter(|shortcut| !shortcut.is_empty()) {
+        line.push_str(&format!("\t[{shortcut}]"));
+    }
+    if !flags.is_empty() {
+        line.push_str(&format!("\t({})", flags.join(",")));
+    }
+    line.push_str(&format!("\t#{id}\n"));
+    line
+}
+
 /// A popup menu and the state of its open submenus.
 pub struct PopupMenu {
     entries: Vec<MenuEntry>,
@@ -193,6 +255,10 @@ impl Focusable for PopupMenu {
 impl PopupMenu {
     /// A menu to show at a window position, as a click shows one.
     pub fn new(entries: Vec<MenuEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
+        OPEN_MENUS.with_borrow_mut(|menus| {
+            menus.retain(|menu| menu.upgrade().is_some());
+            menus.push(cx.weak_entity());
+        });
         Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, focus_handle: cx.focus_handle() }
     }
 
@@ -958,6 +1024,11 @@ fn tidy(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
             }
             MenuEntry::Item(mut item) => {
                 item.submenu = item.submenu.map(tidy);
+                // A group that would compute its children, left without any
+                // (`hideIfNoVisibleChildren`).
+                if item.submenu.as_ref().is_some_and(Vec::is_empty) {
+                    continue;
+                }
                 out.push(MenuEntry::Item(item));
             }
         }

@@ -173,3 +173,9 @@ platform/icons/src/expui/toolwindows/debug.svg
 # ToggleReadOnlyAttributePanel (AllIcons.Ide.Readonly and Readwrite)
 platform/icons/src/expui/general/locked.svg
 platform/icons/src/expui/general/unlocked.svg
+platform/icons/src/expui/actions/moveToLeftTop.svg
+platform/icons/src/expui/actions/moveToLeftBottom.svg
+platform/icons/src/expui/actions/moveToBottomLeft.svg
+platform/icons/src/expui/actions/moveToBottomRight.svg
+platform/icons/src/expui/actions/moveToRightBottom.svg
+platform/icons/src/expui/actions/moveToRightTop.svg

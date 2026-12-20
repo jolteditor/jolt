@@ -138,6 +138,11 @@ impl EditorArea {
         }
     }
 
+    /// The files whose editors have unsaved changes.
+    pub(crate) fn unsaved_paths(&self) -> Vec<PathBuf> {
+        self.tabs.iter().filter(|tab| tab.dirty()).map(|tab| tab.path.clone()).collect()
+    }
+
     pub(crate) fn save_all(&mut self, automatic: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.prompting {
             return false;

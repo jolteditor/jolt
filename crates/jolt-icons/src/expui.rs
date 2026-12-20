@@ -50,6 +50,15 @@ icons! {
         CLOSE_SMALL = "expui/general/closeSmall.svg",
         CLOSE_SMALL_HOVERED = "expui/general/closeSmallHovered.svg",
     }
+    actions {
+        // `ToolWindowMoveAction.Anchor.getIcon` (`AllIcons.Actions.MoveTo*`).
+        MOVE_TO_LEFT_TOP = "expui/actions/moveToLeftTop.svg",
+        MOVE_TO_LEFT_BOTTOM = "expui/actions/moveToLeftBottom.svg",
+        MOVE_TO_BOTTOM_LEFT = "expui/actions/moveToBottomLeft.svg",
+        MOVE_TO_BOTTOM_RIGHT = "expui/actions/moveToBottomRight.svg",
+        MOVE_TO_RIGHT_BOTTOM = "expui/actions/moveToRightBottom.svg",
+        MOVE_TO_RIGHT_TOP = "expui/actions/moveToRightTop.svg",
+    }
     run {
         RUN = "expui/run/run.svg",
         DEBUG = "expui/run/debug.svg",

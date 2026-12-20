@@ -157,3 +157,10 @@ pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Re
     };
     cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new(root, window, cx)))
 }
+
+/// The files with unsaved changes in a window's workbench, for development tools; none when the
+/// window holds no workbench.
+pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
+    let workbench = window.root::<workbench::Workbench>().flatten()?;
+    Some(workbench.read(cx).unsaved_files(cx))
+}

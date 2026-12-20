@@ -1185,80 +1185,7 @@ impl BranchesPopup {
     /// Runs a branch's action, chosen in its popup.
     fn run_branch_action(&mut self, id: &str, ty: RefType, name: &str, cx: &mut Context<Self>) {
         let refs = self.shared.borrow().model.refs.clone();
-        let current = refs.current.clone().unwrap_or_default();
-        let kind = ty.kind();
-        let action = match id {
-            "GitCheckoutAction" if kind == RefKind::RemoteBranch => Some(BranchAction::CheckoutRemote(name.to_owned())),
-            "GitCheckoutAction" => Some(BranchAction::Checkout(name.to_owned())),
-            "GitCheckoutWithRebaseAction" => Some(BranchAction::CheckoutAndRebase { branch: name.to_owned(), current }),
-            "GitRebaseBranchAction" => Some(BranchAction::RebaseOnto { current, onto: name.to_owned() }),
-            "GitMergeRefAction" => Some(BranchAction::Merge { branch: name.to_owned(), current }),
-            "GitDeleteRefAction" if kind == RefKind::LocalBranch => Some(BranchAction::Delete(name.to_owned())),
-            "Git.Checkout.Update" => Some(BranchAction::CheckoutAndUpdate(name.to_owned())),
-            // `updateBranches`: the current branch by the update process, another by a fetch.
-            "GitUpdateSelectedBranchAction" if refs.is_current(kind, name) => {
-                let (repository, workbench, owner) = (self.repository.clone(), self.workbench.clone(), self.owner);
-                let method = crate::update_process::UpdateMethod::saved(cx);
-                crate::workbench::run_update(repository, method, owner, workbench, cx);
-                return;
-            }
-            "GitUpdateSelectedBranchAction" => refs.upstreams.get(name).and_then(|upstream| {
-                let (remote, remote_branch) = upstream.split_once('/')?;
-                Some(BranchAction::UpdateBranch {
-                    branch: name.to_owned(),
-                    remote: remote.to_owned(),
-                    remote_branch: remote_branch.to_owned(),
-                })
-            }),
-            "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
-                let (repository, branch, workbench) = (self.repository.clone(), name.to_owned(), self.workbench.clone());
-                cx.update_window(self.owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx))
-                    .ok();
-                return;
-            }
-            _ => None,
-        };
-        let (repository, workbench, owner) = (self.repository.clone(), self.workbench.clone(), self.owner);
-        if let Some(action) = action {
-            branch_actions::run(repository, action, owner, workbench, cx);
-            return;
-        }
-        let (id, name) = (id.to_owned(), name.to_owned());
-        let upstream = refs.upstreams.get(&name).cloned();
-        cx.update_window(owner, move |_, window, cx| {
-            workbench
-                .update(cx, |this, cx| match id.as_str() {
-                    // `GitCheckoutAsNewBranch`: from the ref's commit, named as the branch (a
-                    // remote one's without its remote).
-                    "GitCheckoutAsNewBranch" => {
-                        let initial = if kind == RefKind::RemoteBranch {
-                            name.split_once('/').map_or(name.clone(), |(_, branch)| branch.to_owned())
-                        } else {
-                            name.clone()
-                        };
-                        this.new_branch_from(
-                            repository,
-                            format!("{name}^0"),
-                            format!("Create Branch from {name}").into(),
-                            initial,
-                            window,
-                            cx,
-                        )
-                    }
-                    "GitPushBranchAction" => this.push_branch(Some(name.clone()), window, cx),
-                    "Git.Rename.Local.Branch" => this.rename_branch(repository, name.clone(), upstream.is_some(), window, cx),
-                    // `GitPullBranchAction`: the remote branch into the current one.
-                    "GitPullBranchAction$WithRebase" | "GitPullBranchAction$WithMerge" => {
-                        let Some((remote, branch)) = name.split_once('/') else { return };
-                        let options = if id.ends_with("WithRebase") { vec![crate::pull_dialog::PullOption::Rebase] } else { Vec::new() };
-                        let request = crate::pull_dialog::PullRequest { remote: remote.to_owned(), branch: branch.to_owned(), options };
-                        crate::workbench::run_pull(repository, request, window.window_handle(), cx.weak_entity(), cx);
-                    }
-                    _ => log::info!("branch action {id} is not ported yet"),
-                })
-                .ok();
-        })
-        .ok();
+        run_ref_action(self.repository.clone(), &refs, self.workbench.clone(), self.owner, id, ty.kind(), name, cx);
     }
 
     /// Typed characters go to the search field while the tree has the focus (`SpeedSearch`).
@@ -1578,12 +1505,16 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             }
             "Git.Ref.Compare.With" => {
                 item.text = format!("Compare with {cur}").into();
-                item.set_enabled(false);
+                // Not ported: shown disabled with the unported mark.
+                item.enabled = false;
+                item.unported = true;
                 !current
             }
             "Git.Ref.Diff.With.Local" => {
                 item.text = "Show Diff with Working Tree".into();
-                item.set_enabled(false);
+                // Not ported: shown disabled with the unported mark.
+                item.enabled = false;
+                item.unported = true;
                 true
             }
             "GitRebaseBranchAction" => {
@@ -1597,7 +1528,9 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             }
             "Git.CreateNewWorkingTree" => {
                 item.text = format!("New Worktree from {}\u{2026}", quoted(selected_name)).into();
-                item.set_enabled(false);
+                // Not ported: shown disabled with the unported mark.
+                item.enabled = false;
+                item.unported = true;
                 true
             }
             // `GitUpdateSelectedBranchAction`: disabled without a tracked branch.
@@ -1649,7 +1582,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
-                unported: false,
+                unported: item.unported,
                 submenu: item.id.as_ref() == TRACKED_BRANCH,
                 id: item.id,
                 text: item.text,
@@ -1905,4 +1838,100 @@ mod tests {
         let Subtree::Folder(origin) = &tree[0].1 else { panic!("origin is a folder") };
         assert_eq!(origin.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["main", "feature"]);
     }
+}
+
+/// Runs a ref's action (`Git.Branch`), from the branches popup or the log's branches tree.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_ref_action(
+    repository: Repository,
+    refs: &RefsState,
+    workbench: WeakEntity<Workbench>,
+    owner: AnyWindowHandle,
+    id: &str,
+    kind: RefKind,
+    name: &str,
+    cx: &mut App,
+) {
+    let current = refs.current.clone().unwrap_or_default();
+    let action = match id {
+        "GitCheckoutAction" if kind == RefKind::RemoteBranch => Some(BranchAction::CheckoutRemote(name.to_owned())),
+        "GitCheckoutAction" => Some(BranchAction::Checkout(name.to_owned())),
+        "GitCheckoutWithRebaseAction" => Some(BranchAction::CheckoutAndRebase { branch: name.to_owned(), current }),
+        "GitRebaseBranchAction" => Some(BranchAction::RebaseOnto { current, onto: name.to_owned() }),
+        "GitMergeRefAction" => Some(BranchAction::Merge { branch: name.to_owned(), current }),
+        "GitDeleteRefAction" if kind == RefKind::LocalBranch => Some(BranchAction::Delete(name.to_owned())),
+        "Git.Checkout.Update" => Some(BranchAction::CheckoutAndUpdate(name.to_owned())),
+        // `updateBranches`: the current branch by the update process, another by a fetch.
+        "GitUpdateSelectedBranchAction" if refs.is_current(kind, name) => {
+            let (repository, workbench, owner) = (repository.clone(), workbench.clone(), owner);
+            let method = crate::update_process::UpdateMethod::saved(cx);
+            crate::workbench::run_update(repository, method, owner, workbench, cx);
+            return;
+        }
+        "GitUpdateSelectedBranchAction" => refs.upstreams.get(name).and_then(|upstream| {
+            let (remote, remote_branch) = upstream.split_once('/')?;
+            Some(BranchAction::UpdateBranch { branch: name.to_owned(), remote: remote.to_owned(), remote_branch: remote_branch.to_owned() })
+        }),
+        "GitDeleteRefAction" if kind == RefKind::RemoteBranch => {
+            let (repository, branch, workbench) = (repository.clone(), name.to_owned(), workbench.clone());
+            cx.update_window(owner, move |_, window, cx| branch_actions::delete_remote(repository, branch, window, workbench, cx)).ok();
+            return;
+        }
+        _ => None,
+    };
+    let (repository, workbench, owner) = (repository.clone(), workbench.clone(), owner);
+    if let Some(action) = action {
+        branch_actions::run(repository, action, owner, workbench, cx);
+        return;
+    }
+    let (id, name) = (id.to_owned(), name.to_owned());
+    let upstream = refs.upstreams.get(&name).cloned();
+    cx.update_window(owner, move |_, window, cx| {
+        workbench
+            .update(cx, |this, cx| match id.as_str() {
+                // `GitCheckoutAsNewBranch`: from the ref's commit, named as the branch (a
+                // remote one's without its remote).
+                "GitCheckoutAsNewBranch" => {
+                    let initial = if kind == RefKind::RemoteBranch {
+                        name.split_once('/').map_or(name.clone(), |(_, branch)| branch.to_owned())
+                    } else {
+                        name.clone()
+                    };
+                    this.new_branch_from(repository, format!("{name}^0"), format!("Create Branch from {name}").into(), initial, window, cx)
+                }
+                "GitPushBranchAction" => this.push_branch(Some(name.clone()), window, cx),
+                "Git.Rename.Local.Branch" => this.rename_branch(repository, name.clone(), upstream.is_some(), window, cx),
+                // `GitPullBranchAction`: the remote branch into the current one.
+                "GitPullBranchAction$WithRebase" | "GitPullBranchAction$WithMerge" => {
+                    let Some((remote, branch)) = name.split_once('/') else { return };
+                    let options = if id.ends_with("WithRebase") { vec![crate::pull_dialog::PullOption::Rebase] } else { Vec::new() };
+                    let request = crate::pull_dialog::PullRequest { remote: remote.to_owned(), branch: branch.to_owned(), options };
+                    crate::workbench::run_pull(repository, request, window.window_handle(), cx.weak_entity(), cx);
+                }
+                _ => log::info!("branch action {id} is not ported yet"),
+            })
+            .ok();
+    })
+    .ok();
+}
+
+/// A ref's actions (`Git.Branch`) as a popup menu, as the branches popup presents them for it.
+pub(crate) fn ref_menu(kind: RefKind, name: &str, refs: &RefsState, cx: &App) -> Vec<MenuEntry> {
+    let ty = match kind {
+        RefKind::LocalBranch => RefType::Local,
+        RefKind::RemoteBranch => RefType::Remote,
+        RefKind::Tag => RefType::Tags,
+    };
+    branch_menu(ty, name, (ty, name), refs, cx)
+        .into_iter()
+        .map(|entry| match entry {
+            ListEntry::Item(item) => MenuEntry::Item(MenuItem {
+                enabled: item.enabled,
+                unported: item.unported || item.submenu,
+                shortcut: item.shortcut,
+                ..MenuItem::new(item.id, item.text)
+            }),
+            ListEntry::Separator | ListEntry::Header(_) => MenuEntry::Separator,
+        })
+        .collect()
 }

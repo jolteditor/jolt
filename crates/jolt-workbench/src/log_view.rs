@@ -129,6 +129,17 @@ pub fn bind_keys(cx: &mut App) {
 pub enum LogRequest {
     ContextMenu(gpui::Point<Pixels>),
     CherryPick,
+    /// A right click on a ref in the branches tree.
+    BranchMenu {
+        kind: RefKind,
+        name: String,
+        position: gpui::Point<Pixels>,
+    },
+    /// A right click in the changes browser, on a file or folder (`selected`) or below them.
+    ChangesMenu {
+        selected: bool,
+        position: gpui::Point<Pixels>,
+    },
 }
 
 impl gpui::EventEmitter<LogRequest> for GitLogView {}
@@ -240,6 +251,31 @@ impl GitLogView {
             tree.set_empty_text(Some("Select commit to view changes".into()), cx);
             tree
         });
+        // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
+        // the changes browser's (`Vcs.RepositoryChangesBrowserMenu`).
+        cx.subscribe(&branches_tree, |this: &mut Self, _, event: &jolt_ui::tree::TreeEvent<String>, cx| {
+            if let jolt_ui::tree::TreeEvent::ContextMenu { id: Some(id), position } = event
+                && let Some((group, name)) = id.split_once('/')
+            {
+                let kind = match group {
+                    "Local" => RefKind::LocalBranch,
+                    "Remote" => RefKind::RemoteBranch,
+                    "Tags" => RefKind::Tag,
+                    _ => return,
+                };
+                // A folder's node isn't a ref.
+                if this.refs.iter().any(|r| r.kind == kind && r.name == name) {
+                    cx.emit(LogRequest::BranchMenu { kind, name: name.to_owned(), position: *position });
+                }
+            }
+        })
+        .detach();
+        cx.subscribe(&changes_tree, |_: &mut Self, _, event: &jolt_ui::tree::TreeEvent<NodeId>, cx| {
+            if let jolt_ui::tree::TreeEvent::ContextMenu { id, position } = event {
+                cx.emit(LogRequest::ChangesMenu { selected: id.is_some(), position: *position });
+            }
+        })
+        .detach();
         let details_scroll = ScrollHandle::new();
         let table_scroll = UniformListScrollHandle::new();
         let mut view = Self {
@@ -402,6 +438,16 @@ impl GitLogView {
         let Some((name, email)) = me else { return false };
         let is_me = |n: &str, e: &str| n == name && e.eq_ignore_ascii_case(email);
         self.commits.iter().all(|c| is_me(&c.author, &c.author_email) && is_me(&c.committer, &c.committer_email))
+    }
+
+    /// The local branches at a commit, in the log's label order, but the current one
+    /// (`GitCheckoutActionGroup.getRefNames`).
+    pub(crate) fn checkout_branches(&self, hash: &str) -> Vec<String> {
+        self.refs_of(hash)
+            .into_iter()
+            .filter(|r| r.kind == jolt_git::RefKind::LocalBranch && self.current_branch.as_deref() != Some(r.name.as_str()))
+            .map(|r| r.name.clone())
+            .collect()
     }
 
     fn refs_of(&self, hash: &str) -> Vec<&Ref> {

@@ -147,7 +147,9 @@ fn install(cx: &mut App) {
     overrides.apply_to(&mut popup_system.keymap);
     let groups = std::rc::Rc::new(popup_system);
     let keymap = groups.clone();
-    cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group| popup_entries(&groups, &groups.registry.menu(group)))));
+    cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
+        popup_entries(&groups, &groups.registry.menu_at(group, place))
+    })));
     cx.set_global(jolt_ui::popup_menu::ActionShortcuts(std::rc::Rc::new(move |id| shortcut_text(&keymap, id))));
 
     // Find Action and the other lists of actions see them enabled as the menu bar does.
@@ -343,7 +345,8 @@ fn theme_menu(theme_id: &str) -> MenuItem {
 
 fn set_menus(cx: &mut App) {
     let theme_id = cx.theme().id().to_owned();
-    let main_menu = cx.global::<Actions>().0.registry.menu(MAIN_MENU);
+    // `ActionPlaces.MAIN_MENU`: the texts actions override there.
+    let main_menu = cx.global::<Actions>().0.registry.menu_at(MAIN_MENU, Some("MainMenu"));
 
     let mut menus = vec![
         Menu::new("Jolt").items([
