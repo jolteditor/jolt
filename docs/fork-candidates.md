@@ -555,3 +555,15 @@ be rediscovered.
   unsaved changes in memory asks `ConflictResolverDialog` even when the content is the same.
 - **Jolt** does the same in `editor_area::files` (`content_changed`).
 - **Fork** could compare the content before asking.
+
+### Unsaved changes survive a crash only in Jolt
+
+- **Community** keeps unsaved documents in memory and relies on saving them: when the frame loses
+  focus, when the IDE is idle, before running and on close (`SaveAndSyncHandlerImpl`). A crash
+  loses what wasn't saved, Local History aside.
+- **Jolt** writes each unsaved document to a recovery journal as it changes and offers it again
+  at the next start (`editor_area::storage::Journal`, `EditorArea::recover`); a recovered document
+  is saved only explicitly, through the conflict dialog when its file differs. It isn't a port:
+  kept for now, to be decided later.
+- **Fork** could keep the journal and drop the conflict dialog for a file that didn't change
+  since the journal was written.
