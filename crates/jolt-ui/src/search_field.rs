@@ -232,19 +232,33 @@ impl RenderOnce for SearchFieldWithExtension {
                             .when(defaults, |field| field.children(clear_holder))
                             .children(own_holders)
                             .when(text.is_empty(), |field| {
+                                // The empty text (`TextComponentEmptyText`, a `StatusText`) as
+                                // `TextField::set_empty_text` lays it out: a pixel into the text
+                                // area, and inside the margin less the colored component's ipad, a
+                                // pixel lower; clipped to the text area widened by that ipad
+                                // (`getTextComponentBound`).
+                                const IPAD_X: f32 = 2.;
                                 field.child(
                                     div()
                                         .absolute()
-                                        // The empty text (`TextComponentEmptyText`, a `StatusText`) as
-                                        // `TextField::set_empty_text` lays it out: a pixel into the text
-                                        // area, and inside the margin less the colored component's ipad, a
-                                        // pixel lower.
-                                        .left(px(layout.text_left + 1.))
-                                        .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(field_height as i32 - 2)))
-                                        .line_height(metrics.line_height())
-                                        .whitespace_nowrap()
-                                        .text_color(info)
-                                        .child(self.placeholder),
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(layout.text_left - IPAD_X))
+                                        .right(px(layout.text_right - IPAD_X))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(px(IPAD_X + 1.))
+                                                .top(
+                                                    metrics
+                                                        .top_for_baseline(1 + metrics.colored_component_baseline(field_height as i32 - 2)),
+                                                )
+                                                .line_height(metrics.line_height())
+                                                .whitespace_nowrap()
+                                                .text_color(info)
+                                                .child(self.placeholder),
+                                        ),
                                 )
                             }),
                     )

@@ -22,6 +22,7 @@ mod island;
 mod line_status_popup;
 mod log_changes;
 mod log_filter;
+mod log_filters;
 mod log_graph;
 mod log_view;
 pub mod main_menu;
@@ -89,6 +90,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
         (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
         (log_view::CHANGES_KEY_CONTEXT, log_view::CHANGES_ACTIONS.to_vec()),
+        (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
     ]
 }
 

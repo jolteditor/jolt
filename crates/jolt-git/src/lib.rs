@@ -108,6 +108,9 @@ pub struct Commit {
     pub author_time: i64,
     pub committer: String,
     pub committer_email: String,
+    /// Seconds since the epoch (`VcsShortCommitDetails.getCommitTime`), which the log's date
+    /// filter compares.
+    pub commit_time: i64,
     pub subject: String,
     /// The whole message (`VcsCommitMetadata.getFullMessage`), which the log's text filter
     /// searches.
@@ -851,7 +854,7 @@ impl Repository {
         let mut command = self.git();
         command.args(["log", "-z"]);
         command.args(arguments);
-        command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%s%x1f%B");
+        command.arg("--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1f%B");
         let output = match self.run(&mut command) {
             Ok(output) => output,
             // A repository without commits has no log.
@@ -864,7 +867,9 @@ impl Repository {
             .filter(|record| !record.trim().is_empty())
             .filter_map(|record| {
                 let fields: Vec<&str> = record.trim_start_matches('\n').split('\x1f').collect();
-                let [hash, parents, author, email, time, committer, committer_email, subject, message] = fields[..] else { return None };
+                let [hash, parents, author, email, time, committer, committer_email, commit_time, subject, message] = fields[..] else {
+                    return None;
+                };
                 Some(Commit {
                     hash: hash.to_owned(),
                     parents: parents.split_whitespace().map(str::to_owned).collect(),
@@ -873,6 +878,7 @@ impl Repository {
                     author_time: time.parse().unwrap_or(0),
                     committer: committer.to_owned(),
                     committer_email: committer_email.to_owned(),
+                    commit_time: commit_time.parse().unwrap_or(0),
                     subject: subject.to_owned(),
                     message: message.trim_end_matches('\n').to_owned(),
                 })

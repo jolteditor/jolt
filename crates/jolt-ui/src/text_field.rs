@@ -839,7 +839,17 @@ impl Render for TextField {
                                 // side, and the colored component's 1 pixel text border.
                                 let baseline = 1 + metrics.colored_component_baseline(height - 2);
                                 let origin = point(x + px(1.), bounds.origin.y + metrics.top_for_baseline(baseline));
-                                shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                // `TextComponentEmptyText.getTextComponentBound`: the text area
+                                // widened by the colored component's ipad (2 at each side), which
+                                // clips the text.
+                                const IPAD_X: f32 = 2.;
+                                let clip = Bounds::new(
+                                    point(bounds.origin.x - px(IPAD_X), bounds.origin.y),
+                                    size(bounds.size.width + px(2. * IPAD_X), bounds.size.height),
+                                );
+                                window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                                    shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                });
                             } else if show_placeholder && style.top_aligned {
                                 // A text area's empty text (`StatusText`) is a colored component's,
                                 // its text border a pixel below the first line's top.

@@ -31,7 +31,7 @@ pub const BUTTON_HEIGHT: f32 = MINIMUM_BUTTON_SIZE + 2. * BUTTON_INSET_Y;
 /// `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`.
 pub const MINIMUM_BUTTON_SIZE: f32 = 22.;
 /// The expand icon (`AllIcons.Ide.Link`, where hidden actions go) is 16 square.
-const EXPAND_ICON_SIZE: f32 = 16.;
+pub const EXPAND_ICON_SIZE: f32 = 16.;
 /// A horizontal toolbar's minimum height (`AutoLayoutStrategy.calcMinimumSize`): the expand icon or
 /// a minimum button, the larger, in the insets.
 pub const MINIMUM_HEIGHT: f32 = if EXPAND_ICON_SIZE > MINIMUM_BUTTON_SIZE { EXPAND_ICON_SIZE } else { MINIMUM_BUTTON_SIZE } + 2. * INSET_Y;

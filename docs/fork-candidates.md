@@ -663,6 +663,14 @@ be rediscovered.
   win the same way (`log_view::TABLE_ACTIONS`).
 - **Fork** could drop Left and Right from `ScrollingUtil` and keep Home and End for the ends.
 
+### Lists as wide as an empty text they don't show
+
+- **IntelliJ:** `JBList.getPreferredSize` is at least as wide as the list's empty text ("Nothing to
+  show") even when the list has items, so a list popup with short items, such as the Branch
+  filter's Local step, is wider than its rows need, with room on the right.
+- **Jolt** sizes `jolt_ui::list_popup::ListPopup` the same way (`status_text::NOTHING_TO_SHOW`).
+- **Fork** could count the empty text only while the list is empty.
+
 ### Two edges between the same commits swap places from run to run
 
 - **IntelliJ:** a filtered log keeps a shown edge and adds a dotted one between the same two commits

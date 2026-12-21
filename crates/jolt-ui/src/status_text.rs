@@ -30,6 +30,18 @@ pub fn bounds(owner: Size<f32>, text_width: f32, font_height: i32, above_center:
     (x, y, width, height)
 }
 
+/// `StatusText.getPreferredSize` for one line of `text`: its `SimpleColoredComponent` (the text,
+/// the ipad and the border).
+pub fn preferred_width(text: &str, window: &Window, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+    (IPAD_LEFT as i32 * 2 + BORDER * 2) as f32 + width.ceil()
+}
+
+/// UIBundle `message.nothingToShow`: `StatusText`'s default text.
+pub const NOTHING_TO_SHOW: &str = "Nothing to show";
+
 /// The gap below each line but the last (`DEFAULT_Y_GAP`).
 const Y_GAP: i32 = 2;
 

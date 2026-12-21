@@ -151,7 +151,11 @@ impl<T: GitOption> Options<T> {
         }
         let bounds = options.link_bounds.get();
         let style = ListStyle {
-            colored_renderer: Some(ColoredRenderer { icon_gap: jolt_ui::colored_text::ICON_TEXT_GAP, column_gap: OPTION_COLUMN_GAP }),
+            colored_renderer: Some(ColoredRenderer {
+                icon_gap: jolt_ui::colored_text::ICON_TEXT_GAP,
+                column_gap: OPTION_COLUMN_GAP,
+                icon_when_any: false,
+            }),
             keep_open: true,
             own_window: true,
             ..Default::default()

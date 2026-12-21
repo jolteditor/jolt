@@ -32,7 +32,7 @@ use jolt_ui::icons::{general, nodes};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
-use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -41,6 +41,7 @@ use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::commit_details;
 use crate::log_changes::{self, LogChange};
+use crate::log_filters;
 use crate::log_graph::{self, Row as GraphRow};
 use crate::stage_tree::{self, NodeId};
 
@@ -107,9 +108,44 @@ const TEXT_FILTER_OPTIONS: [(&str, &str, &str); 2] = [
     ("log-regex", "expui/inline/regex.svg", "Vcs.Log.EnableFilterByRegexAction"),
     ("log-match-case", "expui/inline/matchCase.svg", "Vcs.Log.MatchCaseAction"),
 ];
-/// A filter component's insets, and the gap before its arrow (`FilterComponent`).
-const FILTER_INSET: f32 = 4.;
-const FILTER_ARROW_GAP: f32 = 3.;
+/// `TextFilterField.getMinimumSize`: the text filter is at least this wide.
+const TEXT_FILTER_MIN_WIDTH: f32 = 150.;
+
+/// The filters the dynamic columns were measured for: the text filter's text and options, and
+/// the others.
+type MeasuredFilters = (Option<(String, bool, bool)>, log_filters::Filters);
+
+/// The log's filters, in the toolbar's order (`VcsLogClassicFilterUi.createActionGroup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilterKind {
+    Branch,
+    User,
+    Date,
+    Paths,
+}
+
+impl FilterKind {
+    const ALL: [Self; 4] = [Self::Branch, Self::User, Self::Date, Self::Paths];
+
+    /// VcsLogBundle `vcs.log.branch.filter.label`, `user`, `date` and `vcs.log.filter.popup.paths`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Branch => "Branch",
+            Self::User => "User",
+            Self::Date => "Date",
+            Self::Paths => "Paths",
+        }
+    }
+}
+
+/// The key context of the filters' popups, where the keymap's Delete clears their filter
+/// (`VcsLogPopupComponent.showPopupMenu`'s `registerCustomShortcutSet`).
+pub const FILTER_POPUP_KEY_CONTEXT: &str = "GitLogFilterPopup";
+/// The actions bound there.
+pub const FILTER_POPUP_ACTIONS: [&str; 1] = ["$Delete"];
+/// `UserLogSpeedSearchPopup` and `BranchLogSpeedSearchPopup`'s least widths.
+const USER_POPUP_MIN_WIDTH: f32 = 200.;
+const BRANCH_POPUP_MIN_WIDTH: f32 = 250.;
 /// `AutoLayoutStrategy.calcMinimumSize`: the expand icon inside the toolbar's insets.
 const MIN_TOOLBAR_WIDTH: f32 = 16. + 2. * jolt_ui::action_toolbar::INSET_X;
 
@@ -217,6 +253,8 @@ pub struct GitLogView {
     /// Only the current user authored and committed here (`VcsLogData.isSingleUser`), so the log
     /// doesn't bolden their commits.
     single_user: bool,
+    /// The users the current user resolves to among the log's (`VcsLogUserResolver.resolveCurrentUser`).
+    my_users: HashSet<log_filters::User>,
     graph: Vec<GraphRow>,
     /// The graph's recommended width in elements (`VisibleGraph.getRecommendedWidth`).
     recommended_width: usize,
@@ -293,7 +331,12 @@ pub struct GitLogView {
     /// The measured columns to measure again from the shown rows, as the filters changed
     /// (`updateDataPack` clearing `myInitializedColumns`), and the filters they were measured for.
     stale_columns: std::cell::RefCell<HashSet<LogColumn>>,
-    measured_filters: Option<(String, bool, bool)>,
+    measured_filters: Option<MeasuredFilters>,
+    /// The Branch, User and Date filters (`VcsLogClassicFilterUi`'s models), the values filtered
+    /// by lately, and the filter popup showing.
+    filters: log_filters::Filters,
+    recent_filters: log_filters::Recent,
+    filter_popup: Option<jolt_ui::list_popup::PopupChain>,
     /// The columns' order (`COLUMN_ID_ORDER`) and the widths the user gave the dynamic ones
     /// (`COLUMN_ID_WIDTH`), for the session: IntelliJ keeps them with the project.
     columns: Vec<LogColumn>,
@@ -433,6 +476,9 @@ impl GitLogView {
             measured_columns: Default::default(),
             stale_columns: Default::default(),
             measured_filters: None,
+            filters: Default::default(),
+            recent_filters: Default::default(),
+            filter_popup: None,
             columns: vec![LogColumn::Commit, LogColumn::Author, LogColumn::Date],
             column_widths: HashMap::new(),
             header_drag: Default::default(),
@@ -460,6 +506,7 @@ impl GitLogView {
             current_branch: None,
             me: None,
             single_user: false,
+            my_users: HashSet::new(),
             graph: Vec::new(),
             recommended_width: 0,
             on_current_branch: HashSet::new(),
@@ -517,6 +564,8 @@ impl GitLogView {
                         this.current_branch = branch;
                         this.single_user = this.me_is_everyone(&me);
                         this.me = me;
+                        let current = this.me.as_ref().map(|(name, email)| log_filters::User::new(name, email));
+                        this.my_users = log_filters::UserResolver::new(&log_filters::all_users(&this.all_commits), current).current_users();
                         let _ = this.rebuild_branches(cx);
                         this.refilter(true, cx);
                         this.error = None;
@@ -741,8 +790,10 @@ impl GitLogView {
     /// when the log itself was read again.
     fn refilter(&mut self, permanent_changed: bool, cx: &mut Context<Self>) {
         let (commits, highlight) = crate::log_filter::filter(&self.all_commits, &self.applied_filter, self.regex, self.match_case);
+        let commits = self.filter_by_others(commits);
         // `updateDataPack`: other filters measure the dynamic columns again.
-        let filters = (!self.applied_filter.trim().is_empty()).then(|| (self.applied_filter.clone(), self.regex, self.match_case));
+        let text = (!self.applied_filter.trim().is_empty()).then(|| (self.applied_filter.clone(), self.regex, self.match_case));
+        let filters = (text.is_some() || !self.filters.is_empty()).then(|| (text, self.filters.clone()));
         if filters != self.measured_filters {
             self.measured_filters = filters;
             self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Date]);
@@ -757,17 +808,262 @@ impl GitLogView {
         cx.notify();
     }
 
-    /// Whether any filter is set (`VcsLogFilterCollection.isEmpty`, negated).
-    fn has_filters(&self) -> bool {
-        !self.applied_filter.trim().is_empty()
+    /// The commits the Branch, User and Date filters leave of `commits` (`VisiblePackBuilder`):
+    /// those the matching branches reach (`getMatchingHeads`, with the revision and range
+    /// filters), by the users and in the dates set.
+    fn filter_by_others(&self, commits: Vec<Commit>) -> Vec<Commit> {
+        if self.filters.is_empty() {
+            return commits;
+        }
+        let reachable: Option<HashSet<String>> = self.filters.branch.as_ref().map(|values| {
+            let rows: HashMap<&str, usize> = self.all_commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+            let parents: Vec<Vec<usize>> = self
+                .all_commits
+                .iter()
+                .map(|commit| commit.parents.iter().filter_map(|parent| rows.get(parent.as_str()).copied()).collect())
+                .collect();
+            let head = self.head.as_deref().and_then(|hash| rows.get(hash).copied());
+            // A ref or a hash to its row (`VcsLogRefs`, `findCommitId`).
+            let resolve = |name: &str| -> Option<usize> {
+                if name == "HEAD" {
+                    return head;
+                }
+                self.refs
+                    .iter()
+                    .find(|r| r.name == name && r.kind != RefKind::Tag)
+                    .or_else(|| self.refs.iter().find(|r| r.name == name))
+                    .and_then(|r| rows.get(r.target.as_str()).copied())
+                    .or_else(|| rows.get(name).copied())
+            };
+            let filter = log_filters::BranchFilter::new(values, &log_filters::branch_names(&self.refs));
+            let mut heads: Vec<usize> = Vec::new();
+            if filter.has_branches() {
+                heads.extend(head.filter(|_| filter.matches("HEAD")));
+                heads.extend(
+                    self.refs
+                        .iter()
+                        .filter(|r| r.kind != RefKind::Tag && filter.matches(&r.name))
+                        .filter_map(|r| rows.get(r.target.as_str()).copied()),
+                );
+            }
+            heads.extend(filter.revisions.iter().filter_map(|hash| rows.get(hash.as_str()).copied()));
+            let mut visible = log_filters::reachable(&parents, heads);
+            // `VcsLogRangeFilter`: what the range's end reaches and its start doesn't.
+            for (from, to) in &filter.ranges {
+                let to = log_filters::reachable(&parents, resolve(to));
+                let from = log_filters::reachable(&parents, resolve(from));
+                for row in 0..visible.len() {
+                    visible[row] |= to[row] && !from[row];
+                }
+            }
+            self.all_commits.iter().zip(visible).filter(|(_, visible)| *visible).map(|(commit, _)| commit.hash.clone()).collect()
+        });
+        let users = self.filters.user.as_ref().map(|values| {
+            let current = self.me.as_ref().map(|(name, email)| log_filters::User::new(name, email));
+            (values, log_filters::UserResolver::new(&log_filters::all_users(&self.all_commits), current))
+        });
+        commits
+            .into_iter()
+            .filter(|commit| {
+                reachable.as_ref().is_none_or(|reachable| reachable.contains(&commit.hash))
+                    && users.as_ref().is_none_or(|(values, resolver)| resolver.matches(values, commit))
+                    && self.filters.date.is_none_or(|date| date.matches(commit))
+            })
+            .collect()
     }
 
-    /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no text filter, its field
-    /// emptied (`addSetFilterListener`).
+    /// Whether any filter is set (`VcsLogFilterCollection.isEmpty`, negated).
+    fn has_filters(&self) -> bool {
+        !self.applied_filter.trim().is_empty() || !self.filters.is_empty()
+    }
+
+    /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no filter, the text
+    /// filter's field emptied (`addSetFilterListener`).
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.text_filter.update(cx, |field, cx| field.set_text("", cx));
         self.applied_filter.clear();
+        self.filters = Default::default();
         self.apply_filters(cx);
+    }
+
+    /// A filter component's text (`FilterPopupComponent.getCurrentText`), when it is set.
+    fn filter_value(&self, kind: FilterKind) -> Option<String> {
+        match kind {
+            FilterKind::Branch => self.filters.branch.as_ref().map(|values| log_filters::values_text(&log_filters::branch_values(values))),
+            FilterKind::User => self.filters.user.as_ref().map(|values| log_filters::values_text(&log_filters::localized_users(values))),
+            FilterKind::Date => self.filters.date.map(|date| date.text()),
+            FilterKind::Paths => None,
+        }
+    }
+
+    /// `FilterPopupComponent.createResetAction`: the filter cleared.
+    fn reset_filter(&mut self, kind: FilterKind, cx: &mut Context<Self>) {
+        match kind {
+            FilterKind::Branch => self.filters.branch = None,
+            FilterKind::User => self.filters.user = None,
+            FilterKind::Date => self.filters.date = None,
+            FilterKind::Paths => return,
+        }
+        self.apply_filters(cx);
+    }
+
+    /// `PredefinedValueAction.actionPerformed`: the filter set to the values, remembered among
+    /// the recent ones when the action does.
+    fn set_filter_values(&mut self, kind: FilterKind, values: Vec<String>, add_to_recent: bool, cx: &mut Context<Self>) {
+        match kind {
+            FilterKind::Branch => self.filters.branch = Some(values.clone()),
+            FilterKind::User => self.filters.user = Some(values.clone()),
+            FilterKind::Date | FilterKind::Paths => return,
+        }
+        if add_to_recent {
+            self.recent_filters.add(kind.name(), values);
+        }
+        self.apply_filters(cx);
+    }
+
+    /// `VcsLogPopupComponent.showPopupMenu`: the filter's actions in a list popup under its
+    /// component (`showUnderneathOf`), with the reset shortcut advertised at its bottom and
+    /// bound in it.
+    fn show_filter_popup(&mut self, kind: FilterKind, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain};
+        if let Some(popup) = self.filter_popup.take() {
+            popup.close(cx);
+        }
+        // Each level's actions, by their ids.
+        let mut steps: Vec<(SharedString, FilterChoice)> = Vec::new();
+        let mut entries = vec![ListEntry::Item(ListItem::new("select", "Select\u{2026}").unported())];
+        let min_width = match kind {
+            FilterKind::Branch => {
+                let actions = log_filters::branch_actions(&self.refs, self.recent_filters.get(kind.name()), |kind, name| {
+                    crate::branches_popup::is_favorite(kind, name, cx)
+                });
+                entries.extend(branch_entries(&actions, "b", &mut steps));
+                BRANCH_POPUP_MIN_WIDTH
+            }
+            FilterKind::User => {
+                // `UserFilterPopupComponent.createActionGroup`: me, when the current user is known,
+                // then the recent values.
+                if self.me.is_some() {
+                    entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT)));
+                    steps.push(("me".into(), FilterChoice::Values(vec![log_filters::ME.to_owned()], true)));
+                }
+                entries.extend(recent_entries(self.recent_filters.get(kind.name()), &mut steps, |values| {
+                    log_filters::action_name(&log_filters::localized_users(values))
+                }));
+                USER_POPUP_MIN_WIDTH
+            }
+            FilterKind::Date => {
+                for (index, (text, after)) in log_filters::date_presets(Local::now()).into_iter().enumerate() {
+                    let id = SharedString::from(format!("d{index}"));
+                    entries.push(ListEntry::Item(ListItem::new(id.clone(), text)));
+                    steps.push((id, FilterChoice::Date(log_filters::DateFilter { after: Some(after), before: None })));
+                }
+                0.
+            }
+            FilterKind::Paths => {
+                // `StructureFilterPopupComponent.createActionGroup`: Select, Select in Tree, then
+                // the recent paths.
+                entries.push(ListEntry::Item(ListItem::new("tree", "Select in Tree\u{2026}").unported()));
+                0.
+            }
+        };
+        let steps = std::rc::Rc::new(steps);
+        let shortcut = jolt_ui::popup_menu::ActionShortcuts::text("$Delete", cx).unwrap_or_default();
+        // The Branch filter's renderer (`PopupListElementRendererWithIcon`): the icon, its gap
+        // (`ActionsList.icon.gap`) and a text label with a border of 1.
+        let colored_renderer = (kind == FilterKind::Branch).then(|| jolt_ui::list_popup::ColoredRenderer {
+            icon_gap: cx.theme().int("ActionsList.icon.gap", 6) as f32,
+            column_gap: 0.,
+            icon_when_any: true,
+        });
+        let style = ListStyle { min_width, key_context: Some(FILTER_POPUP_KEY_CONTEXT), colored_renderer, ..Default::default() };
+        let view = cx.entity().downgrade();
+        let reset_view = view.clone();
+        let make_popup = {
+            let reset_view = reset_view.clone();
+            let steps = steps.clone();
+            // The root has the least width and the ad; its steps neither.
+            move |entries: Vec<ListEntry>, root: bool, cx: &mut App| {
+                let reset_view = reset_view.clone();
+                let steps = steps.clone();
+                let style = if root { style } else { ListStyle { min_width: 0., ..style } };
+                let ad = root.then(|| format!("Press {shortcut} to clear the filter"));
+                cx.new(|cx| {
+                    let popup = ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style);
+                    let popup = match ad {
+                        Some(ad) => popup.with_ad_text(ad),
+                        None => popup,
+                    };
+                    popup
+                        // `resetFilter` and `cancel`.
+                        .with_on_action(move |id, cx| {
+                            if id != "$Delete" {
+                                return false;
+                            }
+                            reset_view
+                                .update(cx, |this, cx| {
+                                    if let Some(popup) = this.filter_popup.take() {
+                                        popup.close(cx);
+                                    }
+                                    this.reset_filter(kind, cx);
+                                })
+                                .ok();
+                            true
+                        })
+                        // `MyBranchLogSpeedSearchPopup.handleSelect`: a branch's star toggles its
+                        // favorite, the popup staying open.
+                        .with_on_icon_click(move |id, cx| {
+                            let Some((_, FilterChoice::Branch { kind: Some(ref_kind), name, .. })) =
+                                steps.iter().find(|(step, _)| step == id)
+                            else {
+                                return None;
+                            };
+                            crate::branches_popup::toggle_favorite(*ref_kind, name, cx);
+                            Some(branch_icons(crate::branches_popup::is_favorite(*ref_kind, name, cx)))
+                        })
+                })
+            }
+        };
+        let popup = make_popup(entries, true, cx);
+        // `AbstractPopup.calcHorizontalAlignment`: the popup's content lined up with the
+        // component's (its insets, less the popup's selection insets).
+        let theme = cx.theme();
+        let popup_left = theme.px("Popup.Selection.leftRightInset", 8)
+            + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
+        let component_left = px(jolt_ui::filter_component::BORDER_SIZE + 2.);
+        let origin = window.bounds().origin + gpui::point(bounds.left() + component_left - popup_left, bounds.bottom());
+        let chain = PopupChain::open(
+            popup,
+            origin,
+            window,
+            move |chain, level, event, cx| {
+                let ListPopupEvent::Chosen(id) = event else { return };
+                let Some((_, choice)) = steps.iter().find(|(step, _)| step == id) else { return };
+                match choice {
+                    FilterChoice::Group(entries) => {
+                        let popup = make_popup(entries.clone(), false, cx);
+                        chain.open_step(level, popup, cx);
+                    }
+                    choice => {
+                        chain.close(cx);
+                        let choice = choice.clone();
+                        view.update(cx, |this, cx| match choice {
+                            FilterChoice::Values(values, add_to_recent) => this.set_filter_values(kind, values, add_to_recent, cx),
+                            FilterChoice::Branch { values, .. } => this.set_filter_values(kind, values, true, cx),
+                            FilterChoice::Date(date) => {
+                                this.filters.date = Some(date);
+                                this.apply_filters(cx);
+                            }
+                            FilterChoice::Group(_) => {}
+                        })
+                        .ok();
+                    }
+                }
+            },
+            |_| {},
+            cx,
+        );
+        self.filter_popup = Some(chain);
     }
 
     /// The log's tab name (`VcsLogTabsUtil.generateDisplayName`): VcsLogBundle `vcs.log.tab.name`,
@@ -777,13 +1073,14 @@ impl GitLogView {
     pub(crate) fn display_name(&self) -> String {
         const TAB_NAME: &str = "Log";
         let text = &self.applied_filter;
-        if text.trim().is_empty() {
+        let has_text = !text.trim().is_empty();
+        if !has_text && self.filters.is_empty() {
             return TAB_NAME.to_owned();
         }
-        let presentation = match crate::log_filter::hashes(text) {
+        let presentation = match crate::log_filter::hashes(text).filter(|_| has_text) {
             // `VcsLogHashFilterImpl.getDisplayText`: `VcsLogUtil.getShortHash` of each.
             Some(hashes) => hashes.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", "),
-            None => format!("'{text}'"),
+            None => log_filters::presentation(&self.filters, has_text.then(|| format!("'{text}'"))),
         };
         format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_ellipsis(&presentation, 150, 20))
     }
@@ -1648,10 +1945,6 @@ impl GitLogView {
     /// what does not fit behind the expand icon), and the right corner group at its own width. The
     /// first two give up equal amounts when the row is narrower than they want.
     fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let font_size = theme.ui_font_size;
-
         // `onFocusLost`: leaving the field applies its text.
         let focused = self.text_filter.read(cx).is_focused(window);
         if self.filter_focused.replace(focused) && !focused {
@@ -1665,7 +1958,13 @@ impl GitLogView {
         let text_filter = div()
             .flex_shrink(1. / text_filter_width)
             .flex_basis(px(text_filter_width))
-            .min_w(px(2. * search_field::BORDER_INSET + 2. * search_field::CONTENT_INSET + options))
+            // Its least width: the text field's (`TextFilterField.getMinimumSize`, at least 150) and
+            // the options toolbar's (`AutoLayoutStrategy.calcMinimumSize`, the expand icon), in the
+            // field's borders.
+            .min_w(px(2. * search_field::BORDER_INSET
+                + 2. * search_field::CONTENT_INSET
+                + TEXT_FILTER_MIN_WIDTH
+                + jolt_ui::action_toolbar::EXPAND_ICON_SIZE))
             .h(px(TOOLBAR_ROW_HEIGHT))
             // `textEditor.addActionListener`: Enter applies the text.
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
@@ -1715,20 +2014,35 @@ impl GitLogView {
                     }))),
             );
 
-        // The filters (`VcsLogPopupComponent`s): their name, 3 pixels, the arrow, 4 around.
-        // The toolbar is as tall as its tallest item, a filter, and its insets.
-        let filter_height = filter_component_height(cx);
+        // The filters (`VcsLogPopupComponent`s, `FilterComponent`): their name, their value, 3
+        // pixels and the icon, 4 around. The toolbar is as tall as its tallest item, a filter, and
+        // its insets.
+        let filter_height = jolt_ui::filter_component::FilterComponent::preferred_height(cx);
         let main_height = filter_height.max(jolt_ui::action_toolbar::BUTTON_HEIGHT) + 2. * jolt_ui::action_toolbar::INSET_Y;
         let mut toolbar = ActionToolbar::new("log-filters").height(main_height);
-        for name in ["Branch", "User", "Date", "Paths"] {
-            let text = f32::from(jolt_ui::text_metrics::java_string_width(name, &font, font_size, window));
-            let width = FILTER_INSET + text + FILTER_ARROW_GAP + 16. + FILTER_INSET;
-            // The filters' popups aren't ported.
-            toolbar = toolbar.custom(width, move |_, cx| jolt_ui::unported::wrap(filter_component(name, cx), true));
+        let mut items_width = 0.;
+        for kind in FilterKind::ALL {
+            let value = self.filter_value(kind);
+            let width = jolt_ui::filter_component::FilterComponent::preferred_width(kind.name(), value.as_deref(), window, cx);
+            items_width += width;
+            let view = cx.entity().downgrade();
+            toolbar = toolbar.custom(width, move |_, _| {
+                let (popup_view, reset_view) = (view.clone(), view.clone());
+                let component =
+                    jolt_ui::filter_component::FilterComponent::new(SharedString::from(format!("log-filter-{}", kind.name())), kind.name())
+                        .value(value.clone().map(SharedString::from))
+                        .on_show_popup(move |bounds, window, cx| {
+                            popup_view.update(cx, |this, cx| this.show_filter_popup(kind, bounds, window, cx)).ok();
+                        })
+                        .on_reset(move |_, cx| {
+                            reset_view.update(cx, |this, cx| this.reset_filter(kind, cx)).ok();
+                        })
+                        .into_any_element();
+                // The Paths filter's popup isn't ported.
+                if kind == FilterKind::Paths { jolt_ui::unported::wrap(component, true) } else { component }
+            });
         }
-        let main_width = 2. * jolt_ui::action_toolbar::INSET_X
-            + toolbar_items_width(&["Branch", "User", "Date", "Paths"], &font, font_size, window)
-            + jolt_ui::action_toolbar::BUTTON_WIDTH;
+        let main_width = 2. * jolt_ui::action_toolbar::INSET_X + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
         // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
         // log toolbar group after it (`Vcs.Log.Toolbar.Internal`) show nothing in a tool window.
@@ -1792,10 +2106,13 @@ impl GitLogView {
             .into_any_element()
     }
 
-    /// `VcsLogCommitsHighlighter.getStyle`: the current user's commits in bold, unless they are
-    /// the only user; in the New UI, with the author column shown, only in that column.
+    /// `VcsLogCommitsHighlighter.getStyle`: the current user's commits (`resolveCurrentUser`) in
+    /// bold, unless they are the only user or the log is filtered by them alone
+    /// (`isFilteredByCurrentUser`); in the New UI, with the author column shown, only in that
+    /// column.
     fn highlights_author(&self, commit: &jolt_git::Commit) -> bool {
-        !self.single_user && self.me.as_ref().is_some_and(|(name, email)| *name == commit.author && *email == commit.author_email)
+        let filtered_by_me = self.filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
+        !self.single_user && !filtered_by_me && self.my_users.contains(&log_filters::User::new(&commit.author, &commit.author_email))
     }
 
     /// A dynamic column's width from its data (`VcsLogGraphTable.getColumnWidthFromData`): the
@@ -3025,50 +3342,92 @@ fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
 }
 
 /// The filters' widths together (`FilterComponent`: insets, name, gap, arrow).
-fn toolbar_items_width(names: &[&str], font: &gpui::Font, size: Pixels, window: &Window) -> f32 {
-    names
+/// What choosing an item of a filter's popup does.
+#[derive(Clone)]
+enum FilterChoice {
+    /// Sets the filter to the values, remembering them when asked (`PredefinedValueAction`).
+    Values(Vec<String>, bool),
+    /// A branch (`BranchFilterAction`), with the ref its star toggles.
+    Branch {
+        values: Vec<String>,
+        kind: Option<RefKind>,
+        name: String,
+    },
+    Date(log_filters::DateFilter),
+    /// A submenu's entries.
+    Group(Vec<jolt_ui::list_popup::ListEntry>),
+}
+
+/// The Branch filter's actions as a popup's entries, each item's choice in `steps`: a branch with
+/// its star, or an empty icon that shows the hollow star while selected (`BranchFilterAction`'s
+/// layered icons), a group as a submenu.
+fn branch_entries(
+    actions: &[log_filters::BranchAction],
+    prefix: &str,
+    steps: &mut Vec<(SharedString, FilterChoice)>,
+) -> Vec<jolt_ui::list_popup::ListEntry> {
+    use jolt_ui::list_popup::{ListEntry, ListItem};
+    actions
         .iter()
-        .map(|name| {
-            FILTER_INSET
-                + f32::from(jolt_ui::text_metrics::java_string_width(name, font, size, window))
-                + FILTER_ARROW_GAP
-                + 16.
-                + FILTER_INSET
+        .enumerate()
+        .map(|(index, action)| {
+            let id = SharedString::from(format!("{prefix}{index}"));
+            match action {
+                log_filters::BranchAction::Separator => ListEntry::Separator,
+                log_filters::BranchAction::Group { text, actions } => {
+                    let entries = branch_entries(actions, &format!("{id}."), steps);
+                    steps.push((id.clone(), FilterChoice::Group(entries)));
+                    ListEntry::Item(ListItem::new(id, text.clone()).submenu(true))
+                }
+                log_filters::BranchAction::Values { text, values, favorite, add_to_recent } => {
+                    let mut item = ListItem::new(id.clone(), text.clone());
+                    match favorite {
+                        Some((kind, name, favorite)) => {
+                            let (icon, selected) = branch_icons(*favorite);
+                            item.icon = icon;
+                            item.selected_icon = selected;
+                            steps.push((id, FilterChoice::Branch { values: values.clone(), kind: *kind, name: name.clone() }));
+                        }
+                        None => steps.push((id, FilterChoice::Values(values.clone(), *add_to_recent))),
+                    }
+                    ListEntry::Item(item)
+                }
+            }
         })
-        .sum()
+        .collect()
+}
+
+/// `BranchFilterAction.updateIcons`: a favorite's star, or an empty icon whose selected variant
+/// is the hollow star (`AllIcons.Nodes.Favorite`, `NotFavoriteOnHover`).
+fn branch_icons(favorite: bool) -> jolt_ui::list_popup::ItemIcons {
+    if favorite { (Some("expui/nodes/star.svg".into()), None) } else { (None, Some("expui/nodes/starEmpty.svg".into())) }
+}
+
+/// `MultipleValueFilterPopupComponent.createRecentItemsActionGroup`: the Recent separator, each
+/// recent group's action, and a separator.
+fn recent_entries(
+    recent: &[Vec<String>],
+    steps: &mut Vec<(SharedString, FilterChoice)>,
+    text: impl Fn(&[String]) -> String,
+) -> Vec<jolt_ui::list_popup::ListEntry> {
+    use jolt_ui::list_popup::{ListEntry, ListItem};
+    if recent.is_empty() {
+        return Vec::new();
+    }
+    let mut entries = vec![ListEntry::Header("Recent".into())];
+    for (index, values) in recent.iter().enumerate().filter(|(_, values)| !values.is_empty()) {
+        let id = SharedString::from(format!("r{index}"));
+        entries.push(ListEntry::Item(ListItem::new(id.clone(), text(values))));
+        steps.push((id, FilterChoice::Values(values.clone(), true)));
+    }
+    entries.push(ListEntry::Separator);
+    entries
 }
 
 /// The offset `MigLayout`'s "center" gives a part `height` tall in a row `row` tall: the room
 /// halved, a half pixel rounded down.
 fn mig_center(row: f32, height: f32) -> f32 {
     ((row - height) / 2. + 0.5).floor()
-}
-
-/// A filter's height (`FilterComponent`): the label's, the font's height, and the insets.
-fn filter_component_height(cx: &App) -> f32 {
-    let theme = cx.theme();
-    FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32 + 2. * FILTER_INSET
-}
-
-/// A filter of the log (`VcsLogPopupComponent`): its name, then the arrow that opens its popup.
-/// With no value set the name is in the info color, in the label color under the mouse
-/// (`FilterComponent.setForeground`).
-fn filter_component(name: &'static str, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-    let hovered = theme.color_or("Label.foreground", 0xD1D3D9);
-    div()
-        .id(SharedString::from(format!("log-filter-{name}")))
-        .text_color(theme.color_or("Label.infoForeground", 0x868A91))
-        .hover(move |style| style.text_color(hovered))
-        .h(px(filter_component_height(cx)))
-        .p(px(FILTER_INSET))
-        .flex()
-        .items_center()
-        .child(div().h(px(metrics.height as f32)).line_height(px(metrics.height as f32)).whitespace_nowrap().child(name))
-        .child(div().w(px(FILTER_ARROW_GAP)))
-        .child(icon(general::CHEVRON_DOWN))
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -3097,6 +3456,7 @@ mod tests {
             author_time: 0,
             committer: committer.into(),
             committer_email: "c@example.com".into(),
+            commit_time: 0,
             subject: String::new(),
             message: String::new(),
         };

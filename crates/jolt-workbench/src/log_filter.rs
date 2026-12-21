@@ -26,7 +26,7 @@ pub(crate) enum TextFilter {
 }
 
 /// `VcsLogUtil.isRegexp`: a text with any of the regular expressions' special characters.
-fn is_regexp(text: &str) -> bool {
+pub(crate) fn is_regexp(text: &str) -> bool {
     text.chars().any(|ch| "()[]{}.*?+^$\\|".contains(ch))
 }
 
@@ -146,6 +146,7 @@ mod tests {
             author_time: 0,
             committer: String::new(),
             committer_email: String::new(),
+            commit_time: 0,
             subject: message.lines().next().unwrap_or_default().into(),
             message: message.into(),
         }

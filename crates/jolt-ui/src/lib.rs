@@ -19,6 +19,7 @@ pub mod darcula;
 pub mod dialog;
 pub mod drag_image;
 pub mod field_extensions;
+pub mod filter_component;
 pub mod fonts;
 pub mod form;
 pub mod form_layout;

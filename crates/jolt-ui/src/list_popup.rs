@@ -214,6 +214,13 @@ fn tidy(entries: Vec<ListEntry>) -> Vec<ListEntry> {
     out
 }
 
+/// An item's icon and its icon while selected.
+pub type ItemIcons = (Option<SharedString>, Option<SharedString>);
+/// What a click on an item's icon does, and the icons the item takes then.
+type IconClickHandler = std::rc::Rc<dyn Fn(&SharedString, &mut App) -> Option<ItemIcons>>;
+/// Runs a keymap action bound in the popup's key context, telling whether it ran it.
+type ActionHandler = std::rc::Rc<dyn Fn(&str, &mut App) -> bool>;
+
 pub enum ListPopupEvent {
     Chosen(SharedString),
     Dismissed,
@@ -244,6 +251,9 @@ pub struct ListStyle {
     /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
     /// texts, a digit choosing its item.
     pub numbering: bool,
+    /// A key context of the popup's own besides `ListPopup`, where its owner binds keymap actions
+    /// it registers on the popup (`registerCustomShortcutSet` on its content).
+    pub key_context: Option<&'static str>,
 }
 
 /// A row renderer built on `SimpleColoredComponent`: its icon gap, and the room before the items'
@@ -252,6 +262,10 @@ pub struct ListStyle {
 pub struct ColoredRenderer {
     pub icon_gap: f32,
     pub column_gap: f32,
+    /// The icon column only when an item has an icon (`ActionStepBuilder`'s empty icons, for a
+    /// renderer whose icon label keeps its gap, `PopupListElementRendererWithIcon`); otherwise
+    /// every row keeps it.
+    pub icon_when_any: bool,
 }
 
 impl ListStyle {
@@ -323,6 +337,13 @@ pub struct ListPopup {
     selected: Option<usize>,
     /// Told of each item the selection moves to (`addListSelectionListener`).
     on_select: Option<std::rc::Rc<dyn Fn(&SharedString, &mut App)>>,
+    /// Told of a click on an item's icon, which then isn't chosen (as the Branch filter's stars
+    /// toggle a favorite, `handleSelect` with `isIconAt`).
+    on_icon_click: Option<IconClickHandler>,
+    /// The text at the popup's bottom (`setAdText`).
+    ad_text: Option<SharedString>,
+    /// Runs the keymap actions bound in the popup's key context; true when it ran one.
+    on_action: Option<ActionHandler>,
     /// Where it shows, in the window (`showInBestPositionFor`).
     position: Point<Pixels>,
     focus_handle: FocusHandle,
@@ -351,6 +372,9 @@ impl ListPopup {
             entries,
             selected,
             on_select: None,
+            on_icon_click: None,
+            ad_text: None,
+            on_action: None,
             position,
             focus_handle: cx.focus_handle(),
         }
@@ -422,6 +446,41 @@ impl ListPopup {
         self
     }
 
+    /// The text at the popup's bottom (`AbstractPopup.setAdText`, left aligned).
+    pub fn with_ad_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.ad_text = Some(text.into());
+        self
+    }
+
+    /// `on_action` runs the keymap actions bound in the popup's `key_context`, returning whether
+    /// it ran the one given.
+    pub fn with_on_action(mut self, on_action: impl Fn(&str, &mut App) -> bool + 'static) -> Self {
+        self.on_action = Some(std::rc::Rc::new(on_action));
+        self
+    }
+
+    fn perform(&mut self, action: &crate::PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        match self.on_action.clone() {
+            Some(on_action) if on_action(&action.id, cx) => {}
+            _ => cx.propagate(),
+        }
+    }
+
+    /// The popup's key contexts: `ListPopup`, and its own.
+    fn key_contexts(&self) -> String {
+        match self.style.key_context {
+            Some(context) => format!("ListPopup {context}"),
+            None => "ListPopup".to_owned(),
+        }
+    }
+
+    /// `on_icon_click` runs for a click on an item's icon, instead of the item being chosen; the
+    /// icons it returns replace the item's.
+    pub fn with_on_icon_click(mut self, on_icon_click: impl Fn(&SharedString, &mut App) -> Option<ItemIcons> + 'static) -> Self {
+        self.on_icon_click = Some(std::rc::Rc::new(on_icon_click));
+        self
+    }
+
     /// `on_select` runs as the selection moves to an item.
     pub fn with_on_select(mut self, on_select: impl Fn(&SharedString, &mut App) + 'static) -> Self {
         self.on_select = Some(std::rc::Rc::new(on_select));
@@ -467,6 +526,21 @@ impl ListPopup {
 
     pub fn size_for_window(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
         self.size(window, cx)
+    }
+
+    /// Where the selected item's next step shows, from the popup's top (`showNextStepPopup`):
+    /// the item's cell (which holds the separator above it, `indexToLocation`), lower by a
+    /// `SeparatorWithText`'s height less 1 when a separator is above it.
+    pub fn selected_step_y(&self, cx: &App) -> Option<f32> {
+        let selected = self.selected?;
+        let row_top = self.selected_row_top(cx)?;
+        match selected.checked_sub(1).and_then(|index| self.entries.get(index)) {
+            Some(ListEntry::Separator) => Some(row_top - self.separator_height() + separator_with_text_height(None, cx) - 1.),
+            Some(ListEntry::Header(text)) => {
+                Some(row_top - header_height(selected == 1, cx) + separator_with_text_height(Some(text), cx) - 1.)
+            }
+            _ => Some(row_top),
+        }
     }
 
     /// The selected row's top in the popup (`getCellBounds`), where its next step shows.
@@ -546,10 +620,13 @@ impl ListPopup {
     /// The room an item's icon takes: its size and gap when any item has one
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
     fn icon_room(&self) -> f32 {
+        // An item with an icon only while selected keeps its room too (an `EmptyIcon`).
+        let any =
+            self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some() || item.selected_icon.is_some()));
         if let Some(renderer) = self.style.colored_renderer {
-            return ICON_SIZE + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
+            let icon = if any || !renderer.icon_when_any { ICON_SIZE } else { 0. };
+            return icon + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
         }
-        let any = self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some()));
         if any { ICON_SIZE + ICON_GAP } else { 0. }
     }
 
@@ -640,8 +717,76 @@ impl ListPopup {
         } else {
             (0., 0.)
         };
-        gpui::size(rows.max(title).max(filter).max(self.style.min_width).ceil(), header + list + BOTTOM_INSET + height)
+        let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. };
+        // `JBList.getPreferredSize`: at least as wide as its empty text.
+        let empty_text = crate::status_text::preferred_width(crate::status_text::NOTHING_TO_SHOW, window, cx);
+        let width = rows.max(title).max(filter).max(empty_text);
+        // `setAdText`: the label added (its plain text in its border), then its text wrapped in
+        // a div as wide as the content within the label's border, at least
+        // `Popup.minimumHintWidth` (`wrapToSize`).
+        let width = match &self.ad_text {
+            Some(text) => {
+                let insets = ad_insets(cx);
+                let border = f32::from(insets.left + insets.right);
+                let plain = f32::from(java_string_width(text, &font, ad_font_size(cx), window)) + border;
+                let content = width.max(plain);
+                content.max((content - border).max(MINIMUM_HINT_WIDTH) + border)
+            }
+            None => width,
+        };
+        gpui::size(width.max(self.style.min_width).ceil(), header + list + BOTTOM_INSET + height + ad)
     }
+}
+
+/// `JBUI.CurrentTheme.Popup.minimumHintWidth`.
+const MINIMUM_HINT_WIDTH: f32 = 170.;
+
+/// The ad's font (`HintUtil.createAdComponent`): the label font changed by
+/// `Popup.Advertiser.fontSizeOffset`.
+fn ad_font_size(cx: &App) -> Pixels {
+    let theme = cx.theme();
+    theme.ui_font_size + px(theme.int("Popup.Advertiser.fontSizeOffset", -2) as f32)
+}
+
+/// `JBUI.CurrentTheme.Advertiser.border`'s insets (`Popup.Advertiser.borderInsets`).
+fn ad_insets(cx: &App) -> gpui::Edges<Pixels> {
+    cx.theme().insets("Popup.Advertiser.borderInsets", jolt_theme::Insets::new(6, 20, 6, 20))
+}
+
+/// The ad label's height: its font's and its border's.
+fn ad_height(cx: &App) -> f32 {
+    let theme = cx.theme();
+    let insets = ad_insets(cx);
+    let metrics = FontMetrics::new(&theme.ui_font_family, ad_font_size(cx), FontWeight::NORMAL, cx);
+    f32::from(insets.top + insets.bottom) + metrics.height as f32
+}
+
+/// The ad label (`HintUtil.createAdComponent`): its text in `Popup.Advertiser.foreground` over
+/// `Popup.Advertiser.background`, in its border.
+fn render_ad(text: SharedString, width: f32, cx: &App) -> gpui::AnyElement {
+    let theme = cx.theme();
+    let insets = ad_insets(cx);
+    let size = ad_font_size(cx);
+    let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+    let background = theme.color_chain(&["Popup.Advertiser.background", "Popup.background"], 0x26282C);
+    let foreground = theme.color_chain(&["Popup.Advertiser.foreground", "Label.infoForeground"], 0x868A91);
+    div()
+        .relative()
+        .w(px(width))
+        .h(px(ad_height(cx)))
+        .bg(background)
+        .child(
+            div()
+                .absolute()
+                .left(insets.left)
+                .top(insets.top + metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
+                .line_height(metrics.line_height())
+                .text_size(size)
+                .whitespace_nowrap()
+                .text_color(foreground)
+                .child(text),
+        )
+        .into_any_element()
 }
 
 // AbstractPopup.customizeSearchFieldLook: outside border, bottom rule and input insets.
@@ -743,7 +888,10 @@ impl Render for ListPopup {
                         })
                         .child(div().absolute().top_0().left_0().size_full().child(content))
                         .on_mouse_move(cx.listener(move |this, _, _, cx| this.set_selected(index, cx)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_selected(index, cx);
+                            this.choose(index, cx);
+                        }))
                         .into_any_element()
                 }
                 ListEntry::Item(item) => {
@@ -784,11 +932,25 @@ impl Render for ListPopup {
                         })
                         .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(
                             |path| {
+                                let id = item.id.clone();
                                 div()
+                                    .id("list-popup-icon")
                                     .absolute()
                                     .left(px(content_x))
                                     .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
                                     .child(icon(path).disabled(!item.enabled))
+                                    .when_some(self.on_icon_click.clone(), |icon, on_icon_click| {
+                                        icon.on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some((icon, selected)) = on_icon_click(&id, cx)
+                                                && let Some(ListEntry::Item(item)) = this.entries.get_mut(index)
+                                            {
+                                                item.icon = icon;
+                                                item.selected_icon = selected;
+                                                cx.notify();
+                                            }
+                                        }))
+                                    })
                             },
                         ))
                         .children(mnemonic)
@@ -805,12 +967,14 @@ impl Render for ListPopup {
                             let color = if selected { selected_shortcut_color } else { shortcut_color };
                             text(shortcut, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut_width, color)
                         }))
-                        // `myNextStepLabel`: the arrow at the content's end.
+                        // `myNextStepLabel`: the arrow at the content's end, which a row with a
+                        // next step puts twice the selection inset less the buttons separator's
+                        // width from its right (`customizeComponent`'s `expectedRightInset`).
                         .when(item.submenu, |row| {
                             row.child(
                                 div()
                                     .absolute()
-                                    .left(px(width - SELECTION_INSET - ICON_SIZE))
+                                    .left(px(width - (2. * SELECTION_INSET - BUTTON_SEPARATOR_WIDTH) - ICON_SIZE))
                                     .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
                                     .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
                             )
@@ -818,7 +982,10 @@ impl Render for ListPopup {
                         .on_mouse_move(cx.listener(move |this, _, _, cx| {
                             this.set_selected(index, cx);
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_selected(index, cx);
+                            this.choose(index, cx);
+                        }))
                         .into_any_element()
                 }
             })
@@ -830,7 +997,8 @@ impl Render for ListPopup {
             let border = crate::popup_window::content_border(Some(crate::popup_window::default_border(cx)), cx);
             return div()
                 .track_focus(&self.focus_handle)
-                .key_context("ListPopup")
+                .key_context(self.key_contexts().as_str())
+                .when(self.on_action.is_some(), |d| d.on_action(cx.listener(Self::perform)))
                 .on_key_down(cx.listener(Self::on_key_down))
                 .size_full()
                 .relative()
@@ -842,7 +1010,8 @@ impl Render for ListPopup {
                         .w(px(width))
                         .when_some(header, |list, header| list.child(header))
                         .when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET)))
-                        .children(rows),
+                        .children(rows)
+                        .when_some(self.ad_text.clone(), |list, ad| list.child(div().h(px(BOTTOM_INSET))).child(render_ad(ad, width, cx))),
                 )
                 // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
                 .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
@@ -871,7 +1040,8 @@ impl Render for ListPopup {
         div()
             .when(self.search.is_some(), |d| d.on_action(cx.listener(Self::search_action)))
             .track_focus(&self.focus_handle)
-            .key_context("ListPopup")
+            .key_context(self.key_contexts().as_str())
+            .when(self.on_action.is_some(), |d| d.on_action(cx.listener(Self::perform)))
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
@@ -884,7 +1054,10 @@ impl Render for ListPopup {
                             .w(px(width))
                             .when_some(header, |list, header| list.child(header))
                             .children(filter)
-                            .child(div().when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET))).children(rows)),
+                            .child(div().when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET))).children(rows))
+                            .when_some(self.ad_text.clone(), |list, ad| {
+                                list.child(div().h(px(BOTTOM_INSET))).child(render_ad(ad, width, cx))
+                            }),
                     ),
                 ),
             )
@@ -918,6 +1091,22 @@ fn header_metrics(cx: &App) -> FontMetrics {
 /// `JBFont.medium`: the label font a point smaller.
 fn header_font_size(cx: &App) -> gpui::Pixels {
     cx.theme().ui_font_size - px(1.)
+}
+
+/// `SeparatorWithText.getVgap`: 1 under the native Mac look and feel, else 3.
+const SEPARATOR_WITH_TEXT_VGAP: f32 = if cfg!(target_os = "macos") { 1. } else { 3. };
+
+/// `SeparatorWithText.getPreferredElementSize`'s height: a line, or the bold caption's height,
+/// and the gap above and below.
+fn separator_with_text_height(caption: Option<&str>, cx: &App) -> f32 {
+    let label = match caption {
+        Some(_) => {
+            let theme = cx.theme();
+            FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::BOLD, cx).height as f32
+        }
+        None => 1.,
+    };
+    label + 2. * SEPARATOR_WITH_TEXT_VGAP
 }
 
 /// `JBUI.CurrentTheme.Popup.separatorInsets` (4 above and below the line, 8 at its ends) and
@@ -1088,5 +1277,207 @@ impl PopupWindow {
 
     pub fn is_open(&self) -> bool {
         self.handle.get().is_some()
+    }
+}
+
+/// `WizardPopup.STEP_X_PADDING`: a next step overlaps its parent by this much.
+pub const STEP_X_PADDING: f32 = 2.;
+
+type ClosedHandler = Box<dyn FnOnce(&mut App)>;
+type ChainHandler = std::rc::Rc<dyn Fn(&PopupChain, usize, &ListPopupEvent, &mut App)>;
+
+struct ChainState {
+    /// Each step's popup and its window, the root first (`WizardPopup` and its children).
+    steps: Vec<(gpui::Entity<ListPopup>, Option<gpui::WindowHandle<ListPopup>>)>,
+    closed: bool,
+    on_event: Option<ChainHandler>,
+    on_closed: Option<ClosedHandler>,
+}
+
+/// A list popup and the steps it opens (`ListPopupImpl` with `WizardPopup`'s children), each in a
+/// window of its own: a step shows at its parent's right edge, overlapping it by
+/// `STEP_X_PADDING`, level with the row that opened it. Escape or Left closes a step, back to its
+/// parent; the chain closes once none of its windows is active.
+#[derive(Clone)]
+pub struct PopupChain(std::rc::Rc<std::cell::RefCell<ChainState>>);
+
+impl PopupChain {
+    /// Opens `popup` with its top left at `origin` on the screen. `on_event` hears each step's
+    /// events, with the step's level (0 for the root); escaping a step is handled here.
+    pub fn open(
+        popup: gpui::Entity<ListPopup>,
+        origin: Point<Pixels>,
+        parent: &Window,
+        on_event: impl Fn(&PopupChain, usize, &ListPopupEvent, &mut App) + 'static,
+        on_closed: impl FnOnce(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        let chain = Self(std::rc::Rc::new(std::cell::RefCell::new(ChainState {
+            steps: Vec::new(),
+            closed: false,
+            on_event: Some(std::rc::Rc::new(on_event)),
+            on_closed: Some(Box::new(on_closed)),
+        })));
+        let size = popup.read(cx).size_for_window(parent, cx);
+        chain.open_window(popup, origin, size, cx);
+        chain
+    }
+
+    /// Opens `popup` as the step of the item selected in the step at `level`, closing the steps
+    /// after that level first.
+    pub fn open_step(&self, level: usize, popup: gpui::Entity<ListPopup>, cx: &mut App) {
+        self.close_steps(level + 1, cx);
+        let Some((parent, Some(handle))) = self.0.borrow().steps.get(level).cloned() else { return };
+        let Some(row_top) = parent.read(cx).selected_step_y(cx) else { return };
+        let Ok((bounds, size)) = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx))) else {
+            return;
+        };
+        let origin = gpui::point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + px(row_top));
+        popup.update(cx, |popup, _| popup.style.nested = true);
+        self.open_window(popup, origin, size, cx);
+    }
+
+    fn open_window(&self, popup: gpui::Entity<ListPopup>, origin: Point<Pixels>, size: gpui::Size<f32>, cx: &mut App) {
+        popup.update(cx, |popup, _| popup.style.own_window = true);
+        let level = {
+            let mut state = self.0.borrow_mut();
+            state.steps.push((popup.clone(), None));
+            state.steps.len() - 1
+        };
+        let chain = self.clone();
+        cx.subscribe(&popup, move |_, event: &ListPopupEvent, cx| {
+            if chain.0.borrow().closed {
+                return;
+            }
+            match event {
+                // `WizardPopup.goBack`: a step closes back to its parent.
+                ListPopupEvent::Dismissed if level > 0 => {
+                    chain.close_steps(level, cx);
+                    chain.focus_step(level - 1, cx);
+                }
+                _ => {
+                    let handler = chain.0.borrow().on_event.clone();
+                    if let Some(handler) = handler {
+                        handler(&chain, level, event, cx);
+                    }
+                    if matches!(event, ListPopupEvent::Dismissed) {
+                        chain.close(cx);
+                    }
+                }
+            }
+        })
+        .detach();
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+            titlebar: None,
+            focus: true,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let root = popup.clone();
+        let chain = self.clone();
+        let task = cx.open_window(options, move |window, cx| {
+            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+            let border = crate::popup_window::default_border(cx);
+            crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+            root.update(cx, |_, cx| {
+                // Clicking elsewhere closes the chain (`cancelOnClickOutside`), once focus has
+                // settled outside all of its windows.
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if !window.is_window_active() {
+                        let chain = chain.clone();
+                        cx.defer(move |cx| {
+                            if !chain.any_active(cx) {
+                                chain.close(cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+            });
+            let focus = root.focus_handle(cx);
+            window.focus(&focus, cx);
+            root
+        });
+        let chain = self.clone();
+        cx.spawn(async move |cx| {
+            let Ok(handle) = task.await else { return };
+            let keep = {
+                let mut state = chain.0.borrow_mut();
+                let closed = state.closed;
+                match state.steps.get_mut(level) {
+                    Some(step) if !closed && step.0 == popup => {
+                        step.1 = Some(handle);
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if !keep {
+                cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()).ok());
+            }
+        })
+        .detach();
+    }
+
+    fn any_active(&self, cx: &mut App) -> bool {
+        let handles: Vec<_> = self.0.borrow().steps.iter().filter_map(|(_, handle)| *handle).collect();
+        handles.into_iter().any(|handle| handle.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
+    }
+
+    fn focus_step(&self, level: usize, cx: &mut App) {
+        let Some((popup, Some(handle))) = self.0.borrow().steps.get(level).cloned() else { return };
+        // The window's root is the popup, so its focus is taken before the window is updated.
+        let focus = popup.focus_handle(cx);
+        handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                window.focus(&focus, cx);
+            })
+            .ok();
+    }
+
+    /// Closes the steps from `level` on.
+    pub fn close_steps(&self, level: usize, cx: &mut App) {
+        let removed: Vec<_> = {
+            let mut state = self.0.borrow_mut();
+            let at = level.min(state.steps.len());
+            state.steps.drain(at..).filter_map(|(_, handle)| handle).collect()
+        };
+        for handle in removed {
+            cx.defer(move |cx| {
+                handle.update(cx, |_, window, _| window.remove_window()).ok();
+            });
+        }
+    }
+
+    /// Closes every step.
+    pub fn close(&self, cx: &mut App) {
+        let on_closed = {
+            let mut state = self.0.borrow_mut();
+            if state.closed {
+                return;
+            }
+            state.closed = true;
+            state.on_event = None;
+            state.on_closed.take()
+        };
+        self.close_steps(0, cx);
+        if let Some(on_closed) = on_closed {
+            on_closed(cx);
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        !self.0.borrow().closed
+    }
+
+    /// The popup of the step at `level`.
+    pub fn step(&self, level: usize) -> Option<gpui::Entity<ListPopup>> {
+        self.0.borrow().steps.get(level).map(|(popup, _)| popup.clone())
     }
 }

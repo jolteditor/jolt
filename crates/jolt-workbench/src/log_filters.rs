@@ -1,0 +1,605 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/BranchFilterModel.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/BranchFilterPopupComponent.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/BranchPopupBuilder.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/DateFilterPopupComponent.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/MultipleValueFilterPopupComponent.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/UserFilterPopupComponent.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogBranchFilterImpl.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogDateFilterImpl.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogFilters.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogUserFilterImpl.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogUserResolver.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogUiPropertiesImpl.kt (recent groups)
+// - platform/vcs-log/impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
+// - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForBranchFilter, isFavorite)
+
+//! The log's Branch, User and Date filters: their values, how they choose commits, how they read
+//! in their components and the log's tab name, and the actions of their popups.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use jolt_git::{Commit, Ref, RefKind};
+
+/// `VcsLogFilterObject.ME`: the current user, in a user filter's values.
+pub(crate) const ME: &str = "*";
+/// VcsLogBundle `vcs.log.user.filter.me`.
+pub(crate) const ME_TEXT: &str = "me";
+/// `MultipleValueFilterPopupComponent.MAX_FILTER_VALUE_LENGTH`.
+const MAX_FILTER_VALUE_LENGTH: usize = 20;
+/// `VcsLogUiPropertiesImpl.RECENTLY_FILTERED_VALUES_LIMIT`.
+const RECENTLY_FILTERED_VALUES_LIMIT: usize = 10;
+
+/// A date filter (`VcsLogDateFilterImpl`): commits made after and before these times, in
+/// milliseconds since the epoch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DateFilter {
+    pub after: Option<i64>,
+    pub before: Option<i64>,
+}
+
+impl DateFilter {
+    /// `VcsLogDateFilterImpl.matches`: by the commit's time, as Git filters, strictly after and
+    /// before.
+    pub(crate) fn matches(&self, commit: &Commit) -> bool {
+        let time = commit.commit_time * 1000;
+        self.after.is_none_or(|after| time > after) && self.before.is_none_or(|before| time < before)
+    }
+
+    /// The component's text (`DateFilterPopupComponent.getText`).
+    pub(crate) fn text(&self) -> String {
+        match (self.after, self.before) {
+            (Some(after), Some(before)) => format!("{}-{}", format_date(after), format_date(before)),
+            (Some(after), None) => format!("Since {}", format_date(after)),
+            (None, Some(before)) => format!("Until {}", format_date(before)),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// `getDisplayText`, alone in the tab's name.
+    fn display_text(&self) -> String {
+        match (self.after, self.before) {
+            (Some(after), Some(before)) => format!("between {} and {}", format_date(after), format_date(before)),
+            (Some(after), None) => format!("since {}", format_date(after)),
+            (None, Some(before)) => format!("until {}", format_date(before)),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// `getDisplayTextWithPrefix`, among other filters in the tab's name.
+    fn display_text_with_prefix(&self) -> String {
+        match (self.after, self.before) {
+            (Some(after), Some(before)) => format!("made between {} and {}", format_date(after), format_date(before)),
+            (Some(after), None) => format!("made since {}", format_date(after)),
+            (None, Some(before)) => format!("made until {}", format_date(before)),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+/// `DateFormatUtil.formatDate` of a time in milliseconds.
+fn format_date(millis: i64) -> String {
+    use chrono::TimeZone as _;
+    chrono::Local.timestamp_millis_opt(millis).single().map(|moment| moment.format("%d/%m/%Y").to_string()).unwrap_or_default()
+}
+
+/// The filters besides the text filter (`VcsLogClassicFilterUi`'s models), each with the values it
+/// is set to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Filters {
+    /// The Branch filter's values (`BranchFilterModel.getFilterPresentation`): branch names and
+    /// patterns, `-` before an excluded one, full hashes and `a..b` ranges.
+    pub branch: Option<Vec<String>>,
+    /// The User filter's values: names, `ME` for the current user.
+    pub user: Option<Vec<String>>,
+    pub date: Option<DateFilter>,
+}
+
+impl Filters {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.branch.is_none() && self.user.is_none() && self.date.is_none()
+    }
+}
+
+/// The values last filtered by, newest first, by filter (`addRecentlyFilteredGroup`), kept for
+/// the session: IntelliJ saves them with the project.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Recent(HashMap<&'static str, Vec<Vec<String>>>);
+
+impl Recent {
+    /// `addRecentGroup`: the values first, once, at most `RECENTLY_FILTERED_VALUES_LIMIT` kept.
+    pub(crate) fn add(&mut self, filter: &'static str, values: Vec<String>) {
+        let groups = self.0.entry(filter).or_default();
+        groups.retain(|group| *group != values);
+        groups.insert(0, values);
+        groups.truncate(RECENTLY_FILTERED_VALUES_LIMIT);
+    }
+
+    pub(crate) fn get(&self, filter: &str) -> &[Vec<String>] {
+        self.0.get(filter).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// A full hash (`VcsLogProvider.isFullHash`, Git's 40 hex digits).
+fn is_full_hash(text: &str) -> bool {
+    text.len() == 40 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// A branch filter (`VcsLogBranchFilterImpl`, with the revision and range filters
+/// `BranchFilterModel.createFilterFromPresentation` makes alongside).
+#[derive(Default)]
+pub(crate) struct BranchFilter {
+    branches: Vec<String>,
+    patterns: Vec<regex::Regex>,
+    excluded_branches: Vec<String>,
+    excluded_patterns: Vec<regex::Regex>,
+    pub revisions: Vec<String>,
+    pub ranges: Vec<(String, String)>,
+}
+
+impl BranchFilter {
+    /// `createFilterFromPresentation` and `VcsLogFilterObject.fromBranchPatterns`: a value with a
+    /// single `..` is a range; a full hash a revision; else a branch, a pattern when it isn't an
+    /// existing branch's name and looks like a regular expression, excluded after a `-`.
+    pub(crate) fn new(values: &[String], existing: &HashSet<String>) -> Self {
+        let mut filter = Self::default();
+        for value in values {
+            if let Some(dots) = value.find("..")
+                && dots > 0
+                && value.rfind("..") == Some(dots)
+            {
+                filter.ranges.push((value[..dots].to_owned(), value[dots + 2..].to_owned()));
+                continue;
+            }
+            if is_full_hash(value) {
+                filter.revisions.push(value.clone());
+                continue;
+            }
+            let (excluded, name) = match value.strip_prefix('-') {
+                Some(name) => (true, name),
+                None => (false, value.as_str()),
+            };
+            let pattern = (!existing.contains(name) && crate::log_filter::is_regexp(name))
+                .then(|| regex::Regex::new(&format!("^(?:{name})$")).ok())
+                .flatten();
+            match (pattern, excluded) {
+                (Some(pattern), false) => filter.patterns.push(pattern),
+                (Some(pattern), true) => filter.excluded_patterns.push(pattern),
+                (None, false) => filter.branches.push(name.to_owned()),
+                (None, true) => filter.excluded_branches.push(name.to_owned()),
+            }
+        }
+        filter
+    }
+
+    /// Whether the filter has branches or patterns to match (`isEmpty`, negated).
+    pub(crate) fn has_branches(&self) -> bool {
+        !(self.branches.is_empty() && self.patterns.is_empty() && self.excluded_branches.is_empty() && self.excluded_patterns.is_empty())
+    }
+
+    /// `matches`: included (every branch when none is) and not excluded.
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        let matched = |branches: &[String], patterns: &[regex::Regex]| {
+            branches.iter().any(|branch| branch == name) || patterns.iter().any(|pattern| pattern.is_match(name))
+        };
+        let included = (self.branches.is_empty() && self.patterns.is_empty()) || matched(&self.branches, &self.patterns);
+        included && !matched(&self.excluded_branches, &self.excluded_patterns)
+    }
+}
+
+/// A user as the log knows them (`VcsUser`): a name and an email in lower case.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct User {
+    pub name: String,
+    pub email: String,
+}
+
+impl User {
+    pub(crate) fn new(name: &str, email: &str) -> Self {
+        Self { name: name.to_owned(), email: email.to_lowercase() }
+    }
+}
+
+/// The users of `commits`, their authors and committers (`VcsLogData.getAllUsers`).
+pub(crate) fn all_users(commits: &[Commit]) -> HashSet<User> {
+    commits
+        .iter()
+        .flat_map(|commit| [User::new(&commit.author, &commit.author_email), User::new(&commit.committer, &commit.committer_email)])
+        .collect()
+}
+
+/// `VcsUserUtil.getNameFromEmail`: the email's part before its `@`.
+fn name_from_email(email: &str) -> Option<&str> {
+    email.find('@').filter(|&at| at > 0).map(|at| &email[..at])
+}
+
+/// `VcsUserUtil.getUserName`: the name, or else the email's name part, or the email.
+#[allow(dead_code)] // For the User popup's speed search, still to port.
+pub(crate) fn user_name(name: &str, email: &str) -> String {
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    name_from_email(email).unwrap_or(email).to_owned()
+}
+
+/// `VcsUserUtil.getFirstAndLastName`: a name of two words (`\w+`, ASCII) joined by one
+/// punctuation or space character (`(\w+)[\p{Punct}\s](\w+)`).
+pub(crate) fn first_and_last_name(name: &str) -> Option<(&str, &str)> {
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    name.char_indices().find_map(|(i, c)| {
+        (c.is_ascii_punctuation() || c.is_whitespace()).then(|| (&name[..i], &name[i + c.len_utf8()..])).filter(|(a, b)| word(a) && word(b))
+    })
+}
+
+/// `VcsUserUtil.PRINTABLE_ASCII_PATTERN`.
+fn printable_ascii(text: &str) -> bool {
+    text.chars().all(|c| (' '..='~').contains(&c))
+}
+
+/// `VcsUserUtil.nameToLowerCase`.
+fn name_to_lower_case(name: &str) -> String {
+    if printable_ascii(name) { name.to_lowercase() } else { name.to_owned() }
+}
+
+/// `VcsUserUtil.getNameInStandardForm`: "first last" in lower case for a two word name, else the
+/// name in lower case when it is printable ASCII.
+pub(crate) fn name_in_standard_form(name: &str) -> String {
+    match first_and_last_name(name) {
+        Some((first, last)) => format!("{} {}", first.to_lowercase(), last.to_lowercase()),
+        None => name_to_lower_case(name),
+    }
+}
+
+/// `VcsUserUtil.capitalizeName`.
+#[allow(dead_code)] // For the User popup's speed search, still to port.
+fn capitalize_name(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if printable_ascii(name) => first.to_uppercase().chain(chars).collect(),
+        _ => name.to_owned(),
+    }
+}
+
+/// `UserFilterPopupComponent.collectUsers`: each user's short presentation, a two word name
+/// capitalized, sorted and once.
+#[allow(dead_code)] // For the User popup's speed search, still to port.
+pub(crate) fn user_names(users: &HashSet<User>) -> Vec<String> {
+    let names: std::collections::BTreeSet<String> = users
+        .iter()
+        .map(|user| {
+            let short = user_name(&user.name, &user.email);
+            match first_and_last_name(&short) {
+                Some((first, last)) => format!("{} {}", capitalize_name(first), capitalize_name(last)),
+                None => short,
+            }
+        })
+        .collect();
+    names.into_iter().collect()
+}
+
+/// `VcsLogUserResolverBase`: users by their names and their emails' name parts, in standard form.
+pub(crate) struct UserResolver {
+    by_name: HashMap<String, HashSet<User>>,
+    by_email: HashMap<String, HashSet<User>>,
+    current: Option<User>,
+}
+
+impl UserResolver {
+    pub(crate) fn new(users: &HashSet<User>, current: Option<User>) -> Self {
+        let mut by_name: HashMap<String, HashSet<User>> = HashMap::new();
+        let mut by_email: HashMap<String, HashSet<User>> = HashMap::new();
+        for user in users {
+            if !user.name.is_empty() {
+                by_name.entry(name_in_standard_form(&user.name)).or_default().insert(user.clone());
+            }
+            if let Some(part) = name_from_email(&user.email) {
+                by_email.entry(name_in_standard_form(part)).or_default().insert(user.clone());
+            }
+        }
+        Self { by_name, by_email, current }
+    }
+
+    /// `resolveUserName`.
+    fn resolve(&self, name: &str) -> HashSet<User> {
+        let standard = name_in_standard_form(name);
+        let mut users = self.by_name.get(&standard).cloned().unwrap_or_default();
+        users.extend(self.by_email.get(&standard).cloned().unwrap_or_default());
+        users
+    }
+
+    /// The users the current user resolves to.
+    pub(crate) fn current_users(&self) -> HashSet<User> {
+        self.resolve_current()
+    }
+
+    /// `resolveCurrentUser`: the users with the current user's name, and those sharing their
+    /// emails found by the email's name part.
+    fn resolve_current(&self) -> HashSet<User> {
+        let Some(current) = &self.current else { return HashSet::new() };
+        let mut users = self.resolve(&current.name);
+        let Some(part) = name_from_email(&current.email) else { return users };
+        let emails: HashSet<String> = users.iter().map(|user| user.email.to_lowercase()).collect();
+        let by_email: Vec<User> = self.resolve(part).into_iter().filter(|user| emails.contains(&user.email.to_lowercase())).collect();
+        users.extend(by_email);
+        users
+    }
+
+    /// `VcsLogUserFilterImpl.matches`: the commit's author is one of the users a value resolves
+    /// to; a name that resolves to none matches an author of that name, or whose email starts
+    /// with it and an `@`.
+    pub(crate) fn matches(&self, values: &[String], commit: &Commit) -> bool {
+        let author = User::new(&commit.author, &commit.author_email);
+        values.iter().any(|value| {
+            let users = if value == ME { self.resolve_current() } else { self.resolve(value) };
+            if !users.is_empty() {
+                users.contains(&author)
+            } else if value != ME {
+                let lower = name_to_lower_case(value);
+                name_to_lower_case(&author.name) == lower || author.email.to_lowercase().starts_with(&format!("{lower}@"))
+            } else {
+                false
+            }
+        })
+    }
+}
+
+/// `UserFilterPopupComponent.getLocalizedValues`: `ME` as "me".
+pub(crate) fn localized_users(values: &[String]) -> Vec<String> {
+    values.iter().map(|value| if value == ME { ME_TEXT.to_owned() } else { value.clone() }).collect()
+}
+
+/// `MultipleValueFilterPopupComponent.displayableText`: the value, or the values joined by `|`,
+/// shortened to `max_length` with an ellipsis.
+pub(crate) fn displayable_text(values: &[String], max_length: usize) -> String {
+    let text = if values.len() == 1 { values[0].clone() } else { values.join("|") };
+    jolt_ui::strings::shorten_text_with_ellipsis(&text, max_length, 0)
+}
+
+/// A multiple value filter's component text (`getText`).
+pub(crate) fn values_text(values: &[String]) -> String {
+    displayable_text(values, MAX_FILTER_VALUE_LENGTH)
+}
+
+/// `getActionName`: one value as it is, several as `displayableText` twice as long.
+pub(crate) fn action_name(values: &[String]) -> String {
+    if values.len() == 1 { values[0].clone() } else { displayable_text(values, 2 * MAX_FILTER_VALUE_LENGTH) }
+}
+
+/// `BranchFilterModel.getFilterPresentation`: the branch filter's text presentation sorted, then
+/// the revisions and the ranges, as the component shows them.
+pub(crate) fn branch_values(values: &[String]) -> Vec<String> {
+    let (mut branches, others): (Vec<String>, Vec<String>) =
+        values.iter().cloned().partition(|value| !is_full_hash(value) && !value.find("..").is_some_and(|dots| dots > 0));
+    branches.sort();
+    let (revisions, ranges): (Vec<String>, Vec<String>) = others.into_iter().partition(|value| is_full_hash(value));
+    branches.into_iter().chain(revisions).chain(ranges).collect()
+}
+
+/// The log's filters as its tab names them (`VcsLogFilterCollection.getPresentation`), by their
+/// keys' names (`VcsLogFilterCollectionImpl`'s `TreeMap`): one alone by its display text, several
+/// each with its prefix, joined by spaces.
+pub(crate) fn presentation(filters: &Filters, text: Option<String>) -> String {
+    let mut parts: Vec<(String, String)> = Vec::new();
+    if let Some(values) = &filters.branch {
+        let filter = BranchFilter::new(values, &HashSet::new());
+        let branches: Vec<String> = values.iter().filter(|value| !is_full_hash(value) && !value.contains("..")).cloned().collect();
+        if filter.has_branches() {
+            let text = branches.join(", ");
+            parts.push((format!("on {text}"), text));
+        }
+        if !filter.ranges.is_empty() {
+            let text = filter.ranges.iter().map(|(from, to)| format!("{from}..{to}")).collect::<Vec<_>>().join(", ");
+            parts.push((text.clone(), text));
+        }
+        if !filter.revisions.is_empty() {
+            let text = filter.revisions.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", ");
+            parts.push((text.clone(), text));
+        }
+    }
+    if let Some(date) = &filters.date {
+        parts.push((date.display_text_with_prefix(), date.display_text()));
+    }
+    if let Some(text) = text {
+        parts.push((format!("containing {text}"), text));
+    }
+    if let Some(values) = &filters.user {
+        let text = localized_users(values).join(", ");
+        parts.push((format!("by {text}"), text));
+    }
+    if parts.len() == 1 {
+        return parts.remove(0).1;
+    }
+    parts.into_iter().map(|(with_prefix, _)| with_prefix).collect::<Vec<_>>().join(" ")
+}
+
+/// The branches the Branch filter offers (`VcsLogAggregatedStoredRefs.getBranches`): HEAD, the
+/// local and the remote branches.
+pub(crate) fn branch_names(refs: &[Ref]) -> HashSet<String> {
+    std::iter::once("HEAD".to_owned()).chain(refs.iter().filter(|r| r.kind != RefKind::Tag).map(|r| r.name.clone())).collect()
+}
+
+/// The rows reachable from `heads` in the graph of `parents`.
+pub(crate) fn reachable(parents: &[Vec<usize>], heads: impl IntoIterator<Item = usize>) -> Vec<bool> {
+    let mut seen = vec![false; parents.len()];
+    let mut stack: Vec<usize> = heads.into_iter().collect();
+    while let Some(row) = stack.pop() {
+        if row < seen.len() && !seen[row] {
+            seen[row] = true;
+            stack.extend(parents[row].iter().copied());
+        }
+    }
+    seen
+}
+
+/// Whether recent branch values still make a filter (`createFilterFromPresentation` with
+/// `excludeNotMatched`): a range or a hash, or a name or pattern matching an existing branch.
+fn makes_filter(values: &[String], existing: &HashSet<String>) -> bool {
+    values.iter().any(|value| {
+        if is_full_hash(value) || value.find("..").is_some_and(|dots| dots > 0) {
+            return true;
+        }
+        let name = value.strip_prefix('-').unwrap_or(value);
+        existing.contains(name)
+            || (crate::log_filter::is_regexp(name)
+                && regex::Regex::new(&format!("^(?:{name})$")).is_ok_and(|pattern| existing.iter().any(|branch| pattern.is_match(branch))))
+    })
+}
+
+/// A step of the Branch filter's popup (`BranchPopupBuilder.createActions`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum BranchAction {
+    /// Sets the filter to these values (`PredefinedValueAction`), from a branch (with the ref
+    /// whose star the row shows) or a group of them.
+    Values {
+        text: String,
+        values: Vec<String>,
+        favorite: Option<(Option<RefKind>, String, bool)>,
+        add_to_recent: bool,
+    },
+    /// A submenu (`DefaultActionGroup.setPopup`).
+    Group {
+        text: String,
+        actions: Vec<BranchAction>,
+    },
+    Separator,
+}
+
+/// `BranchPopupBuilder.prepareGroups` with `GitRefManager.groupForBranchFilter`, then
+/// `createActions`: the singletons (HEAD) that aren't favorites, the Recent group, Favorites when
+/// more than one, the favorites by name, a separator, then Local and each remote's group, their
+/// branches in natural order.
+pub(crate) fn branch_actions(refs: &[Ref], recent: &[Vec<String>], is_favorite: impl Fn(RefKind, &str) -> bool) -> Vec<BranchAction> {
+    let existing = branch_names(refs);
+    let branch_action = |text: String, kind: Option<RefKind>, name: &str, favorite: bool| BranchAction::Values {
+        text,
+        values: vec![name.to_owned()],
+        favorite: Some((kind, name.to_owned(), favorite)),
+        add_to_recent: true,
+    };
+    let mut favorites: BTreeMap<String, (Option<RefKind>, String)> = BTreeMap::new();
+    // `GitRefManager.isFavorite`: HEAD always.
+    favorites.insert("HEAD".to_owned(), (None, "HEAD".to_owned()));
+    let mut groups: BTreeMap<String, Vec<(RefKind, String)>> = BTreeMap::new();
+    for r in refs {
+        let group = match r.kind {
+            RefKind::Tag => continue,
+            RefKind::LocalBranch => "Local".to_owned(),
+            RefKind::RemoteBranch => r.name.split_once('/').map_or(r.name.clone(), |(remote, _)| remote.to_owned()),
+        };
+        if is_favorite(r.kind, &r.name) {
+            favorites.insert(r.name.clone(), (Some(r.kind), r.name.clone()));
+        }
+        groups.entry(group).or_default().push((r.kind, r.name.clone()));
+    }
+    let mut actions = Vec::new();
+    // `BranchFilterPopupComponent.createActionGroup`: the recent values that still make a filter
+    // (`createFilterFromPresentation` excluding what matches no branch).
+    let recent: Vec<&Vec<String>> = recent.iter().filter(|values| makes_filter(values, &existing)).collect();
+    if !recent.is_empty() {
+        actions.push(BranchAction::Group {
+            text: "Recent".to_owned(),
+            actions: recent
+                .into_iter()
+                .map(|values| BranchAction::Values {
+                    text: action_name(values),
+                    values: values.clone(),
+                    favorite: None,
+                    add_to_recent: true,
+                })
+                .collect(),
+        });
+    }
+    if favorites.len() > 1 {
+        let mut names: Vec<String> = Vec::new();
+        for name in favorites.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        actions.push(BranchAction::Values { text: "Favorites".to_owned(), values: names, favorite: None, add_to_recent: false });
+    }
+    for (text, (kind, name)) in &favorites {
+        actions.push(branch_action(text.clone(), *kind, name, true));
+    }
+    actions.push(BranchAction::Separator);
+    for (group, mut members) in groups {
+        members.sort_by(|a, b| jolt_ui::strings::natural_compare(&a.1, &b.1));
+        let actions_in_group = members
+            .into_iter()
+            .map(|(kind, name)| {
+                let favorite = is_favorite(kind, &name);
+                branch_action(name.clone(), Some(kind), &name, favorite)
+            })
+            .collect();
+        actions.push(BranchAction::Group { text: group, actions: actions_in_group });
+    }
+    actions
+}
+
+/// The Date filter's presets (`DateFilterPopupComponent.createActionGroup`): a day and a week
+/// before `now` (milliseconds).
+pub(crate) fn date_presets(now: chrono::DateTime<chrono::Local>) -> [(&'static str, i64); 2] {
+    let day = now - chrono::Duration::days(1);
+    let week = day - chrono::Duration::days(6);
+    [("Last 24 hours", day.timestamp_millis()), ("Last 7 days", week.timestamp_millis())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(author: &str, email: &str, time: i64) -> Commit {
+        Commit {
+            hash: String::new(),
+            parents: Vec::new(),
+            author: author.into(),
+            author_email: email.into(),
+            author_time: time,
+            committer: author.into(),
+            committer_email: email.into(),
+            commit_time: time,
+            subject: String::new(),
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn branch_patterns_and_exclusions() {
+        let existing: HashSet<String> = ["main", "feature/a", "feature/b"].iter().map(|s| s.to_string()).collect();
+        let filter = BranchFilter::new(&["feature/.*".into(), "-feature/b".into()], &existing);
+        assert!(filter.matches("feature/a"));
+        assert!(!filter.matches("feature/b"));
+        assert!(!filter.matches("main"));
+        let filter = BranchFilter::new(&["-main".into()], &existing);
+        assert!(filter.matches("feature/a") && !filter.matches("main"));
+        let filter = BranchFilter::new(&["main..feature/a".into()], &existing);
+        assert_eq!(filter.ranges, vec![("main".to_owned(), "feature/a".to_owned())]);
+    }
+
+    #[test]
+    fn users_resolve_by_name_and_email() {
+        let commits = [commit("Jane Doe", "jane@example.com", 0), commit("bob", "Bob@x.org", 0)];
+        let users = all_users(&commits);
+        let resolver = UserResolver::new(&users, Some(User::new("jane.doe", "jane@example.com")));
+        assert!(resolver.matches(&["jane doe".into()], &commits[0]));
+        assert!(resolver.matches(&[ME.into()], &commits[0]));
+        assert!(!resolver.matches(&[ME.into()], &commits[1]));
+        assert!(resolver.matches(&["Bob".into()], &commits[1]));
+        assert_eq!(user_names(&users), vec!["Jane Doe".to_owned(), "bob".to_owned()]);
+    }
+
+    #[test]
+    fn dates_are_exclusive() {
+        let filter = DateFilter { after: Some(1000_000), before: None };
+        assert!(!filter.matches(&commit("a", "a@a", 1000)));
+        assert!(filter.matches(&commit("a", "a@a", 1001)));
+    }
+
+    #[test]
+    fn values_shorten_to_twenty() {
+        assert_eq!(values_text(&["main".into()]), "main");
+        assert_eq!(values_text(&["a-very-long-branch-name-here".into()]), "a-very-long-branch-\u{2026}");
+        assert_eq!(values_text(&["a".into(), "b".into()]), "a|b");
+    }
+}
