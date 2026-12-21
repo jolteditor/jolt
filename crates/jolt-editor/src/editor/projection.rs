@@ -198,6 +198,14 @@ impl Editor {
     pub fn soft_wraps(&self) -> bool {
         self.layout.soft
     }
+    /// Wraps lines at the view's width, or not (`SoftWrapsEditorCustomization`).
+    pub fn set_soft_wraps(&mut self, soft: bool, cx: &mut Context<Self>) {
+        if self.layout.soft != soft {
+            self.layout.soft = soft;
+            self.scroll.x = px(0.);
+            cx.notify();
+        }
+    }
     pub fn can_fold_selection(&self) -> bool {
         self.has_selection() || self.layout.folds.iter().any(|(r, _)| r.start <= self.caret_offset() && self.caret_offset() <= r.end)
     }

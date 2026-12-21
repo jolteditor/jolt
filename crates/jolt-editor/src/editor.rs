@@ -262,6 +262,8 @@ pub struct Editor {
     /// An `EditorTextField`'s font, from the look and feel, its lines a font height apart; else the
     /// editor font.
     field_font: Option<(gpui::Font, Pixels)>,
+    /// The field font keeps the scheme's line spacing (an `EditorTextField` inheriting its font).
+    field_font_spaced: bool,
     /// `EditorEx.setOneLineMode`: Enter, Up, Down, the page keys and Tab are left to the component
     /// around it.
     one_line: bool,
@@ -780,6 +782,7 @@ impl Editor {
             line_status: None,
             marker_hover_y: None,
             field_font: None,
+            field_font_spaced: false,
             one_line: false,
             caret_width: CARET_WIDTH,
             highlighters: Rc::default(),
@@ -936,6 +939,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// An `EditorTextField`'s font (`setupEditorFont` with `myInheritSwingFont`): the component's
+    /// font, its lines spaced as the colors scheme spaces them unless the editor has one line.
+    pub fn set_editor_field_font(&mut self, font: gpui::Font, size: Pixels, cx: &mut Context<Self>) {
+        self.field_font_spaced = true;
+        self.set_field_font(font, size, cx);
+    }
+
     /// Selects the whole text (`selectAll`), the caret at its end.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.secondary.clear();
@@ -1019,11 +1029,23 @@ impl Editor {
         cx.notify();
     }
 
+    /// `EditorView.measureMetrics`: the font's height times the scheme's line spacing, or 1 in
+    /// one-line mode; a field font stands for a text area's (no spacing) unless it is an editor
+    /// text field's ([`Self::set_editor_field_font`]).
     fn metrics(&self, cx: &App) -> EditorMetrics {
         match &self.field_font {
-            Some((font, size)) => EditorMetrics::new(&font.family, *size, 1., cx),
+            Some((font, size)) => {
+                let spacing = if self.field_font_spaced && !self.one_line { Self::line_spacing(cx) } else { 1. };
+                EditorMetrics::new(&font.family, *size, spacing, cx)
+            }
             None => Self::editor_metrics(cx),
         }
+    }
+
+    /// The colors scheme's line spacing (`EditorColorsScheme.getLineSpacing`).
+    fn line_spacing(cx: &App) -> f32 {
+        let theme = cx.theme();
+        theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING)
     }
 
     fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
@@ -1032,8 +1054,7 @@ impl Editor {
 
     fn editor_metrics(cx: &App) -> EditorMetrics {
         let theme = cx.theme();
-        let spacing = theme.editor_line_spacing.or_else(|| theme.editor_scheme().line_spacing()).unwrap_or(DEFAULT_LINE_SPACING);
-        EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, spacing, cx)
+        EditorMetrics::new(&theme.editor_font_family, theme.editor_font_size, Self::line_spacing(cx), cx)
     }
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {

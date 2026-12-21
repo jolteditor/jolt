@@ -921,6 +921,44 @@ impl GitLogView {
         self.apply_filters(cx);
     }
 
+    /// `SelectMultipleValuesAction.actionPerformed`: the filter's values, one a line, in a
+    /// `MultilinePopupBuilder` popup under the component; finished, the values typed set the
+    /// filter (and are remembered), or clear it when there are none.
+    fn show_select_popup(&mut self, kind: FilterKind, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let values = match kind {
+            FilterKind::Branch => self.filters.branch.as_ref().map(|values| log_filters::branch_values(values)),
+            FilterKind::User => self.filters.user.as_ref().map(|values| log_filters::localized_users(values)),
+            FilterKind::Date | FilterKind::Paths => return,
+        };
+        let view = cx.entity().downgrade();
+        crate::multiline_popup::MultilinePopup::open(
+            values.unwrap_or_default().join("\n"),
+            crate::multiline_popup::SEPARATORS,
+            origin,
+            window,
+            move |values, cx| {
+                let Some(values) = values else { return };
+                view.update(cx, |this, cx| {
+                    // `parseLocalizedValues`: "me" is the current user.
+                    let values: Vec<String> = match kind {
+                        FilterKind::User => values
+                            .into_iter()
+                            .map(|value| if value == log_filters::ME_TEXT { log_filters::ME.to_owned() } else { value })
+                            .collect(),
+                        _ => values,
+                    };
+                    if values.is_empty() {
+                        this.reset_filter(kind, cx);
+                    } else {
+                        this.set_filter_values(kind, values, true, cx);
+                    }
+                })
+                .ok();
+            },
+            cx,
+        );
+    }
+
     /// `VcsLogPopupComponent.showPopupMenu`: the filter's actions in a list popup under its
     /// component (`showUnderneathOf`), with the reset shortcut advertised at its bottom and
     /// bound in it.
@@ -931,7 +969,12 @@ impl GitLogView {
         }
         // Each level's actions, by their ids.
         let mut steps: Vec<(SharedString, FilterChoice)> = Vec::new();
-        let mut entries = vec![ListEntry::Item(ListItem::new("select", "Select\u{2026}").unported())];
+        // `SelectMultipleValuesAction` (Branch, User), the Date's period dialog and the Paths'
+        // `EditPathsAction`; the last two aren't ported.
+        let select = ListItem::new("select", "Select\u{2026}");
+        let mut entries =
+            vec![ListEntry::Item(if matches!(kind, FilterKind::Branch | FilterKind::User) { select } else { select.unported() })];
+        steps.push(("select".into(), FilterChoice::Select));
         let min_width = match kind {
             FilterKind::Branch => {
                 let actions = log_filters::branch_actions(&self.refs, self.recent_filters.get(kind.name()), |kind, name| {
@@ -1057,6 +1100,7 @@ impl GitLogView {
             + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
         let component_left = px(jolt_ui::filter_component::BORDER_SIZE + 2.);
         let origin = window.bounds().origin + gpui::point(bounds.left() + component_left - popup_left, bounds.bottom());
+        let main_window = window.window_handle();
         let chain = PopupChain::open(
             popup,
             origin,
@@ -1069,6 +1113,19 @@ impl GitLogView {
                         let popup = make_popup(entries.clone(), false, cx);
                         chain.open_step(level, popup, cx);
                     }
+                    FilterChoice::Select => {
+                        chain.close(cx);
+                        // Once the list's windows are gone, so that the frame's activation as they
+                        // close doesn't count as a click outside the new popup.
+                        let view = view.clone();
+                        cx.defer(move |cx| {
+                            main_window
+                                .update(cx, |_, window, cx| {
+                                    view.update(cx, |this, cx| this.show_select_popup(kind, origin, window, cx)).ok();
+                                })
+                                .ok();
+                        });
+                    }
                     choice => {
                         chain.close(cx);
                         let choice = choice.clone();
@@ -1079,7 +1136,7 @@ impl GitLogView {
                                 this.filters.date = Some(date);
                                 this.apply_filters(cx);
                             }
-                            FilterChoice::Group(_) => {}
+                            FilterChoice::Group(_) | FilterChoice::Select => {}
                         })
                         .ok();
                     }
@@ -3381,6 +3438,8 @@ enum FilterChoice {
     Date(log_filters::DateFilter),
     /// A submenu's entries.
     Group(Vec<jolt_ui::list_popup::ListEntry>),
+    /// Select…: the values typed in a popup (`SelectMultipleValuesAction`).
+    Select,
 }
 
 /// The Branch filter's actions as a popup's entries, each item's choice in `steps`: a branch with

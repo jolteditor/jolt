@@ -857,13 +857,7 @@ impl ListPopup {
         // a div as wide as the content within the label's border, at least
         // `Popup.minimumHintWidth` (`wrapToSize`).
         let width = match &self.ad_text {
-            Some(text) => {
-                let insets = ad_insets(cx);
-                let border = f32::from(insets.left + insets.right);
-                let plain = f32::from(java_string_width(text, &font, ad_font_size(cx), window)) + border;
-                let content = width.max(plain);
-                content.max((content - border).max(MINIMUM_HINT_WIDTH) + border)
-            }
+            Some(text) => ad_width(text, width, window, cx),
             None => width,
         };
         gpui::size(width.max(self.style.min_width).ceil(), header + list + BOTTOM_INSET + height + ad)
@@ -933,6 +927,19 @@ fn render_pattern_field(pattern: String, width: f32, popup: gpui::WeakEntity<Lis
 /// `JBUI.CurrentTheme.Popup.minimumHintWidth`.
 const MINIMUM_HINT_WIDTH: f32 = 170.;
 
+/// A popup's width with an ad (`AbstractPopup.setAdText`): the label added to content `width`
+/// wide (its plain text in its border), then its text wrapped in a div as wide as the content
+/// within the label's border, at least `Popup.minimumHintWidth` (`wrapToSize`).
+pub fn ad_width(text: &str, width: f32, window: &Window, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let insets = ad_insets(cx);
+    let border = f32::from(insets.left + insets.right);
+    let plain = f32::from(java_string_width(text, &font, ad_font_size(cx), window)) + border;
+    let content = width.max(plain);
+    content.max((content - border).max(MINIMUM_HINT_WIDTH) + border)
+}
+
 /// The ad's font (`HintUtil.createAdComponent`): the label font changed by
 /// `Popup.Advertiser.fontSizeOffset`.
 fn ad_font_size(cx: &App) -> Pixels {
@@ -946,7 +953,7 @@ fn ad_insets(cx: &App) -> gpui::Edges<Pixels> {
 }
 
 /// The ad label's height: its font's and its border's.
-fn ad_height(cx: &App) -> f32 {
+pub fn ad_height(cx: &App) -> f32 {
     let theme = cx.theme();
     let insets = ad_insets(cx);
     let metrics = FontMetrics::new(&theme.ui_font_family, ad_font_size(cx), FontWeight::NORMAL, cx);
@@ -955,7 +962,7 @@ fn ad_height(cx: &App) -> f32 {
 
 /// The ad label (`HintUtil.createAdComponent`): its text in `Popup.Advertiser.foreground` over
 /// `Popup.Advertiser.background`, in its border.
-fn render_ad(text: SharedString, width: f32, cx: &App) -> gpui::AnyElement {
+pub fn render_ad(text: SharedString, width: f32, cx: &App) -> gpui::AnyElement {
     let theme = cx.theme();
     let insets = ad_insets(cx);
     let size = ad_font_size(cx);

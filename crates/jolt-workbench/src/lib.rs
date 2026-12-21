@@ -28,6 +28,7 @@ mod log_view;
 pub mod main_menu;
 mod main_toolbar;
 mod merge_dialog;
+mod multiline_popup;
 mod new_branch_dialog;
 mod project_view;
 mod project_widget;
