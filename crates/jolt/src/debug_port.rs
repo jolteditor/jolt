@@ -517,6 +517,25 @@ impl State {
                     let native = fake_key::native_window(window).ok_or("no native window")?;
                     return Ok(fake_key::describe_window(native));
                 }
+                // ime mark|commit TEXT: what an input method sends the focused view: composed text
+                // (`setMarkedText:selectedRange:replacementRange:`, the caret at its end) or committed
+                // text (`insertText:replacementRange:`), so input method handling can be checked.
+                #[cfg(target_os = "macos")]
+                "ime" => {
+                    let mode = args.first().copied().ok_or("expected mark or commit")?;
+                    let text = line.splitn(3, ' ').nth(2).unwrap_or_default().to_owned();
+                    let view = crate::platform::native_view(window).ok_or("no native view")? as *const _ as usize;
+                    let mark = mode == "mark";
+                    // AppKit calls back into the window, so send it once this update is over.
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            // SAFETY: the window's view, alive while its window is open (the
+                            // check runs a moment later on the main thread).
+                            let view = unsafe { &*(view as *const objc2_app_kit::NSView) };
+                            fake_key::input_method(view, mark, &text);
+                        })
+                        .detach();
+                }
                 #[cfg(target_os = "macos")]
                 "buttons" => {
                     let native = fake_key::native_window(window).ok_or("no native window")?;
@@ -588,6 +607,23 @@ mod fake_key {
     }
 
     /// The window's `NSWindow`, by address.
+    /// Sends the view composed (`mark`) or committed text as an input method does.
+    pub(super) fn input_method(view: &objc2_app_kit::NSView, mark: bool, text: &str) {
+        use objc2_foundation::{NSRange, NSString};
+        let string = NSString::from_str(text);
+        let length = string.length();
+        let none = NSRange::new(objc2_foundation::NSNotFound as usize, 0);
+        // SAFETY: the window's live view on the AppKit main thread; gpui's view implements both
+        // messages (`NSTextInputClient`).
+        unsafe {
+            if mark {
+                let _: () = msg_send![view, setMarkedText: &*string, selectedRange: NSRange::new(length, 0), replacementRange: none];
+            } else {
+                let _: () = msg_send![view, insertText: &*string, replacementRange: none];
+            }
+        }
+    }
+
     pub(super) fn native_window(window: &Window) -> Option<usize> {
         let view = crate::platform::native_view(window)?;
         // SAFETY: the view belongs to this live window on the AppKit main thread.

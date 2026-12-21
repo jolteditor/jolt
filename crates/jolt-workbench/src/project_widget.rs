@@ -82,7 +82,7 @@ pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEn
 }
 
 /// `FileUtil.getLocationRelativeToUserHome`: the path with the home folder as `~`.
-fn path_to_display(path: &Path) -> String {
+pub(crate) fn path_to_display(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),

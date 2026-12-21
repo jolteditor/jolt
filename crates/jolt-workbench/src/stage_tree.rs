@@ -5,6 +5,7 @@
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/DirectoryChangesGroupingPolicy.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserModuleNode.java
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserNodeRenderer.java
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesBrowserFilePathNode.kt (getTextPresentation)
 
 //! The staging area's tree (`GitStageTree`): a node for each kind of change (staged, unstaged,
 //! unmerged), and under it the files grouped as the default grouping does, by the project's
@@ -260,6 +261,45 @@ pub(crate) fn node_cell(
             }
         }
     }
+}
+
+/// The nodes' texts for the tree's speed search (`ChangesBrowserNode.TO_TEXT_CONVERTER`), kept by
+/// the tree's owner and refreshed with its nodes.
+pub(crate) type SearchTexts = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<NodeId, String>>>;
+
+/// Fills `texts` with each node's `getTextPresentation`: a kind's and the module's text; a
+/// directory's path from the node with a path above it (a directory, or the module at its root,
+/// `NodeWithFilePath`), or with none (a kind) its path from the home folder (`getRelativePath` with
+/// no project); a file the same as a directory when it is a path node (the staging area's
+/// `ChangesBrowserGitFileStatusNode`), or its name when it is a change (`ChangesBrowserChangeNode`,
+/// a commit's changes: `files_by_name`). `module` is the module's folder from the root.
+pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path, module: &Path, files_by_name: bool) {
+    fn walk(
+        nodes: &[Node],
+        parent_dir: Option<&Path>,
+        root: &Path,
+        module: &Path,
+        files_by_name: bool,
+        out: &mut std::collections::HashMap<NodeId, String>,
+    ) {
+        let path_text = |path: &Path| match parent_dir.and_then(|parent| path.strip_prefix(parent).ok()) {
+            Some(relative) => relative.display().to_string(),
+            None => crate::project_widget::path_to_display(&root.join(path)),
+        };
+        for node in nodes {
+            let (text, dir) = match &node.id {
+                NodeId::Kind(kind) => (kind.text().to_owned(), None),
+                NodeId::Module(_) => (node.text.clone(), Some(module)),
+                NodeId::Directory(_, path) => (path_text(path), Some(path.as_path())),
+                NodeId::File(_, _, path) => (if files_by_name { node.text.clone() } else { path_text(path) }, None),
+            };
+            out.insert(node.id.clone(), text);
+            walk(&node.children, dir, root, module, files_by_name, out);
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    walk(nodes, None, root, module, files_by_name, &mut out);
+    *texts.borrow_mut() = out;
 }
 
 /// `changes.nodetitle.changecount`.

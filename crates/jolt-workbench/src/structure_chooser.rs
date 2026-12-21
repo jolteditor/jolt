@@ -326,7 +326,8 @@ impl Render for StructureChooser {
                     }
                     this.tree.update(cx, |_, cx| cx.notify());
                     cx.notify();
-                    cx.stop_propagation();
+                    // The press only: the typed space still reaches the tree's speed search, as
+                    // Swing delivers it separately (see fork-candidates).
                 }
             }))
             .child(

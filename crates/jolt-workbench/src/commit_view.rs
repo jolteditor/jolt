@@ -114,6 +114,8 @@ impl VcsSettings {
 struct Stage {
     records: Vec<StatusRecord>,
     nodes: Vec<stage_tree::Node>,
+    /// The nodes' texts for the tree's speed search.
+    search_texts: stage_tree::SearchTexts,
 }
 
 pub struct CommitView {
@@ -205,6 +207,8 @@ impl CommitView {
         })
         .detach();
         let view = cx.weak_entity();
+        let repository_root = Repository::discover(&root).map_or_else(|| root.clone(), |repository| repository.root().to_path_buf());
+        let stage = Stage::default();
         let changes_layout = TreeLayout::with_insets(cx, TREE_INSET_X, 1. + TREE_INSET_Y, TREE_INSET_Y);
         let changes_tree = cx.new(|cx| {
             let width_view = view.clone();
@@ -218,6 +222,16 @@ impl CommitView {
                 width_view.upgrade().map_or(0., |view| view.read(cx).change_cell_width(&row.id, window, cx))
             });
             tree.expand_all_of([Node::Changes], cx);
+            // `ChangesTree`'s speed search (`TO_TEXT_CONVERTER`): a changelist's and a tag's names, a
+            // change's file name, an unversioned file's path from the home folder (a path node with
+            // no folder above it).
+            let search_root = repository_root.clone();
+            tree.set_search_text(move |node: &Node| match node {
+                Node::Changes => "Changes".to_owned(),
+                Node::UnversionedFiles => "Unversioned Files".to_owned(),
+                Node::Change(path) => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                Node::Unversioned(path) => crate::project_widget::path_to_display(&search_root.join(path)),
+            });
             tree
         });
         // A double click or Enter on a change opens the diff preview
@@ -242,6 +256,9 @@ impl CommitView {
             tree.set_cell_width(move |row, window, cx| {
                 width_view.upgrade().map_or(0., |view| view.read(cx).stage_cell_width(&row.id, window, cx))
             });
+            // `GitStageTree`'s speed search (`ChangesTree`'s, by the nodes' texts).
+            let texts = stage.search_texts.clone();
+            tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
             tree
         });
         // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
@@ -262,7 +279,7 @@ impl CommitView {
             root,
             staging: VcsSettings::get(cx).staging_area,
             status: Status::default(),
-            stage: Stage::default(),
+            stage,
             error: None,
             included: HashSet::new(),
             changes_tree,
@@ -384,6 +401,8 @@ impl CommitView {
         let name = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let before: HashSet<Kind> = self.stage.nodes.iter().filter(|node| !node.is_leaf()).map(|node| node.id.kind()).collect();
         self.stage.nodes = stage_tree::build(&records, &module, &name);
+        let root = self.absolute(Path::new(""));
+        stage_tree::fill_search_texts(&self.stage.search_texts, &self.stage.nodes, &root, &module, false);
         self.stage.records = records;
         let new: Vec<NodeId> = self
             .stage
@@ -793,6 +812,8 @@ impl CommitView {
         let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return div().into_any_element() };
         let theme = cx.theme();
         let cell = stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), state.row_height, theme);
+        // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
+        let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
         let operation = if state.hovered || state.selected { Operation::of(node) } else { None };
         let button_background = if state.selected {
             tree::selection_background(theme, state.focused)
@@ -913,6 +934,8 @@ impl CommitView {
     /// in its status color and the folder it is in.
     fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> AnyElement {
         let cell = self.change_text_cell(node, state.row_height, cx);
+        // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
+        let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
         if !self.shows_inclusion(node) {
             return cell.into_any_element();
         }

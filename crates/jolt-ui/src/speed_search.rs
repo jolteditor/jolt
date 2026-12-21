@@ -105,6 +105,9 @@ const EMPTY_TEXT: &str = "Search";
 #[derive(Clone, Debug)]
 pub struct SearchPopup {
     text: String,
+    /// Where text an input method is composing starts: it runs to the end, underlined, and is part
+    /// of the pattern while it's composed (Swing puts composed text in the field's document).
+    marked: Option<usize>,
     error: bool,
     caret_visible: bool,
     /// Bumped to restart the caret's blink.
@@ -113,7 +116,7 @@ pub struct SearchPopup {
 
 impl SearchPopup {
     pub fn new(text: &str) -> Self {
-        Self { text: text.to_owned(), error: false, caret_visible: true, blink_epoch: 0 }
+        Self { text: text.to_owned(), marked: None, error: false, caret_visible: true, blink_epoch: 0 }
     }
 
     pub fn text(&self) -> &str {
@@ -131,13 +134,44 @@ impl SearchPopup {
     }
 
     pub fn insert(&mut self, text: &str) {
+        self.compose(text, false);
+    }
+
+    /// An input method's text: in place of the text being composed (or at the end), still
+    /// composed when `mark` is set (`processInputMethodEvent`), committed otherwise.
+    pub fn compose(&mut self, text: &str, mark: bool) {
+        let start = self.marked.unwrap_or(self.text.len());
+        self.text.truncate(start);
         self.text.push_str(text);
+        self.marked = (mark && !text.is_empty()).then_some(start);
         self.show_caret();
+    }
+
+    /// The composed text's byte range, if any.
+    pub fn marked_range(&self) -> Option<std::ops::Range<usize>> {
+        self.marked.map(|start| start..self.text.len())
+    }
+
+    /// The input method stopped composing: the composed text stays.
+    pub fn unmark(&mut self) {
+        self.marked = None;
+    }
+
+    /// Where the field's text starts in the popup, and the x after `text`'s first `byte` bytes
+    /// from there: the caret's place for an input method's candidate window.
+    pub fn text_x(&self, byte: usize, window: &Window, cx: &App) -> (f32, f32) {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let insets = border_insets(cx);
+        let start = BORDER + insets.0 + MARGIN_X + ICON_SLOT + ICON_GAP;
+        let prefix = &self.text[..byte.min(self.text.len())];
+        (start, crate::text_metrics::java_text_width(prefix, &font, theme.ui_font_size, window).floor())
     }
 
     /// Backspace: the last character goes; an empty field keeps the key to itself
     /// (`SearchField.processKeyEvent`). Whether the text changed.
     pub fn backspace(&mut self) -> bool {
+        self.marked = None;
         let changed = self.text.pop().is_some();
         self.show_caret();
         changed
@@ -218,6 +252,23 @@ impl SearchPopup {
                 .text_color(color)
                 .child(text)
         };
+        // Composed text's underline: the input method's highlight as JBR's `CInputMethod` maps a
+        // plain underline (`UNSELECTED_CONVERTED_TEXT_HIGHLIGHT`, `UNDERLINE_LOW_ONE_PIXEL`): a line
+        // a pixel wide in the text's color, a pixel below the font's underline offset
+        // (`StandardUnderline(1, 1)` at `y + underlineOffset`), over the composed text's advance,
+        // filling the device pixels whose centers it covers.
+        let underline = self.marked_range().filter(|range| !range.is_empty()).map(|range| {
+            let scale = window.scale_factor();
+            let offset = crate::fonts::underline_metrics(&theme.ui_font_family, gpui::FontWeight::NORMAL)
+                .map_or(0., |(offset, _)| offset * f32::from(theme.ui_font_size));
+            let advance = |text: &str| crate::text_metrics::java_text_width(text, &font, theme.ui_font_size, window);
+            let x0 = text_x + advance(&self.text[..range.start]);
+            let x1 = x0 + advance(&self.text[range.clone()]);
+            let y = baseline as f32 + offset + 1.;
+            let snap = |v: f32| (v * scale - 0.5).ceil() / scale;
+            let (left, right, top, bottom) = (snap(x0), snap(x1), snap(y - 0.5), snap(y + 0.5));
+            div().absolute().left(px(left - BORDER)).top(px(top - BORDER)).w(px(right - left)).h(px(bottom - top)).bg(foreground)
+        });
         div()
             .id("speed-search-popup")
             .relative()
@@ -255,6 +306,7 @@ impl SearchPopup {
                     .top(metrics.top_for_baseline(baseline - BORDER as i32))
                     .into_any_element()
             })
+            .children(underline)
             .children(self.caret_visible.then(|| {
                 div()
                     .absolute()

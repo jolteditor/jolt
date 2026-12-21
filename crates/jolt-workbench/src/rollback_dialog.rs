@@ -75,12 +75,17 @@ impl RollbackDialog {
         let included: HashSet<PathBuf> =
             changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()).collect();
         let view = cx.weak_entity();
+        // `ChangesTree`'s speed search, a change by its file name.
+        let search_texts = stage_tree::SearchTexts::default();
+        stage_tree::fill_search_texts(&search_texts, &nodes, repository.root(), &module, true);
         let tree = cx.new(|cx| {
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).cell(&row.id, state, view.downgrade(), cx),
                 None => div().into_any_element(),
             };
-            Tree::new(TreeLayout::from_theme(cx), renderer, cx)
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);
+            tree.set_search_text(move |id: &NodeId| search_texts.borrow().get(id).cloned().unwrap_or_default());
+            tree
         });
         let roots = stage_tree::tree_nodes(&nodes);
         // The nodes over the included files open, and the first of those files selected.
@@ -174,6 +179,8 @@ impl RollbackDialog {
         let Some(node) = stage_tree::find(&self.nodes, id) else { return div().into_any_element() };
         let root = self.repository.root().to_path_buf();
         let cell = stage_tree::node_cell(node, |path| crate::project_view::file_icon_for(&root.join(path)), state.row_height, cx.theme());
+        // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
+        let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
         let id = id.clone();
         inclusion_cell(self.inclusion(&id), cell, state.row_height, move |cx| {
             view.update(cx, |this, cx| this.toggle(&id, cx)).ok();

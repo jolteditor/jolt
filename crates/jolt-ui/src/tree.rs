@@ -26,10 +26,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    actions, canvas, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, UTF16Selection, Window, actions, canvas, div, px,
 };
+use std::ops::Range;
 
 use crate::current_theme::tree;
 use crate::icons::general;
@@ -295,6 +296,9 @@ pub struct Tree<T: TreeId> {
     search_matcher: Option<(String, Rc<crate::name_matcher::MinusculeMatcher>)>,
     /// The viewport's height at the last paint, to tell whether a row shows.
     view_height: f32,
+    /// Where the speed search's popup was placed in the window, for an input method's candidate
+    /// window.
+    search_popup_origin: Point<Pixels>,
     actionable: Option<Rc<RowCheck<T>>>,
     single_click_dirs: bool,
     /// `ChangesTree`: a double click on any row activates it, a folder's too, and toggles none
@@ -417,6 +421,7 @@ impl<T: TreeId> Tree<T> {
             speed_search: None,
             search_matcher: None,
             view_height: 0.,
+            search_popup_origin: Point::default(),
             actionable: None,
             single_click_dirs: false,
             double_click_any_row: false,
@@ -753,29 +758,13 @@ impl<T: TreeId> Tree<T> {
         if k.modifiers.shift && (navigation || matches!(key, "pageup" | "pagedown")) {
             return;
         }
-        let typed = k
-            .key_char
-            .as_deref()
-            .filter(|_| !k.modifiers.platform && !k.modifiers.control && !k.modifiers.alt)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
-        let Some(popup) = &mut self.speed_search else {
-            if let Some(text) = typed.filter(|s| s.chars().next().is_some_and(crate::speed_search::starts_search)) {
-                let text = text.to_owned();
-                self.start_search(&text, window, cx);
-            }
-            return;
-        };
-        // Keys the tree's bindings don't take: the page keys close the popup and go on; typed text
-        // goes into the pattern (Up, Down, Home, End, Enter, Left, Right, Escape and Backspace come
+        // Typed text comes through the tree's input handler (`EntityInputHandler`), as Swing's
+        // speed search takes typed characters and input methods' text; the page keys close the
+        // popup and go on (Up, Down, Home, End, Enter, Left, Right, Escape and Backspace come
         // through the tree's actions).
-        match key {
-            "pageup" | "pagedown" => self.hide_search(cx),
-            _ => {
-                if let Some(text) = typed {
-                    popup.insert(text);
-                    self.search_text_changed(cx);
-                }
-            }
+        let _ = window;
+        if self.speed_search.is_some() && matches!(key, "pageup" | "pagedown") {
+            self.hide_search(cx);
         }
     }
 
@@ -1701,6 +1690,9 @@ impl<T: TreeId> Tree<T> {
         let (vertical_shows, horizontal_shows) = (shows(&self.scrollbar), shows(&self.horizontal_scrollbar));
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
+        // A tree with a speed search takes typed text and input methods' text while it has the focus.
+        let input_entity = self.search_text.is_some().then(|| cx.entity());
+        let input_focus = self.focus_handle.clone();
         let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, size, true, window, cx));
         div()
             .id("tree")
@@ -1716,6 +1708,7 @@ impl<T: TreeId> Tree<T> {
             .children(self.speed_search.as_ref().map(|popup| {
                 let height = popup.size(window, cx).height;
                 let top = (self.origin.y - px(height)).max(px(crate::dialog::content_top(window)));
+                self.search_popup_origin = gpui::point(self.origin.x, top);
                 gpui::deferred(gpui::anchored().position(gpui::point(self.origin.x, top)).child(popup.render(window, cx))).with_priority(1)
             }))
             .track_focus(&self.focus_handle)
@@ -1773,7 +1766,10 @@ impl<T: TreeId> Tree<T> {
                         })
                         .ok();
                     },
-                    move |bounds, _, _, _| {
+                    move |bounds, _, window, cx| {
+                        if let Some(entity) = &input_entity {
+                            window.handle_input(&input_focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                        }
                         let base = handle.0.borrow().base_handle.clone();
                         let viewport = bounds.size.height - horizontal_room;
                         range.set(ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y });
@@ -1798,6 +1794,120 @@ impl<T: TreeId> Tree<T> {
             }))
             .child(scrollbar::overlay(&self.horizontal_scrollbar, Axis::Horizontal, vertical_shows))
     }
+}
+
+/// The speed search's input handling (`SpeedSearchBase.processKeyEvent` for typed characters,
+/// `processInputMethodEvent` for input methods): the pattern is the text, its caret at the end.
+impl<T: TreeId> EntityInputHandler for Tree<T> {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.speed_search.as_ref().map(|popup| popup.text().to_owned()).unwrap_or_default();
+        let (start, end) = (utf16_to_byte(&text, range.start), utf16_to_byte(&text, range.end));
+        *adjusted = Some(byte_to_utf16(&text, start)..byte_to_utf16(&text, end));
+        Some(text[start..end].to_owned())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let end = self.speed_search.as_ref().map_or(0, |popup| byte_to_utf16(popup.text(), popup.text().len()));
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let popup = self.speed_search.as_ref()?;
+        let range = popup.marked_range()?;
+        Some(byte_to_utf16(popup.text(), range.start)..byte_to_utf16(popup.text(), range.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(popup) = &mut self.speed_search {
+            popup.unmark();
+        }
+    }
+
+    /// Typed or committed text: into the pattern while the popup shows; otherwise a letter, digit
+    /// or punctuation mark opens it (`processKeyEvent`), as does text an input method commits from
+    /// a composition (`processInputMethodEvent`: anything but a space).
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_text.is_none() || text.is_empty() {
+            return;
+        }
+        match &mut self.speed_search {
+            Some(popup) => {
+                popup.compose(text, false);
+                self.search_text_changed(cx);
+            }
+            None => {
+                if text.chars().next().is_some_and(crate::speed_search::starts_search) {
+                    self.start_search(text, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Text an input method is composing: in the pattern, underlined, and matched as typed; a
+    /// composition that doesn't start with a space opens the popup.
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_text.is_none() {
+            return;
+        }
+        if self.speed_search.is_none() {
+            if text.is_empty() || text.starts_with(' ') {
+                return;
+            }
+            self.start_search("", window, cx);
+        }
+        if let Some(popup) = &mut self.speed_search {
+            popup.compose(text, true);
+            self.search_text_changed(cx);
+        }
+    }
+
+    /// The caret's place in the popup's field, for the input method's candidate window.
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let popup = self.speed_search.as_ref()?;
+        let byte = utf16_to_byte(popup.text(), range.start);
+        let (start, x) = popup.text_x(byte, window, cx);
+        let height = popup.size(window, cx).height;
+        let origin = self.search_popup_origin;
+        Some(Bounds::new(gpui::point(origin.x + px(start + x), origin.y), gpui::size(px(1.), px(height))))
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+fn byte_to_utf16(text: &str, byte: usize) -> usize {
+    text[..byte.min(text.len())].chars().map(char::len_utf16).sum()
+}
+
+fn utf16_to_byte(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        if units >= utf16 {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
 }
 
 #[cfg(test)]

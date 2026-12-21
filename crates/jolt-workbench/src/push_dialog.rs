@@ -173,6 +173,11 @@ pub(crate) struct PushDialog {
     tree: Entity<Tree<PushNode>>,
     changes_tree: Entity<Tree<NodeId>>,
     changes: Option<Vec<stage_tree::Node>>,
+    /// The changes' texts for their tree's speed search.
+    changes_search_texts: stage_tree::SearchTexts,
+    /// The commits' texts for the tree's speed search (`CommitNode`'s `toString`: the short hash and
+    /// the subject in parentheses).
+    commit_search_texts: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     commit_changes: HashMap<String, Vec<Change>>,
     /// The shown changes, merged over the selected commits (`zip_changes`), and the revisions they
     /// span: the newest commit and the oldest one's parent.
@@ -220,6 +225,8 @@ impl PushDialog {
         layout.inset_top = TREE_TOP;
         layout.inset_bottom = 0.;
         layout.row_height = row_height(cx);
+        let commit_search_texts: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let changes_search_texts = stage_tree::SearchTexts::default();
         let tree = cx.new(|cx| {
             let renderer = {
                 let view = view.clone();
@@ -228,7 +235,18 @@ impl PushDialog {
                     view.read(cx).render_row(row, state, window, cx)
                 }
             };
-            Tree::new(layout, renderer, cx).style(TreeStyle::Wide)
+            let mut tree = Tree::new(layout, renderer, cx).style(TreeStyle::Wide);
+            // `PushLog`'s speed search: a repository by its name, other nodes by their `toString`: a
+            // commit's short hash and subject, and the "..." link's node, which has none of its own,
+            // by its component's class (`Object.toString`). Its renderer (`CheckboxTreeCellRenderer`)
+            // appends the text after the highlighting has run, so no match is marked.
+            let (texts, name) = (commit_search_texts.clone(), root_name.clone());
+            tree.set_search_text(move |node: &PushNode| match node {
+                PushNode::Repository => name.clone(),
+                PushNode::Commit(index) => texts.borrow().get(*index).cloned().unwrap_or_default(),
+                PushNode::More => "com.intellij.dvcs.push.ui.VcsLinkedTextComponent".to_owned(),
+            });
+            tree
         });
         cx.subscribe(&tree, |this, _, event: &TreeEvent<PushNode>, cx| match event {
             TreeEvent::SelectionChanged(_) => this.selection_changed(cx),
@@ -246,10 +264,15 @@ impl PushDialog {
                     let Some(node) = view.changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
                         return div().into_any_element();
                     };
-                    stage_tree::node_cell(node, crate::log_view::commit_file_icon, state.row_height, cx.theme()).into_any_element()
+                    let cell = stage_tree::node_cell(node, crate::log_view::commit_file_icon, state.row_height, cx.theme());
+                    // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
+                    jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()).into_any_element()
                 }
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);
+            // `ChangesTree`'s speed search, a change by its file name.
+            let texts = changes_search_texts.clone();
+            tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
             tree.set_empty_text(Some("No commits selected".into()), cx);
             tree
         });
@@ -282,6 +305,8 @@ impl PushDialog {
             tree,
             changes_tree,
             changes: None,
+            changes_search_texts,
+            commit_search_texts,
             commit_changes: HashMap::new(),
             shown_changes: Vec::new(),
             shown_range: None,
@@ -358,6 +383,11 @@ impl PushDialog {
         cx.spawn(async move |this, cx| {
             let commits = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
+                // `VcsShortCommitDetailsImpl.toString`: `toShortString` (8 characters) and the subject.
+                *this.commit_search_texts.borrow_mut() = commits
+                    .iter()
+                    .map(|commit| format!("{}({})", commit.hash.chars().take(8).collect::<String>(), commit.subject))
+                    .collect();
                 this.commits = Some(commits);
                 this.rebuild(cx);
                 // The selected repository's row now stands for its commits.
@@ -540,6 +570,9 @@ impl PushDialog {
         let nodes = changes.as_ref().map(|changes| stage_tree::commit_changes(changes, &self.module, &self.root_name, Default::default()));
         let roots = nodes.as_deref().map(stage_tree::tree_nodes).unwrap_or_default();
         let empty: SharedString = if changes.is_some() { "No differences".into() } else { "No commits selected".into() };
+        if let Some(nodes) = &nodes {
+            stage_tree::fill_search_texts(&self.changes_search_texts, nodes, self.repository.root(), &self.module, true);
+        }
         self.changes = nodes;
         self.changes_tree.update(cx, |tree, cx| {
             tree.set_roots(roots, cx);

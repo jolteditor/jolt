@@ -325,6 +325,8 @@ pub struct GitLogView {
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
     /// The selected commit's changes, once read, grouped as the changes tree shows them.
     selected_changes: Option<Vec<stage_tree::Node>>,
+    /// The changes' texts for their tree's speed search.
+    changes_search_texts: stage_tree::SearchTexts,
     /// The selected commits' changes (`VcsLogUtil.collectChanges`), for their comparisons.
     commit_changes: Vec<LogChange>,
     /// The changes tree's grouping keys (`ChangesGroupingSupport`).
@@ -430,6 +432,8 @@ impl GitLogView {
         // The changes browser's tree (`ChangesTree`, the theme's tree insets) in its scroll pane,
         // which keeps a pixel at its top.
         let changes_layout = TreeLayout::from_theme(cx);
+        let changes_search_texts = stage_tree::SearchTexts::default();
+        let search_texts = changes_search_texts.clone();
         let changes_tree = cx.new(|cx| {
             let width_view = view.clone();
             let view = view.clone();
@@ -439,9 +443,14 @@ impl GitLogView {
                 let Some(node) = view.selected_changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
                     return div().into_any_element();
                 };
-                stage_tree::node_cell(node, commit_file_icon, state.row_height, cx.theme()).into_any_element()
+                let cell = stage_tree::node_cell(node, commit_file_icon, state.row_height, cx.theme());
+                // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
+                jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()).into_any_element()
             };
             let mut tree = Tree::new(changes_layout, renderer, cx);
+            // `ChangesTree`'s speed search, by the nodes' texts (a change by its file name).
+            let texts = search_texts.clone();
+            tree.set_search_text(move |id: &NodeId| texts.borrow().get(id).cloned().unwrap_or_default());
             // `ChangesTree`: `DISCONTIGUOUS_TREE_SELECTION`.
             tree.set_multiple_selection(true);
             // The rows' widths, which the tree scrolls sideways to show (`ChangesTree`).
@@ -530,6 +539,7 @@ impl GitLogView {
             fetching: false,
             loading: false,
             selected_changes: None,
+            changes_search_texts,
             commit_changes: Vec::new(),
             grouping: Default::default(),
             show_details: true,
@@ -1666,12 +1676,19 @@ impl GitLogView {
 
     /// The changes browser for the selected commits' changes, or empty while they load
     /// (`VcsLogAsyncChangesTreeModel.setEmptySelection`).
+    /// The changes' speed search texts, a change by its file name (`ChangesBrowserChangeNode`).
+    fn fill_changes_search_texts(&self, nodes: &[stage_tree::Node]) {
+        let root = self.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
+        stage_tree::fill_search_texts(&self.changes_search_texts, nodes, &root, &self.module, true);
+    }
+
     fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
         match changes {
             Some(changes) => {
                 let git: Vec<jolt_git::Change> = changes.iter().map(LogChange::as_change).collect();
                 let nodes = stage_tree::commit_changes(&git, &self.module, &self.root_name, self.grouping);
                 let roots = stage_tree::tree_nodes(&nodes);
+                self.fill_changes_search_texts(&nodes);
                 self.selected_changes = Some(nodes);
                 self.commit_changes = changes;
                 self.changes_tree.update(cx, |tree, cx| {
@@ -1717,6 +1734,7 @@ impl GitLogView {
         let git: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
         let nodes = stage_tree::commit_changes(&git, &self.module, &self.root_name, grouping);
         let roots = stage_tree::tree_nodes(&nodes);
+        self.fill_changes_search_texts(&nodes);
         self.selected_changes = Some(nodes);
         self.changes_tree.update(cx, |tree, cx| {
             tree.set_roots(roots, cx);

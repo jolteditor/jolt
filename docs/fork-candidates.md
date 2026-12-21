@@ -200,6 +200,16 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   chooser's Space handler still runs.
 - **Fork:** let the speed search consume the keys it types, or toggle only while no search shows.
 
+### The push dialog's speed search marks no matches, and matches its "..." row by a class name
+
+- **IntelliJ:** `PushLog`'s renderer (`CheckboxTreeCellRenderer`) runs its text renderer's
+  speed search highlighting before the node appends its text, so no match is ever marked. Its
+  search text is a node's `toString`, and the "..." row that loads more commits
+  (`TextWithLinkNode`) has none of its own, so it matches by its component's Java object string
+  (`com.intellij.dvcs.push.ui.VcsLinkedTextComponent@…`): typing "com" or "vcs" selects it.
+- **Jolt:** `PushDialog`'s tree matches "..." by that class name and its renderer marks nothing.
+- **Fork:** highlight after the node renders, and search "..." by its text or not at all.
+
 ### Backspace never deletes in the Project view
 
 - **IntelliJ:** `IdeKeyEventDispatcher` keeps a plain Backspace (with Space, letters and digits)
