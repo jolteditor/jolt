@@ -13,9 +13,12 @@ Status values:
 
 In the app, controls that show but don't work yet carry a dashed purple outline (the unported mark,
 see [CONTRIBUTING.md](../CONTRIBUTING.md#mark-what-doesnt-work-yet)), including tool windows and
-Settings pages without content; the rows below list what doesn't work.
+Settings pages without content; the notes below list what doesn't work.
 Disabled controls carry the mark when they are disabled because Jolt lacks what they do, and the
 menu bar's unported items end with "(unported)".
+
+Notes are short bullets: **Works** (what is done), **Missing** (gaps), **Checked** (compared with
+the reference build) and **Differs** (known differences that aren't gaps to fill).
 
 ## Platform
 
@@ -23,85 +26,554 @@ menu bar's unported items end with "(unported)".
 
 ### Frame and UI
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| New UI and Islands themes | The default look: themes, icons, frame layout | Partial | All 9 bundled themes load, but the non-Islands ones (Dark, Light, Darcula) still get rounded island panels; IntelliJ draws islands only when the theme asks for them. View > Appearance > Theme lists only the two Islands themes |
-| Actions, menus and keymaps | Action system, main menu, context menus, shortcuts | Partial | Menus come from IntelliJ's action groups, with the texts actions override for each place (`<override-text>`). The Project view, editor, editor tab, gutter, Commit tree, Git log, tool window (gear, header, tab) and stripe menus were compared with the reference build's: they list its entries, apart from those of plugins Jolt replaces (Java's Analyze and Copy Classes, Kotlin Script) and file types it knows (Override File Type where the reference offers Associate with File Type for `.rs`). Gaps: Repair IDE on File is missing from the Project view menu; titled separators (Configure Local Changes' "Display as") show as plain lines; Add to .gitignore, Mark Directory As and Checkout Revision are listed but marked. Where Jolt knows a language the reference treats `.rs` as plain text, so these differ until language support decides them: the editor's Refactor This and Rename, Reformat Code and Optimize Imports on files, Safe Delete on folders, and the gutter's breadcrumbs placement. The main menu doesn't list the groups IntelliJ fills when they open (Recent Projects, Tool Windows, Status Bar Widgets), nor File > New (IntelliJ IDEA's own customization, `NewElementInMenuGroup`, not the platform's); shows actions IntelliJ hides there (View's Quick Documentation and the Switcher fallbacks, Edit's Copy Paths and Copy as Plain or Rich Text, Refactor's Extract/Introduce); and keeps texts their `update` changes there (Enter Presentation Mode, Zoom IDE's current scale). Its Build menu stays hidden as the platform's does: its actions are the Java plugin's. About 116 of 494 main menu items can be enabled (Help, Run, Refactor and Tools none). Some actions that work from shortcuts show disabled in the menu (Rename, Annotate). Native macOS menu bar only: no menu button on Linux and Windows. 2 of 10 keymaps bundled, and the macOS keymap is used on every OS. The Keymap page is a simplified list: no keymap chooser, one shortcut per action, no search by shortcut |
-| UI text metrics | How wide UI text is and where its glyphs go | Partial | UI text is laid out as IntelliJ's UI lays it out (`jolt_ui::integer_metrics`, `text_metrics::java_string_width`), by `AppUIUtil.adjustFractionalMetrics`, decided at start from the main screen (`fonts::detect_ui_fractional_metrics`): at 1x with integer metrics, each glyph's advance rounded to whole pixels; on a Retina main screen (macOS) with fractional ones, the exact advances, a line as wide as `FontMetrics.stringWidth` makes it (the sum rounded), which Swing's layouts use. Off macOS the preferred value is off (`FontSubpixelResolution` needs a runtime property), so integer metrics. As in IntelliJ, a window on another screen keeps the main screen's metrics; what is drawn follows each window's scale: above 1x, glyphs (the UI's and the editor's) aren't dilated and sit on the device pixel their position falls in (Java2D draws glyph images on whole device pixels), and raster icons are scaled up by repeating pixels (nearest neighbor), as Java2D scales an `ImageIcon`. `SimpleColoredComponent`'s text (trees' and lists' cells, `listCellRenderer` combos) is as wide as its `TextLayout`, the unrounded advances, its preferred width rounded up, as `computeTextWidth` sums them (`text_metrics::java_text_width`). Strokes painted without a stroke hint move to pixel centers at 1x only, those with `VALUE_STROKE_NORMALIZE` (`setupAAPainting`) at every scale (`java2d::StrokeControl`). Checked at 2x against the reference: the main toolbar's widgets, the Settings dialog's tree and Appearance page, the log graph's lines and the labels' tags, the balloon's outline, Search Everywhere's header, the diff viewer's dividers and gutters, the editor's glyph weight, and Islands Light's frame, the Project and Git log headers and rows, the Date popup, the Select Period dialog and the calendar match in size and place, apart from glyph rendering: Java2D's glyph images sit on whole device pixels in ways gpui's don't, so a glyph can be up to about a device pixel off and its stems softer (see fork-candidates, DPI and scaling). Not ported: deciding again when the theme changes (IntelliJ reads the main screen's scale whenever it sets up the look and feel), as UI fonts keep their metrics once laid out. |
-| Popup windows | The windows of heavyweight popups and undecorated dialogs | Partial | Search Everywhere, the branches popup and its menus, list popups (the Git dialogs' Modify Options among them), validation popups and message dialogs are windows of their own styled as JBR styles IntelliJ's (`WindowRoundedCornersManager`): borderless with the system's shadow, rounded to `PopupMenu.borderCornerRadius`, and in a dark theme the popup's border on the window itself, the content's left out. Checked on screen against the reference build, the Checkout message dialog among them. The reference's windows were compared while it was in the background, so its popups weren't key; Jolt's key popups show macOS's brighter key-window rim on the border (`47494F` against `43454B` on Search Everywhere), unchecked against the reference when active. On Windows 11 the rounded corners and border color IntelliJ asks DWM for aren't ported, and light themes' chrome is unchecked. |
-| Message dialogs | `Messages` dialogs as `AlertMessagesManager` shows them | Partial | Icon, title, wrapped message, "do not ask" check box and buttons, sized and placed as `AlertDialog` does: options keep their bundles' mnemonics, which size the buttons (`jolt_ui::mnemonic`), and the dialog widens to its buttons. The Checkout alert and the Remove Remote question (over the Git Remotes dialog) match the reference on screen, placement included, focused buttons (`getPreferredFocusedComponent`'s choice, Tab, Space, Enter on the default button) too, but for glyph antialiasing. The help button is unported. Measuring a character the font lacks in the platform's substitute font is ported for macOS only. The File Cache Conflict and Move confirmations aren't ports: their texts and options aren't IntelliJ's. |
-| Text fields | Single-line fields and search fields | Partial | `JTextField` as IntelliJ has it under Darcula. Keys go first to the keymap's editor actions that work in text components (`TextComponentEditorAction` through `TextComponentEditorImpl`): word moves and deletes by the editor's rules (Alt+arrows stop at a word's end going right, Alt+Backspace and Alt+Delete delete a selection first), line and text ends, Backspace, Delete Line (Cmd+Backspace), Cut Line End (Ctrl+K), Toggle Case, and Copy and Cut, which take the whole line without a selection; then to the look and feel's input map (Aqua's on macOS, read from the reference, Basic's elsewhere), where Page Up and Down move nothing and Shift with them selects to the start. Undo and redo go one change at a time, as Swing's `UndoManager` keeps them (typing over a selection is two), with `DefaultCaret`'s caret after an undone or redone change. A double click selects a word by the JDK's word iterator (letters joined across a dash, connector, apostrophe, quote or full stop; digits across a comma or full stop; signs around numbers), a triple click the line. The caret blinks every 500 ms and shows at each move, the text scrolls to keep the caret in view, the text cursor shows, composed text is underlined, the selection hides without the focus, and the pointer hides while typing (`MacUIUtil.hideCursor`). An owner that handles keys itself (a popup's list, Search Everywhere, speed search, the find bar) claims them before the field's input map. Search fields show the hand over their clickable icons. Checked against the reference build with 47 keys in turn and double clicks on 29 texts, comparing the text, caret and selection after each. Not ported: the search history popup and Alt+Up and Alt+Down through it, field tooltips, camel-hump word moves, the kill ring actions, and the reference's word iterator for scripts it treats apart (ideographs, kana). |
-| Keyboard focus | Focus rings, Tab order and keys on controls | Partial | Text fields, combo boxes, tables, trees, buttons, option buttons and check boxes take the focus; Tab and Shift+Tab move it through a dialog in layout order. Buttons and check boxes show Darcula's focus ring or focused icon while their window is active, Space presses or toggles them, a press focuses them, and Enter (Ctrl and Cmd+Enter on macOS) stays the default button's. Dialogs focus their preferred component, else the default button. Checked against the reference on the Checkout alert and the New Branch dialog. Unchecked: where IntelliJ makes a button unfocusable (`setFocusable(false)`) Jolt's still takes the focus, radio groups' arrow keys aren't ported, and an editor field's text shifts by a fraction of a pixel. |
-| Help tooltips | The tooltips of buttons, stripe buttons and status widgets | Partial | A port of `HelpTooltip`: its delays (shown after 500 ms, at once on stripe buttons; hidden 150 ms after the pointer leaves, or after 10 s), placement beside its owner or below the pointer, fitted to the screen, title, shortcut and description with IntelliJ's wrapping at `HelpTooltip.maxWidth`, and multiline insets and corners. Each tooltip is a window of its own, as IntelliJ's heavyweight popup is, so it opens past the frame's edges and over popups; it paints the outline and shadow the system draws for IntelliJ's. Buttons take their text and first shortcut from their action. Checked against the reference build, position and pixels, on the Project header, the Commit view, the Git log, the Git tool window's header, the main toolbar, the stripes, the editor tabs, the status bar, Search Everywhere's header, the branches popup, Find in Files' field, the line status popup, the diff viewer's toolbar, the editor's find bar and the Rollback, Push and Stash dialogs. The diff gutter's arrows and other gutter icons have none. Links show below the description (the Regex option's "Show expressions help", whose help popup isn't ported) and keep the tooltip up while the pointer is over it, as `OverTipMouseListener` does; that last part is unchecked, as the debug port's synthetic pointer can't stay in a tooltip's window. HTML titles and the `masterPopupOpenCondition` of popups other than a drag are not ported. |
-| IDE tooltips | Custom tooltips of components (`IdeTooltip`) | Partial | `IdeTooltipManager` and `BalloonImpl` as `jolt_ui::ide_tooltip` and `jolt_ui::balloon`: a balloon in the frame (lightweight, in the layered pane) with its pointer at the mouse past `IdeTooltip`'s callout shift, below it or above when it doesn't fit (`isOkToHavePointer`, the position showing most of it), centered on the target and moved to fit the window with its shadow, in `ToolTip.background` with a `ToolTip.borderColor` outline and `ToolTip.borderCornerRadius` corners, the builder's insets and pointer, and `ShadowBorderPainter`'s shadow. It shows 1200 ms after the mouse rests (500 ms soon after one hid), fades in and out over 150 ms, hides at once on any later move over its owner where the owner defines no tooltip text (`maybeShowFor`) and shows again at the new point, hides 300 ms after a move away unless the mouse heads toward it while it fades in, at once when the mouse leaves its owner, and on a press. Used by the Git log's labels. Not ported: the side positions (`AT_RIGHT`, `AT_LEFT`) as fallbacks, `setToolTipText` tooltips through it, hints (`isHint`), and the tool window balloon's own copy of the shape (`tool_window_balloon`), which shares only the shadow |
-| Got It tooltips | One-time hints pointing at a control (`GotItTooltip`) | Todo | A balloon in `GotItTooltip.background` with the text, optional header, step, shortcut, icon, image, link and second button, and Got It; shown up to its count (once by default, counted in the properties), closing on Got It or its timeout. None shows yet, e.g. the speed search's "Type any symbol to open the search. Pressing ⌘F is not necessary." after Cmd+F. Left for later (2026-12-21). |
-| Expanded item hints | A list, tree or table item cut off at its view's edge shown whole while the mouse is over it | Partial | `AbstractExpandableItemsHandler` as `jolt_ui::expandable_items`: a window of its own past the view's edge, 10 ms after the mouse settles and while the window is active, the renderer at its preferred width over the row's background, a border of `Borders.color` above, below and at its end, rounded with the selection's arc, filled without antialiasing as Java2D fills it; mouse input over it goes to the view. Trees that know their rows' widths (Project view, Commit view, the log's changes) show it (`TreeExpandableItemsHandler`), and so does the Git log's table (`TableExpandableItemsHandler`). Checked pixel for pixel against the reference on the Project view's root and a long log subject, apart from one corner pixel: Java2D flattens the rounded clip into a shape a pixel narrower at its top corner. The log's table also shows it for the selected cell (one row, and the column last clicked: `JTable.changeSelection` selects it) when the selection changes while the table has the focus, so arrow keys bring it to a cut-off row; a click redraws it in the selection's colours; the table losing the focus hides it, gaining it shows the key's again (`onFocusLost`, `updateCurrentSelection`); a key press leaves the hover (`TableHoverListener` follows the mouse alone). Its window can't become the key window (`MovablePopup`'s window isn't focusable), so a click on it leaves the frame active. The log's hint draws a copy of the cell's data rather than reading the log: GPUI runs an entity's window updates (`update_in`, `spawn_in`) in the window that last drew it, so a hint that reads its view moves the view's delayed work into the hint's window. Checked against the reference on diffdemo's cut-off row: hover, click, arrow keys with the pointer elsewhere, focus moved away, unfocused hover. Trees do the same (`TreeExpandableItemsHandler`): a change of the selection or of the rows makes the lead row the key when it is the only one selected, for a focused tree, and the focus hides and shows it as the table's; checked against the reference on the Project view's root reached by Up from `.idea`, and Down away from it. Not ported: lists (`ListExpandableItemsHandler`), Jolt's other tables, trees without row widths, and the column selection's toggling (a menu-shortcut click in another column selects two columns, which shows no hint). A tree's renderer reads its view in the tree's window and returns a painter that draws from what it read, which the hint paints: no hint reads a view (the branches popup paints from its shared state, which isn't an entity; the wide trees, which show no hint, hand over the element they built). Checked against the reference on the Project view's selected root. The hint's window has no shadow (`MovablePopup` leaves `Window.shadow` off), so macOS draws no rim around it and the text runs on from the cell without a line; checked on screen against the reference. |
-| Trees | The shared tree (`jolt_ui::tree`, `DefaultTreeUI`) | Partial | Rows, chevrons, the rounded selection (joined across adjacent selected rows), single and multiple selection (Cmd or Ctrl click toggles a row, Shift click extends from the anchor), Up, Down, Home, End, Left, Right and Enter, and Cmd+A (Ctrl+A off macOS) selecting every row with the lead and the anchor kept (`BasicTreeUI.Actions.selectAll`). A click or a right click selects without scrolling the row into view, as `selectPathForEvent` does (a row cut off at the view's edge stays cut off); keys scroll to the row they select. Checked against the reference in the Select Paths to Filter by dialog. Not ported: Shift with the arrows, Home and End doesn't extend the selection; see Speed search for what its speed search lacks. |
-| Speed search | Typing over a tree to find its rows (`TreeSpeedSearch`, `jolt_ui::speed_search`) | Partial | A letter, digit or punctuation mark typed over a tree with a speed search (the Project view, the paths chooser, and the changes trees: the Commit view's changes and staging area, the log's and the push dialog's commit changes, the rollback dialog; and the push dialog's repositories and commits; Cmd+F, Speed Search's shortcut taken from Find, opens it empty) opens `SpeedSearchBase`'s popup in the window's popup layer at the view's top left, its height above it and no higher than the window's content (in a dialog, under its title bar): a line in `SpeedSearch.borderColor` around a field with the search icon, the text in `SpeedSearch.foreground` (red, `errorForeground`, while nothing matches), a blinking caret at its end, and "Search" in grayed text while it's empty; it is as wide as the text or "Search" with the field's margins. The tree keeps the focus and its selection stays drawn as focused. Text an input method composes goes into the pattern underlined (JBR's plain underline, `UNDERLINE_LOW_ONE_PIXEL`: a pixel wide, a pixel below the font's underline offset) and matches as typed; a composition opens the popup unless it starts with a space, and committed text replaces it. Each tree matches its nodes' texts: the Project view its names, a changes tree `getTextPresentation` (a changelist's and a tag's names, a change by its file name, a folder or a path node by its path from the folder or module above it, or from the home folder under a kind or tag), the push tree a repository by its name and a commit by its short hash and subject (`shortHash(subject)`). The pattern matches as `SpeedSearchComparator(false, true)` does (its words joined by `*`, anywhere, case ignored); each change selects the first match from the selected row down, round from the top, centering it when it doesn't show (`TreeUtil.selectPath`), and the Project view marks the matches in the names and the changes trees in all of a row's text (`ColoredTreeCellRenderer`'s highlighting); the push tree and the paths chooser mark none, as their renderers don't. Up and Down go to the previous and next match round the ends, Home and End to the first and last (also the keymap's caret and Find Next and Previous actions), Backspace removes a character (an empty pattern keeps the popup), Cmd+Backspace (Ctrl+Backspace elsewhere) removes the last word ahead of the keymap's Delete, Cmd+A selects every match (again: the anchor alone and the first match), Escape closes the popup, and Enter, Left, Right and the page keys close it and go on to the tree; typed text still reaches the tree's other listeners, so a Space in the paths chooser goes into the pattern and toggles the check boxes (see fork-candidates); a plain Backspace never reaches the keymap in such a tree. It closes when the tree loses the focus, which is also how another tool window becoming active closes it (`ToolWindowManagerListener`): Jolt's active tool window is the one with the focus. Checked pixel for pixel against the reference at 2x in the Project view, the chooser, the Commit view's changes, the log's changes and the push tree, and with a composition (sent as an input method sends it, the debug port's and the inspection port's `ime`): the popup with a match, without one, empty, with a long pattern, after Backspace and Cmd+Backspace, the match highlights, Up, Down and End round the ends, Cmd+A and Escape; the caret sits where the reference's does. Not ported: the Got It tooltip IntelliJ shows when Cmd+F opens the search ("Type any symbol to open the search. Pressing ⌘F is not necessary.", `SpeedSearchAction` with `showGotItTooltip`; Jolt has no Got It tooltips), an input method's candidate window placement was checked only against gpui's request (the caret's rectangle in the popup), sticky searches, the custom locations of `SpeedSearchLocator`, a press in the field, and searching collapsed rows (`canExpand`, which none of the ported trees use in IntelliJ). The staging area's and the rollback dialog's trees share the changes trees' texts and highlighting but weren't compared with the reference. Lists and tables have none, as in IntelliJ: none of the ported lists (the Unstash dialog's) or tables (Git Remotes, file nesting) has one, and the log's commit table's (`VcsLogSpeedSearch`) is off unless the registry's `vcs.log.speedsearch` is set, which Jolt, having no registry, doesn't port. |
-| Scroll bars | macOS scroll bars (`MacScrollBarUI`) | Partial | Overlay and legacy styles as the system prefers (see `jolt_ui::scrollbar`). The overlay thumb shows when the bar is first laid out and whenever the content moves, and hides 700 ms later (`updateThumbBounds`, `MacScrollBarAnimationBehavior`); the hide runs in the modality the bar was made in, so while a modal dialog opened since is open it waits: a dialog's own bars, built before it went modal, keep their thumb until it closes, and the frame's wait for the dialog to close (see fork-candidates). Checked against the reference in the Select Paths to Filter by dialog. Not checked on Linux and Windows. |
-| Main toolbar | Project, branch and run widgets | Partial | The project and branch widgets work. The right-click menu lists IntelliJ's entries (Customize Toolbar…, Add Action to Main Toolbar, Change Project Color, Set Custom Project Icon…, Show Project Gradient), none working yet. The settings menu enables only Settings and Theme. The run widget opens its popup but Current File does nothing; running isn't ported |
-| Tool windows | Stripes, islands, docking, floating, drag between stripes | Partial | Only Project, Commit and Git have content; the others are empty and marked. The header's toolbar stays while its popup shows. The gear menu and the header's, content tab's and stripe button's right-click menus list IntelliJ's entries: View Mode has Dock Pinned and Float working, Dock Unpinned, Undock and Window marked; Move to (with its icons) and Hide work; Speed Search for the other tool windows, Maximize Tool Window, Show Tool Window Names, Help, and the Commit and Git tool windows' Show on Double-Click and Configure Local Changes are marked. Any tool window floats (`FloatingDecorator`) with its full header, which on macOS sits in the title bar row and moves the window, plus the Dock button. Like the frame's own dialog, it is a normal window that comes above the frame when the frame activates (macOS only so far). Hiding or closing it keeps it floating, and it reopens at its remembered bounds, which persist. Gaps: the header leaves IntelliJ's fallback gap for the window buttons (78) where the reference's runtime reports 84, so the title sits 6 pixels further left. On Windows IntelliJ draws its own frame (undecorated, with resize borders), which isn't ported. Stripe buttons and headers drag as IntelliJ's do (`ToolWindowDragHelper`), checked pixel by pixel against the reference mid-drag and after the drop: the button's image follows the pointer, the stripe opens a slot (the split half's dashed placeholder below a drop-only separator), the docking area lights up with a "Move to …" tooltip, and the drop moves the tool window to that side and place, kept across restarts; dropped away from the stripes it floats. Gaps: dragged away from the stripes the image stays the button's, where IntelliJ shows the tool window's thumbnail; the More button can't be dragged to the other side; Escape doesn't cancel the drag; the system rounds windows' corners with continuous curves where Jolt's are circular, a few pixels apart. A floating tool window can't be dragged onto a stripe. Stripe buttons' tooltips show the tool window's shortcut as IntelliJ's do, but at the pointer, where IntelliJ puts them beside the button (as with every help tooltip, which Jolt places where gpui does). Sizes are saved per side, not per tool window |
-| Status bar | Widgets, breadcrumbs, encoding and line separator | Partial | Position (opens Go to Line), line separator, encoding and read-only (toggles the lock) work, in detached windows too; a comparison tab has no widgets, as it isn't a text editor. The breadcrumbs show the selected tab's file, a comparison's current side (a revision by its name alone, as it is outside the project), with icons only on the module and the file (`NavBarItemComponent.effectiveIcon`); IntelliJ's follow the focused component, a tree's selected file too, which isn't ported. The frame's title is the project's and the selected tab's (`ProjectFrameHelper.updateTitle`). The indent widget always shows 4 spaces and can't be clicked. Breadcrumbs can't be clicked. The right-click menu lists Status Text, the Navigation Bar's place and the widget toggles, none working yet. No background progress |
-| Notifications | Balloons for events and errors | Partial | Balloons work, raised only by Git. Balloons past the visible maximum are dropped. The Notifications tool window is empty and the balloon's Settings opens an empty page |
-| Recent projects | Opening and switching projects | Partial | Recorded and listed in the project widget. The last project isn't reopened at startup. No recent projects in the File menu, Close Project, Manage Projects or removing entries |
-| Compact mode | Denser toolbars, tabs and tool windows | Partial | Applied with the theme's compact values, the main toolbar's height and the Islands tab offsets, including tabs at a side. Not yet where Jolt lacks the component: tool window names on stripes, update badges, editor notification panels |
-| UI font | Custom UI font and size | Ported | |
-| Sync theme with OS | Switching between light and dark with the system | Partial | Syncing works, but the preferred light and dark themes can't be chosen |
-| Tree indent guides and smaller indents | Tree appearance options | Ported | |
-| Widescreen tool window layout | Side tool windows span the full height | Todo | The option is in Settings but not applied |
-| Tool window names and stripes | Showing names under stripe icons, hiding stripes | Todo | The options are in Settings but not applied |
-| Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo | The options are in Settings but not applied |
-| Different tool window background | Separate background for tool windows | Todo | The option is in Settings but not applied |
-| Zoom IDE | Scaling the whole UI | Todo | |
-| Switcher | Ctrl+Tab popup of files and tool windows | Todo | |
-| Zen, distraction-free and presentation modes | Alternative frame layouts | Todo | |
-| Welcome screen | Project list before a project is open | Todo | |
+| Feature | What it is | Status |
+|---|---|---|
+| [New UI and Islands themes](#new-ui-and-islands-themes) | The default look: themes, icons, frame layout | Partial |
+| [Actions, menus and keymaps](#actions-menus-and-keymaps) | Action system, main menu, context menus, shortcuts | Partial |
+| [UI text metrics](#ui-text-metrics) | How wide UI text is and where its glyphs go | Partial |
+| [Popup windows](#popup-windows) | The windows of heavyweight popups and undecorated dialogs | Partial |
+| [Message dialogs](#message-dialogs) | `Messages` dialogs as `AlertMessagesManager` shows them | Partial |
+| [Text fields](#text-fields) | Single-line fields and search fields | Partial |
+| [Keyboard focus](#keyboard-focus) | Focus rings, Tab order and keys on controls | Partial |
+| [Help tooltips](#help-tooltips) | The tooltips of buttons, stripe buttons and status widgets | Partial |
+| [IDE tooltips](#ide-tooltips) | Custom tooltips of components (`IdeTooltip`) | Partial |
+| [Got It tooltips](#got-it-tooltips) | One-time hints pointing at a control (`GotItTooltip`) | Todo |
+| [Expanded item hints](#expanded-item-hints) | A cut-off list, tree or table item shown whole | Partial |
+| [Trees](#trees) | The shared tree (`jolt_ui::tree`, `DefaultTreeUI`) | Partial |
+| [Speed search](#speed-search) | Typing over a tree to find its rows | Partial |
+| [Scroll bars](#scroll-bars) | macOS scroll bars (`MacScrollBarUI`) | Partial |
+| [Main toolbar](#main-toolbar) | Project, branch and run widgets | Partial |
+| [Tool windows](#tool-windows) | Stripes, islands, docking, floating, drag between stripes | Partial |
+| [Status bar](#status-bar) | Widgets, breadcrumbs, encoding and line separator | Partial |
+| [Notifications](#notifications) | Balloons for events and errors | Partial |
+| [Recent projects](#recent-projects) | Opening and switching projects | Partial |
+| [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
+| UI font | Custom UI font and size | Ported |
+| [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Partial |
+| Tree indent guides and smaller indents | Tree appearance options | Ported |
+| Widescreen tool window layout | Side tool windows span the full height | Todo (option in Settings, not applied) |
+| Tool window names and stripes | Names under stripe icons, hiding stripes | Todo (options in Settings, not applied) |
+| Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo (options in Settings, not applied) |
+| Different tool window background | Separate background for tool windows | Todo (option in Settings, not applied) |
+| Zoom IDE | Scaling the whole UI | Todo |
+| Switcher | Ctrl+Tab popup of files and tool windows | Todo |
+| Zen, distraction-free and presentation modes | Alternative frame layouts | Todo |
+| Welcome screen | Project list before a project is open | Todo |
+
+#### New UI and Islands themes
+
+- **Works:** all 9 bundled themes load.
+- **Missing:**
+  - The non-Islands themes (Dark, Light, Darcula) still get rounded island panels; IntelliJ draws
+    islands only when the theme asks for them.
+  - View > Appearance > Theme lists only the two Islands themes.
+
+#### Actions, menus and keymaps
+
+- **Works:**
+  - Menus come from IntelliJ's action groups, with per-place texts (`<override-text>`).
+  - Native macOS menu bar.
+- **Checked:** the Project view, editor, editor tab, gutter, Commit tree, Git log, tool window
+  (gear, header, tab) and stripe menus list the reference's entries, apart from plugins Jolt
+  replaces (Java's Analyze and Copy Classes, Kotlin Script).
+- **Missing:**
+  - Repair IDE on File in the Project view menu.
+  - Titled separators (Configure Local Changes' "Display as") show as plain lines.
+  - Add to .gitignore, Mark Directory As and Checkout Revision are listed but marked.
+  - Main menu: no Recent Projects, Tool Windows or Status Bar Widgets groups, and no File > New.
+  - Main menu shows actions IntelliJ hides there (Quick Documentation, Switcher fallbacks, Copy
+    Paths, Copy as Plain or Rich Text, Extract/Introduce) and keeps texts `update` would change
+    (Enter Presentation Mode, Zoom IDE's scale).
+  - About 116 of 494 main menu items can be enabled (none in Help, Run, Refactor, Tools).
+  - Some actions that work by shortcut show disabled in the menu (Rename, Annotate).
+  - No menu button on Linux and Windows.
+  - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
+  - The Keymap page is a simple list: no keymap chooser, one shortcut per action, no search by
+    shortcut.
+- **Differs:**
+  - Jolt knows languages the reference treats as plain text (`.rs`), so Refactor This, Rename,
+    Reformat Code, Optimize Imports, Safe Delete on folders and the breadcrumbs' place differ
+    until language support decides them.
+  - Override File Type shows where the reference offers Associate with File Type.
+  - The Build menu stays hidden, as the platform's does (its actions are the Java plugin's).
+
+#### UI text metrics
+
+- **Works:**
+  - UI text is laid out as IntelliJ's (`jolt_ui::integer_metrics`, `java_string_width`), chosen at
+    start from the main screen (`AppUIUtil.adjustFractionalMetrics`):
+    - 1x: integer metrics, each glyph advance rounded.
+    - Retina (macOS): fractional metrics, the line rounded as `FontMetrics.stringWidth` rounds it.
+    - Off macOS: integer metrics.
+  - A window on another screen keeps the main screen's metrics, as in IntelliJ.
+  - Above 1x, glyphs sit on whole device pixels and raster icons scale by nearest neighbor, as
+    Java2D does.
+  - `SimpleColoredComponent` text is as wide as its `TextLayout` (`java_text_width`).
+  - Strokes snap to pixel centers as Java2D's stroke control does (`java2d::StrokeControl`).
+- **Checked at 2x:** main toolbar widgets, Settings tree and Appearance page, log graph and label
+  tags, balloon outline, Search Everywhere header, diff dividers and gutters, editor glyph weight,
+  Islands Light frame, Project and Git log headers and rows, Date popup, Select Period dialog and
+  calendar.
+- **Differs:** a glyph can be up to a device pixel off and its stems softer (see fork-candidates,
+  DPI and scaling).
+- **Missing:** deciding the metrics again when the theme changes.
+
+#### Popup windows
+
+- **Works:** Search Everywhere, the branches popup and its menus, list popups, validation popups
+  and message dialogs are windows of their own, styled as JBR styles them: borderless, system
+  shadow, rounded to `PopupMenu.borderCornerRadius`, the border on the window in dark themes.
+- **Checked on screen:** against the reference, the Checkout message dialog among them.
+- **Missing:**
+  - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
+    active reference.
+  - Windows 11 rounded corners and border color (DWM).
+  - Light themes' chrome is unchecked.
+
+#### Message dialogs
+
+- **Works:** icon, title, wrapped message, "do not ask" check box and buttons, sized and placed as
+  `AlertDialog` does; mnemonics size the buttons; the dialog widens to its buttons; focus, Tab,
+  Space and Enter.
+- **Checked on screen:** the Checkout alert and the Remove Remote question, placement included.
+- **Missing:**
+  - The help button.
+  - Fallback-font measuring off macOS.
+  - The File Cache Conflict and Move confirmations aren't ports (their texts and options differ).
+
+#### Text fields
+
+- **Works:**
+  - Keys go to the keymap's text-component editor actions first (word moves and deletes, line
+    ends, Delete Line, Cut Line End, Toggle Case, line Copy and Cut), then to the look and feel's
+    input map (Aqua's on macOS, Basic's elsewhere).
+  - Undo and redo one change at a time, as Swing's `UndoManager`.
+  - Double click selects a word by the JDK's word iterator; triple click selects the line.
+  - Caret blink, scrolling to the caret, composed text underlined, pointer hidden while typing.
+  - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
+    first.
+  - Search fields show the hand over their clickable icons.
+- **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each.
+- **Missing:** search history popup (and Alt+Up/Down through it), field tooltips, camel-hump word
+  moves, kill ring actions, the word iterator for ideographs and kana.
+
+#### Keyboard focus
+
+- **Works:**
+  - Text fields, combo boxes, tables, trees, buttons, option buttons and check boxes take focus.
+  - Tab and Shift+Tab follow layout order.
+  - Darcula focus rings; Space presses buttons and toggles check boxes; Enter is the default
+    button's.
+  - Dialogs focus their preferred component, else the default button.
+- **Checked:** the Checkout alert and the New Branch dialog.
+- **Missing:**
+  - Buttons IntelliJ makes unfocusable still take focus.
+  - Radio groups' arrow keys.
+  - An editor field's text shifts by a fraction of a pixel.
+
+#### Help tooltips
+
+- **Works:** a port of `HelpTooltip`:
+  - Delays: 500 ms (at once on stripe buttons), hidden 150 ms after leaving or after 10 s.
+  - Placement beside the owner or below the pointer, fitted to the screen.
+  - Title, shortcut and description, wrapped at `HelpTooltip.maxWidth`.
+  - A window of its own with the system's outline and shadow.
+  - Links below the description keep the tooltip up while hovered.
+- **Checked:** position and pixels on the Project header, Commit view, Git log, Git tool window
+  header, main toolbar, stripes, editor tabs, status bar, Search Everywhere header, branches popup,
+  Find in Files field, line status popup, diff toolbar, find bar, and the Rollback, Push and Stash
+  dialogs.
+- **Missing:**
+  - Diff gutter arrows and other gutter icons have none.
+  - The Regex option's help popup.
+  - HTML titles and `masterPopupOpenCondition` (other than a drag).
+  - Unchecked: staying up while the pointer is over a link (the debug port can't hover there).
+
+#### IDE tooltips
+
+- **Works:** `IdeTooltipManager` and `BalloonImpl` as `jolt_ui::ide_tooltip` and
+  `jolt_ui::balloon`:
+  - A lightweight balloon in the frame, below the mouse or above when it doesn't fit, centered and
+    fitted with its shadow, in the tooltip colors and corners.
+  - Shows 1200 ms after the mouse rests (500 ms soon after one hid), fades over 150 ms.
+  - Hides at once on a move where the owner has no tooltip, 300 ms after a move away unless heading
+    toward it, at once when the mouse leaves the owner, and on a press.
+  - Used by the Git log's labels.
+- **Missing:** side positions as fallbacks, `setToolTipText` tooltips through it, hints (`isHint`),
+  and the tool window balloon still has its own copy of the shape.
+
+#### Got It tooltips
+
+- **Missing:** everything (left for later, 2026-12-21). None shows yet, e.g. the speed search's
+  "Type any symbol to open the search…" after Cmd+F.
+
+#### Expanded item hints
+
+- **Works:**
+  - `AbstractExpandableItemsHandler` as `jolt_ui::expandable_items` (`ExpandableItemsHandler`,
+    shared by trees and the log table).
+  - A window of its own past the view's edge, 10 ms after the mouse settles, while the window is
+    active: the renderer at its preferred width over the row's background, a `Borders.color`
+    border, rounded with the selection's arc, filled without antialiasing.
+  - No shadow (`MovablePopup`), so no macOS rim line through the text.
+  - Can't become the key window: a click on it leaves the frame active.
+  - Mouse input over it goes to the view.
+  - Follows the selection: arrow keys bring it to a cut-off row of a focused view; a click redraws
+    it in the selection's colors; losing focus hides it.
+  - A key press leaves the hover.
+  - Trees that know their row widths (Project view, Commit view, the log's changes) and the Git
+    log's table.
+  - The hint draws a copy of the cell's data, never reading the view (GPUI would run the view's
+    delayed work in the hint's window).
+- **Checked:** Project view root (hover, Up and Down onto it), a long log subject (hover, click,
+  arrow keys, focus away, unfocused hover), the hint's edges on screen.
+- **Differs:** one corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
+- **Missing:**
+  - Lists (`ListExpandableItemsHandler`).
+  - Jolt's other tables (Git Remotes, file nesting) and table headers.
+  - List popups, Search Everywhere, Find in Files results, the keymap list.
+  - Trees without row widths.
+  - Column selection toggling (a menu-shortcut click in another column selects two).
+
+#### Trees
+
+- **Works:**
+  - Rows, chevrons, the rounded selection joined across adjacent selected rows.
+  - Single and multiple selection: Cmd/Ctrl click toggles, Shift click extends from the anchor.
+  - Up, Down, Home, End, Left, Right, Enter, and Cmd+A (Ctrl+A off macOS) selecting every row.
+  - Clicks select without scrolling the row into view; keys scroll to it.
+  - Hover follows the mouse only (a key press leaves it).
+- **Checked:** the Select Paths to Filter by dialog.
+- **Missing:** Shift with the arrows, Home and End doesn't extend the selection.
+
+#### Speed search
+
+- **Works:**
+  - In the Project view, the paths chooser, the changes trees (Commit view changes and staging
+    area, log and push changes, rollback dialog) and the push tree. Typing a letter, digit or
+    punctuation mark opens it; Cmd+F opens it empty.
+  - `SpeedSearchBase`'s popup above the view's top left (below a dialog's title bar): search icon,
+    text (red when nothing matches), blinking caret, "Search" placeholder.
+  - The tree keeps focus and its selection stays drawn as focused.
+  - Input methods: composed text underlined as JBR underlines it, matched as typed.
+  - Matching as `SpeedSearchComparator(false, true)`, from the selected row down, wrapping;
+    centering the match when hidden.
+  - Each tree's texts: Project view names; changes trees' `getTextPresentation`; push tree
+    repository names and `shortHash(subject)`.
+  - Highlights: Project view names, all text in changes trees; none in the push tree and the
+    chooser (as their renderers).
+  - Keys: Up/Down to matches (wrapping), Home/End, Backspace, Cmd+Backspace (last word), Cmd+A
+    (all matches), Escape; Enter, Left, Right and page keys close it and go on to the tree.
+  - Closes when the tree loses focus (also when another tool window activates).
+- **Checked at 2x:** Project view, chooser, Commit view changes, log changes, push tree, and an IME
+  composition: match, no match, empty, long pattern, Backspace, Cmd+Backspace, highlights, wrapping,
+  Cmd+A, Escape, caret position.
+- **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles; a
+  plain Backspace never reaches the keymap in such a tree.
+- **Missing:**
+  - The Got It tooltip after Cmd+F.
+  - IME candidate window placement (checked only against gpui's request).
+  - Sticky searches, `SpeedSearchLocator`, a press in the field.
+  - Searching collapsed rows (no ported tree uses it in IntelliJ).
+  - Unchecked: the staging area's and rollback dialog's trees.
+- **None, as in IntelliJ:** the Unstash list, Git Remotes and file nesting tables, and the log
+  table (`vcs.log.speedsearch` is off by default).
+
+#### Scroll bars
+
+- **Works:** overlay and legacy styles as the system prefers. The overlay thumb shows on layout and
+  on scroll and hides 700 ms later; in a modal dialog the frame's thumbs wait for it to close (see
+  fork-candidates).
+- **Checked:** the Select Paths to Filter by dialog.
+- **Missing:** unchecked on Linux and Windows.
+
+#### Main toolbar
+
+- **Works:** the project and branch widgets.
+- **Missing:**
+  - Right-click menu entries listed but none working (Customize Toolbar…, Add Action to Main
+    Toolbar, Change Project Color, Set Custom Project Icon…, Show Project Gradient).
+  - The settings menu enables only Settings and Theme.
+  - Run widget: Current File does nothing; running isn't ported.
+
+#### Tool windows
+
+- **Works:**
+  - Project, Commit and Git have content; the others are empty and marked.
+  - Gear, header, tab and stripe menus list IntelliJ's entries: Dock Pinned, Float, Move to and Hide
+    work.
+  - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS),
+    remembered bounds, kept floating when hidden.
+  - Dragging stripe buttons and headers (`ToolWindowDragHelper`): image follows the pointer, slots
+    open, docking area highlight with "Move to …", drop moves it (kept across restarts), away from
+    stripes it floats.
+- **Checked:** dragging mid-drag and after the drop, pixel for pixel.
+- **Missing:**
+  - Marked: Dock Unpinned, Undock, Window, Speed Search, Maximize, Show Tool Window Names, Help,
+    Show on Double-Click, Configure Local Changes.
+  - Header gap for window buttons is IntelliJ's fallback 78 (the reference's runtime reports 84), so
+    the title sits 6 px left.
+  - Windows: IntelliJ's own undecorated frame.
+  - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
+  - The More button can't be dragged to the other side; Escape doesn't cancel a drag; a floating
+    window can't be dragged onto a stripe.
+  - Stripe tooltips show at the pointer, not beside the button.
+  - Sizes are saved per side, not per tool window.
+- **Differs:** the system's continuous corner curves vs Jolt's circular ones (a few pixels).
+
+#### Status bar
+
+- **Works:**
+  - Position (opens Go to Line), line separator, encoding and read-only toggle, in detached windows
+    too.
+  - Breadcrumbs of the selected tab's file (icons only on module and file).
+  - The frame's title from project and tab (`ProjectFrameHelper.updateTitle`).
+- **Missing:**
+  - Breadcrumbs don't follow the focused component (a tree's selection) and can't be clicked.
+  - The indent widget always shows 4 spaces and can't be clicked.
+  - Right-click menu listed but not working.
+  - No background progress.
+
+#### Notifications
+
+- **Works:** balloons, raised only by Git.
+- **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
+  empty; the balloon's Settings opens an empty page.
+
+#### Recent projects
+
+- **Works:** recorded and listed in the project widget.
+- **Missing:** reopening the last project at startup, the File menu's recent projects, Close
+  Project, Manage Projects, removing entries.
+
+#### Compact mode
+
+- **Works:** the theme's compact values, the main toolbar's height and the Islands tab offsets.
+- **Missing:** where Jolt lacks the component (stripe names, update badges, editor notification
+  panels).
+
+#### Sync theme with OS
+
+- **Missing:** choosing the preferred light and dark themes.
 
 ### Editor
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| Text editing | Typing, selection, undo, clipboard | Partial | Plain text only. Home doesn't go to the first non-blank character first (Smart Home). Tab size is fixed at 4 and Tab always inserts spaces. Trailing spaces are never stripped on save. No Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to Center or Match Brace |
-| Multiple carets and column selection | Editing several places at once | Partial | Shift+arrows, word and page moves, Move Line, Sort Lines and Extend Selection drop all but one caret. No Alt+drag or middle-button column selection, and no Add Carets to Ends of Selected Lines |
-| Find and replace | Search bar in the editor | Partial | Preserve Case works, word by word. The new line, Filter and More buttons do nothing. No In Selection, Find All, Select All Occurrences or Find Word at Caret. Regular expressions use Rust's `regex`, so lookaround and backreferences differ |
-| Folding | Collapsing regions | Partial | Manual folds only, not saved. No fold markers in the gutter. The Expand to Level items are disabled; no recursive or block folding |
-| Soft wraps | Wrapping long lines | Partial | A per-editor toggle, not saved. Markdown and text files don't open wrapped. No wrap indent or soft wrap settings. Turning it on copies the whole document |
-| Indent guides, whitespace and sticky lines | Editor decorations | Partial | Indent guides don't highlight the caret's block. Sticky lines are based on indentation, not IntelliJ's code structure; they are off by default, can't be clicked, show no line numbers, are hidden with soft wraps or folds, and have no settings |
-| Line operations | Move, duplicate, join, sort and change case | Ported | Transpose, Fill Paragraph and Convert Indents are under Text editing |
-| Clipboard history | Paste from earlier copies | Partial | No type-to-filter in the list, and the preview is plain text, not an editor |
-| Extend Selection | Grow and shrink the selection | Partial | Word, line, paragraph and file only; IntelliJ's plain text rules also select sentences, bracket and quote contents and the trimmed line. Syntax-aware selection needs LSP selection ranges |
-| Editor tabs and splits | Tabs, preview tabs, pinning, splits, detached windows | Partial | The tab menu works. No Next and Previous Splitter, Maximize Editor in Split, Stretch Split or Tab List. Settings has 6 of IntelliJ's tab options. Detached windows have a tab strip, status bar and drag back to the project, but hold a single tab: other tabs can't be dropped in and they can't be split. Only closing, saving, encoding, pinning, Go to Line and Copy Reference are handled there |
-| Encodings and line separators | Detecting and preserving file encodings and separators | Partial | UTF-8 and UTF-16 only: Latin-1 and Windows-1252 files open as binary. Changing either always converts and saves; no Reload in another encoding or File Encodings page. The File menu's separator and BOM actions are disabled |
-| Saving and recovery | Saving, external change detection, crash recovery | Partial | Saving follows `FileDocumentManagerImpl`: a file changed on disk is refreshed before its save; a changed file reloads its document, or, with unsaved changes, queues `ConflictResolverDialog` (Load File System Changes, Keep Memory Changes, Show Difference), which vetoes saves until answered; a deleted file's editors close. Synchronize saves first. Save errors show the Cannot Save Files dialog, which IntelliJ's default asynchronous writes never reach (see `docs/fork-candidates.md`), so it is unchecked against the reference. The conflict dialog matches the reference on screen; Show Difference's dialog isn't sized to its viewers (only `getDefaultDiffPanelSize`), so it is narrower than IntelliJ's; its viewer is the side-by-side one, unchecked there. Saving when the window loses focus also saves when one of Jolt's own dialogs takes it. The recovery journal is Jolt's, not IntelliJ's: a recovered document is saved only explicitly, through the conflict dialog when the file differs. Error texts are Rust's, not Java's |
-| Scratch files | Files outside the project | Partial | The Scratches pane and scratch from selection work. New Scratch File is not handled, scratches are always plain text with no language chooser, and there are no scratch buffers |
-| Large file viewer | Read-only paged viewer above 20 MB | Todo | Editor already marks such documents |
-| Live templates | Expandable code snippets | Todo | |
-| Editor context menu | Right-click menu in the editor | Partial | Generate opens an empty popup and Show Context Actions offers only scratch from selection. Go To, Refactor and Local History are submenus with every item disabled. The Git submenu acts on the editor's file as the Project view's does |
-| Gutter menu | Right-click menu in the gutter | Partial | Annotate, Add Bookmark, Soft-Wrap and the Appearance toggles work. Add Mnemonic Bookmark, Configure Soft Wraps, Gutter Icons settings and the breadcrumbs choices are disabled. No breakpoint items, as there is no debugger |
-| Editor settings | Editor, appearance and font pages | Partial | Saved but not applied: smooth and animated caret, method separators, highlight selection occurrences, end highlighting at text end, letter spacing. No Editor > General page (Smart Home, soft wrap masks, trailing spaces, virtual space). View > Active Editor items are disabled and there is no font zoom |
-| Inlay hints | Inline type and parameter hints | Todo | Through LSP |
-| Image viewer | Opening images in the editor | Todo | |
+| Feature | What it is | Status |
+|---|---|---|
+| [Text editing](#text-editing) | Typing, selection, undo, clipboard | Partial |
+| [Multiple carets and column selection](#multiple-carets-and-column-selection) | Editing several places at once | Partial |
+| [Find and replace](#find-and-replace) | Search bar in the editor | Partial |
+| [Folding](#folding) | Collapsing regions | Partial |
+| [Soft wraps](#soft-wraps) | Wrapping long lines | Partial |
+| [Indent guides, whitespace and sticky lines](#indent-guides-whitespace-and-sticky-lines) | Editor decorations | Partial |
+| Line operations | Move, duplicate, join, sort and change case | Ported |
+| [Clipboard history](#clipboard-history) | Paste from earlier copies | Partial |
+| [Extend Selection](#extend-selection) | Grow and shrink the selection | Partial |
+| [Editor tabs and splits](#editor-tabs-and-splits) | Tabs, preview tabs, pinning, splits, detached windows | Partial |
+| [Encodings and line separators](#encodings-and-line-separators) | Detecting and preserving encodings and separators | Partial |
+| [Saving and recovery](#saving-and-recovery) | Saving, external change detection, crash recovery | Partial |
+| [Scratch files](#scratch-files) | Files outside the project | Partial |
+| Large file viewer | Read-only paged viewer above 20 MB | Todo (documents are already marked) |
+| Live templates | Expandable code snippets | Todo |
+| [Editor context menu](#editor-context-menu) | Right-click menu in the editor | Partial |
+| [Gutter menu](#gutter-menu) | Right-click menu in the gutter | Partial |
+| [Editor settings](#editor-settings) | Editor, appearance and font pages | Partial |
+| Inlay hints | Inline type and parameter hints | Todo (through LSP) |
+| Image viewer | Opening images in the editor | Todo |
+
+#### Text editing
+
+- **Works:** plain text editing.
+- **Missing:**
+  - Smart Home (to the first non-blank character first).
+  - Tab size is fixed at 4 and Tab always inserts spaces.
+  - Trailing spaces are never stripped on save.
+  - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
+    Center, Match Brace.
+
+#### Multiple carets and column selection
+
+- **Missing:**
+  - Shift+arrows, word and page moves, Move Line, Sort Lines and Extend Selection drop all but one
+    caret.
+  - Alt+drag and middle-button column selection, Add Carets to Ends of Selected Lines.
+
+#### Find and replace
+
+- **Works:** Preserve Case, word by word.
+- **Missing:**
+  - The new line, Filter and More buttons do nothing.
+  - In Selection, Find All, Select All Occurrences, Find Word at Caret.
+- **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
+
+#### Folding
+
+- **Works:** manual folds.
+- **Missing:** saving folds, gutter fold markers, Expand to Level (disabled), recursive and block
+  folding.
+
+#### Soft wraps
+
+- **Works:** a per-editor toggle.
+- **Missing:** saving it, Markdown and text files opening wrapped, wrap indent and settings.
+  Turning it on copies the whole document.
+
+#### Indent guides, whitespace and sticky lines
+
+- **Missing:**
+  - Indent guides don't highlight the caret's block.
+  - Sticky lines follow indentation, not code structure; off by default, not clickable, no line
+    numbers, hidden with soft wraps or folds, no settings.
+
+#### Clipboard history
+
+- **Missing:** type-to-filter; the preview is plain text, not an editor.
+
+#### Extend Selection
+
+- **Works:** word, line, paragraph, file.
+- **Missing:** sentences, bracket and quote contents, the trimmed line (IntelliJ's plain text
+  rules); syntax-aware selection needs LSP selection ranges.
+
+#### Editor tabs and splits
+
+- **Works:** the tab menu; 6 of IntelliJ's tab options in Settings.
+- **Missing:**
+  - Next and Previous Splitter, Maximize Editor in Split, Stretch Split, Tab List.
+  - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
+    encoding, pinning, Go to Line and Copy Reference are handled there.
+
+#### Encodings and line separators
+
+- **Works:** UTF-8 and UTF-16.
+- **Missing:**
+  - Latin-1 and Windows-1252 files open as binary.
+  - Changing either always converts and saves; no Reload in another encoding.
+  - No File Encodings page; the File menu's separator and BOM actions are disabled.
+
+#### Saving and recovery
+
+- **Works:**
+  - Saving as `FileDocumentManagerImpl`: refresh before save; changed files reload, or with unsaved
+    changes queue `ConflictResolverDialog` (Load, Keep, Show Difference), which vetoes saves until
+    answered; a deleted file's editors close.
+  - Synchronize saves first.
+  - Save errors show the Cannot Save Files dialog.
+- **Checked on screen:** the conflict dialog.
+- **Missing:**
+  - Show Difference's dialog is narrower than IntelliJ's (not sized to its viewers); its viewer is
+    unchecked.
+  - Saving on focus loss also saves when one of Jolt's own dialogs takes the focus.
+  - The Cannot Save Files dialog is unchecked (IntelliJ's async writes never reach it, see
+    fork-candidates).
+- **Differs:** the recovery journal is Jolt's own; a recovered document is saved only explicitly.
+  Error texts are Rust's.
+
+#### Scratch files
+
+- **Works:** the Scratches pane, scratch from selection.
+- **Missing:** New Scratch File, language chooser (always plain text), scratch buffers.
+
+#### Editor context menu
+
+- **Works:** the Git submenu acts on the editor's file as the Project view's does.
+- **Missing:** Generate opens an empty popup; Show Context Actions offers only scratch from
+  selection; Go To, Refactor and Local History have every item disabled.
+
+#### Gutter menu
+
+- **Works:** Annotate, Add Bookmark, Soft-Wrap, the Appearance toggles.
+- **Missing:** Add Mnemonic Bookmark, Configure Soft Wraps, Gutter Icons settings and breadcrumbs
+  choices are disabled; no breakpoint items (no debugger).
+
+#### Editor settings
+
+- **Missing:**
+  - Saved but not applied: smooth and animated caret, method separators, highlight selection
+    occurrences, end highlighting at text end, letter spacing.
+  - No Editor > General page (Smart Home, soft wrap masks, trailing spaces, virtual space).
+  - View > Active Editor items are disabled; no font zoom.
 
 ### Navigation and search
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| Search Everywhere | Go to File, actions and other contributors | Partial | Files (by name) and actions work, in the All, Files and Actions tabs; Find Action (⇧⌘A) opens the Actions tab and runs the chosen action. Actions come from the main menu only, with their menu path and shortcut, disabled ones greyed. Classes, Symbols and Text return nothing. Switching tabs doesn't search again. Preview, Filter, Open in Find Window, the scope chooser and history do nothing; Include non-project items is ignored |
-| Go to Line | Jump to a line and column | Partial | An input popup, not IntelliJ's dialog; no relative `+N`/`-N`. Clicking the caret position in the status bar opens it |
-| Find in Files | Project-wide text search and replace | Partial | Project, Directory and Open Files scopes only, with no directory browser or custom scopes. No Find tool window, so results can't be opened there. No mask exclusions, context filter or pinning. The preview has no highlighting. The search field is a `SearchTextArea` as IntelliJ's (history at the left, New Line before the options, which shows but doesn't work: multiline search isn't ported), shared with the editor's find bar, which lays it out as `setIslandsEnabled` does. Its rings are painted as Java2D paints `DarculaTextBorder.paintDarculaSearchArea` and `DarculaNewUIUtil.paintComponentBorder`; form text fields, combo boxes and the tag and merge dialogs' message areas still draw theirs with gpui's rounded borders, whose corners' antialiasing differs from Java2D's (move them onto `jolt_ui::darcula`). |
-| Recent files and locations | Navigation history, Back and Forward | Partial | Recent Files and Recent Locations are plain lists, without the Switcher, code snippets or changed-only filter. Back and Forward positions don't follow edits. No Last Edit Location or Recent Changed Files |
-| Bookmarks | Line and file bookmarks | Partial | Line bookmarks only, not drawn in the gutter. No mnemonic or file bookmarks, descriptions or lists, and the Bookmarks tool window is empty |
-| Project view | Project tree, nesting, compact folders, file operations | Partial | The header and gear menu work; Expand opens the selection level by level as IntelliJ's tree does. Several files can be selected with Cmd and Shift clicks, and Delete takes them all; Copy, Cut, Move, Compare and the other menu actions still take only the clicked file, and Shift with the arrow keys doesn't extend the selection. Rename (⇧F6) and Delete (Delete, Backspace) work from the keyboard. Copy To, Move To and Compare With take a typed path instead of a file chooser. No drop from outside the app. Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled Copy, Move, Compare With and comparing folders aren't ports: they use Jolt's own path popups and a list of differing files, and a drop asks Jolt's own "Move X to Y?". IntelliJ shows `CopyFilesOrDirectoriesDialog` and `MoveFilesOrDirectoriesDialog` (whose target field, `TextFieldWithHistoryWithBrowseButton`, and folder chooser aren't ported), a file chooser for Compare With, and the folder comparison window (`DirDiff`) |
-| File structure | Structure popup and tool window | Todo | LSP document symbols |
-| Go to declaration, symbol and usages | Code navigation | Todo | Through LSP |
+| Feature | What it is | Status |
+|---|---|---|
+| [Search Everywhere](#search-everywhere) | Go to File, actions and other contributors | Partial |
+| [Go to Line](#go-to-line) | Jump to a line and column | Partial |
+| [Find in Files](#find-in-files) | Project-wide text search and replace | Partial |
+| [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
+| [Bookmarks](#bookmarks) | Line and file bookmarks | Partial |
+| [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
+| File structure | Structure popup and tool window | Todo (LSP document symbols) |
+| Go to declaration, symbol and usages | Code navigation | Todo (through LSP) |
+
+#### Search Everywhere
+
+- **Works:**
+  - Files (by name) and actions, in the All, Files and Actions tabs.
+  - Find Action (⇧⌘A) opens the Actions tab and runs the chosen action.
+  - Actions from the main menu, with their menu path and shortcut, disabled ones greyed.
+- **Missing:**
+  - Classes, Symbols and Text return nothing.
+  - Switching tabs doesn't search again.
+  - Preview, Filter, Open in Find Window, the scope chooser and history do nothing; Include
+    non-project items is ignored.
+
+#### Go to Line
+
+- **Works:** opens from the status bar's caret position.
+- **Missing:** IntelliJ's dialog (it is an input popup), relative `+N`/`-N`.
+
+#### Find in Files
+
+- **Works:**
+  - Project, Directory and Open Files scopes.
+  - The search field is a `SearchTextArea` as IntelliJ's, shared with the editor's find bar; its
+    rings painted as Java2D paints them.
+- **Missing:**
+  - Directory browser, custom scopes, mask exclusions, context filter, pinning.
+  - No Find tool window to open results in.
+  - No preview highlighting.
+  - New Line shows but multiline search isn't ported.
+  - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
+    borders (move them onto `jolt_ui::darcula`).
+
+#### Recent files and locations
+
+- **Missing:**
+  - Recent Files and Recent Locations are plain lists: no Switcher, code snippets or changed-only
+    filter.
+  - Back and Forward positions don't follow edits.
+  - Last Edit Location, Recent Changed Files.
+
+#### Bookmarks
+
+- **Works:** line bookmarks.
+- **Missing:** gutter icons, mnemonic and file bookmarks, descriptions, lists; the Bookmarks tool
+  window is empty.
+
+#### Project view
+
+- **Works:**
+  - The header and gear menu; Expand opens the selection level by level.
+  - Multiple selection with Cmd and Shift clicks; Delete takes them all.
+  - Rename (⇧F6) and Delete (Delete, Backspace) from the keyboard.
+- **Missing:**
+  - Copy, Cut, Move, Compare and the other menu actions take only the clicked file.
+  - Shift with the arrows doesn't extend the selection.
+  - Drops from outside the app.
+  - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.
+- **Differs:** Copy, Move, Compare With and folder comparison aren't ports: they use typed paths,
+  Jolt's own popups, a list of differing files and "Move X to Y?". IntelliJ has
+  `CopyFilesOrDirectoriesDialog`, `MoveFilesOrDirectoriesDialog`, a file chooser and `DirDiff`.
 
 ### Code insight
 
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
-| PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP instead |
+| PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP |
 | Syntax highlighting | Coloring code by language | Todo | LSP semantic tokens, mapped to color scheme keys |
-| Semantic highlighting | Giving each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From LSP semantic tokens |
+| Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From LSP semantic tokens |
 | Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
@@ -112,16 +584,83 @@ menu bar's unported items end with "(unported)".
 
 ### Version control
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| Diff | File, folder, clipboard, selection and VCS comparison | Partial | The side-by-side viewer is a port of `SimpleDiffViewer`: an editor for each side (the left one mirrored, its scroll bar, error stripe and status icon on the left and its gutter on the right), the changes from `jolt-diff` with adjoining blocks squashed, their line and word highlights, gutter markers and separators from `DiffDrawUtil`, the `DiffSplitter` divider joining each change's lines with `DiffDividerDrawUtil`'s curves, and each side's title (`DiffContentPanel`: the lock of a read-only side, the revision and the file's path). The editors' error stripes mark the changes (`drawErrorStripeMarkers`), and their status panel is the small icon a diff editor has, the hollow `InspectionsOKEmpty` on a side that isn't a project file. Checked pixel for pixel against the reference on the Commit view's diffs, at the top and scrolled through a long file, wide and narrow: the titles, gutters, line numbers (`DIFF_LINE_NUMBERS_COLOR` on the changes), backgrounds, stripes and status icons match, the divider's sloped curves differ by antialiasing, and the text has no syntax colors. The sides keep scrolled together (`SyncScrollSupport`) and the divider is dragged as `JBSplitter`'s; the wheel over it scrolls the right side. A side that shows an open file's document follows it both ways and can be edited; a local file that isn't open in an editor shows read-only, as Jolt keeps documents only in its tabs, where IntelliJ edits the file's document and saves it later; the arrows in the gutters copy a change to a side that can be changed (`replaceChange`), as one undo step of that side. Previous and Next Difference go by the current side's caret (`PrevNextDifferenceIterableBase`) and the viewer opens at its first change. Not ported: the gutter arrows' tooltips and their Ctrl variant (append), the Commit view's inclusion check boxes (shown, marked), collapsing unchanged fragments, the editors' syntax highlighting, the "too big to compare" notification, and the selection's own document when comparing the clipboard with a selection (the selection shows as a read-only text). Show Diff works from the Commit window, the staging area, the Git Log, the Git submenu and, in a window of its own, the Push and Rollback dialogs. Compare Previous and Next File move between the changes, with a file counter. No Go to Changed File popup, unified view, whitespace or highlighting options or settings. The folder comparison is a list, not a diff panel. The header is IntelliJ's (`DiffHeaderToolbarPanel`, an island in Islands themes), checked pixel for pixel with its tooltips: Previous and Next Difference, which go on to the next file on a second press past the last change (the "Press again" hint isn't shown, and a previous file opens at its first change rather than its last); Jump to Source, which opens the right side's file at the current side's caret line (not from a diff window, which has no editors); Compare Previous and Next File, which move over every file of the Commit view while the Go to Changed File link counts the file's group, as IntelliJ does (the link's popup isn't ported); the status with the commit inclusion count (fixed when the diff opens); and the side-by-side and unified switch and the settings, of which the unified viewer, the settings and the collapse toggle aren't ported. Narrow, the header's toolbar hides its last actions behind the expand icon, as IntelliJ's does. Plain themes' header doesn't follow its height referent. Each comparison opens in a tab of its own, after the current one (`ChainDiffVirtualFile` through `DiffEditorTabFilesManager.showDiffFile`), named by its request's title, shortened as IntelliJ shortens diff tabs. The Commit view's changes (or staging area) and the Git log's changes each have a diff preview (`EditorTabDiffPreview`): one tab, named "Commit: file" or "Repository Diff: file" (`getEditorTabName`), opened by a double click, Enter or Show Diff (`SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by default), which follows its tree's selection and changes while it is open, and which Escape closes, giving the focus back to the tree (`returnFocusToTree`). Show Diff in New Tab opens a tab of its own. Checked against the reference: the tab row, the frame's title and the status bar for the log's preview, the Commit view's preview as its selection moves, both open at once, Escape, and the Git submenu's Show Diff. Not ported: splitting a comparison tab into another group, emptying a preview whose tree has no changes left, the tree's selection following the preview's Compare Previous and Next File, Jump to Source from a revision (IntelliJ opens the current file at the line `Diff.translateLine` maps it to: `DocumentContentBase.MyNavigatable`, keeping the caret's column, which Jolt drops on the local file too), and the one-sided viewer of an added or deleted file (`SimpleOnesideDiffViewer`). The Git submenu's Show Diff compares with `HEAD`, where IntelliJ takes the file's last commit (`GitDiffProvider.getCurrentRevision`), titled by its hash alone, and shows no files navigation. |
-| Annotate | Blame in the editor gutter | Partial | Toggling and the gutter work. No hover tooltip, no click to open the commit and no annotation popup (close, options, Show Diff, Annotate Revision) |
-| Gutter change markers | Changed-line markers and rollback in the gutter | Partial | Added, modified and deleted lines are marked against `HEAD` as the document changes, matching IntelliJ's New UI markers. Clicking one opens its popup: previous and next change, Rollback Lines, Show Diff and Copy over the old lines, and without the staging area the changelists group and the "Commit this change" field, checked pixel for pixel with their tooltips. The field commits the range alone (the base with only this range applied, through an index read from `HEAD`, other staged files left out and staged), with Amend (the last commit's message swapped in, selected) and ⌘⏎; it widens as it takes the focus, moves its actions under a long message, keeps its message between popups (not across restarts, as IntelliJ's workspace keeps it), and the result shows in IntelliJ's balloon, whose Edit Commit Message link isn't ported. The changelists group does nothing: Jolt has no changelists. The popup is a hint in the frame, as IntelliJ forces it lightweight, and closes as IntelliJ's does: on Escape, a press in the editor, an edit, a caret, selection or scroll change, or another tab. A marker widens by 3 pixels to the left while the pointer is over it in the marker area. The popup's old lines have no syntax or word highlighting and no right-click menu (Highlight Words); Show Diff opens the file's diff at its first change, not this one. No separate staged and unstaged markers with the staging area, and no marks in the error stripe. The Commit view's own commits don't show the commit balloon yet. |
-| Merge conflicts | Three-way merge tool | Todo | Merges and rebases stop at conflicts |
-| Changelists and shelf | Grouping and setting aside changes | Todo | |
-| Patches | Creating and applying patches | Todo | |
-| File history | A file's commits | Todo | |
-| Local History | Revision browser and rollback of local changes | Todo | Deferred; may become agent checkpoints |
+| Feature | What it is | Status |
+|---|---|---|
+| [Diff](#diff) | File, folder, clipboard, selection and VCS comparison | Partial |
+| [Annotate](#annotate) | Blame in the editor gutter | Partial |
+| [Gutter change markers](#gutter-change-markers) | Changed-line markers and rollback in the gutter | Partial |
+| Merge conflicts | Three-way merge tool | Todo (merges and rebases stop at conflicts) |
+| Changelists and shelf | Grouping and setting aside changes | Todo |
+| Patches | Creating and applying patches | Todo |
+| File history | A file's commits | Todo |
+| Local History | Revision browser and rollback of local changes | Todo (deferred; may become agent checkpoints) |
+
+#### Diff
+
+- **Works:**
+  - The side-by-side viewer, a port of `SimpleDiffViewer`: an editor per side (the left mirrored),
+    changes from `jolt-diff`, line and word highlights, gutter markers, the `DiffSplitter` divider
+    with its curves, and each side's title.
+  - Error stripes mark the changes; each editor's status icon.
+  - Sides scroll together; the divider drags; the wheel over it scrolls the right side.
+  - A side showing an open file's document follows it and can be edited; gutter arrows copy a
+    change to an editable side (one undo step).
+  - Previous and Next Difference by the current side's caret, going on to the next file on a second
+    press; the viewer opens at its first change.
+  - The header (`DiffHeaderToolbarPanel`) with its tooltips: Previous/Next Difference, Jump to
+    Source, Compare Previous/Next File, the commit inclusion count; narrow, it hides actions behind
+    the expand icon.
+  - Each comparison opens in a tab of its own after the current one, named by its request.
+  - Diff previews (`EditorTabDiffPreview`) for the Commit view's changes and the log's changes:
+    one tab ("Commit: file", "Repository Diff: file"), opened by double click, Enter or Show Diff,
+    following the tree's selection; Escape closes it and returns focus to the tree.
+  - Show Diff from the Commit window, staging area, Git log, Git submenu, and the Push and Rollback
+    dialogs (in a window).
+- **Checked:** the Commit view's diffs (top, scrolled, wide, narrow), the header and its tooltips,
+  the previews (tab row, title, status bar, selection moves, both open, Escape), the Git submenu's
+  Show Diff.
+- **Differs:** the divider's curves (antialiasing); no syntax colors.
+- **Missing:**
+  - Gutter arrows' tooltips and their Ctrl variant (append).
+  - The Commit view's inclusion check boxes (shown, marked).
+  - Collapsing unchanged fragments, syntax highlighting, the "too big" notification.
+  - The clipboard-vs-selection comparison edits the selection's document (it is read-only text).
+  - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
+  - The "Press again" hint; a previous file opens at its first change, not its last.
+  - Jump to Source from a revision (IntelliJ maps the line and keeps the column).
+  - The one-sided viewer for added and deleted files (`SimpleOnesideDiffViewer`).
+  - Splitting a comparison tab into another group; emptying a preview with no changes left; the
+    tree following the preview's Compare Previous/Next File.
+  - Local files not open in an editor show read-only (Jolt keeps documents only in tabs).
+  - The Git submenu's Show Diff compares with `HEAD`, not the file's last commit, and has no file
+    navigation.
+  - The folder comparison is a list, not a diff panel.
+  - Plain themes' header doesn't follow its height referent.
+
+#### Annotate
+
+- **Works:** toggling and the gutter.
+- **Missing:** hover tooltip, click to open the commit, the annotation popup (close, options, Show
+  Diff, Annotate Revision).
+
+#### Gutter change markers
+
+- **Works:**
+  - Added, modified and deleted lines marked against `HEAD` as the document changes (New UI
+    markers); a marker widens by 3 px while hovered.
+  - The popup on click: previous/next change, Rollback Lines, Show Diff, Copy, the old lines, and
+    without the staging area the changelists group and "Commit this change".
+  - "Commit this change" commits the range alone, with Amend and ⌘⏎; keeps its message between
+    popups; the result shows in IntelliJ's balloon.
+  - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
+- **Checked:** the popup and its tooltips, pixel for pixel.
+- **Missing:**
+  - The changelists group does nothing (no changelists); the message isn't kept across restarts;
+    the balloon's Edit Commit Message link.
+  - The old lines have no syntax or word highlighting and no right-click menu.
+  - Show Diff opens the file's diff at its first change, not this one.
+  - Separate staged and unstaged markers; marks in the error stripe.
+  - The Commit view's own commits don't show the commit balloon.
 
 ### Environments and remote
 
@@ -134,33 +673,270 @@ menu bar's unported items end with "(unported)".
 
 ### Run and debug
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| Run configurations | Running programs and tasks | Todo | |
-| Debugger | Breakpoints, stepping and variables | Todo | |
-| Run Anything | Running a command from a popup | Todo | |
+| Feature | What it is | Status |
+|---|---|---|
+| Run configurations | Running programs and tasks | Todo |
+| Debugger | Breakpoints, stepping and variables | Todo |
+| Run Anything | Running a command from a popup | Todo |
 
 ### Settings
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| Settings dialog | Settings tree, pages and search | Partial | 6 of 61 pages work (Appearance, Editor Appearance, Font, Tabs, Keymap, Git); the rest are empty. Search leaves out Keymap. The help button does nothing. Appearance: 16 of 18 options are saved but not applied, the zoom and antialiasing choices aren't saved, and Background Image and the color scheme gear do nothing |
+| Feature | What it is | Status |
+|---|---|---|
+| [Settings dialog](#settings-dialog) | Settings tree, pages and search | Partial |
+
+#### Settings dialog
+
+- **Works:** 6 of 61 pages (Appearance, Editor Appearance, Font, Tabs, Keymap, Git); the rest are
+  empty.
+- **Missing:**
+  - Search leaves out Keymap; the help button does nothing.
+  - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
+    Background Image and the color scheme gear do nothing.
 
 ## Git (`plugins/git4idea`)
 
 Apache 2.0.
 
-| Feature | What it is | Status | Notes |
-|---|---|---|---|
-| Commit | Commit tool window, with or without the staging area | Partial | Commit, Commit and Push, Stage, Unstage, Rollback, Show Diff and Jump to Source work. Shelve and View Options in the Changes toolbar do nothing. The commit options gear, the amend commit link and message history do nothing or are disabled. No Stash tab, partial staging or before-commit checks. An empty commit gives no feedback. Found while comparing the whole window, not yet looked into: in the default layout at 1280×1000 the Commit tool window sits 5 px higher than the reference's (its title's text from y 358 against 363); and once, after a refresh added unversioned files, the changes tree scrolled by 6 px |
-| Log | Git log with graph and commit details | Partial | The commits', branches tree's and changes browser's right-click menus list IntelliJ's entries: the branches tree's runs the branch actions the branches popup runs, while Checkout Revision and the changes browser's actions are marked. The text filter works as IntelliJ's with its defaults: it applies on Enter, on leaving the field or by its clear icon, not while typing (`vcs.log.filter.text.on.the.fly` is off); it searches whole messages, case ignored unless matched, as a regular expression when that option is on and the text is one; text made of hashes (7 to 64 hex digits) shows the commits they start and those whose message mentions them first; the matches are highlighted in the subjects; and a filtered graph joins the shown commits through hidden ones. Checked against the reference: the same commits, highlights and backgrounds. Refresh, Cherry-pick and Show Diff in the commit's changes work. The table selects as IntelliJ's: Cmd (Ctrl) click toggles a row, Shift click and a drag extend from the anchor (`JTable.changeSelection`), a right press selects its row unless several are selected (`JBTable`), and Ctrl click on macOS shows the menu without selecting; Up, Down, Page Up, Page Down, Home, End and the keymap's caret moves (Cmd+Left and Right, Ctrl+A, E, N, P) move the selection as `ScrollingUtil` moves it, with the view scrolled as `JBViewport.scrollRectToVisible` scrolls it; Left and Right go to the child and parent commit (the keymap's `Vcs.Log.GoToChild` and `GoToParent`); Shift with the arrows and page keys, Ctrl+Shift+Home and End extend the selection, and Cmd+A selects every row (`BasicTableUI`); Cmd+C copies the rows (`VcsLogGraphTable.performCopy`). Runs of selected rows round only their outer corners (`VcsLogNewUiCellWrapper`), and each subject starts after its own row's graph (`GraphCommitCellUtil.getGraphWidth`, with the graph's recommended width). Several selected commits show a details panel each with a line between them, up to 50 and the overflow label (`CommitDetailsListPanel`), and their changes merged (`VcsLogUtil.collectChanges`, `zipChanges`); Copy Revision Number copies their hashes, Cherry-Pick and Revert Commits apply them one by one, and the menu hides and disables what IntelliJ's does for several commits. Checked against the reference build, selection, anchor, lead and scroll position after each click and key, and pixel for pixel: the selection runs, the stacked details, the overflow label, the menus' entries and the copied text. Not ported: dragging past the table's ends doesn't scroll it (`Autoscroller`), Go to Parent and Child on a merge or a fork don't offer their choice popup, Cmd+F (Go to Hash/Branch/Tag: `Vcs.Log.GoToRef`, which takes Find's shortcut there, and its "Enter hash or branch/tag name:" popup) and Cmd+D (the table's diff) do nothing; typing over the table does nothing, as in IntelliJ, whose log speed search (`VcsLogSpeedSearch`, `IndexSpeedSearch`) waits for the registry's `vcs.log.speedsearch`, off by default, and the branch operations group offers only Rebase onto the commit (not the Branches and Tags submenus); a double click on a change, or on a folder of several, shows their diff as the Diff button does (`ChangesBrowserBase.onDoubleClick`, `getListSelectionOrAll`). The table's columns move and resize by dragging over the rows, as IntelliJ's hidden header lets them (`InvisibleResizableHeader`): a column follows the pointer and trades places past half its neighbor, an edge resizes the column it ends with the later columns giving the room, and a double click on a column's edge toward the commit column measures it again; checked pixel for pixel against the reference resized, moved and mid-drag. The order and widths last for the session: IntelliJ saves them with the project. Selecting the commits already shown reloads nothing; commits' details and changes, once loaded, show at once when selected again, and the details keep their scroll position, as IntelliJ's scroll pane does. The context menu has Copy Revision Number, Cherry-Pick, Revert Commit and Go to Parent or Child Commit; the rest are disabled (Create Patch, Show Repository at Revision, Compare Versions, Compare with Local, Checkout, Reset Current Branch to Here, Undo Commit, Edit Commit Message, Fixup, Squash, Drop, Interactive Rebase, Push up to Here, New Branch, New Tag). Go to Ref and graph options do nothing. The branch, user, date and path filters are labels. Selecting a branch does nothing, as in IntelliJ by default. The branches panel's search field filters the tree as IntelliJ's does (`BranchesFilteringSpeedSearch`): matches highlighted, the best one selected, the field red when nothing matches. Its toolbar follows the tree's selection as `BranchesDashboardActions` do: New Branch (from HEAD or the selected branch), Delete (refs none of which is current), Toggle Favorite, Navigate Log to Branch (the ref's commit, selected and centered) and Expand and Collapse All work; Compare with Current enables for a branch that isn't current but its comparison isn't ported, and Hide Branches, Show My Branches and the settings group are marked. Favorites are the branches popup's, and the tree orders the current branch, favorites, folders holding favorites, other folders, then other refs (`BranchTreeNodeComparator`). Checked pixel for pixel against the reference with a branch selected, after toggling a favorite and after navigating. Open difference: the reference draws the branch node icon (`AllIcons.Vcs.BranchNode`, `expui/general/vcs.svg`) from its light artwork recolored, where Jolt draws the dark file, whose line sits half a pixel higher; loaded by path, IntelliJ draws the dark file too, so the rule its icon classes follow (perhaps `platform/icons-impl`'s `toLoadParameters`, which loads the light artwork unless the icon's modifiers are dark) is still to be found. The details panel shows "Commit details" until a selection change leaves nothing selected, then "No commits selected" (`onEmptySelection`). Capped at 1000 commits. In the commits' changes several files can be selected (Cmd and Shift click, the selections of adjacent rows joined as `DefaultTreeUI` joins them), and Diff shows the selected ones (`getListSelectionOrAll`). The changes' presentation settings (the eye) open IntelliJ's popup in a window of its own: Group By Directory and Module (also Ctrl+P and Ctrl+M in the tree), which rebuild the tree keeping the selected changes (`KEEP_SELECTED_OBJECTS`), flat files showing their folder, and Show Details, which hides the commit details; checked pixel for pixel against the reference in each grouping and with the details hidden. The grouping and the details' visibility last for the session (IntelliJ saves them). Show Diff Preview is marked. Revert Selected Changes needs the target changelist dialog (`ChangeListChooser`) and the patch applier, and Show History for Revision the File History view, none of which Jolt has yet: both are marked, enabled as IntelliJ enables them. The tree's keyboard doesn't extend its selection (Shift with the arrows). A double click, Enter or Diff opens the changes' diff preview, which follows the selected commits and changes (see Diff). A cell cut off at its column's edge shows the rest in a hint while the mouse is over it (`TableExpandableItemsHandler`, a reusable `jolt_ui::expandable_items`): a window of its own past the cell, 10 ms after the mouse settles and while the window is active, the cell painted expanded meanwhile (the subject running to the edge, the labels moved after it), the hint's end rounded for the outer columns (`VcsLogNewUiCellWrapper`'s arc) with a border of `Borders.color`; mouse input over it goes to the table. Checked pixel for pixel against the reference on a long subject, apart from one corner pixel (Java2D flattens the hint's rounded clip into a shape a pixel narrower at its top). The subjects have no links, as in IntelliJ by default (`VcsLinksRenderer` waits for the registry's `vcs.log.render.commit.links`; issue links need issue navigation, which Jolt lacks). The graph answers the mouse as `GraphCommitCellController` does while only branches filter the log (`CollapsedController`): the pointer on a node or an edge highlights the linear stretch a click there would collapse (`LINEAR_COLLAPSE_CASE` with `getPartLongFragment`: `LinearFragmentGenerator`'s fragments, which stop at branch heads), or the two ends of a collapsed stretch, drawn last, wider in `MARK_COLOR` and then as they are (`SimpleGraphCellPainter`), with the hand cursor; a click collapses the stretch behind a dotted edge, or expands a collapsed one (`LINEAR_EXPAND_CASE`), keeping the selection and the scroll position, and a press there doesn't select the row (`shouldSelectCell`). The highlight stays while the pointer is over other columns or out of the table, as IntelliJ's does; collapses last until the log is filtered or read again (a new visible graph). Checked pixel for pixel against the reference: hovered nodes, edges, a branch head, a fork, a collapse, its dotted edge hovered and its expansion. Not ported for the graph: long edges cut with arrows (`Graph.ShowLongEdges`, off by default: Jolt shows them whole), so neither the arrows' clicks (jumping to the commit) nor their tooltips; Collapse and Expand Linear Branches (`Vcs.Log.CollapseAll`, `ExpandAll`); the Linear Bek sort's merge collapsing. The labels show their references in a tooltip (`GraphCommitCellRenderer.getTooltip`, `TooltipReferencesPanel` in an `IdeTooltip`, see IDE tooltips): one a line, the first of each type with its tags (two for a type with several references) and the rest with commas, up to 10 then "... N more in details pane"; over the labels' width from the column's end, which IntelliJ measures in the cell's data after the New UI's gap, so it starts 8 pixels before the labels. Checked pixel for pixel against the reference: HEAD with a branch, two branches of one type, a tag at the table's bottom (the balloon above), the delays, a move, a click and leaving the table. While the pointer is on a cut-off cell's labels, their tooltip turns the expandable items handler off (`GraphCommitCellController.showTooltip`), so the cell doesn't expand there; the next move off the labels turns it back on and the hint follows. Checked against the reference on a cut-off subject's labels. Not ported for the labels: the detached HEAD warning's tooltip (`myWarningRange`), bookmarks, and left-aligned labels. Searches were compared with the reference: plain text, other case, leading spaces, a short hash, a full one and two, regular expression characters with the option off and on, match case, a letter most commits have, a commit kept selected and one filtered out, and no match. The rows, their highlights, the graph, the columns, the scroll position, the details and the tab's name match. An empty repository's log shows "No changes committed." with Commit Local Changes and its shortcut below it, which opens the commit tool window, and "Loading commits…" while the log loads; its branches show the current branch before its first commit, as `BranchesDashboardUtil.getLocalBranches` adds it; checked pixel for pixel against the reference. With no match the table shows "No commits matching filters" and Reset Filters below it (`VcsLogMainGraphTable.updateEmptyText`, `StatusText`'s secondary line); the reference's link didn't react to its port's clicks, so Reset Filters is checked against the code only. The log's tab is named after the filters ("Log: 'text'", or the short hashes, `VcsLogTabsUtil.generateDisplayName`). A filtered graph keeps the whole graph's layout and colors and joins shown commits through hidden ones with dotted edges (`FilteredController`, `DottedFilterEdgesGenerator`), dashed as `getDashedStroke` dashes them, beside a shown edge that joins the same commits (in the order the reference showed: see fork-candidates). The edges are stroked as Java2D strokes them, each point moved to its pixel's center (Marlin's `NearestPixelCenter`) and with round caps; checked pixel for pixel against the reference, filtered and not, slanted edges included. Changed filters measure the Author and Date columns again (`myInitializedColumns`) and keep the first selected or top commit where it was in the view (`SelectionSnapshot`). The field shows its focus ring, and a hovered selected option `SearchOption.selectedHoveredBackground`. The Branch, User and Date filters work as IntelliJ's (`FilterComponent` and its popups): each shows its name, then its value and a cross once set ("Branch: feature", values over 20 characters shortened, several joined by |), clears from the cross (with its Clear tooltip), a middle click or the keymap's Delete in its popup, and opens its popup under itself lined up with its text (`calcHorizontalAlignment`), the clear shortcut advertised at the bottom. Branch offers Recent (a submenu), Favorites when there are several, the favorite branches with their stars, then Local and each remote as submenus; a click on a branch's star toggles it as a favorite without closing the popup; a branch value can be a name, a regular expression, an exclusion (-name), a full hash or a range (a..b), and the log shows the commits the matching branches reach (`getMatchingHeads`). User offers me (the current user, `resolveCurrentUser`) and the recent values, matching authors as `VcsLogUserFilterImpl` does; the current user's commits aren't bold while filtered by me alone (`isFilteredByCurrentUser`). A filter's name and value brighten while the mouse is over any part of it (`indicateHovering`). The text filter's field shows IntelliJ's help tooltip, "Filter by Commit Message or Hashes" and Vcs.Log.FocusTextFilter's shortcut (`createTooltipText`); both checked pixel for pixel against the reference. Date offers Select…, Last 24 hours and Last 7 days, by commit time. Select… opens the Select Period dialog (`DateFilterComponent` in a `DialogBuilder` with OK alone): After and Before check boxes, each enabling and focusing its date picker (microba's `DatePicker`: a formatted field in the date format, whose text is committed as that day's midnight on Enter or leaving it, or reverted when it isn't a date, and the picker's button with microba's icon, grayed by the theme's gray filter when disabled, which shows or hides the calendar, as Alt+C does), the pickers holding the filter's dates or the moment the dialog opened; the calendar (microba's `CalendarPane` in its classic style, in a popup menu's window under the picker, `jolt_ui::calendar_pane`) has buttons for a year and a month back and forth around the month's name, the weekdays from Monday in `activeCaption`, the month's days with the selected one filled and, while the grid has the focus, the grid and the keyboard's day framed in `TabbedPane.focus`, and today and none at the bottom; a click on a day, Enter or Space on the keyboard's day, today or none sets the picker's date and closes it (none empties the field, which IntelliJ then fails on), the arrows move the keyboard's day within the month, Page Up and Down change the month, and Escape, a click outside or the picker's button close it; OK sets the filter to the checked dates ("Since", "Until" or both). Checked pixel for pixel against the reference: the dialog unchecked and checked, and the calendar (its size, place under the picker and contents) apart from text antialiasing; its focused frames are drawn from microba's code, as the reference's popup can't take the focus under test. Not ported: the calendar's weekdays and month names follow the locale Jolt formats dates in (English, Monday first), not the system's. Paths offers Select… (the text popup, a path a line, relative to the root, a folder ending with a slash), Select in Tree… (below) and the recent paths, the current ones checked; it reads "src/" or "src/ + 1" (the first path, over 30 characters shortened in the middle with three dots), and the log shows the commits Git finds touching the paths (`git log --full-history --simplify-merges -- paths` over every ref), keeping the shown commits until it answers. Select in Tree… opens Select Paths to Filter by (`VcsStructureChooser`, 400 by 300 and growing with the dialog): the repository's folders and the files Git tracks, ignored and untracked ones and the IDE's ignored names left out, folders first then by path with case ignored, each row a check box (`JCheckBox` beside `VirtualFileListCellRenderer`'s icon and name) checked as `SelectionManager` says: a checked path, a path under a checked folder (checked and disabled) and a folder above a checked path (checked and disabled); checking a folder drops what was checked under it, and nothing under a checked folder can be toggled. The filter's paths start checked, without expanding the tree. A click on a check box toggles it (`ClickListener`: the release within 4 pixels of the press, the second click of a double click consumed by `FileSystemTreeImpl`'s `DoubleClickListener`, so a double click toggles once and opens or closes a folder), Space toggles the selected rows, Enter opens or closes a folder and never presses OK (`performEnterAction`, the chooser adding no OK action), and Cmd+A selects every row. The name part of a row paints the list's colors as IntelliJ's renderer does: the focused selection only on the lead row of a focused tree, the unfocused one on other selected rows, squared off at the tree's right edge. OK waits for a checked path and sets the filter (remembering it); at 100 paths no more can be checked and the label under the tree says why in red (`vcs.log.filters.structure.max.selected.error.message`). Checked pixel for pixel against the reference at 2x: unchecked, a folder checked and expanded, files checked under a disabled folder, the unfocused selection after Tab (and Cancel's focus ring), the filter set and the dialog reopened, a range of 13 rows toggled by Space, all 105 rows of a scratch repository selected and toggled to the limit with its label, a double click on a check box, and resized to 600 by 500; the differences left are glyph placement and the check mark's antialiasing. Not ported for the chooser: module names and module icons for content roots (Jolt has no modules) and the dialog remembering its size (`getDimensionServiceKey`). The tab is named after all the filters ("Log: made since 14/12/2026 by me", `getPresentation`), Reset Filters clears them all, and a wider filter moves the others behind the toolbar's expand icon, the text field shrinking to its least width (150, `TextFilterField.getMinimumSize`). Checked pixel for pixel against the reference: each popup and its steps (Local, Recent), their positions, a star toggled, the filtered tables, the filter row with values and hovered, the cross's tooltip, clearing and the tab names. Recent values last for the session (IntelliJ saves them, and the filters, with the project). Typing in the Branch and User popups filters them (`FlatSpeedSearchPopup`): the pattern shows in a field at the top, the popup keeps its size, Branch lists its submenus' branches under their names and User lists every user (capitalized, sorted), the item that is or starts with the pattern selected; Backspace edits the pattern (plain typing keys never run the keymap's Delete there, `IdeKeyEventDispatcher`) and Escape clears it before closing; checked pixel for pixel against the reference. Select… in the Branch and User popups shows IntelliJ's text popup (`MultilinePopupBuilder`) under the filter: an editor in the UI font with soft wraps holding the current values, one a line; Cmd+Enter (Ctrl+Enter) sets the filter to the values typed, separated by | or new lines ("me" for the current user), or clears it when there are none, and Escape or a click outside cancels; checked pixel for pixel against the reference, empty and typed in, apart from its ad, whose text IntelliJ lays out a few pixels narrower (it holds ⏎, perhaps drawn from a fallback font). Not ported: the search history (see Text fields); the text popup's completion of the values as they are typed (`TextFieldWithCompletion`); tabbing to a filter (its focus ring, Enter and Down showing its popup, Delete clearing it); the toolbar's overflow shows in the frame, where IntelliJ shows it in a window of its own over the toolbar |
-| Branches | Branches popup and branch actions | Partial | Most actions work. Compare With, Show Diff with Working Tree, New Worktree, deleting and pushing tags are disabled. No smart checkout when local changes block it |
-| Push, pull and update | Syncing with remotes | Partial | Push works, and its Diff opens a diff window, but Edit Source and Group By do nothing, and the target can't be edited. Automatic fetch is saved but never runs. Update always stashes and shows no updated files |
-| Merge and rebase | Merge and rebase dialogs and processes | Partial | No conflicts dialog or merge tool: conflicts stay unresolved. No interactive rebase editor |
-| Stash | Stashing and unstashing changes | Partial | Stash and the Unstash dialog work: apply, pop, reinstate the index, unstash as a branch, drop and clear. View opens the stash's changes in a diff window rather than IntelliJ's Paths Affected dialog. Unstash conflicts stay unresolved, as the merge tool isn't ported. No Stash tab in the Commit window Found 2026-12-21 against the reference: Unstash opens the Commit tool window's Stashes tab there (`git.enable.stash.toolwindow`, on by default; `GitUnstash.perform`), the dialog only with it off, so Jolt's default path differs; the dialog doesn't lay out again when resized (its content keeps its preferred width and is clipped); its list lacks `JBList`'s New UI insets (4 above and below) and is taller than the reference's (one row there); and a stash row measures about 8 pixels narrower than the reference's HTML label (its bold `tt` is Swing's Monospaced, drawn in Jolt's editor font). |
-| Reset, tags and remotes | Other Git operations | Ported | The dialogs are complete; deleting and pushing tags is under Branches |
-| Cherry-pick | Applying commits from another branch | Partial | One commit from the log's toolbar or menu, with the cherry-picked-from suffix for published commits as the setting says. Conflicts stay unresolved (no merge tool); several commits at once aren't supported |
-| Git settings | The Git settings page | Partial | The Git executable path is applied. Saved but not applied: the CRLF, detached HEAD, large file and file name warnings, cherry-pick suffix, push dialog options, protected branch rules, remote check, credential helper and stash options |
+| Feature | What it is | Status |
+|---|---|---|
+| [Commit](#commit) | Commit tool window, with or without the staging area | Partial |
+| [Log](#log) | Git log with graph and commit details | Partial |
+| [Branches](#branches) | Branches popup and branch actions | Partial |
+| [Push, pull and update](#push-pull-and-update) | Syncing with remotes | Partial |
+| [Merge and rebase](#merge-and-rebase) | Merge and rebase dialogs and processes | Partial |
+| [Stash](#stash) | Stashing and unstashing changes | Partial |
+| Reset, tags and remotes | Other Git operations | Ported (deleting and pushing tags: see Branches) |
+| [Cherry-pick](#cherry-pick) | Applying commits from another branch | Partial |
+| [Git settings](#git-settings) | The Git settings page | Partial |
+
+#### Commit
+
+- **Works:** Commit, Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
+- **Missing:**
+  - Shelve and View Options in the Changes toolbar do nothing.
+  - The commit options gear, the amend link and message history.
+  - Stash tab, partial staging, before-commit checks.
+  - An empty commit gives no feedback.
+- **To look into:**
+  - At 1280×1000 in the default layout, the Commit tool window sits 5 px higher than the
+    reference's.
+  - Once, after a refresh added unversioned files, the changes tree scrolled by 6 px.
+
+#### Log
+
+**Table and selection**
+
+- **Works:**
+  - Selection as IntelliJ's: Cmd/Ctrl click toggles, Shift click and drag extend from the anchor, a
+    right press selects its row unless several are selected, Ctrl click on macOS shows the menu.
+  - Keys: Up, Down, Page Up/Down, Home, End and the keymap's caret moves move the selection and
+    scroll as `ScrollingUtil` and `JBViewport` do; Left/Right go to the child/parent commit;
+    Shift extends; Cmd+A selects all; Cmd+C copies the rows.
+  - Selected runs round only their outer corners; each subject starts after its own row's graph.
+  - Columns move and resize by dragging over the rows (`InvisibleResizableHeader`); a double click
+    on an edge measures the column again. Order and widths last for the session.
+  - Cut-off cells show a hint (see Expanded item hints).
+  - Up to 1000 commits.
+- **Checked:** selection, anchor, lead and scroll after each click and key; selection runs; column
+  resize, move and mid-drag, pixel for pixel.
+- **Missing:**
+  - Dragging past the table's ends doesn't scroll it.
+  - Go to Parent/Child on a merge or fork has no choice popup.
+  - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) and Cmd+D do nothing.
+  - Column order and widths aren't saved with the project.
+- **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`);
+  links in subjects (`vcs.log.render.commit.links`).
+
+**Context menu and toolbar**
+
+- **Works:** Refresh, Cherry-pick, Copy Revision Number, Revert Commit, Go to Parent or Child
+  Commit; with several commits, Copy Revision Number copies their hashes, Cherry-Pick and Revert
+  apply them one by one, and the menu hides and disables what IntelliJ's does.
+- **Checked:** the menus' entries.
+- **Missing:**
+  - Disabled: Create Patch, Show Repository at Revision, Compare Versions, Compare with Local,
+    Checkout, Reset Current Branch to Here, Undo Commit, Edit Commit Message, Fixup, Squash, Drop,
+    Interactive Rebase, Push up to Here, New Branch, New Tag.
+  - The branch operations group offers only Rebase onto the commit.
+  - Checkout Revision is marked; Go to Ref and graph options do nothing.
+
+**Details and changes**
+
+- **Works:**
+  - Several commits show a details panel each, up to 50 and the overflow label, and their changes
+    merged.
+  - Reselecting shows loaded details and changes at once; the details keep their scroll position.
+  - "Commit details" until a selection change leaves nothing selected, then "No commits selected".
+  - Changes: multiple selection; Diff shows the selected ones; a double click, Enter or Diff opens
+    the diff preview (see Diff).
+  - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
+    selection, and Show Details.
+- **Checked:** stacked details, overflow label, copied text, each grouping and hidden details.
+- **Missing:**
+  - Grouping and details visibility last only for the session.
+  - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked.
+  - Shift with the arrows doesn't extend the changes' selection.
+
+**Graph**
+
+- **Works:**
+  - A filtered graph keeps the whole graph's layout and colors and joins shown commits through
+    hidden ones with dotted edges (`FilteredController`).
+  - Edges stroked as Java2D strokes them (pixel centers, round caps).
+  - While only branches filter the log: hovering a node or edge highlights the linear stretch a
+    click would collapse, with the hand cursor; a click collapses or expands it, keeping
+    selection and scroll; collapses last until the log reloads.
+- **Checked:** filtered and unfiltered edges, hovered nodes and edges, a branch head, a fork, a
+  collapse and its expansion, pixel for pixel.
+- **Missing:** long edges cut with arrows (`Graph.ShowLongEdges`, off by default) and their clicks
+  and tooltips; Collapse/Expand Linear Branches; Linear Bek merge collapsing.
+
+**Labels**
+
+- **Works:**
+  - A tooltip listing the references (`TooltipReferencesPanel` in an `IdeTooltip`), up to 10 then
+    "... N more in details pane", over the labels (from 8 px before them).
+  - While the pointer is on a cut-off cell's labels, the cell doesn't expand, so their tooltip
+    shows.
+- **Checked:** HEAD with a branch, two branches of one type, a tag at the bottom (balloon above),
+  delays, a move, a click, leaving the table, a cut-off subject's labels.
+- **Missing:** the detached HEAD warning's tooltip, bookmarks, left-aligned labels.
+
+**Text filter**
+
+- **Works:**
+  - Applies on Enter, on leaving the field or by its clear icon (not while typing).
+  - Whole messages, case ignored unless matched, regular expressions when on.
+  - Hashes (7 to 64 hex digits) show the commits they start and those mentioning them.
+  - Matches highlighted in subjects.
+  - Changed filters re-measure the Author and Date columns and keep the first selected or top commit
+    in place.
+  - Focus ring, hovered selected option, the help tooltip.
+- **Checked:** plain text, other case, leading spaces, short and full hashes, regex characters
+  with the option off and on, match case, a common letter, a selected commit kept and filtered
+  out, no match; rows, highlights, graph, columns, scroll, details and tab name.
+- **Missing:** search history (see Text fields).
+
+**Branch, User, Date and Paths filters**
+
+- **Works:**
+  - Each shows its name, then its value and a cross once set; clears from the cross, a middle click
+    or Delete in its popup; brightens on hover; the popup opens under it lined up with its text.
+  - Branch: Recent, Favorites, the favorite branches with stars (toggle without closing), Local and
+    each remote; values can be names, regular expressions, exclusions, hashes or ranges.
+  - User: me and recent values; the current user isn't bold while filtered by me alone.
+  - Date: Select…, Last 24 hours, Last 7 days.
+  - Paths: Select… (a path a line), Select in Tree…, recent paths; "src/ + 1"; commits from
+    `git log --full-history --simplify-merges -- paths`.
+  - Typing in the Branch and User popups filters them (`FlatSpeedSearchPopup`).
+  - Select… in Branch and User opens the text popup (`MultilinePopupBuilder`); Cmd+Enter applies.
+  - The tab is named after the filters; Reset Filters clears them; a wider filter row moves filters
+    behind the expand icon, the text field shrinking to 150.
+  - Empty states: "No commits matching filters" with Reset Filters.
+- **Checked:** each popup and step, positions, a star toggled, filtered tables, the filter row with
+  values and hovered, the cross's tooltip, clearing, tab names, popup typing, the text popup.
+- **Differs:** the text popup's ad lays out a few pixels wider than IntelliJ's.
+- **Missing:**
+  - Recent values and filters aren't saved with the project.
+  - Completion in the text popup.
+  - Tabbing to a filter (focus ring, Enter and Down to open, Delete to clear).
+  - The toolbar's overflow shows in the frame, not a window of its own.
+  - Reset Filters' link is checked against the code only.
+
+**Select Period dialog (Date > Select…)**
+
+- **Works:**
+  - After and Before check boxes, each enabling its date picker (microba's `DatePicker`): the field
+    commits on Enter or leaving it; the button (or Alt+C) shows the calendar.
+  - The calendar (`jolt_ui::calendar_pane`): year and month buttons, weekdays from Monday, the
+    month's days, the keyboard's day framed while focused, today and none; clicks, Enter, Space,
+    arrows, Page Up/Down, Escape.
+  - OK sets "Since", "Until" or both.
+- **Checked:** the dialog unchecked and checked, the calendar's size, place and contents.
+- **Missing:** weekday and month names follow Jolt's locale (English, Monday first), not the
+  system's; focused frames checked against microba's code only.
+
+**Select Paths to Filter by dialog (Paths > Select in Tree…)**
+
+- **Works:**
+  - Folders and tracked files, ignored and untracked left out, folders first.
+  - Check boxes as `SelectionManager` says (paths under a checked folder checked and disabled).
+  - Click toggles (a double click toggles once), Space toggles the selection, Enter opens folders,
+    Cmd+A selects all; the 100-path limit with its red label.
+  - OK sets the filter and remembers it.
+- **Checked at 2x:** unchecked, checked and expanded, disabled files, unfocused selection, reopened,
+  Space over 13 rows, all 105 rows to the limit, a double click, resized to 600×500.
+- **Missing:** module names and icons (no modules); remembering the dialog's size.
+
+**Branches panel**
+
+- **Works:**
+  - The search field filters the tree (`BranchesFilteringSpeedSearch`): matches highlighted, best
+    one selected, red when nothing matches.
+  - Toolbar: New Branch, Delete, Toggle Favorite, Navigate Log to Branch, Expand and Collapse All.
+  - Its right-click menu runs the branches popup's actions.
+  - Order: current branch, favorites, folders with favorites, other folders, other refs.
+  - An empty repository's current branch shows before its first commit.
+- **Checked:** a branch selected, a favorite toggled, navigating.
+- **Differs:** the branch node icon's line sits half a pixel higher (IntelliJ recolors the light
+  artwork; the rule is still to be found).
+- **Missing:** Compare with Current (enabled, not ported); Hide Branches, Show My Branches and
+  settings are marked; selecting a branch does nothing (as IntelliJ by default).
+
+**Empty repository**
+
+- **Works:** "No changes committed." with Commit Local Changes and its shortcut, "Loading commits…"
+  while loading.
+- **Checked:** pixel for pixel.
+
+#### Branches
+
+- **Works:** most actions.
+- **Missing:** Compare With, Show Diff with Working Tree, New Worktree, deleting and pushing tags
+  (disabled); smart checkout when local changes block it.
+
+#### Push, pull and update
+
+- **Works:** push; its Diff opens a diff window.
+- **Missing:**
+  - Edit Source and Group By do nothing; the target can't be edited.
+  - Automatic fetch is saved but never runs.
+  - Update always stashes and shows no updated files.
+
+#### Merge and rebase
+
+- **Missing:** the conflicts dialog and merge tool (conflicts stay unresolved); the interactive
+  rebase editor.
+
+#### Stash
+
+- **Works:** Stash and the Unstash dialog: apply, pop, reinstate the index, unstash as a branch,
+  drop, clear.
+- **Missing:**
+  - Unstash opens the dialog; IntelliJ opens the Commit tool window's Stashes tab
+    (`git.enable.stash.toolwindow`, on by default) and shows the dialog only with it off. No Stash
+    tab.
+  - View opens a diff window, not IntelliJ's Paths Affected dialog.
+  - Unstash conflicts stay unresolved (no merge tool).
+  - The dialog doesn't lay out again when resized (content clipped at its preferred width).
+  - Its list lacks `JBList`'s New UI insets (4 above and below) and is taller than the reference's
+    (one row there).
+  - A stash row measures about 8 px narrower than the reference's HTML label (its bold `tt` is
+    Swing's Monospaced, drawn in Jolt's editor font).
+
+#### Cherry-pick
+
+- **Works:** one commit from the log's toolbar or menu, with the cherry-picked-from suffix for
+  published commits as the setting says.
+- **Missing:** resolving conflicts (no merge tool); several commits at once.
+
+#### Git settings
+
+- **Works:** the Git executable path.
+- **Missing:** saved but not applied: CRLF, detached HEAD, large file and file name warnings,
+  cherry-pick suffix, push dialog options, protected branches, remote check, credential helper,
+  stash options.
 
 ## Other bundled plugins
 
