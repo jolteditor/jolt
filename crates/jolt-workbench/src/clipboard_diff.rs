@@ -88,6 +88,7 @@ impl ClipboardDiff {
             DiffSide { text: clipboard, source: None, editable: true, title: DiffTitle { revision: "From clipboard".into(), path: None } };
         let mut diff = Self::with_viewer(format!("Clipboard vs {name}").into(), [left, right], None, window, cx);
         diff.source_path = Some(path.to_path_buf());
+        diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         diff
     }
 

@@ -25,6 +25,7 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+mod highlighting;
 mod projection;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -308,6 +309,9 @@ pub struct Editor {
     /// An offset to put the caret at and center on once the editor has a size
     /// (`scrollToCaret(ScrollType.CENTER)` on an editor not laid out yet).
     center_pending: bool,
+    /// The syntax tree being made in the background, or one that could not be.
+    parsing: Option<gpui::Task<()>>,
+    highlights: highlighting::Cache,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -503,6 +507,7 @@ struct Frame {
     diff: bool,
     /// The lines and columns it scrolls past the text (`EditorKind::additional`).
     additional: (f32, f32),
+    highlights: highlighting::Cache,
 }
 
 /// A range highlighter as a frame paints it: its exact range turned into visual positions.
@@ -838,6 +843,8 @@ impl Editor {
             programmatic: false,
             kind: EditorKind::MainEditor,
             center_pending: false,
+            parsing: None,
+            highlights: Default::default(),
         }
     }
 
@@ -2269,6 +2276,7 @@ impl Editor {
             mirrored: self.mirrored,
             diff: self.kind == EditorKind::Diff,
             additional: self.kind.additional(),
+            highlights: self.highlights.clone(),
             highlighters: self
                 .highlighters
                 .iter()
@@ -2375,6 +2383,7 @@ impl Render for Editor {
                 });
             }
         }
+        self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);
         let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
@@ -2860,9 +2869,10 @@ impl Frame {
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
             }
+            let styles = self.syntax_styles(first..last, text_area.size.width, cx);
             for line in first..last {
                 let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
-                let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
+                let shaped = self.shape_line(line, &display, &styles, window);
                 let x = text_x + display.x;
                 widest = widest.max(display.x + shaped.width);
                 if !embedded && settings.whitespaces {
@@ -3012,7 +3022,8 @@ impl Frame {
                     let top = bounds.top() + line_height * row as f32;
                     window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
                     let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
-                    let shaped = self.shape(display.text.into(), self.font_size, self.colors.text, window);
+                    let styles = self.syntax_styles(line..line + 1, text_area.size.width, cx);
+                    let shaped = self.shape_line(line, &display, &styles, window);
                     let base = f32::from(top) as i32 + self.metrics.ascent;
                     window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
                         shaped
@@ -3367,6 +3378,16 @@ fn gutter_layout(document: &Document, embedded: bool, annotations: Annotations, 
     }
 }
 
+/// The columns laid out of a line with `len` characters: all, or the visible ones of a long line.
+fn shown_columns(len: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics) -> (usize, usize) {
+    if len <= LONG_LINE {
+        return (0, len);
+    }
+    let first = (f32::from(scroll_x) / metrics.space_width).floor() as usize;
+    let count = (f32::from(width) / metrics.space_width).ceil() as usize + 1;
+    (first, first + count)
+}
+
 /// A line as displayed: tabs expanded to the next tab stop. Long lines keep only the visible
 /// columns, starting at `x`.
 struct DisplayLine {
@@ -3384,13 +3405,8 @@ impl DisplayLine {
     fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics) -> Self {
         let len = document.line_len(line);
         let long = len > LONG_LINE;
-        let (first_column, source) = if long {
-            let first = (f32::from(scroll_x) / metrics.space_width).floor() as usize;
-            let count = (f32::from(width) / metrics.space_width).ceil() as usize + 1;
-            (first, document.line_slice(line, first, first + count))
-        } else {
-            (0, document.line(line))
-        };
+        let (first_column, end) = shown_columns(len, scroll_x, width, metrics);
+        let source = document.line_slice(line, first_column, end);
         let mut text = String::with_capacity(source.len());
         let mut starts = Vec::with_capacity(source.len() + 1);
         let mut column = 0;

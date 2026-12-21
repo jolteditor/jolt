@@ -28,3 +28,11 @@ intellij-community), and crates/jolt-ui/src/date_picker.rs is ported from its so
 Copyright (c) 2005-2014, Michael Baranov
 It is licensed under the BSD 3-Clause License (see LICENSE in that folder), not under the Apache
 License.
+
+Syntax highlighting uses tree-sitter (https://github.com/tree-sitter/tree-sitter) and grammars from
+https://github.com/tree-sitter and https://github.com/tree-sitter-grammars, with the highlighting
+rules they include, as Cargo dependencies listed in crates/jolt-syntax/Cargo.toml.
+Copyright (c) Max Brunsfeld, Maxim Sokolov, Ika, the tree-sitter-grammars contributors and others
+They are licensed under the MIT License (see each package). The Markdown rules come from
+nvim-treesitter (https://github.com/nvim-treesitter/nvim-treesitter), licensed under the Apache
+License, Version 2.0.

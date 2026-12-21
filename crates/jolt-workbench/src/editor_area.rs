@@ -952,6 +952,10 @@ impl EditorArea {
             }
             tab.name = tab.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
             tab.icon = file_icon_for(&tab.path);
+            if let TabContent::Editor(editor) = &tab.content {
+                let path = tab.path.clone();
+                editor.update(cx, |editor, cx| editor.set_language(&path, cx));
+            }
         }
         cx.notify();
     }

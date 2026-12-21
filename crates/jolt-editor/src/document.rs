@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use jolt_syntax::{Language, Span, Syntax};
 use ropey::Rope;
 
 /// Above this size language features are off and the file is not sent to language servers
@@ -24,12 +25,14 @@ pub struct Document {
     pub format: FileFormat,
     /// Whether the file is small enough for language features.
     pub language_features: bool,
+    /// The syntax tree, for a text in a known language (`set_language`).
+    syntax: Option<Syntax>,
 }
 
 impl Document {
     pub fn from_text(text: &str) -> Self {
         let size = text.len() as u64;
-        Self { format: FileFormat::default(), rope: Rope::from_str(text), language_features: size <= INTELLISENSE_LIMIT }
+        Self { format: FileFormat::default(), rope: Rope::from_str(text), language_features: size <= INTELLISENSE_LIMIT, syntax: None }
     }
 
     pub fn line_count(&self) -> usize {
@@ -112,12 +115,57 @@ impl Document {
         let len = self.rope.len_chars();
         let (start, end) = (start.min(len), end.min(len));
         let (start, end) = (start.min(end), start.max(end));
+        if let Some(syntax) = &mut self.syntax {
+            syntax.edit(&self.rope, self.rope.char_to_byte(start)..self.rope.char_to_byte(end), text);
+        }
         if start < end {
             self.rope.remove(start..end);
         }
         if !text.is_empty() {
             self.rope.insert(start, text);
         }
+    }
+
+    /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
+    /// language features. Parses nothing yet.
+    pub fn set_language(&mut self, path: &Path) {
+        let language = Language::for_path(path).filter(|_| self.language_features);
+        if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
+            self.syntax = language.map(Syntax::new);
+        }
+    }
+
+    /// Takes `other`'s language, for a text compared with it.
+    pub fn set_language_of(&mut self, other: &Self) {
+        self.syntax = other.syntax.as_ref().filter(|_| self.language_features).map(|syntax| Syntax::new(syntax.language()));
+    }
+
+    pub fn syntax(&self) -> Option<&Syntax> {
+        self.syntax.as_ref()
+    }
+
+    /// Whether the text's syntax tree is yet to be made (`parse`).
+    pub fn needs_parsing(&self) -> bool {
+        self.syntax.as_ref().is_some_and(|syntax| !syntax.is_parsed())
+    }
+
+    /// Makes the syntax tree, for this document and its clones; gives up after `budget`.
+    /// Returns whether there is one now.
+    pub fn parse(&self, budget: Option<std::time::Duration>) -> bool {
+        self.syntax.as_ref().is_some_and(|syntax| syntax.parse(&self.rope, budget))
+    }
+
+    /// The syntax highlighting of the characters `range`, as character ranges.
+    pub fn highlights(&self, range: std::ops::Range<usize>) -> Vec<Span> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let len = self.rope.len_chars();
+        let bytes = self.rope.char_to_byte(range.start.min(len))..self.rope.char_to_byte(range.end.min(len));
+        let mut spans = syntax.highlights(&self.rope, bytes);
+        for span in &mut spans {
+            // An old tree's ends may fall inside a character.
+            span.range = self.rope.byte_to_char(span.range.start)..self.rope.byte_to_char(span.range.end);
+        }
+        spans
     }
 
     /// The text of line `index` without its line break.
@@ -148,7 +196,10 @@ pub fn open(path: &Path) -> Opened {
         return Opened::TooLarge { size };
     }
     match std::fs::read(path) {
-        Ok(bytes) => decode(&bytes).map_or(Opened::Binary, |doc| Opened::Text(Arc::new(doc))),
+        Ok(bytes) => decode(&bytes).map_or(Opened::Binary, |mut doc| {
+            doc.set_language(path);
+            Opened::Text(Arc::new(doc))
+        }),
         Err(error) => Opened::Error(error.to_string()),
     }
 }

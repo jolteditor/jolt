@@ -1,0 +1,170 @@
+//! Syntax highlighting: the document's syntax tree, made while drawing or in the background, and
+//! the color scheme's attributes for what it captures.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use gpui::{FontStyle, FontWeight, UnderlineStyle};
+use jolt_theme::{EffectType, FontStyle as SchemeFontStyle, TextAttributes};
+
+use super::*;
+
+/// How long drawing may wait for the syntax tree. After an edit it takes far less; a file that
+/// needs longer shows its colors once the background has parsed it.
+const PARSE_BUDGET: Duration = Duration::from_millis(5);
+
+/// The last painted highlights, by the text's version and the characters asked for.
+pub(super) type Cache = Rc<std::cell::RefCell<Option<Cached>>>;
+pub(super) struct Cached {
+    version: (u64, bool),
+    ranges: Vec<Range<usize>>,
+    spans: Rc<Vec<jolt_syntax::Span>>,
+}
+
+/// Characters of the shown document and their attributes.
+pub(super) struct Styled {
+    range: Range<usize>,
+    color: Option<Hsla>,
+    font_style: SchemeFontStyle,
+    underline: Option<UnderlineStyle>,
+}
+
+/// The attributes of a key no bundled scheme has: bold and italic as the Markdown plugin's
+/// `colorSchemes/MarkdownDefault.xml` sets them, and Jolt's own choice of bold headings.
+fn default_attributes(key: &str) -> Option<&'static TextAttributes> {
+    const fn styled(font_style: SchemeFontStyle) -> TextAttributes {
+        TextAttributes {
+            foreground: None,
+            background: None,
+            effect_color: None,
+            error_stripe: None,
+            effect_type: EffectType::Boxed,
+            font_style,
+        }
+    }
+    static BOLD: TextAttributes = styled(SchemeFontStyle::Bold);
+    static ITALIC: TextAttributes = styled(SchemeFontStyle::Italic);
+    match key {
+        "MARKDOWN_BOLD" | "MARKDOWN_HEADER_LEVEL_1" => Some(&BOLD),
+        "MARKDOWN_ITALIC" => Some(&ITALIC),
+        _ => None,
+    }
+}
+
+impl Editor {
+    /// Takes the language of the file at `path`, for a text that isn't read from it.
+    pub fn set_language(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        Arc::make_mut(&mut self.document).set_language(path);
+        self.parsing = None;
+        cx.notify();
+    }
+
+    pub(super) fn ensure_parsed(&mut self, cx: &mut Context<Self>) {
+        if !self.document.needs_parsing() || self.parsing.is_some() || self.document.parse(Some(PARSE_BUDGET)) {
+            return;
+        }
+        let document = self.document.clone();
+        let parsed = cx.background_spawn(async move { document.parse(None) });
+        self.parsing = Some(cx.spawn(async move |editor, cx| {
+            // A text that can't be parsed keeps its task, so it isn't tried again.
+            if parsed.await {
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.parsing = None;
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        }));
+    }
+}
+
+impl Frame {
+    /// The attributes of the lines `lines`, in the text's order.
+    pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels, cx: &App) -> Vec<Styled> {
+        let source = self.projection.as_ref().map_or(&self.document, |projection| &projection.source);
+        let Some(version) = source.syntax().map(jolt_syntax::Syntax::version) else { return Vec::new() };
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for line in lines {
+            let start = self.document.char_index(line, 0);
+            let len = self.document.line_len(line);
+            let (from, to) = shown_columns(len, self.scroll.x, width, &self.metrics);
+            let shown = start + from.min(len)..start + to.min(len);
+            let range = self.projection.as_ref().map_or(shown.clone(), |projection| projection.source_range(shown));
+            match ranges.last_mut() {
+                // Whole lines are asked for together, with the line breaks between them.
+                Some(last) if from == 0 && range.start <= last.end + 2 => last.end = last.end.max(range.end),
+                _ => ranges.push(range),
+            }
+        }
+        let mut cache = self.highlights.borrow_mut();
+        let spans = match &*cache {
+            Some(cached) if cached.version == version && cached.ranges == ranges => cached.spans.clone(),
+            _ => {
+                let spans = Rc::new(ranges.iter().flat_map(|range| source.highlights(range.clone())).collect::<Vec<_>>());
+                *cache = Some(Cached { version, ranges, spans: spans.clone() });
+                spans
+            }
+        };
+        let theme = cx.theme();
+        let mut styles = Vec::new();
+        for span in spans.iter() {
+            let Some(attributes) = span.keys.iter().find_map(|key| theme.scheme_attributes(key).or_else(|| default_attributes(key))) else {
+                continue;
+            };
+            let color = attributes.foreground.map(hsla);
+            let underline = (attributes.effect_type == EffectType::LineUnderscore)
+                .then_some(attributes.effect_color)
+                .flatten()
+                .map(|effect| UnderlineStyle { thickness: px(1.), color: Some(hsla(effect)), wavy: false });
+            let shown = match &self.projection {
+                Some(projection) => projection.shown_ranges(span.range.clone()),
+                None => vec![span.range.clone()],
+            };
+            styles.extend(shown.into_iter().map(|range| Styled { range, color, font_style: attributes.font_style, underline }));
+        }
+        styles
+    }
+
+    pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> ShapedLine {
+        let run = |len, style: Option<&Styled>| {
+            let mut font = self.font.clone();
+            match style.map(|style| style.font_style).unwrap_or_default() {
+                SchemeFontStyle::Plain => {}
+                SchemeFontStyle::Bold => font.weight = FontWeight::BOLD,
+                SchemeFontStyle::Italic => font.style = FontStyle::Italic,
+                SchemeFontStyle::BoldItalic => (font.weight, font.style) = (FontWeight::BOLD, FontStyle::Italic),
+            }
+            TextRun {
+                len,
+                font,
+                color: style.and_then(|style| style.color).unwrap_or(self.colors.text),
+                background_color: None,
+                underline: style.and_then(|style| style.underline),
+                strikethrough: None,
+            }
+        };
+        let first = self.document.char_index(line, 0) + display.first_column;
+        let last = first + display.starts.len() - 1;
+        let mut runs = Vec::new();
+        let mut done = 0;
+        for style in &styles[styles.partition_point(|style| style.range.end <= first)..] {
+            if style.range.start >= last {
+                break;
+            }
+            let start = display.starts[style.range.start.max(first) - first];
+            let end = display.starts[style.range.end.min(last) - first];
+            if start > done {
+                runs.push(run(start - done, None));
+            }
+            if end > start.max(done) {
+                runs.push(run(end - start.max(done), Some(style)));
+                done = end;
+            }
+        }
+        if done < display.text.len() || runs.is_empty() {
+            runs.push(run(display.text.len() - done, None));
+        }
+        window.text_system().shape_line(display.text.clone().into(), self.font_size, &runs, None)
+    }
+}

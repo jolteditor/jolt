@@ -72,6 +72,20 @@ impl Map {
         let (s, d) = &self.0[n - 1];
         if i < s.end { d.start } else { d.end + (i - s.end) }
     }
+    /// Where the source range `r` ends up, without the substitutes for its parts.
+    fn pieces(&self, r: Range<usize>, out: &mut Vec<Range<usize>>) {
+        let mut start = r.start;
+        let first = self.0.partition_point(|(s, _)| s.end <= r.start);
+        for (s, _) in self.0[first..].iter().take_while(|(s, _)| s.start < r.end) {
+            if start < s.start {
+                out.push(self.forward(start)..self.forward(s.start - 1) + 1);
+            }
+            start = start.max(s.end);
+        }
+        if start < r.end {
+            out.push(self.forward(start)..self.forward(r.end - 1) + 1);
+        }
+    }
     fn backward(&self, i: usize) -> usize {
         let n = self.0.partition_point(|(_, d)| d.start <= i);
         if n == 0 {
@@ -188,6 +202,18 @@ impl Projection {
         let (line, column) = self.source.position_of(self.folds.backward(self.wraps.backward(i)));
         Position { line, column }
     }
+    /// The source characters shown in the characters `r`.
+    pub fn source_range(&self, r: Range<usize>) -> Range<usize> {
+        let back = |i| self.folds.backward(self.wraps.backward(i));
+        back(r.start)..back(r.end)
+    }
+    /// Where the source characters `r` are shown: not the folds' placeholders or the wraps' signs.
+    pub fn shown_ranges(&self, r: Range<usize>) -> Vec<Range<usize>> {
+        let (mut folded, mut out) = (Vec::new(), Vec::new());
+        self.folds.pieces(r, &mut folded);
+        folded.into_iter().for_each(|r| self.wraps.pieces(r, &mut out));
+        out
+    }
     pub fn number(&self, line: usize) -> Option<usize> {
         let p = self.logical(Position { line, column: 0 });
         (p.column == 0).then_some(p.line)
@@ -278,6 +304,18 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_ranges_as_shown() {
+        let source = Arc::new(Document::from_text("abcdefghij"));
+        let p = Projection::build(source, 7, &[(2..7, true)]);
+        let shown = |r| p.shown_ranges(r).into_iter().map(|r| p.doc.text(r.start, r.end)).collect::<Vec<_>>();
+        assert_eq!(p.doc.contents(), "ab⤦\n⤥...hij");
+        assert_eq!(shown(0..10), ["ab", "hij"]);
+        assert_eq!(shown(1..8), ["b", "h"]);
+        assert_eq!(shown(3..6), Vec::<String>::new());
+        assert_eq!(shown(8..9), ["i"]);
+    }
+
     #[test]
     fn wraps_keep_source_offsets() {
         let doc = Arc::new(Document::from_text("😀abc def ghi\r\nx"));

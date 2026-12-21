@@ -217,7 +217,9 @@ impl Journal {
                 if !target.is_absolute() {
                     return None;
                 }
-                let doc = Arc::new(decode(&bytes[n + 1..])?);
+                let mut doc = decode(&bytes[n + 1..])?;
+                doc.set_language(&target);
+                let doc = Arc::new(doc);
                 Some((target, doc, Self { path, _lock: file }))
             })
             .collect()

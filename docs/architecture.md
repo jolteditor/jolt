@@ -52,6 +52,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-editor` | The text editor: rope-backed documents with IntelliJ's file size limits, line metrics, the New UI gutter, and painting of only the visible lines (text, line numbers, caret row, right margin, caret) | `editor/impl/view/EditorView.java`, `EditorPainter.java`, `EditorCaretPainter.java`, `EditorGutterLayout.java`, `EditorGutterComponentImpl.java` |
 | `jolt-git` | Git repositories: finds them, reads `HEAD`, and runs the `git` executable for status and commits, as git4idea does | `git4idea`: `GitChangesCollector.java`, `GitIndexStatusUtil.kt`, `GitRepositoryReader.kt`, `GitRepositoryCommitter.kt` |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
+| `jolt-syntax` | Syntax trees and highlighting: tree-sitter grammars, their rules and the color scheme keys for them. No gpui dependency | None: replaces IntelliJ's lexers, PSI and TextMate support (the keys are `DefaultLanguageHighlighterColors`') |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
 Planned crates, added when their milestone starts:
@@ -64,14 +65,30 @@ Planned crates, added when their milestone starts:
   marks such documents). The editor keeps to a rope with no per-line strings for the whole file,
   and lays out and shapes only visible lines (very long lines only where visible).
 - `jolt-lsp`: language intelligence through the Language Server Protocol. Jolt does not port IntelliJ's
-  language support (its PSI, indexes and language plugins); language servers provide highlighting
-  (semantic tokens), completion, diagnostics, navigation, folding, code actions and refactorings.
+  language support (its PSI, indexes and language plugins); language servers provide completion, diagnostics, navigation, folding, code actions and refactorings.
   IntelliJ's UI for these is still the model: LSP results feed the same editor color scheme keys
   (`DEFAULT_KEYWORD`, `DEFAULT_STRING` and so on), gutter areas, popups and action IDs.
 - Core crates (virtual file system, project model, VCS) once the UI shell stands.
 
 Dependencies only point down the table: `jolt-theme` and `jolt-icons` have no gpui dependency, so
 they stay fast to build and test.
+
+## Syntax highlighting
+
+Highlighting deliberately differs from IntelliJ, which uses its own lexers and PSI for some
+languages and TextMate grammars for the others. Jolt parses every language with
+[tree-sitter](https://tree-sitter.github.io), which needs no language server and can later serve
+folding, structure and selection too. The color scheme and its keys are IntelliJ's; what gets which
+key is Jolt's choice, and may be better than IntelliJ's.
+
+- A language is an entry in `jolt-syntax/src/language.rs`: its grammar crate, file names and rules.
+  The rules are the grammar's own `highlights.scm`, then `jolt-syntax/queries/<language>.scm`, where
+  later rules win. `src/keys.rs` maps the rules' captures to color scheme keys.
+- A `Document` carries its syntax tree. Its clones share it, edits move it along, and the next
+  parse reuses it. An editor parses while drawing if that is quick, else in the background, and
+  only the visible lines are highlighted.
+- Take grammars and rules under permissive licenses only. Zed's own `.scm` files are GPL.
+- Language servers may refine the colors later (semantic tokens).
 
 ## Milestones
 

@@ -596,7 +596,6 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     they block.
   - The shortcuts in Jolt only: the reference took no key events with the display locked.
 - **Differs:**
-  - The preview has no syntax colors (Jolt's editor has no highlighter yet).
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
 - **Missing:**
   - Multiple selection in the results (`MULTIPLE_INTERVAL_SELECTION`), the load-more row and the
@@ -648,8 +647,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
 | PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP |
-| Syntax highlighting | Coloring code by language | Todo | LSP semantic tokens, mapped to color scheme keys |
-| Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From LSP semantic tokens |
+| [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
+| Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
 | Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
@@ -657,6 +656,29 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
+
+#### Syntax highlighting
+
+- **Works:**
+  - Rust, C, C++, C#, Python, JavaScript, TypeScript, TSX, Go, Java, JSON, TOML, YAML, HTML, CSS,
+    shell, Ruby, PHP and Markdown, by file name or extension.
+  - Scripts and styles in HTML; inline text, HTML, front matter and code fences in Markdown.
+  - In the editor, sticky lines, soft wrapped and folded text, Find in Files' preview, and both
+    sides of a diff (a text without a path takes the other side's language).
+  - Follows typing and undo at once; a large file shows its colors once parsed in the background.
+- **Checked:** dark and light themes, eleven languages by eye, typing and undo, soft wraps, the
+  preview, a clipboard diff. Speed in a release build: an edit to 169 KB takes 0.2 ms to parse, to
+  1.7 MB 1 ms.
+- **Differs, on purpose:** which parts get which color is Jolt's choice (see
+  `docs/architecture.md`), and need not match IntelliJ's.
+- **Missing:**
+  - Kotlin (its grammar crate has no rules), SQL, XML, Swift, Dockerfile, SCSS and others.
+  - Backgrounds of attributes, such as Markdown's code spans and fences; effects other than
+    underlines.
+  - Keywords in Rust macros' arguments; embedded languages in PHP, JavaScript and C#.
+  - Files without a known name by their `#!` line; choosing a language by hand.
+  - The Color Scheme settings page's per-language keys.
+  - The old lines in the changed lines popup, and Find in Files' result rows.
 
 ### Version control
 
@@ -695,11 +717,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Checked:** the Commit view's diffs (top, scrolled, wide, narrow), the header and its tooltips,
   the previews (tab row, title, status bar, selection moves, both open, Escape), the Git submenu's
   Show Diff.
-- **Differs:** the divider's curves (antialiasing); no syntax colors.
+- **Differs:** the divider's curves (antialiasing).
 - **Missing:**
   - Gutter arrows' tooltips and their Ctrl variant (append).
   - The Commit view's inclusion check boxes (shown, marked).
-  - Collapsing unchanged fragments, syntax highlighting, the "too big" notification.
+  - Collapsing unchanged fragments, the "too big" notification.
   - The clipboard-vs-selection comparison edits the selection's document (it is read-only text).
   - Go to Changed File popup, unified viewer, whitespace and highlighting options, settings.
   - The "Press again" hint; a previous file opens at its first change, not its last.
@@ -1052,7 +1074,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 | `search-everywhere-ml`, `findUsagesMl`, `ml-local-models` | Machine-learned ranking for search and usages | Unsupported | Models trained on IntelliJ's usage statistics |
 | `search-everywhere-lucene` | Lucene-indexed Search Everywhere tabs | Unsupported | Experimental upstream; Jolt searches files directly and gets symbols from LSP |
 | `xray` | X-Ray mode for inlay hints | Todo | With inlay hints |
-| `textmate` | TextMate grammar highlighting | Todo | Possible fallback where no language server exists |
+| `textmate` | TextMate grammar highlighting | Replaced | tree-sitter grammars (`jolt-syntax`) |
 | `jsonpath`, `xpath` | Evaluating JSONPath and XPath expressions | Todo | |
 | `webp` | WebP images | Todo | With an image viewer |
 | `java`, `kotlin`, `groovy`, `properties`, `sh`, `restructuredtext`, `htmltools`, `lombok`, `javaFX`, `compose`, `java-i18n` | Language and framework support | Replaced | Language servers through LSP |
@@ -1066,7 +1088,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 | `markdown` | Formatting actions, list and header typing help | Todo | |
 | `markdown` | Table editing: formatting, row and column actions | Todo | |
 | `markdown` | Table of contents generation | Todo | |
-| `markdown` | Code fences highlighted in their own language | Todo | |
+| `markdown` | Code fences highlighted in their own language | Ported | By `jolt-syntax`, for the bundled languages |
 | `markdown` | YAML and TOML front matter | Todo | |
 | `markdown` | Pasting and previewing images | Todo | |
 | `markdown` | Running commands from code fences in the preview | Todo | |

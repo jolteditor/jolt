@@ -1,0 +1,199 @@
+//! The bundled languages: their grammars, the files they are for and their highlighting rules.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use tree_sitter::Query;
+use tree_sitter_language::LanguageFn;
+
+use crate::keys::{self, Keys};
+
+pub struct Language {
+    pub name: &'static str,
+    /// The names embedding texts use for it (a Markdown fence's info string), other than `name`.
+    aliases: &'static [&'static str],
+    extensions: &'static [&'static str],
+    file_names: &'static [&'static str],
+    grammar: LanguageFn,
+    highlights: &'static [&'static str],
+    injections: &'static str,
+    config: OnceLock<Option<Config>>,
+}
+
+/// A language's compiled rules.
+pub(crate) struct Config {
+    pub language: tree_sitter::Language,
+    pub highlights: Query,
+    /// The keys of `highlights`' captures, by index.
+    pub keys: Vec<Option<Keys>>,
+    pub injections: Option<Query>,
+}
+
+macro_rules! ours {
+    ($name:literal) => {
+        include_str!(concat!("../queries/", $name, ".scm"))
+    };
+}
+
+const fn language(name: &'static str, grammar: LanguageFn, highlights: &'static [&'static str]) -> Language {
+    Language { name, aliases: &[], extensions: &[], file_names: &[], grammar, highlights, injections: "", config: OnceLock::new() }
+}
+
+static LANGUAGES: [Language; 21] = [
+    language("rust", tree_sitter_rust::LANGUAGE, &[tree_sitter_rust::HIGHLIGHTS_QUERY, ours!("rust")]).aliases(&["rs"]).extensions(&["rs"]),
+    language("c", tree_sitter_c::LANGUAGE, &[tree_sitter_c::HIGHLIGHT_QUERY, ours!("c")]).extensions(&["c", "h"]),
+    language(
+        "cpp",
+        tree_sitter_cpp::LANGUAGE,
+        &[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY, ours!("c"), ours!("cpp")],
+    )
+    .aliases(&["c++"])
+    .extensions(&["cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl"]),
+    language("python", tree_sitter_python::LANGUAGE, &[tree_sitter_python::HIGHLIGHTS_QUERY, ours!("python")])
+        .aliases(&["py", "python3"])
+        .extensions(&["py", "pyi", "pyw"]),
+    language(
+        "javascript",
+        tree_sitter_javascript::LANGUAGE,
+        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY, ours!("javascript")],
+    )
+    .aliases(&["js", "jsx"])
+    .extensions(&["js", "mjs", "cjs", "jsx"]),
+    language(
+        "typescript",
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_typescript::HIGHLIGHTS_QUERY, ours!("javascript"), ours!("typescript")],
+    )
+    .aliases(&["ts"])
+    .extensions(&["ts", "mts", "cts"]),
+    language(
+        "tsx",
+        tree_sitter_typescript::LANGUAGE_TSX,
+        &[
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
+            tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            ours!("javascript"),
+            ours!("typescript"),
+        ],
+    )
+    .extensions(&["tsx"]),
+    language("go", tree_sitter_go::LANGUAGE, &[tree_sitter_go::HIGHLIGHTS_QUERY, ours!("go")]).aliases(&["golang"]).extensions(&["go"]),
+    language("java", tree_sitter_java::LANGUAGE, &[tree_sitter_java::HIGHLIGHTS_QUERY, ours!("java")]).extensions(&["java"]),
+    language("json", tree_sitter_json::LANGUAGE, &[tree_sitter_json::HIGHLIGHTS_QUERY, ours!("json")])
+        .aliases(&["jsonc"])
+        .extensions(&["json", "jsonc", "webmanifest"])
+        .file_names(&[".prettierrc", ".eslintrc", ".babelrc"]),
+    language("toml", tree_sitter_toml_ng::LANGUAGE, &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY, ours!("toml")])
+        .extensions(&["toml"])
+        .file_names(&["Cargo.lock", "poetry.lock", "uv.lock"]),
+    language("yaml", tree_sitter_yaml::LANGUAGE, &[tree_sitter_yaml::HIGHLIGHTS_QUERY, ours!("yaml")])
+        .aliases(&["yml"])
+        .extensions(&["yaml", "yml"]),
+    language("html", tree_sitter_html::LANGUAGE, &[tree_sitter_html::HIGHLIGHTS_QUERY, ours!("html")])
+        .extensions(&["html", "htm", "xhtml"])
+        .injections(tree_sitter_html::INJECTIONS_QUERY),
+    language("css", tree_sitter_css::LANGUAGE, &[tree_sitter_css::HIGHLIGHTS_QUERY, ours!("css")]).extensions(&["css"]),
+    language("bash", tree_sitter_bash::LANGUAGE, &[tree_sitter_bash::HIGHLIGHT_QUERY, ours!("bash")])
+        .aliases(&["sh", "shell", "zsh", "console"])
+        .extensions(&["sh", "bash", "zsh"])
+        .file_names(&[".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv"]),
+    language("ruby", tree_sitter_ruby::LANGUAGE, &[tree_sitter_ruby::HIGHLIGHTS_QUERY, ours!("ruby")])
+        .aliases(&["rb"])
+        .extensions(&["rb", "rake", "gemspec"])
+        .file_names(&["Gemfile", "Rakefile", "Podfile"]),
+    language("php", tree_sitter_php::LANGUAGE_PHP, &[tree_sitter_php::HIGHLIGHTS_QUERY, ours!("php")]).extensions(&["php", "phtml"]),
+    language("c_sharp", tree_sitter_c_sharp::LANGUAGE, &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY, ours!("c_sharp")])
+        .aliases(&["csharp", "cs", "c#"])
+        .extensions(&["cs"]),
+    language("markdown", tree_sitter_md::LANGUAGE, &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK, ours!("markdown")])
+        .aliases(&["md"])
+        .extensions(&["md", "markdown"])
+        .injections(tree_sitter_md::INJECTION_QUERY_BLOCK),
+    language("markdown_inline", tree_sitter_md::INLINE_LANGUAGE, &[tree_sitter_md::HIGHLIGHT_QUERY_INLINE, ours!("markdown_inline")])
+        .injections(tree_sitter_md::INJECTION_QUERY_INLINE),
+    // A Markdown fence's `text`: known, with nothing to highlight.
+    language("text", tree_sitter_json::LANGUAGE, &[]),
+];
+
+impl Language {
+    const fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    const fn extensions(mut self, extensions: &'static [&'static str]) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
+    const fn file_names(mut self, file_names: &'static [&'static str]) -> Self {
+        self.file_names = file_names;
+        self
+    }
+
+    const fn injections(mut self, injections: &'static str) -> Self {
+        self.injections = injections;
+        self
+    }
+
+    /// The language of a file, by its name or extension.
+    pub fn for_path(path: &Path) -> Option<&'static Self> {
+        let name = path.file_name()?.to_str()?;
+        if let Some(language) = LANGUAGES.iter().find(|language| language.file_names.contains(&name)) {
+            return Some(language);
+        }
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        LANGUAGES.iter().find(|language| language.extensions.contains(&extension.as_str()))
+    }
+
+    /// The language an embedding text names.
+    pub(crate) fn named(name: &str) -> Option<&'static Self> {
+        let name = name.to_ascii_lowercase();
+        LANGUAGES.iter().find(|language| language.name == name || language.aliases.contains(&name.as_str()))
+    }
+
+    /// Whether the rules are compiled, which can take longer than a frame.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.config.get().is_some()
+    }
+
+    /// The compiled rules, made the first time they are needed.
+    pub(crate) fn config(&'static self) -> Option<&'static Config> {
+        self.config.get_or_init(|| self.compile().inspect_err(|error| log::error!("{} rules: {error}", self.name)).ok()).as_ref()
+    }
+
+    fn compile(&self) -> Result<Config, Box<dyn std::error::Error>> {
+        let language = tree_sitter::Language::new(self.grammar);
+        // Checks that the engine can run the grammar.
+        tree_sitter::Parser::new().set_language(&language)?;
+        let highlights = Query::new(&language, &self.highlights.join("\n"))?;
+        let keys = highlights.capture_names().iter().map(|name| keys::keys(name)).collect();
+        let injections = (!self.injections.is_empty()).then(|| Query::new(&language, self.injections)).transpose()?;
+        Ok(Config { language, highlights, keys, injections })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_compiles() {
+        for language in &LANGUAGES {
+            if let Err(error) = language.compile() {
+                panic!("{}: {error}", language.name);
+            }
+        }
+    }
+
+    #[test]
+    fn languages_of_files() {
+        let name = |path: &str| Language::for_path(Path::new(path)).map(|language| language.name);
+        assert_eq!(name("src/main.rs"), Some("rust"));
+        assert_eq!(name("Cargo.lock"), Some("toml"));
+        assert_eq!(name("README.MD"), Some("markdown"));
+        assert_eq!(name("notes.txt"), None);
+        assert_eq!(name("rs"), None);
+    }
+}

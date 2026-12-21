@@ -15,6 +15,7 @@ jolt-editor = { path = "crates/jolt-editor" }
 jolt-git = { path = "crates/jolt-git" }
 jolt-icons = { path = "crates/jolt-icons" }
 jolt-settings = { path = "crates/jolt-settings" }
+jolt-syntax = { path = "crates/jolt-syntax" }
 jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
 jolt-workbench = { path = "crates/jolt-workbench" }

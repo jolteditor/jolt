@@ -12,6 +12,7 @@ debug-port = []
 [dependencies]
 jolt-diff.workspace = true
 gpui.workspace = true
+jolt-syntax.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true

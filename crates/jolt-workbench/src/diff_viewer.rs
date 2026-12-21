@@ -222,16 +222,37 @@ pub struct SimpleDiffViewer {
 impl gpui::EventEmitter<()> for SimpleDiffViewer {}
 
 impl SimpleDiffViewer {
+    /// Shows both texts in the language of the file at `path`.
+    pub fn set_language(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        for editor in &self.editors {
+            editor.update(cx, |editor, cx| editor.set_language(path, cx));
+        }
+    }
+
     pub fn new(sides: [DiffSide; 2], included: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let [left, right] = sides;
         let titles = [left.title.clone(), right.title.clone()];
         let sources = [left.source.as_ref().map(Entity::downgrade), right.source.as_ref().map(Entity::downgrade)];
         let editable = [left.editable || left.source.is_some(), right.editable || right.source.is_some()];
+        // `DiffContentFactoryEx`: a text is of its path's file type, or of the other side's (the
+        // `referent`).
+        let paths = [left.title.path.clone(), right.title.path.clone()];
+        let path = |side: usize| paths[side].clone().or(paths[1 - side].clone());
+        let mut languages = [path(0), path(1)].into_iter();
+        let mut others = [right.source.clone(), left.source.clone()].into_iter();
         let editors = [left, right].map(|side| {
+            let language = languages.next().flatten();
+            let other = others.next().flatten();
             let editable = side.editable || side.source.is_some();
             cx.new(|cx| {
-                let mut editor = Editor::new(Arc::new(Document::from_text(&side.text)), window, cx);
+                let mut document = Document::from_text(&side.text);
+                match (language, &other) {
+                    (Some(path), _) => document.set_language(std::path::Path::new(&path)),
+                    (None, Some(other)) => document.set_language_of(other.read(cx).document()),
+                    (None, None) => {}
+                }
+                let mut editor = Editor::new(Arc::new(document), window, cx);
                 if let Some(source) = &side.source {
                     editor.sync_document(source, cx);
                 }
