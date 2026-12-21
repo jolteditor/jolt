@@ -144,8 +144,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (stem dilation) it applies at 1x, so text is thinner at 2x. CoreText renders the editor's glyphs
   with crisp, pixel-aligned stems there.
 - **Jolt:** `integer_metrics::smoothing` turns dilation off and forces gpui's subpixel variant to 0
-  above 1x. Stems still differ from CoreText's by a fraction of a device pixel: gpui's text
-  rasterizer chooses its own CoreText settings, which Jolt can't reach without a gpui fork.
+  above 1x. Glyphs still land up to about a device pixel from where Java2D puts them (most visible
+  as dark text on a light theme, where the reference's stems are always whole pixels and Jolt's
+  straddle two), and differ in shape by a fraction of one: Java's glyph images come from its own
+  CoreText strike, aligned in ways gpui's rasterizer doesn't follow, and Jolt can't reach those
+  settings without a gpui fork. Rounding each advance to a device pixel makes it worse.
 - **Fork:** take control of glyph rasterization (gpui's text system), keep subpixel positioning for
   even spacing, and offer the smoothing as a setting rather than a side effect of the scale.
 
