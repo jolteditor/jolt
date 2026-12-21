@@ -292,3 +292,200 @@ impl ExpandableItems {
         }
     }
 }
+
+/// What the hint shows for a key (`calcToolTipDetails`): the item, the background its renderer
+/// paints over, and the painter drawing it, which must not read an entity (see
+/// [`ExpandableItems::show`]).
+pub struct ExpandableDetails {
+    pub item: ExpandedItem,
+    pub background: Hsla,
+    pub painter: ItemPainter,
+}
+
+/// The owner's handler, reached from the owner.
+pub type HandlerOf<V, K> = fn(&mut V) -> &mut ExpandableItemsHandler<K>;
+/// The owner's `calcToolTipDetails` for a key whose item has `bounds` (in the window), or none
+/// when the owner has no item there.
+pub type DetailsOf<V, K> = fn(&mut V, &K, Bounds<Pixels>, &mut Window, &mut Context<V>) -> Option<ExpandableDetails>;
+
+/// `AbstractExpandableItemsHandler`: which item of a list, tree or table the hint shows (its key,
+/// `myKey`), as the mouse and the selection move, and the hint itself. The owner tells it of the
+/// item under the mouse (`handleMouseEvent`), of the selection's changes (its selection and
+/// model listeners) and of the focus's, and draws [`Self::bounds_recorder`] in the key's item, so
+/// that the hint knows where the item is (`getCellBounds`).
+pub struct ExpandableItemsHandler<K> {
+    hint: ExpandableItems,
+    key: Option<K>,
+    /// The key item's bounds at its last paint, with the key they belong to: until a new key's
+    /// item paints, the bounds are the one before's.
+    bounds: Rc<std::cell::RefCell<Option<(K, Bounds<Pixels>)>>>,
+    /// The key whose hint shows (`getExpandedItems`).
+    expanded: Option<K>,
+    enabled: bool,
+    was_focused: bool,
+}
+
+impl<K> Default for ExpandableItemsHandler<K> {
+    fn default() -> Self {
+        Self { hint: ExpandableItems::default(), key: None, bounds: Rc::default(), expanded: None, enabled: true, was_focused: false }
+    }
+}
+
+impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
+    /// The key (`myKey`).
+    pub fn key(&self) -> Option<&K> {
+        self.key.as_ref()
+    }
+
+    /// The key whose item shows expanded (`getExpandedItems`).
+    pub fn expanded(&self) -> Option<&K> {
+        self.expanded.as_ref()
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// `setEnabled`: off, the hint hides.
+    pub fn set_enabled<V: 'static>(&mut self, enabled: bool, cx: &mut Context<V>) {
+        self.enabled = enabled;
+        if !enabled {
+            self.hide_hint(cx);
+        }
+    }
+
+    /// `hideHint`: the hint hides and the key is forgotten.
+    pub fn hide_hint<V: 'static>(&mut self, cx: &mut Context<V>) {
+        self.hint.hide(cx);
+        self.key = None;
+        if self.expanded.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// An element recording where the item of `key` is, to draw inside that item's element
+    /// (filling it), or none for another item.
+    pub fn bounds_recorder(&self, key: &K) -> Option<gpui::AnyElement> {
+        (self.key.as_ref() == Some(key)).then(|| {
+            let (bounds, key) = (self.bounds.clone(), key.clone());
+            canvas(move |area, _, _| *bounds.borrow_mut() = Some((key.clone(), area)), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .into_any_element()
+        })
+    }
+
+    /// `handleMouseEvent`: the item under the mouse, if another, becomes the key.
+    pub fn mouse_key<V: 'static>(
+        &mut self,
+        key: Option<K>,
+        focused: bool,
+        handler: HandlerOf<V, K>,
+        details: DetailsOf<V, K>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        if key != self.key {
+            self.selection_change(key, true, focused, handler, details, window, cx);
+        }
+    }
+
+    /// `handleSelectionChange`: no key, or one the handler can't take (turned off, or the owner
+    /// unfocused when only a focused owner takes it), hides the hint; a new key hides the old
+    /// one's; then after `SHOW_DELAY` the key's hint shows if its item is cut off, drawn afresh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn selection_change<V: 'static>(
+        &mut self,
+        key: Option<K>,
+        process_if_unfocused: bool,
+        focused: bool,
+        handler: HandlerOf<V, K>,
+        details: DetailsOf<V, K>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        // `isHandleSelectionEnabled`.
+        if key.is_none() || !self.enabled || !(process_if_unfocused || focused) {
+            self.hide_hint(cx);
+            return;
+        }
+        if key != self.key {
+            self.hide_hint(cx);
+        }
+        self.key = key.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SHOW_DELAY).await;
+            this.update_in(cx, |view, window, cx| {
+                if handler(view).key == key {
+                    Self::show(view, handler, details, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The owner's focus listener: losing the focus hides the hint (`onFocusLost`), gaining it
+    /// shows the key's again (`updateCurrentSelection`).
+    pub fn focus_changed<V: 'static>(
+        &mut self,
+        focused: bool,
+        handler: HandlerOf<V, K>,
+        details: DetailsOf<V, K>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        if focused == std::mem::replace(&mut self.was_focused, focused) {
+            return;
+        }
+        if focused {
+            self.selection_change(self.key.clone(), true, focused, handler, details, window, cx);
+        } else {
+            self.hide_hint(cx);
+        }
+    }
+
+    /// `doHandleSelectionChange`: the key's hint, once its item has painted where it is now,
+    /// while the window is active (`MovablePopup` hides with its window's focus).
+    fn show<V: 'static>(view: &mut V, handler: HandlerOf<V, K>, details: DetailsOf<V, K>, window: &mut Window, cx: &mut Context<V>) {
+        let this = handler(view);
+        let Some(key) = this.key.clone() else { return };
+        if !this.enabled {
+            return;
+        }
+        let recorded = this.bounds.borrow().clone();
+        let bounds = match recorded {
+            Some((recorded, bounds)) if recorded == key => bounds,
+            _ => {
+                cx.on_next_frame(window, move |view, window, cx| {
+                    if handler(view).key.as_ref() == Some(&key) {
+                        Self::show(view, handler, details, window, cx);
+                    }
+                });
+                cx.notify();
+                return;
+            }
+        };
+        if !window.is_window_active() {
+            return;
+        }
+        let shown = details(view, &key, bounds, window, cx).filter(|details| details.item.is_cut_off());
+        let this = handler(view);
+        match shown {
+            Some(details) => {
+                this.hint.show(details.item, details.background, details.painter, window, cx);
+                if this.expanded.replace(key.clone()).as_ref() != Some(&key) {
+                    cx.notify();
+                }
+            }
+            None => {
+                this.hint.hide(cx);
+                if this.expanded.take().is_some() {
+                    cx.notify();
+                }
+            }
+        }
+    }
+}

@@ -355,20 +355,13 @@ pub struct Tree<T: TreeId> {
     /// whatever has the focus.
     selection_always_focused: bool,
     /// The hint showing the rest of a row cut off at the view's edge (`TreeExpandableItemsHandler`),
-    /// where the hovered row is in the window, and the view's right edge there.
-    expandable: crate::expandable_items::ExpandableItems,
-    /// The row the hint shows the rest of (`myKey`): the hovered row, or the selected one when
-    /// the selection changes.
-    expandable_key: Option<T>,
-    /// The key row's bounds at its last paint, with the row they belong to: until a new key row
-    /// paints, the bounds are the one before's.
-    hovered_row_bounds: Rc<std::cell::RefCell<Option<(T, gpui::Bounds<Pixels>)>>>,
+    /// keyed by the row, and the view's right edge.
+    expandable: crate::expandable_items::ExpandableItemsHandler<T>,
     view_right: Option<Pixels>,
     /// What the hint's listeners last saw: the selection's lead and size, the rows (counted by
     /// `rows_generation`) and whether the tree had the focus.
     expandable_seen: (Option<T>, usize, u64),
     rows_generation: u64,
-    expandable_was_focused: bool,
 }
 
 struct MeasuredTree {
@@ -468,12 +461,9 @@ impl<T: TreeId> Tree<T> {
             horizontal_scrollbar,
             cell_width: None,
             expandable: Default::default(),
-            expandable_key: None,
-            hovered_row_bounds: Default::default(),
             view_right: None,
             expandable_seen: (None, 0, 0),
             rows_generation: 0,
-            expandable_was_focused: false,
             cache_width: false,
             measured: None,
             content_width: None,
@@ -1408,86 +1398,41 @@ impl<T: TreeId> Tree<T> {
 
     /// `AbstractExpandableItemsHandler.handleMouseEvent`: the hovered row becomes the key.
     fn row_hovered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.expandable_selection_change(self.hovered.clone(), true, window, cx);
-    }
-
-    /// `handleSelectionChange`: no key, or one the handler can't take (the tree unfocused when
-    /// only a focused tree takes it), hides the hint; a new key hides the old one's; then after
-    /// `SHOW_DELAY` the key's hint shows if it is cut off, drawn afresh.
-    fn expandable_selection_change(&mut self, key: Option<T>, process_if_unfocused: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // `isHandleSelectionEnabled`.
-        if key.is_none() || !(process_if_unfocused || self.focus_handle.is_focused(window)) {
-            self.expandable_key = None;
-            self.expandable.hide(cx);
-            return;
-        }
-        if key != self.expandable_key {
-            self.expandable.hide(cx);
-        }
-        self.expandable_key = key.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(crate::expandable_items::SHOW_DELAY).await;
-            this.update_in(cx, |this, window, cx| {
-                if this.expandable_key == key {
-                    this.show_expanded(window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
+        let focused = self.focus_handle.is_focused(window);
+        self.expandable.mouse_key(self.hovered.clone(), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
     }
 
     /// `TreeExpandableItemsHandler`'s listeners: a change of the selection or of the rows makes
     /// the lead row the key when it is the only one selected (`updateSelection`), for a focused
-    /// tree only; losing the focus hides the hint (`onFocusLost`), gaining it shows the key's
-    /// again (`updateCurrentSelection`).
+    /// tree only; and the focus's.
     fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle.is_focused(window);
-        if focused != std::mem::replace(&mut self.expandable_was_focused, focused) {
-            if focused {
-                self.expandable_selection_change(self.expandable_key.clone(), true, window, cx);
-            } else {
-                self.expandable_key = None;
-                self.expandable.hide(cx);
-            }
-        }
+        self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         let count = self.selected.iter().count() + self.also_selected.len();
         let seen = (self.selected.clone(), count, self.rows_generation);
         if seen != self.expandable_seen {
             self.expandable_seen = seen;
             let key = self.selected.clone().filter(|_| count == 1);
-            self.expandable_selection_change(key, false, window, cx);
+            self.expandable.selection_change(key, false, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         }
     }
 
-    /// `TreeExpandableItemsHandler`: the hovered row's renderer at its preferred width
-    /// (`getPathBounds`) when it reaches past the view, while the window is active, rounded as
-    /// the tree's selection (`Tree.ARC`), over the row's background (`DefaultTreeUI.setBackground`).
-    fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // `getPathBounds`: the key row's own bounds. Until it has painted, those recorded are
-        // another row's, so the hint waits for the next frame.
-        let recorded = self.hovered_row_bounds.borrow().clone();
-        let bounds = match recorded {
-            Some((id, bounds)) if self.expandable_key.as_ref() == Some(&id) => bounds,
-            _ => {
-                let next = self.expandable_key.clone();
-                if next.is_some() {
-                    cx.on_next_frame(window, move |this, window, cx| {
-                        if this.expandable_key == next {
-                            this.show_expanded(window, cx);
-                        }
-                    });
-                    cx.notify();
-                }
-                return;
-            }
-        };
+    /// `TreeExpandableItemsHandler.getCellRendererAndBounds`: the key row's renderer at its
+    /// preferred width (`getPathBounds`), rounded as the tree's selection (`Tree.ARC`), over the
+    /// row's background (`DefaultTreeUI.setBackground`).
+    fn expanded_details(
+        &mut self,
+        key: &T,
+        bounds: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::expandable_items::ExpandableDetails> {
         let (Some(width), Some(view_right)) = (self.cell_width.clone(), self.view_right) else {
-            return;
+            return None;
         };
-        let Some(index) = self.expandable_key.as_ref().and_then(|id| self.rows.iter().position(|row| &row.id == id)) else { return };
-        if !window.is_window_active() || self.style != TreeStyle::Default {
-            return;
+        let index = self.rows.iter().position(|row| &row.id == key)?;
+        if self.style != TreeStyle::Default {
+            return None;
         }
         let row = self.rows[index].clone();
         let layout = self.layout();
@@ -1527,7 +1472,7 @@ impl<T: TreeId> Tree<T> {
         };
         // The renderer reads the cell here, in the tree's window; the hint only paints it.
         let painter = (self.renderer.clone())(&row, state, window, cx);
-        self.expandable.show(item, background, painter, window, cx);
+        Some(crate::expandable_items::ExpandableDetails { item, background, painter })
     }
 
     fn render_row(&self, index: usize, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1601,7 +1546,6 @@ impl<T: TreeId> Tree<T> {
         let theme = cx.theme();
         let radius = tree::selection_radius(theme);
         let hover_id = row.id.clone();
-        let row_id_for_bounds = row.id.clone();
         let chevron_id = row.id.clone();
         div()
             .id(("tree-row", index))
@@ -1691,17 +1635,7 @@ impl<T: TreeId> Tree<T> {
             })
             .child(div().absolute().top_0().bottom_0().left(px(renderer_x)).right_0().child(cell))
             // Where the key row is, for its hint.
-            .when(self.expandable_key.as_ref() == Some(&row.id), |row| {
-                let bounds = self.hovered_row_bounds.clone();
-                let id = row_id_for_bounds.clone();
-                row.child(
-                    canvas(move |area, _, _| *bounds.borrow_mut() = Some((id.clone(), area)), |_, _, _, _| {})
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                )
-            })
+            .children(self.expandable.bounds_recorder(&row.id))
             // The tree's hover is the mouse's (`TreeHoverListener`): a key press leaves it.
             .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
