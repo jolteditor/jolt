@@ -543,8 +543,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Searching the project (In Project; Module, the project's one module; Scope's All Places) or a
     directory.
   - The popup is a window of its own (`FindPopupPanel.showUI`): rounded, the root's
-    `PopupBorder`, sized and placed as `showUI` sizes it, closing when it loses the focus unless
-    pinned.
+    `PopupBorder`, sized and placed as `showUI` sizes it. It closes when another of the app's
+    windows takes the focus, unless pinned; switching apps leaves it open (`canBeClosed`).
   - The header (`FindPopupHeader`): bold title, the matches count in the info label, the File
     mask check box and its editable combo box (IntelliJ IDEA's recent masks, `*.java` selected),
     the filter and pin buttons, placed by the UI DSL's gaps on the title's baseline.
@@ -552,13 +552,39 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The scopes row: In Project, Module, Directory and Scope toggles (`ActionButtonWithText`, their
     mnemonics) and the scope's card.
   - The results' empty text (`message.type.search.query`, Searching…, Nothing found).
-  - The bottom panel: Open results in new tab, the ⌘↩ hint and Open in Find Window.
-- **Checked:** the empty popup at 649×558 against the reference: header, search field, scopes row
-  and bottom panel in place.
-- **Differs:** scope labels can measure a pixel wider (glyph advance rounding, see UI text metrics).
+  - The results: a `JBTable` with no header, rows `List.rowHeight` tall, drawn by
+    `UsageTableCellRenderer`. That is the usage's text from `ChunkExtractor` (indent skipped,
+    long lines cut around the match), its match marked, and the file and line on the right, dimmed
+    in a repeated file. The selection is rounded and inset, always painted focused while the window
+    is active.
+  - No hover and no hints, as in IntelliJ (its table isn't straight in the viewport).
+  - Results in IntelliJ's order: open files first, then by path, line and offset, the first
+    result's file kept first.
+  - Arrow keys from the search field, a click or a double click on a row.
+  - `OnePixelSplitter` at a third, its divider in `Separator.color` kept clear of the text fields'
+    insets.
+  - The preview (`UsagePreviewPanel`): the title (file name, then its folder in the context help
+    color) over a Jolt editor of the `PREVIEW` kind. It has no folding area, no extra lines or
+    columns, no error stripe or inspection widget, and the VCS change markers. The usage is
+    highlighted with `SEARCH_RESULT_ATTRIBUTES` and centered on the caret.
+  - The bottom panel: Open results in new tab, the ⌘⏎ hint (`MacKeymapUtil.RETURN`) and Open in
+    Find Window, centered by MigLayout's rounding.
+- **Checked:** against the reference at 649×558:
+  - The empty popup: header, search field, scopes row and bottom panel.
+  - The results for `fn` and for a cut-off line: rows, selection, match boxes, file column,
+    divider, title, gutter, markers, highlight and scroll.
+  - A second usage in the same file; no hover; no hint on a cut-off row.
+- **Differs:**
+  - Scope labels can measure a pixel wider (glyph advance rounding, see UI text metrics).
+  - The preview has no syntax colors (Jolt's editor has no highlighter yet).
+  - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
 - **Missing:**
-  - The results are still Jolt's own rows, not the `JBTable` and its renderer; no hints there.
-  - The preview isn't `UsagePreviewPanel` (an editor); the title isn't its `SimpleColoredComponent`.
+  - Editing in the preview (IntelliJ's is an editor; Jolt's is a viewer, its edits not yet shared
+    with the file's tabs).
+  - Multiple selection in the results (`MULTIPLE_INTERVAL_SELECTION`), the load-more row and the
+    results' cap message.
+  - The file column's unique paths for files of the same name (`UniqueVFilePathBuilder`).
+  - The preview's replacement balloon in replace mode, and its boxed usage.
   - The scope cards: the Directory chooser's browse button and Recursive toggle, the scope chooser
     (only All Places, its browse button missing), the module combo box's searching by module.
   - The replace field isn't a `SearchTextArea`.

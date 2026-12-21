@@ -40,6 +40,10 @@ pub struct Splitter {
     /// A divider of the splitter's own (`JBSplitter.createDivider`) and its width
     /// (`setDividerWidth`), dragged anywhere on it (`Splitter.DividerImpl`).
     divider: Option<(f32, AnyElement)>,
+    /// `getDivider().setBackground`: the line's color, `OnePixelDivider.background` unless set.
+    divider_color: Option<Hsla>,
+    /// `OnePixelSplitter.setBlindZone`: the line's ends left unpainted, in its direction.
+    blind_zone: (f32, f32),
 }
 
 impl Splitter {
@@ -55,7 +59,22 @@ impl Splitter {
             first_minimum: 0.,
             second_minimum: 0.,
             divider: None,
+            divider_color: None,
+            blind_zone: (0., 0.),
         }
+    }
+
+    /// The line in `color` (`getDivider().setBackground`).
+    pub fn divider_color(mut self, color: Hsla) -> Self {
+        self.divider_color = Some(color);
+        self
+    }
+
+    /// The line's ends left unpainted (`setBlindZone`'s insets across the split: left and right
+    /// for one over the other).
+    pub fn blind_zone(mut self, start: f32, end: f32) -> Self {
+        self.blind_zone = (start, end);
+        self
     }
 
     /// The divider `width` wide and painted by `divider`, as a `JBSplitter` creates it
@@ -123,7 +142,8 @@ impl RenderOnce for Splitter {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| SplitterState::default());
         let proportion = state.read(cx).proportion.unwrap_or(self.proportion);
-        let divider: Hsla = cx.theme().color_or("OnePixelDivider.background", 0x26282C);
+        let divider: Hsla = self.divider_color.unwrap_or_else(|| cx.theme().color_or("OnePixelDivider.background", 0x26282C));
+        let blind_zone = self.blind_zone;
         let vertical = self.vertical;
         let (first_minimum, second_minimum) = (self.first_minimum, self.second_minimum);
         let (divider_width, custom) = match self.divider {
@@ -143,7 +163,12 @@ impl RenderOnce for Splitter {
             let line = div().flex_none().relative();
             let line = match custom {
                 Some(element) => line.child(element),
-                None => line.bg(divider),
+                // `OnePixelDivider.paint`: the bounds less the blind zone.
+                None => line.child(if vertical {
+                    div().absolute().top_0().bottom_0().left(px(blind_zone.0)).right(px(blind_zone.1)).bg(divider)
+                } else {
+                    div().absolute().left_0().right_0().top(px(blind_zone.0)).bottom(px(blind_zone.1)).bg(divider)
+                }),
             };
             let line = if vertical { line.w_full().h(px(divider_size)) } else { line.h_full().w(px(divider_size)) };
             let second = div().flex_1().overflow_hidden().child(self.second);

@@ -107,6 +107,12 @@ impl GutterLayout {
         EXTRA_RIGHT_FREE_PAINTERS
     }
 
+    /// The layout without the folding area (`getFoldingAreaWidth` of an editor not a file's,
+    /// its folding outline hidden).
+    pub fn without_folding_area(self) -> Self {
+        Self { width: self.width - FOLDING_AREA_WIDTH, separator_x: self.separator_x - FOLDING_AREA_WIDTH, ..self }
+    }
+
     /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
     /// area and the gap after them are left out.
     /// No gutter, as an editor embedded in a component has (`EditorTextField`).

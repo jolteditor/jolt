@@ -113,6 +113,42 @@ pub struct Table {
     expandable_seen: (Option<usize>, Option<usize>, usize),
     /// The header's: a column name cut off at its column's edge, keyed by the column.
     header_expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
+    look: TableLook,
+}
+
+/// How a table is set up beyond the default `JBTable`: no header (`setShowColumns(false)`), a
+/// fixed row height, no hover (`TableHoverListener.DEFAULT.removeFrom`), a renderer that paints
+/// its own rounded selection inset from the sides (`SelectablePanel` with
+/// `configListRendererFixedHeight`), a background, not focusable, its selection always drawn as
+/// focused (`RenderingUtil.ALWAYS_PAINT_SELECTION_AS_FOCUSED`), its empty text centered.
+#[derive(Clone, Copy)]
+pub struct TableLook {
+    pub header: bool,
+    pub row_height: Option<f32>,
+    pub hover: bool,
+    /// The selection's inset from each side and its arc.
+    pub panel_selection: Option<(f32, f32)>,
+    /// `ALWAYS_PAINT_SELECTION_AS_FOCUSED`: the selection painted focused while the window is
+    /// active.
+    pub background: Option<Hsla>,
+    pub focusable: bool,
+    pub always_focused: bool,
+    pub empty_text_above_center: bool,
+}
+
+impl Default for TableLook {
+    fn default() -> Self {
+        Self {
+            header: true,
+            row_height: None,
+            hover: true,
+            panel_selection: None,
+            background: None,
+            focusable: true,
+            always_focused: false,
+            empty_text_above_center: true,
+        }
+    }
 }
 
 impl EventEmitter<TableEvent> for Table {}
@@ -166,6 +202,26 @@ impl Table {
             expandable: Default::default(),
             expandable_seen: (None, None, 0),
             header_expandable: Default::default(),
+            look: TableLook::default(),
+        }
+    }
+
+    pub fn set_look(&mut self, look: TableLook) {
+        self.look = look;
+    }
+
+    /// `setExpandableItemsEnabled`, for the cells and the header. A table whose parent isn't a
+    /// viewport has them off (`TableExpandableItemsHandler.isEnabled`).
+    pub fn set_expandable_items_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.expandable.set_enabled(enabled, cx);
+        self.header_expandable.set_enabled(enabled, cx);
+    }
+
+    pub fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        if text != self.empty_text {
+            self.empty_text = text;
+            cx.notify();
         }
     }
 
@@ -187,7 +243,7 @@ impl Table {
             let hovered = table::hover_background(theme);
             if hovered.a < 1. { crate::color_util::alpha_blending(hovered, table::background(theme)) } else { hovered }
         } else {
-            table::background(theme)
+            self.look.background.unwrap_or_else(|| table::background(theme))
         }
     }
 
@@ -212,11 +268,14 @@ impl Table {
             selected,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
         };
+        // `findSelectablePanel`: a renderer painting its own selection rounds the hint with its
+        // arc and leaves out its inset.
+        let (inset, arc) = self.look.panel_selection.unwrap_or((0., 0.));
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
             visible_right: bounds.right(),
-            arc: 0.,
-            inset_right: 0.,
+            arc,
+            inset_right: inset,
         };
         let background = self.row_background(row, focused, cx);
         let painter = (self.renderer.clone())(row, column, state, window, cx);
@@ -307,7 +366,15 @@ impl Table {
         self.editable = true;
     }
     fn effective_height(&self, cx: &App) -> f32 {
+        if let Some(height) = self.look.row_height {
+            return height;
+        }
         if self.editable { crate::form::FIELD_HEIGHT + 1. } else { Self::row_height(cx) }
+    }
+
+    /// The header's height, none when the table shows no header.
+    fn shown_header_height(&self, cx: &App) -> f32 {
+        if self.look.header { Self::header_height(cx) } else { 0. }
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -396,7 +463,7 @@ impl Table {
     fn mouse_down(&mut self, row: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.editable {
             cx.stop_propagation();
-        } else {
+        } else if self.look.focusable {
             window.focus(&self.focus_handle, cx);
         }
         self.select(Some(row), cx);
@@ -488,7 +555,19 @@ impl Table {
 
     fn render_row(&self, index: usize, widths: &[f32], focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected == Some(index);
-        let background = (selected || self.hovered == Some(index)).then(|| self.row_background(index, focused, cx));
+        let hovered = self.look.hover && self.hovered == Some(index);
+        let panel = self.look.panel_selection;
+        let background = (panel.is_none() && (selected || hovered)).then(|| self.row_background(index, focused, cx));
+        let panel_selection = panel.filter(|_| selected).map(|(inset, arc)| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(inset))
+                .right(px(inset))
+                .rounded(px(arc / 2.))
+                .bg(table::selection_background(cx.theme(), focused))
+        });
         let theme = cx.theme();
         let state = CellState {
             selected,
@@ -546,6 +625,7 @@ impl Table {
             .w_full()
             .h(px(height))
             .when_some(background, |row, background| row.bg(background))
+            .children(panel_selection)
             .children(cells)
             .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -615,17 +695,19 @@ impl Render for Table {
 impl Table {
     fn render_at_size(&mut self, size: gpui::Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.expandable_track(window, cx);
-        let focused = self.focus_handle.contains_focused(window, cx);
+        // `RenderingUtil.isFocused`: with `ALWAYS_PAINT_SELECTION_AS_FOCUSED`, while its window is
+        // active.
+        let focused = (self.look.always_focused && window.is_window_active()) || self.focus_handle.contains_focused(window, cx);
         let widths = self.column_widths(size.width);
-        let header = self.render_header(&widths, cx);
+        let header = self.look.header.then(|| self.render_header(&widths, cx));
         let theme = cx.theme();
         let range = self.scrollbar.read(cx).range();
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
         let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let status = (self.row_count == 0).then(|| {
-            let rows = gpui::size(size.width, (size.height - Self::header_height(cx)).max(0.));
-            crate::status_text::status_text(self.empty_text.clone(), rows, true, window, cx)
+            let rows = gpui::size(size.width, (size.height - self.shown_header_height(cx)).max(0.));
+            crate::status_text::status_text(self.empty_text.clone(), rows, self.look.empty_text_above_center, window, cx)
         });
         let row_widths = widths.clone();
         div()
@@ -634,15 +716,22 @@ impl Table {
             .size_full()
             .flex()
             .flex_col()
-            .bg(table::background(theme))
+            .bg(self.look.background.unwrap_or_else(|| table::background(theme)))
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_previous_row))
             .on_action(cx.listener(Self::select_next_row))
             .on_action(cx.listener(Self::select_next_row_cell))
             .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| window.focus(&this.focus_handle, cx)))
-            .child(header)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    if this.look.focusable {
+                        window.focus(&this.focus_handle, cx)
+                    }
+                }),
+            )
+            .children(header)
             .child(
                 div()
                     .relative()

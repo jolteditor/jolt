@@ -214,6 +214,26 @@ pub enum EditorKind {
     MainEditor,
     /// A side of a comparison (`DIFF`).
     Diff,
+    /// A usage preview (`PREVIEW`), set up as `UsagePreviewPanel.customizeEditorSettings` sets
+    /// it: no folding outline, no lines or columns to scroll past the text.
+    Preview,
+}
+
+impl EditorKind {
+    /// `EditorMarkupModelImpl.isErrorStripeVisible`: set by a file's editor
+    /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
+    /// scroll bar is a plain one with no marks and no inspection widget above it.
+    fn error_stripe_visible(self) -> bool {
+        self != EditorKind::Preview
+    }
+
+    /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
+    fn additional(self) -> (f32, f32) {
+        match self {
+            EditorKind::Preview => (0., 0.),
+            _ => (VIRTUAL_LINES, ADDITIONAL_COLUMNS),
+        }
+    }
 }
 
 pub struct Editor {
@@ -285,6 +305,9 @@ pub struct Editor {
     /// A file's editor's icons area starts at `START_ICON_AREA_WIDTH` and a gap follows it; a
     /// diff editor's line numbers take `DIFF_LINE_NUMBERS_COLOR` on the changes.
     kind: EditorKind,
+    /// An offset to put the caret at and center on once the editor has a size
+    /// (`scrollToCaret(ScrollType.CENTER)` on an editor not laid out yet).
+    center_pending: bool,
 }
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
@@ -478,6 +501,8 @@ struct Frame {
     mirrored: bool,
     /// A diff editor's: its line numbers take `DIFF_LINE_NUMBERS_COLOR` on the changes.
     diff: bool,
+    /// The lines and columns it scrolls past the text (`EditorKind::additional`).
+    additional: (f32, f32),
 }
 
 /// A range highlighter as a frame paints it: its exact range turned into visual positions.
@@ -584,7 +609,9 @@ impl Editor {
             }
         }
         let icons = crate::markup::icons_area_width(start, rows.iter().map(|(_, row)| row.as_slice()), crate::gutter::GAP_BETWEEN_ICONS);
-        gutter_layout(&self.document, self.embedded.is_some(), annotations, icons, file_editor, cx)
+        let layout = gutter_layout(&self.document, self.embedded.is_some(), annotations, icons, file_editor, cx);
+        // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
+        if self.kind == EditorKind::Preview { layout.without_folding_area() } else { layout }
     }
 
     /// `setVerticalScrollbarOrientation`: with the bar on the left, the gutter goes to the right
@@ -615,6 +642,25 @@ impl Editor {
     /// What the editor is for, a file's editor unless told otherwise.
     pub fn set_kind(&mut self, kind: EditorKind, cx: &mut Context<Self>) {
         self.kind = kind;
+        self.update_stripe_marks(cx);
+        cx.notify();
+    }
+
+    /// `caretModel.moveToOffset`, then `scrollToCaret(ScrollType.CENTER)`: one caret at
+    /// `offset`, nothing selected, the view centered on it, now or once the editor has a size.
+    pub fn move_caret_and_center(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.secondary.clear();
+        self.anchor = None;
+        self.column_mode = false;
+        self.caret = self.position_of(offset.min(self.document.len_chars()));
+        self.layout.reveal(offset);
+        self.preferred_column = None;
+        if self.painted.get().0.size.height > px(0.) {
+            self.scroll_caret_to_center(cx);
+        } else {
+            self.center_pending = true;
+        }
+        self.restart_blink(cx);
         cx.notify();
     }
 
@@ -637,7 +683,7 @@ impl Editor {
         let gutter = self.gutter(cx);
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
-        scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter), self.scroll).0.max_offset()
+        scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter), self.scroll, self.kind.additional()).0.max_offset()
     }
 
     /// The highlighters' gutter icons on the lines in view (`paintIconRow`): from the icons area's
@@ -791,6 +837,7 @@ impl Editor {
             inspected: true,
             programmatic: false,
             kind: EditorKind::MainEditor,
+            center_pending: false,
         }
     }
 
@@ -1092,6 +1139,7 @@ impl Editor {
             widest,
             self.beside_text(&gutter),
             self.scroll,
+            self.kind.additional(),
         );
         self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
         self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
@@ -2214,6 +2262,7 @@ impl Editor {
             marker_hover_y: self.marker_hover_y,
             mirrored: self.mirrored,
             diff: self.kind == EditorKind::Diff,
+            additional: self.kind.additional(),
             highlighters: self
                 .highlighters
                 .iter()
@@ -2244,9 +2293,11 @@ impl Editor {
     /// to its last line's (`offsetsToYPositions` over its start and end offsets).
     fn update_stripe_marks(&mut self, cx: &mut Context<Self>) {
         let scroll = self.scroll.y;
+        let shown = self.kind.error_stripe_visible();
         let marks = self
             .highlighters
             .iter()
+            .filter(|_| shown)
             .filter_map(|highlighter| {
                 let color = highlighter.stripe_color?;
                 let (first, last) = match highlighter.target {
@@ -2307,6 +2358,17 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.center_pending {
+            if self.painted.get().0.size.height > px(0.) {
+                self.center_pending = false;
+                self.scroll_caret_to_center(cx);
+            } else {
+                let editor = cx.entity().downgrade();
+                window.on_next_frame(move |_, cx| {
+                    editor.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        }
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);
         let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
@@ -2319,6 +2381,7 @@ impl Render for Editor {
         let mirrored = self.mirrored;
         // A diff editor's inspection widget shows no toolbar (its analyzer status has none).
         let small_status = self.kind == EditorKind::Diff;
+        let status_shown = self.kind.error_stripe_visible();
         // `TrafficLightRenderer.getStatus` once analysis finished.
         let status_icon =
             if self.inspected { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
@@ -2425,7 +2488,13 @@ impl Render for Editor {
                             .absolute()
                             .when(mirrored, |d| d.left_0())
                             .when(!mirrored, |d| d.right_0())
-                            .top(if small_status { STATUS_ICON_SIZE } else { STATUS_PANEL_SIZE })
+                            .top(if !status_shown {
+                                px(0.)
+                            } else if small_status {
+                                STATUS_ICON_SIZE
+                            } else {
+                                STATUS_PANEL_SIZE
+                            })
                             .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                             .w(error_stripe::WIDTH)
                             .child(self.stripe.clone()),
@@ -2436,7 +2505,7 @@ impl Render for Editor {
                     // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
                     // Without the toolbar, the small icon label alone, centered in the panel's
                     // height (`BoxLayout`), at the stripe's outer edge.
-                    .when(small_status, |d| {
+                    .when(status_shown && small_status, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -2450,7 +2519,7 @@ impl Render for Editor {
                                 .child(jolt_ui::icon(status_icon)),
                         )
                     })
-                    .when(!small_status, |d| {
+                    .when(status_shown && !small_status, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -2963,7 +3032,8 @@ impl Frame {
         }
         let widest = if self.projection.is_some() { widest } else { widest.max(self.painted.get().1) };
         self.painted.set((bounds, widest));
-        let (vertical, horizontal) = scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll);
+        let (vertical, horizontal) =
+            scroll_ranges(&self.document, &self.metrics, bounds, widest, px(gutter.width), self.scroll, self.additional);
         self.vertical_range.set(vertical);
         self.horizontal_range.set(horizontal);
     }
@@ -3215,15 +3285,16 @@ fn scroll_ranges(
     widest: Pixels,
     gutter_width: Pixels,
     scroll: Point<Pixels>,
+    (additional_lines, additional_columns): (f32, f32),
 ) -> (ScrollRange, ScrollRange) {
     let line_height = metrics.line_height_px();
     let vertical = ScrollRange {
-        content: line_height * (document.line_count() as f32 + VIRTUAL_LINES),
+        content: line_height * (document.line_count() as f32 + additional_lines),
         viewport: bounds.size.height,
         offset: scroll.y,
     };
     let horizontal = ScrollRange {
-        content: widest + px(ADDITIONAL_COLUMNS * metrics.space_width),
+        content: widest + px(additional_columns * metrics.space_width),
         viewport: (bounds.size.width - gutter_width).max(px(0.)),
         offset: scroll.x,
     };

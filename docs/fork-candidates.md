@@ -85,6 +85,9 @@ be rediscovered.
 - **Also:** the Git log's graph strokes through gpui's path rasteriser, whose round caps cover their
   last pixel row more than Marlin's (fully where Marlin covers 85%), so the pixel where two rows'
   halves of an edge meet, and the ends of dashes, are a shade off.
+- **Also:** small filled curves differ too: Marlin's coverage of a search match's rounded corners
+  changes with the box's subpixel position (one box's top corners come out nearly square, another's
+  round), where Jolt's supersampled fill is the same at every position.
 - **Fork:** paint shapes with one rasteriser and no normalisation emulation, and snap fills and
   strokes the same way where crispness matters.
 
@@ -850,6 +853,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   filter's Local step, is wider than its rows need, with room on the right.
 - **Jolt** sizes `jolt_ui::list_popup::ListPopup` the same way (`status_text::NOTHING_TO_SHOW`).
 - **Fork** could count the empty text only while the list is empty.
+
+### Find in Files' results never show hints
+
+- **IntelliJ:** `TableExpandableItemsHandler.isEnabled` holds only for a table straight in a
+  `JViewport` (`BasicTableUI` repaints rows badly otherwise). `FindPopupPanel` wraps its results
+  table in `scrollContent` with the load-more row, so a cut-off usage never expands on hover.
+- **Jolt:** `find_files::results_table` turns the table's hints off.
+- **Fork:** show the hint, as every other table does.
 
 ### Two edges between the same commits swap places from run to run
 

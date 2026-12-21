@@ -300,16 +300,33 @@ pub fn search_match(start: f32, end: f32, height: i32, scale: f32, cx: &App) -> 
         div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(color).into_any_element()
     };
     if scale > 1. {
-        // `RoundRectangle2D` with an arc of 5.
+        // `RoundRectangle2D` with an arc of 5, filled as Java2D fills it.
+        let (width, box_height) = (end - start, (height - 4) as f32);
         return vec![
             div()
                 .absolute()
                 .left(px(start))
                 .top(px(2.))
-                .w(px(end - start))
-                .h(px((height - 4) as f32))
-                .rounded(px(2.5))
-                .bg(color)
+                .w(px(width))
+                .h(px(box_height))
+                .child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                            let shape = crate::java2d::round_rectangle(origin.0, origin.1, width, box_height, 5., 5.);
+                            let paint =
+                                crate::java2d::Paint { fill: Some(color), stroke: None, normalize: crate::java2d::StrokeControl::Pure };
+                            // The clip whole pixels around the box, which can start inside one.
+                            let clip = gpui::Bounds::new(
+                                gpui::point(px(origin.0.floor()), px(origin.1.floor())),
+                                gpui::size(px(width.ceil() + 2.), px(box_height.ceil() + 2.)),
+                            );
+                            crate::java2d::paint_path(&shape, paint, clip, window, cx);
+                        },
+                    )
+                    .size_full(),
+                )
                 .into_any_element(),
         ];
     }

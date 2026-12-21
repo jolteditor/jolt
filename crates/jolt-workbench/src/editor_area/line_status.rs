@@ -143,6 +143,12 @@ impl EditorArea {
 
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked
 /// (`GitTrackerContentProvider.isTrackedFile`).
+/// A file's markers against its VCS base, none when it isn't tracked
+/// (`LineStatusTrackerManager` for an editor of a file not open in a tab).
+pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::LineStatusRange>> {
+    load_base(path).map(|base| jolt_editor::line_status::compute(&base, text))
+}
+
 fn load_base(path: &Path) -> Option<Arc<String>> {
     let repository = jolt_git::Repository::discover(path)?;
     if !repository.is_tracked(path) {

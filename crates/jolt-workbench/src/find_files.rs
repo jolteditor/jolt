@@ -12,13 +12,7 @@ use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{MATCHES_LIMIT, Search},
 };
-use jolt_ui::{
-    ActionButton, ActiveTheme, PerformAction,
-    colored_text::{ColoredCell, Fragment},
-    splitter::Splitter,
-    text_field::TextField,
-    uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list},
-};
+use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -59,16 +53,47 @@ struct Hit {
     start: usize,
     end: usize,
     stamp: u64,
+    /// The usage's text before the match, the match and after it (`ChunkExtractor`).
     snippet: [String; 3],
 }
 
+/// `ChunkExtractor.MAX_LINE_LENGTH_TO_SHOW` and the room shown around a usage on a longer line.
+const MAX_LINE_LENGTH_TO_SHOW: usize = 200;
+const OFFSET_BEFORE_TO_SHOW_WHEN_LONG_LINE: usize = 40;
+const OFFSET_AFTER_TO_SHOW_WHEN_LONG_LINE: usize = 100;
+
+/// `ChunkExtractor.extractChunks`: the usage's line, or on a line over 200 characters 40 before
+/// the usage and 100 after it, widened to the words at the ends when the usage starts and ends
+/// with identifier characters; the leading whitespace left out (`isBeginning`).
 fn snippet(doc: &Document, line: usize, start: usize, end: usize) -> [String; 3] {
-    // Bound the copied context on long lines, as the usage renderer trims its text.
     let base = doc.char_index(line, 0);
-    let a = start.saturating_sub(base);
-    let b = end.saturating_sub(base).min(doc.line_len(line));
-    let limit = 120;
-    [doc.line_slice(line, a.saturating_sub(limit), a), doc.line_slice(line, a, b.min(a + limit)), doc.line_slice(line, b, b + limit)]
+    let length = doc.line_len(line);
+    let chars: Vec<char> = doc.line_slice(line, 0, length).chars().collect();
+    let a = start.saturating_sub(base).min(length);
+    let b = end.saturating_sub(base).min(length).max(a);
+    let (mut from, mut to) = (0, length);
+    if length > MAX_LINE_LENGTH_TO_SHOW {
+        from = a.saturating_sub(OFFSET_BEFORE_TO_SHOW_WHEN_LONG_LINE);
+        to = (b + OFFSET_AFTER_TO_SHOW_WHEN_LONG_LINE).min(length);
+        // `StringUtil.isJavaIdentifierStart`.
+        let identifier = |c: char| c.is_alphabetic() || c == '_' || c == '$';
+        if b > a && identifier(chars[a]) && identifier(chars[b - 1]) {
+            while to < length && identifier(chars[to - 1]) {
+                to += 1;
+            }
+            while from > 0 && identifier(chars[from]) {
+                from -= 1;
+            }
+            if from != 0 {
+                from += 1;
+            }
+        }
+    }
+    while from < a && chars[from].is_whitespace() {
+        from += 1;
+    }
+    let text = |x: usize, y: usize| chars[x..y].iter().collect::<String>();
+    [text(from, a), text(a, b), text(b, to.max(b))]
 }
 
 fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
@@ -85,15 +110,28 @@ fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
     }
 }
 
-fn scan(root: &std::path::Path, buffers: &Buffers, search: &Search, open_only: bool, mask: &str, cancel: &AtomicBool) -> Vec<Hit> {
+/// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
+/// order), then the scope's other files; the results ordered as
+/// `FindPopupResultsAutoloadHandler.rowComparator` inserts them: the first result's file first,
+/// the others by path, then line and offset.
+fn scan(
+    root: &std::path::Path,
+    buffers: &Buffers,
+    open: &[PathBuf],
+    search: &Search,
+    open_only: bool,
+    mask: &str,
+    cancel: &AtomicBool,
+) -> Vec<Hit> {
     let mut hits = Vec::new();
-    let mut paths: Vec<_> = if open_only {
-        buffers.keys().cloned().collect()
-    } else {
-        crate::search_everywhere::project_files(root).into_iter().map(|p| root.join(p)).collect()
-    };
-    paths.sort_unstable();
-    paths.dedup();
+    let mut paths: Vec<PathBuf> = open.iter().filter(|path| path.starts_with(root)).cloned().collect();
+    if !open_only {
+        let mut scope: Vec<PathBuf> = crate::search_everywhere::project_files(root).into_iter().map(|p| root.join(p)).collect();
+        scope.sort_unstable();
+        paths.extend(scope);
+    }
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
     let masks: Vec<_> = mask
         .split(',')
         .map(str::trim)
@@ -122,7 +160,137 @@ fn scan(root: &std::path::Path, buffers: &Buffers, search: &Search, open_only: b
             hits.push(Hit { stamp, path: path.clone(), line, start, end, snippet: snippet(&doc, line, start, end) });
         }
     }
+    if let Some(first) = hits.first().map(|hit| hit.path.clone()) {
+        hits.sort_by(|a, b| {
+            (a.path != first)
+                .cmp(&(b.path != first))
+                .then_with(|| a.path.cmp(&b.path))
+                .then(a.line.cmp(&b.line))
+                .then(a.start.cmp(&b.start))
+        });
+    }
     hits
+}
+
+/// `myOKHintLabel`: `KeymapUtil.getKeystrokeText(ENTER_WITH_MODIFIERS)`, Enter with Command on
+/// macOS (`MacKeymapUtil`'s symbols), with Control elsewhere.
+fn ok_hint_text() -> String {
+    if cfg!(target_os = "macos") {
+        jolt_ui::popup_menu::mac_shortcut_text(&[(false, false, false, true, "enter")])
+    } else {
+        "Ctrl+Enter".to_owned()
+    }
+}
+
+/// `PopupUtil.applyPreviewTitleInsets`: the New UI's border around the preview's title.
+const PREVIEW_TITLE_INSETS: [f32; 4] = [10., 20., 6., 0.];
+/// The longest folder the preview's title shows (`updatePreviewRunnable`'s `maxLength`).
+const PREVIEW_TITLE_MAX_LENGTH: usize = 120;
+/// `HighlighterLayer.ADDITIONAL_SYNTAX`.
+const ADDITIONAL_SYNTAX: i32 = 3100;
+
+/// `Popup.Selection.leftRightInset`, `Popup.Selection.innerInsets` (0, 8) and
+/// `Popup.Selection.arc` (`configListRendererFixedHeight`).
+fn popup_selection(cx: &App) -> (f32, f32, f32) {
+    let theme = cx.theme();
+    let inset = theme.int("Popup.Selection.leftRightInset", 8) as f32;
+    let inner = f32::from(theme.insets("Popup.Selection.innerInsets", jolt_theme::Insets::new(0, 8, 0, 8)).left);
+    (inset, inner, theme.int("Popup.Selection.arc", 8) as f32)
+}
+
+/// `UsageTableCellRenderer`'s parts for a row: the usage's text, its match marked
+/// (`STYLE_SEARCH_MATCH`), its insets stripped (`stripHorizontalInsets`); and the file and line,
+/// 4 in from the usage, the file dimmed when the row above is in the same file
+/// (`REPEATED_FILE_ATTRIBUTES`, the info color at half alpha). A selected row's text is in the
+/// selection's foreground, as the table always paints its selection focused.
+fn usage_cells(
+    rows: &[Hit],
+    row: usize,
+    selection: Option<gpui::Hsla>,
+    cx: &App,
+) -> Option<(jolt_ui::colored_text::ColoredCell, jolt_ui::colored_text::ColoredCell)> {
+    use jolt_ui::colored_text::{ColoredCell, Fragment};
+    let hit = rows.get(row)?;
+    let theme = cx.theme();
+    let height = f32::from(jolt_ui::current_theme::list::row_height(theme));
+    let foreground = selection.unwrap_or_else(|| jolt_ui::current_theme::table::foreground(theme));
+    let info = theme.color_or("Component.infoForeground", 0x999999);
+    let (ordinal, repeated) = match selection {
+        Some(selection) => (selection, selection),
+        None => (info, info.opacity(0.5)),
+    };
+    let [before, matched, after] = &hit.snippet;
+    let usage = ColoredCell::new(height).ipad(0., 0.).append_all([
+        Fragment::new(before.clone(), foreground),
+        Fragment::new(matched.clone(), foreground).search_match(true),
+        Fragment::new(after.clone(), foreground),
+    ]);
+    let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let same_file = row > 0 && rows.get(row - 1).is_some_and(|previous| previous.path == hit.path);
+    let file = ColoredCell::new(height).ipad(4., 0.).append_all([
+        Fragment::new(name, if same_file { repeated } else { ordinal }),
+        Fragment::new(format!(" {}", hit.line + 1), ordinal),
+    ]);
+    Some((usage, file))
+}
+
+/// The file and line's width (`BorderLayout.EAST`: its preferred width).
+fn file_width(file: &jolt_ui::colored_text::ColoredCell, window: &Window, cx: &App) -> f32 {
+    file.preferred_width(window, cx)
+}
+
+/// `myResultsPreviewTable`: a `JBTable` of one column, no header, rows `List.rowHeight` tall
+/// drawn by `UsageTableCellRenderer` (a `SelectablePanel`, `configListRendererFixedHeight`), its
+/// selection always painted focused, not focusable, no hover, on the popup's background, its
+/// empty text centered.
+fn results_table(
+    rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>>,
+    root: PathBuf,
+    cx: &mut Context<jolt_ui::table::Table>,
+) -> jolt_ui::table::Table {
+    let _ = root;
+    let (inset, inner, arc) = popup_selection(cx);
+    let render_rows = rows.clone();
+    let mut table = jolt_ui::table::Table::new(
+        vec![jolt_ui::table::TableColumn::new("Usages", 0.)],
+        move |row, _, state, window, cx| {
+            let selection = state.selected.then_some(state.foreground);
+            let Some((usage, file)) = usage_cells(&render_rows.borrow(), row, selection, cx) else {
+                return jolt_ui::tree::paint_nothing();
+            };
+            let file_width = file_width(&file, window, cx);
+            std::rc::Rc::new(move |_, _| {
+                div()
+                    .size_full()
+                    .flex()
+                    .pl(px(inset + inner))
+                    .pr(px(inset + inner))
+                    .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(usage.clone()))
+                    .child(div().flex_none().w(px(file_width)).h_full().child(file.clone()))
+                    .into_any_element()
+            })
+        },
+        cx,
+    );
+    table.set_cell_width(move |row, _, window, cx| {
+        let Some((usage, file)) = usage_cells(&rows.borrow(), row, None, cx) else { return 0. };
+        2. * (inset + inner) + usage.preferred_width(window, cx) + file.preferred_width(window, cx)
+    });
+    let theme = cx.theme();
+    table.set_look(jolt_ui::table::TableLook {
+        header: false,
+        row_height: Some(f32::from(jolt_ui::current_theme::list::row_height(theme))),
+        hover: false,
+        panel_selection: Some((inset, arc)),
+        background: Some(theme.color_or("Popup.background", 0x26282C)),
+        focusable: false,
+        always_focused: true,
+        empty_text_above_center: false,
+    });
+    // The table sits in `scrollContent`, a panel with the load-more row, not straight in the
+    // viewport, so `TableExpandableItemsHandler.isEnabled` is false: no hints for cut-off usages.
+    table.set_expandable_items_enabled(false, cx);
+    table
 }
 
 /// `FindPopupScopeUIImpl`'s scopes, in the toolbar's order.
@@ -153,6 +321,8 @@ pub(super) struct FindFiles {
     confirm: bool,
     root: PathBuf,
     buffers: Arc<Buffers>,
+    /// The open files in their tabs' order (`FileEditorManager.getOpenFiles`).
+    open: Arc<Vec<PathBuf>>,
     field: Entity<TextField>,
     /// `FindPopupHeader`'s file mask combo box and its check box.
     mask: Entity<jolt_ui::combo_box::ComboBox>,
@@ -163,11 +333,16 @@ pub(super) struct FindFiles {
     pinned: bool,
     new_tab: bool,
     hits: Arc<Vec<Hit>>,
+    /// The results' table (`myResultsPreviewTable`) and the rows its renderer reads.
+    table: Entity<jolt_ui::table::Table>,
+    rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>>,
     status: String,
     selected: usize,
-    scroll: UniformListScrollHandle,
-    preview_scroll: UniformListScrollHandle,
+    /// The selected usage's document, once read.
     preview: Option<Arc<Document>>,
+    /// `myUsagePreviewPanel`'s editor, its document, and the usage it shows.
+    preview_editor: Option<(Arc<Document>, Entity<jolt_editor::Editor>)>,
+    preview_usage: Option<(Arc<PathBuf>, usize, usize)>,
     cancel: Arc<AtomicBool>,
     job: Option<gpui::Task<()>>,
     preview_job: Option<gpui::Task<()>>,
@@ -183,7 +358,7 @@ impl FindFiles {
     pub fn new(
         root: PathBuf,
         directory_root: Option<PathBuf>,
-        buffers: Buffers,
+        open: Vec<(PathBuf, Arc<Document>)>,
         query: String,
         replace: bool,
         window: &mut Window,
@@ -248,6 +423,14 @@ impl FindFiles {
             }
         }
         TextField::focus(&field, window, cx);
+        let rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>> = Default::default();
+        let table = cx.new(|cx| results_table(rows.clone(), root.clone(), cx));
+        cx.subscribe(&table, |this, _, event: &jolt_ui::table::TableEvent, cx| match event {
+            jolt_ui::table::TableEvent::SelectionChanged(Some(row)) if *row != this.selected => this.select(*row, cx),
+            jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
+            _ => {}
+        })
+        .detach();
         let mut panel = Self {
             history: Default::default(),
             replace,
@@ -258,7 +441,8 @@ impl FindFiles {
             scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
             confirm: false,
             root,
-            buffers: Arc::new(buffers),
+            open: Arc::new(open.iter().map(|(path, _)| path.clone()).collect()),
+            buffers: Arc::new(open.into_iter().collect()),
             field,
             mask,
             mask_on: false,
@@ -266,11 +450,13 @@ impl FindFiles {
             pinned: false,
             new_tab: false,
             hits: Arc::default(),
+            table,
+            rows,
             status: String::new(),
             selected: 0,
-            scroll: Default::default(),
-            preview_scroll: Default::default(),
             preview: None,
+            preview_editor: None,
+            preview_usage: None,
             cancel: Arc::default(),
             job: None,
             preview_job: None,
@@ -286,7 +472,7 @@ impl FindFiles {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
         self.selected = 0;
-        self.hits = Arc::default();
+        self.set_hits(Arc::default(), cx);
         self.preview = None;
         self.status.clear();
         cx.notify();
@@ -312,13 +498,14 @@ impl FindFiles {
             self.root.clone()
         };
         let buffers = self.buffers.clone();
+        let open = self.open.clone();
         let open_only = false;
         let mask = if self.mask_on { self.mask.read(cx).selected_text(cx).to_string() } else { String::new() };
         let cancel = self.cancel.clone();
         self.job = Some(cx.spawn(async move |this, cx| {
             // FindPopupPanel.myPreviewUpdater coalesces document changes for 50ms.
             cx.background_executor().timer(Duration::from_millis(50)).await;
-            let hits = cx.background_spawn(async move { scan(&root, &buffers, &search, open_only, &mask, &cancel) }).await;
+            let hits = cx.background_spawn(async move { scan(&root, &buffers, &open, &search, open_only, &mask, &cancel) }).await;
             this.update(cx, |this, cx| {
                 let files = hits.chunk_by(|a, b| a.path == b.path).count();
                 this.status = match hits.len() {
@@ -330,7 +517,7 @@ impl FindFiles {
                         if files == 1 { "file" } else { "files" }
                     ),
                 };
-                this.hits = Arc::new(hits);
+                this.set_hits(Arc::new(hits), cx);
                 this.select(0, cx);
             })
             .ok();
@@ -343,20 +530,125 @@ impl FindFiles {
             jolt_editor::FindHistory::remember(1, self.replacement.read(cx).text().to_owned(), cx);
         }
     }
+    /// The results changed: the table's model with them.
+    fn set_hits(&mut self, hits: Arc<Vec<Hit>>, cx: &mut Context<Self>) {
+        *self.rows.borrow_mut() = hits.clone();
+        let (count, status) = (hits.len(), self.empty_text(cx));
+        self.hits = hits;
+        self.table.update(cx, |table, cx| {
+            table.set_row_count(count, cx);
+            table.set_empty_text(status, cx);
+        });
+    }
+
+    /// `showEmptyText`: FindBundle `message.type.search.query` before anything is asked for,
+    /// else the search's state.
+    fn empty_text(&self, cx: &App) -> String {
+        if self.field.read(cx).text().is_empty() && !self.mask_on {
+            "Type search query to find in files".to_owned()
+        } else {
+            self.status.clone()
+        }
+    }
+
+    /// `UsagePreviewPanel.updateLayout`: an editor on the selected usage's document, made again
+    /// when the document changes (`createEditor`), the usage highlighted and centered
+    /// (`highlight`); and its VCS change markers, as every editor of a tracked file has.
+    fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(doc), Some(hit)) = (self.preview.clone(), self.hits.get(self.selected)) else { return };
+        let usage = (hit.path.clone(), hit.start, hit.end);
+        let editor = match &self.preview_editor {
+            Some((shown, editor)) if Arc::ptr_eq(shown, &doc) => editor.clone(),
+            _ => {
+                let editor = cx.new(|cx| {
+                    let mut editor = jolt_editor::Editor::new(doc.clone(), window, cx);
+                    editor.set_kind(jolt_editor::EditorKind::Preview, cx);
+                    editor.set_viewer(true, cx);
+                    editor
+                });
+                self.preview_editor = Some((doc.clone(), editor.clone()));
+                self.preview_usage = None;
+                let (path, text) = (hit.path.clone(), doc.text(0, doc.len_chars()));
+                let target = editor.downgrade();
+                cx.spawn(async move |_, cx| {
+                    let ranges = cx.background_spawn(async move { crate::editor_area::line_status_ranges(&path, &text) }).await;
+                    target.update(cx, |editor, cx| editor.set_line_status(ranges, cx)).ok();
+                })
+                .detach();
+                editor
+            }
+        };
+        if self.preview_usage.as_ref() == Some(&usage) {
+            return;
+        }
+        self.preview_usage = Some(usage);
+        let (start, end) = (hit.start, hit.end);
+        editor.update(cx, |editor, cx| {
+            // `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usage, on `ADDITIONAL_SYNTAX`.
+            let attributes = cx.theme().scheme_attributes("SEARCH_RESULT_ATTRIBUTES");
+            let mut highlighter =
+                jolt_editor::markup::RangeHighlighter::new(jolt_editor::markup::TargetArea::Exact { start, end }, ADDITIONAL_SYNTAX);
+            highlighter.background = attributes.as_ref().and_then(|a| a.background).map(jolt_ui::hsla);
+            highlighter.stripe_color = attributes.as_ref().and_then(|a| a.error_stripe).map(jolt_ui::hsla);
+            editor.set_highlighters(vec![highlighter], cx);
+            editor.move_caret_and_center(end, cx);
+        });
+    }
+
+    /// `previewPanel`: `myUsagePreviewTitle` over the preview's editor.
+    fn preview_pane(&self, hit: &Hit, cx: &App) -> gpui::AnyElement {
+        let theme = cx.theme();
+        let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // `getPresentablePath` of the file's folder: from the project's folder when inside it,
+        // else from the home folder; `trimMiddle` to 120.
+        let folder = hit.path.parent().map(|folder| {
+            let path = match folder.strip_prefix(&self.root) {
+                Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
+                _ => crate::project_widget::path_to_display(folder),
+            };
+            jolt_ui::strings::shorten_text_with_ellipsis(&path, PREVIEW_TITLE_MAX_LENGTH, PREVIEW_TITLE_MAX_LENGTH / 2)
+        });
+        let height = jolt_ui::colored_text::ColoredCell::preferred_height(cx);
+        let mut title = jolt_ui::colored_text::ColoredCell::new(height)
+            .append(jolt_ui::colored_text::Fragment::new(name, theme.color_or("Label.foreground", 0xDFE1E5)));
+        if let Some(folder) = folder {
+            // `spaceAndThinSpace`, in `UIUtil.getContextHelpForeground` (`Label.infoForeground`).
+            title = title.append(jolt_ui::colored_text::Fragment::new(
+                format!(" \u{2009}{folder}"),
+                theme.color_or("Label.infoForeground", 0x8C8C8C),
+            ));
+        }
+        let [top, left, bottom, right] = PREVIEW_TITLE_INSETS;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().pt(px(top)).pl(px(left)).pb(px(bottom)).pr(px(right)).h(px(top + height + bottom)).child(title))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(jolt_ui::current_theme::editor::background(theme))
+                    .children(self.preview_editor.as_ref().map(|(_, editor)| editor.clone())),
+            )
+            .into_any_element()
+    }
+
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         cx.notify();
         self.selected = index;
         let Some(hit) = self.hits.get(index) else { return };
-        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.table.update(cx, |table, cx| table.select(Some(index), cx));
         let path = hit.path.clone();
-        let line = hit.line;
-        self.preview = None;
+        // `myPreviewUpdater`: the same file's preview stays while the next usage is read.
+        if self.preview_usage.as_ref().is_none_or(|(shown, _, _)| *shown != path) {
+            self.preview = None;
+        }
         let buffers = self.buffers.clone();
         self.preview_job = Some(cx.spawn(async move |this, cx| {
             let doc = cx.background_spawn(async move { load(&path, &buffers) }).await;
             this.update(cx, |this, cx| {
                 this.preview = doc;
-                this.preview_scroll.scroll_to_item(line, ScrollStrategy::Center);
                 cx.notify();
             })
             .ok();
@@ -381,7 +673,7 @@ impl FindFiles {
         for group in hits.chunk_by(|a, b| a.path == b.path) {
             let first = &group[0];
             let Some(doc) = load(&first.path, &self.buffers).filter(|d| stamp(d) == first.stamp) else {
-                self.hits = Arc::default();
+                self.set_hits(Arc::default(), cx);
                 self.status = "File changed. Run search again.".into();
                 cx.notify();
                 return;
@@ -418,117 +710,27 @@ impl FindFiles {
         }
     }
 
-    fn results(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The results (`myPreviewSplitter`, vertical at a third): the table in its scroll pane (an
+    /// empty border of 4 at its bottom) over the preview, which shows once there are results.
+    fn results(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let status = self.empty_text(cx);
+        self.table.update(cx, |table, cx| table.set_empty_text(status, cx));
+        let table = div().size_full().pb(px(RESULTS_BOTTOM)).child(self.table.clone());
         let Some(hit) = self.hits.get(self.selected) else {
-            // `showEmptyText`: the table's status text, centered (`setShowAboveCenter(false)`);
-            // FindBundle `message.type.search.query` before anything is asked for.
-            let text = if self.field.read(cx).text().is_empty() && !self.mask_on {
-                "Type search query to find in files".to_owned()
-            } else {
-                self.status.clone()
-            };
-            return jolt_ui::size_aware(move |size, window, cx| {
-                jolt_ui::status_text::status_text(text.into(), size.map(f32::from), false, window, cx)
-            })
-            .into_any_element();
+            return table.into_any_element();
         };
         let _ = window;
-        let root = self.root.clone();
-        let hits = self.hits.clone();
-        let selected = self.selected;
-        let owner = cx.entity().downgrade();
-        let rows = uniform_list("usages", hits.len(), move |range, _, cx| {
-            let t = cx.theme();
-            let fg = t.color_or("Label.foreground", 0xD1D3D9);
-            let sub = t.color_or("Component.infoForeground", 0x868A91);
-            let height = jolt_ui::current_theme::list::row_height(t);
-            range
-                .map(|i| {
-                    let item = &hits[i];
-                    let path = item.path.strip_prefix(&root).unwrap_or(&item.path);
-                    let text = ColoredCell::new(f32::from(height))
-                        .append_all(item.snippet.iter().enumerate().map(|(n, s)| Fragment::new(s.clone(), fg).search_match(n == 1)));
-                    let owner = owner.clone();
-                    // Popup.Selection left/right and inner insets.
-                    div()
-                        .id(("usage", i))
-                        .h(height)
-                        .px(px(8.))
-                        .child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .px(px(8.))
-                                .rounded(px(4.))
-                                .when(i == selected, |row| row.bg(t.color_or("List.selectionBackground", 0x2E436E)))
-                                .child(div().flex_1().h_full().min_w_0().overflow_hidden().child(text))
-                                .child(div().text_color(sub).whitespace_nowrap().child(format!("{}:{}", path.display(), item.line + 1))),
-                        )
-                        .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
-                            owner
-                                .update(cx, |this, cx| {
-                                    this.select(i, cx);
-                                    if event.click_count == 2 {
-                                        this.open(cx)
-                                    }
-                                })
-                                .ok();
-                            cx.stop_propagation();
-                        })
-                })
-                .collect()
-        })
-        .track_scroll(&self.scroll)
-        .size_full();
-        let title = hit.path.strip_prefix(&self.root).unwrap_or(&hit.path).display().to_string();
-        let preview = self.preview.clone().map(|doc| {
-            let start = hit.start;
-            let end = hit.end;
-            uniform_list("find-preview", doc.line_count(), move |range, _, cx| {
-                let theme = cx.theme();
-                let metrics = jolt_editor::metrics::EditorMetrics::new(
-                    &theme.editor_font_family,
-                    theme.editor_font_size,
-                    theme.editor_line_spacing.unwrap_or(jolt_editor::metrics::DEFAULT_LINE_SPACING),
-                    cx,
-                );
-                let bg = theme.scheme_color("SELECTION_BACKGROUND").unwrap_or_else(|| theme.color_or("List.selectionBackground", 0x2E436E));
-                let fg = jolt_ui::current_theme::editor::foreground(theme);
-                range
-                    .map(|line| {
-                        let base = doc.char_index(line, 0);
-                        let a = start.saturating_sub(base);
-                        let b = end.saturating_sub(base);
-                        let pieces = [doc.line_slice(line, 0, a), doc.line_slice(line, a, b), doc.line_slice(line, b, usize::MAX)];
-                        div()
-                            .h(metrics.line_height_px())
-                            .line_height(metrics.line_height_px())
-                            .flex()
-                            .whitespace_nowrap()
-                            .font(gpui::font(theme.editor_font_family.clone()))
-                            .text_size(theme.editor_font_size)
-                            .text_color(fg)
-                            .child(div().px(px(8.)).text_color(theme.scheme_color("LINE_NUMBERS_COLOR").unwrap_or(fg)).child(format!(
-                                "{:>width$}",
-                                line + 1,
-                                width = doc.line_count().to_string().len()
-                            )))
-                            .children(pieces.into_iter().enumerate().map(|(i, s)| div().when(i == 1, |d| d.bg(bg)).child(s)))
-                    })
-                    .collect()
-            })
-            .track_scroll(&self.preview_scroll)
-            .size_full()
-        });
-        let pane = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(div().px(px(20.)).child(title))
-            .child(div().flex_1().min_h_0().bg(jolt_ui::current_theme::editor::background(cx.theme())).children(preview));
+        let rows = table;
+        let pane = self.preview_pane(hit, cx);
         // FindPopupPanel.myPreviewSplitter
-        Splitter::new("find-preview-splitter", true, 0.33, rows, pane).into_any_element()
+        // The divider in `Separator.color`, its ends kept clear of the text fields' border insets
+        // (`setBlindZone` with `ComplexPopup.textFieldBorderInsets`).
+        let theme = cx.theme();
+        let insets = theme.insets("ComplexPopup.TextField.borderInsets", jolt_theme::Insets::new(0, 12, 0, 12));
+        Splitter::new("find-preview-splitter", true, 0.33, rows, pane)
+            .divider_color(theme.color_or("Separator.separatorColor", 0x515151))
+            .blind_zone(f32::from(insets.left), f32::from(insets.right))
+            .into_any_element()
     }
 }
 
@@ -774,7 +976,7 @@ impl FindFiles {
         let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
         let bottom_width = f32::from(bottom.left + bottom.right)
             + CheckBox::width("Open results in new tab", window, cx)
-            + width("⌘↩", &font)
+            + width(&ok_hint_text(), &font)
             + gap
             + Button::width("Open in Find Window", window, cx);
         let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::HEIGHT;
@@ -815,10 +1017,24 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
         // `PopupBorder` draws the border inside it.
         jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, None, cx);
         root.update(cx, |_, cx| {
-            cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && !this.pinned {
-                    cx.emit(FindEvent::Close);
+            // `setOnDeactivationAction(closeIfPossible)`: closes when another of the app's
+            // windows takes the focus, unless pinned; `canBeClosed` keeps it while the app itself
+            // is inactive. Which window is active is known once the activation settles.
+            let own = window.window_handle();
+            cx.observe_window_activation(window, move |this, window, cx| {
+                if window.is_window_active() || this.pinned {
+                    return;
                 }
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    this.update(cx, |this, cx| {
+                        if !this.pinned && cx.active_window().is_some_and(|active| active != own) {
+                            cx.emit(FindEvent::Close);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
             })
             .detach();
         });
@@ -835,6 +1051,7 @@ impl Render for FindFiles {
         // The panel, inside the root's border.
         let width = f32::from(window.viewport_size().width) - 2.;
         let header = self.render_header(width, window, cx);
+        self.update_preview(window, cx);
         let results = self.results(window, cx);
         let theme = cx.theme();
         let bg = theme.color_or("Popup.background", 0x26282C);
@@ -932,6 +1149,14 @@ impl Render for FindFiles {
         let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
         let disabled = theme.color_or("Label.disabledForeground", 0x6F737A);
         let has_hits = !self.hits.is_empty();
+        // MigLayout centers a component in its row by its whole-pixel offset, rounded
+        // (`Math.round`); the row is as tall as the buttons.
+        let row = jolt_ui::button::HEIGHT;
+        let offset = |height: f32| ((row - height) / 2. + 0.5).floor();
+        // The OK hint is a `JBLabel` as tall as its font, its text on the label's baseline.
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let hint_top = px(offset(metrics.height as f32)) + metrics.top_for_baseline(metrics.label_baseline(0, metrics.height));
+        let centered = |height: f32| div().flex_none().self_start().mt(px(offset(height)));
         let footer = div()
             .flex()
             .flex_none()
@@ -941,18 +1166,22 @@ impl Render for FindFiles {
             .pl(bottom.left)
             .pr(bottom.right)
             .bg(theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C))
-            .child(CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).on_toggle({
-                let this = cx.weak_entity();
-                move |on, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.new_tab = on;
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }))
+            .child(centered(jolt_ui::checkbox::HEIGHT).child(
+                CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).on_toggle({
+                    let this = cx.weak_entity();
+                    move |on, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.new_tab = on;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }),
+            ))
             .child(div().flex_1())
-            .child(div().text_color(disabled).child("⌘↩"))
+            .child(
+                div().flex_none().self_start().mt(hint_top).line_height(metrics.line_height()).text_color(disabled).child(ok_hint_text()),
+            )
             .child(div().w(px(gap)))
             .child(Button::new("find-open-window", "Open in Find Window").enabled(has_hits).unported())
             .when(self.replace, |d| {
@@ -989,7 +1218,7 @@ impl Render for FindFiles {
                 }),
             )
             .child(scopes)
-            .child(div().flex_1().min_h_0().pb(px(RESULTS_BOTTOM)).child(results))
+            .child(div().flex_1().min_h_0().child(results))
             .child(footer)
             .children(self.history.render(window))
     }
@@ -998,6 +1227,21 @@ impl Render for FindFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_text_skips_indent_and_cuts_long_lines_around_the_match() {
+        let doc = Document::from_text("    let x = 1;");
+        assert_eq!(snippet(&doc, 0, 8, 9), ["let ", "x", " = 1;"].map(String::from));
+        // Over 200 characters: 40 before the match and 100 after, widened to whole words at both
+        // ends when the match starts and ends with identifier characters.
+        let line = format!("{}needle{}", "word ".repeat(50), " tail".repeat(40));
+        let doc = Document::from_text(&line);
+        let [before, matched, after] = snippet(&doc, 0, 250, 256);
+        assert_eq!(matched, "needle");
+        assert_eq!(before, &line[210..250]);
+        // 100 after ends inside "tail", so the word's last letter is taken too.
+        assert_eq!(after, &line[256..357]);
+    }
     #[test]
     fn usage_offsets_follow_open_documents_and_file_mask() {
         let root = std::path::Path::new("/sample");
@@ -1006,10 +1250,11 @@ mod tests {
             (root.join("two.rs"), Arc::new(Document::from_text("apple"))),
         ]);
         let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
-        let hits = scan(root, &buffers, &search, true, "*.txt", &AtomicBool::new(false));
+        let open: Vec<PathBuf> = buffers.keys().cloned().collect();
+        let hits = scan(root, &buffers, &open, &search, true, "*.txt", &AtomicBool::new(false));
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
         assert_eq!(hits[0].snippet, ["é ", "apple", ""]);
-        assert!(scan(root, &buffers, &search, true, "", &AtomicBool::new(true)).is_empty());
+        assert!(scan(root, &buffers, &open, &search, true, "", &AtomicBool::new(true)).is_empty());
     }
 }

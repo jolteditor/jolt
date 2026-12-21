@@ -32,6 +32,7 @@ mod files;
 mod floating;
 mod groups;
 mod line_status;
+pub(crate) use line_status::line_status_ranges;
 mod storage;
 mod workspace;
 
@@ -1904,7 +1905,7 @@ impl EditorArea {
     pub(crate) fn find_in(&mut self, root: PathBuf, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::find_files::{FindEvent, FindFiles};
 
-        let open = self
+        let open: Vec<_> = self
             .tabs
             .iter()
             .filter_map(|t| match &t.content {
