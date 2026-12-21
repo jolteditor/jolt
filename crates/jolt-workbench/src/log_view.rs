@@ -2121,6 +2121,12 @@ impl GitLogView {
                 SearchFieldWithExtension::new("Text or hash")
                     .editor(self.text_filter.clone())
                     .history(true)
+                    // `createTooltipText`: VcsLogBundle `vcs.log.filter.text.hash.tooltip` and the
+                    // shortcut of `Vcs.Log.FocusTextFilter`.
+                    .tooltip(
+                        jolt_ui::help_tooltip::HelpTooltip::new("Filter by Commit Message or Hashes")
+                            .shortcut(jolt_ui::popup_menu::ActionShortcuts::text("Vcs.Log.FocusTextFilter", cx)),
+                    )
                     // `onFieldCleared`: no filter at once.
                     .on_clear({
                         let view = cx.entity().downgrade();

@@ -129,14 +129,16 @@ impl RenderOnce for FilterComponent {
         let focus_color = theme.color_chain(&["Component.focusedBorderColor", "Component.focusColor"], 0x3574F0);
         let group: SharedString = format!("filter-{:?}", self.id).into();
         let height = metrics.height as f32;
+        // Whether the mouse is over the component (`setOnHoverForeground`).
+        let hover_state = window.use_keyed_state(SharedString::from(format!("{group}-hovered")), cx, |_, _| false);
+        let is_hovered = *hover_state.read(cx) && self.enabled;
         let text = |text: String, color, hovered| {
             div()
                 .flex_none()
                 .h(px(height))
                 .line_height(px(height))
                 .whitespace_nowrap()
-                .text_color(color)
-                .when(self.enabled, |label| label.group_hover(group.clone(), move |style| style.text_color(hovered)))
+                .text_color(if is_hovered { hovered } else { color })
                 .child(text)
         };
         let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
@@ -208,6 +210,15 @@ impl RenderOnce for FilterComponent {
             .h(px(Self::preferred_height(cx)))
             .p(px(BORDER_SIZE + INNER_BORDER))
             .when(enabled, |component| component.cursor_pointer())
+            // `indicateHovering`: the mouse over the component or any of its parts.
+            .on_hover(move |hovered, _, cx| {
+                hover_state.update(cx, |state, cx| {
+                    if *state != *hovered {
+                        *state = *hovered;
+                        cx.notify();
+                    }
+                })
+            })
             .when_some(self.focus.clone(), |component, focus| {
                 component
                     .track_focus(&focus)

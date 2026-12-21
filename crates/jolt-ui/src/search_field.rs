@@ -67,9 +67,18 @@ pub struct SearchFieldWithExtension {
     /// The field's extensions in their order (`setExtensions`), in place of the search icon and
     /// the clear button of a `SearchTextField`.
     extensions: Option<Vec<Extension>>,
+    /// The text field's tooltip (`setToolTipText` on the text editor), which the New UI shows as
+    /// a `HelpTooltip`.
+    tooltip: Option<crate::help_tooltip::HelpTooltip>,
 }
 
 impl SearchFieldWithExtension {
+    /// The text field's tooltip.
+    pub fn tooltip(mut self, tooltip: crate::help_tooltip::HelpTooltip) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
     pub fn new(placeholder: impl Into<SharedString>) -> Self {
         Self {
             placeholder: placeholder.into(),
@@ -80,6 +89,7 @@ impl SearchFieldWithExtension {
             background: None,
             field_height: FIELD_HEIGHT,
             extensions: None,
+            tooltip: None,
         }
     }
 
@@ -218,8 +228,13 @@ impl RenderOnce for SearchFieldWithExtension {
                     .border_1()
                     .border_color(if focused { gpui::transparent_black() } else { border })
                     .when_some(background, |d, background| d.bg(background))
-                    .child(
-                        div()
+                    .child({
+                        let field = div().id("search-field-text");
+                        let field = match self.tooltip {
+                            Some(tooltip) => tooltip.install_on(field, "search-field-tooltip", window, cx),
+                            None => field,
+                        };
+                        field
                             .relative()
                             .flex_1()
                             .min_w_0()
@@ -260,8 +275,8 @@ impl RenderOnce for SearchFieldWithExtension {
                                                 .child(self.placeholder),
                                         ),
                                 )
-                            }),
-                    )
+                            })
+                    })
                     .child(div().flex_none().h_full().flex().items_center().children(self.extension)),
             )
             // Painted after the fill inside it (`fillInsideComponentBorder`).
