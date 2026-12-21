@@ -149,9 +149,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `integer_metrics::smoothing` turns dilation off and forces gpui's subpixel variant to 0
   above 1x. Glyphs still land up to about a device pixel from where Java2D puts them (most visible
   as dark text on a light theme, where the reference's stems are always whole pixels and Jolt's
-  straddle two), and differ in shape by a fraction of one: Java's glyph images come from its own
-  CoreText strike, aligned in ways gpui's rasterizer doesn't follow, and Jolt can't reach those
-  settings without a gpui fork. Rounding each advance to a device pixel makes it worse.
+  straddle two), and differ slightly in
+  their edge pixels. Rounding each advance to a device pixel makes it worse.
+- **Decided:** this difference is accepted, and glyph edges need not match IntelliJ's. No gpui fork
+  is needed to change them: `IntegerMetricsTextSystem` could rasterize the glyphs itself
+  (`rasterize_glyph`, `glyph_raster_bounds`). Do that only to make text look better.
 - **Fork:** take control of glyph rasterization (gpui's text system), keep subpixel positioning for
   even spacing, and offer the smoothing as a setting rather than a side effect of the scale.
 
