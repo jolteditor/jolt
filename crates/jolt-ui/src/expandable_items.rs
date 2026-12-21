@@ -183,11 +183,14 @@ fn shape_right(y: i32, width: f32, height: f32, arc: f32, inset: f32) -> f32 {
     (edge - 0.5).ceil().max(0.)
 }
 
+/// Where the hint's window lands once open.
+type HintSlot = Rc<std::cell::Cell<Option<WindowHandle<Hint>>>>;
+
 /// The hint, shown for one item at a time.
 #[derive(Default)]
 pub struct ExpandableItems {
     /// The hint's window, once open, and its item.
-    window: Option<(Rc<std::cell::Cell<Option<WindowHandle<Hint>>>>, ExpandedItem)>,
+    window: Option<(HintSlot, ExpandedItem)>,
 }
 
 impl ExpandableItems {
@@ -238,7 +241,7 @@ impl ExpandableItems {
             let arc = item.arc;
             cx.new(|_| Hint { painter, shift, item_size, background, arc, owner: owner_handle, origin_in_owner })
         });
-        let slot: Rc<std::cell::Cell<Option<WindowHandle<Hint>>>> = Rc::default();
+        let slot: HintSlot = Rc::default();
         let opened = slot.clone();
         cx.spawn(async move |cx| {
             let Ok(handle) = task.await else { return };

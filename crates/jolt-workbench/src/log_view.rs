@@ -2188,17 +2188,15 @@ impl GitLogView {
             let view = cx.entity().downgrade();
             toolbar = toolbar.custom(width, move |_, _| {
                 let (popup_view, reset_view) = (view.clone(), view.clone());
-                let component =
-                    jolt_ui::filter_component::FilterComponent::new(SharedString::from(format!("log-filter-{}", kind.name())), kind.name())
-                        .value(value.clone().map(SharedString::from))
-                        .on_show_popup(move |bounds, window, cx| {
-                            popup_view.update(cx, |this, cx| this.show_filter_popup(kind, bounds, window, cx)).ok();
-                        })
-                        .on_reset(move |_, cx| {
-                            reset_view.update(cx, |this, cx| this.reset_filter(kind, cx)).ok();
-                        })
-                        .into_any_element();
-                component
+                jolt_ui::filter_component::FilterComponent::new(SharedString::from(format!("log-filter-{}", kind.name())), kind.name())
+                    .value(value.clone().map(SharedString::from))
+                    .on_show_popup(move |bounds, window, cx| {
+                        popup_view.update(cx, |this, cx| this.show_filter_popup(kind, bounds, window, cx)).ok();
+                    })
+                    .on_reset(move |_, cx| {
+                        reset_view.update(cx, |this, cx| this.reset_filter(kind, cx)).ok();
+                    })
+                    .into_any_element()
             });
         }
         let main_width = 2. * jolt_ui::action_toolbar::INSET_X + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;

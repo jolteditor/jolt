@@ -286,6 +286,11 @@ pub struct Tree<T: TreeId> {
     /// `RenderingUtil.CUSTOM_SELECTION_BACKGROUND` set to the focused selection: painted so
     /// whatever has the focus.
     selection_always_focused: bool,
+    /// The hint showing the rest of a row cut off at the view's edge (`TreeExpandableItemsHandler`),
+    /// where the hovered row is in the window, and the view's right edge there.
+    expandable: crate::expandable_items::ExpandableItems,
+    hovered_row_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    view_right: Option<Pixels>,
 }
 
 struct MeasuredTree {
@@ -381,6 +386,9 @@ impl<T: TreeId> Tree<T> {
             scrollbar,
             horizontal_scrollbar,
             cell_width: None,
+            expandable: Default::default(),
+            hovered_row_bounds: Default::default(),
+            view_right: None,
             cache_width: false,
             measured: None,
             content_width: None,
@@ -1066,6 +1074,72 @@ impl<T: TreeId> Tree<T> {
         cx.emit(TreeEvent::ContextMenu { id, position: event.position });
     }
 
+    /// `AbstractExpandableItemsHandler.handleMouseEvent`: another row hides the hint, then after
+    /// `SHOW_DELAY` shows the hovered row's if it is cut off.
+    fn row_hovered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expandable.hide(cx);
+        let Some(hovered) = self.hovered.clone() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(crate::expandable_items::SHOW_DELAY).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.hovered.as_ref() == Some(&hovered) {
+                    this.show_expanded(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `TreeExpandableItemsHandler`: the hovered row's renderer at its preferred width
+    /// (`getPathBounds`) when it reaches past the view, while the window is active, rounded as
+    /// the tree's selection (`Tree.ARC`), over the row's background (`DefaultTreeUI.setBackground`).
+    fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(width), Some(view_right), Some(bounds)) = (self.cell_width.clone(), self.view_right, self.hovered_row_bounds.get())
+        else {
+            return;
+        };
+        let Some(index) = self.hovered.as_ref().and_then(|id| self.rows.iter().position(|row| &row.id == id)) else { return };
+        if !window.is_window_active() || self.style != TreeStyle::Default {
+            return;
+        }
+        let row = self.rows[index].clone();
+        let layout = self.layout();
+        let renderer_x = layout.renderer_x(row.depth);
+        let item = crate::expandable_items::ExpandedItem {
+            cell: gpui::Bounds::new(
+                gpui::point(bounds.origin.x + px(renderer_x), bounds.origin.y),
+                gpui::size(px(width(&row, window, cx)), px(layout.row_height)),
+            ),
+            visible_right: view_right,
+            arc: 2. * f32::from(tree::selection_radius(cx.theme())),
+            inset_right: 0.,
+        };
+        let theme = cx.theme();
+        let focused = self.focus_handle.is_focused(window) || self.always_focused;
+        let selected = self.is_selected(&row.id);
+        let background = if selected {
+            tree::selection_background(theme, focused)
+        } else if self.hover_painting {
+            tree::hover_background(theme)
+        } else {
+            crate::current_theme::tool_window::background(theme)
+        };
+        let state = CellState {
+            index,
+            depth: row.depth,
+            leaf: row.leaf,
+            expanded: row.expanded,
+            selected,
+            focused,
+            hovered: true,
+            row_height: layout.row_height,
+        };
+        let renderer = self.renderer.clone();
+        let painter: crate::expandable_items::ItemPainter = Rc::new(move |window, cx| renderer(&row, state, window, cx));
+        self.expandable.show(item, background, painter, window, cx);
+    }
+
     fn render_row(&self, index: usize, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let row = self.rows[index].clone();
@@ -1214,15 +1288,24 @@ impl<T: TreeId> Tree<T> {
                 )
             })
             .child(div().absolute().top_0().bottom_0().left(px(renderer_x)).right_0().child(cell))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            // Where the hovered row is, for its hint.
+            .when(hovered, |row| {
+                let bounds = self.hovered_row_bounds.clone();
+                row.child(canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 // A popup's selection follows the mouse.
                 if *hovered && this.popup && this.selected.as_ref() != Some(&hover_id) {
                     this.select(Some(hover_id.clone()), cx);
                 }
+                let before = this.hovered.clone();
                 if *hovered {
                     this.hovered = Some(hover_id.clone());
                 } else if this.hovered.as_ref() == Some(&hover_id) {
                     this.hovered = None;
+                }
+                if this.hovered != before {
+                    this.row_hovered(window, cx);
                 }
                 cx.notify();
             }))
@@ -1360,7 +1443,11 @@ impl<T: TreeId> Tree<T> {
             .child(
                 canvas(
                     move |bounds, _, cx| {
-                        this.update(cx, |tree, _| tree.origin = bounds.origin).ok();
+                        this.update(cx, |tree, _| {
+                            tree.origin = bounds.origin;
+                            tree.view_right = Some(bounds.right() - bar_room);
+                        })
+                        .ok();
                     },
                     move |bounds, _, _, _| {
                         let base = handle.0.borrow().base_handle.clone();
