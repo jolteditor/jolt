@@ -90,6 +90,18 @@ be rediscovered.
 
 ## Git log
 
+### The labels' tooltip flickers as the mouse moves
+
+- **IntelliJ:** `IdeTooltipManager.eventDispatched` treats a mouse move over the log's table, which
+  has no tooltip text (`isTooltipDefined`), as leaving it: once the labels' balloon has faded in,
+  any move hides it, even a pixel over the labels, and `GraphCommitCellController` asks for it again,
+  so it comes back 500 ms later where the mouse stopped. The labels' area is measured in the cell's
+  data after the New UI's gap (`getPointInCell`), so it starts 8 pixels before the labels. A balloon
+  moved by `doShow` keeps the content it was made with.
+- **Jolt:** `jolt_ui::ide_tooltip::IdeTooltips::owner_mouse_moved` and `LogView::on_labels`.
+- **Fork:** keep the tooltip while the mouse stays over the labels, test the labels where they are
+  painted, and update a moved balloon's content.
+
 ### Column widths measured before the highlighters run
 
 - **IntelliJ:** `VcsLogGraphTable.getColumnWidthFromData` sizes the author and date columns once, as

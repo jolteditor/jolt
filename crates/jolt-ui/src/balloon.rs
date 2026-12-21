@@ -1,0 +1,437 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/BalloonImpl.java
+// - platform/platform-impl/src/com/intellij/ui/popup/BalloonPopupBuilderImpl.java
+// - platform/platform-impl/src/com/intellij/openapi/ui/impl/ShadowBorderPainter.java
+// - platform/util/ui/src/com/intellij/ui/ScreenUtil.java
+
+//! `BalloonImpl`'s geometry for balloons whose pointer is on their top or bottom edge
+//! (`Position.below` and `above`): where a balloon goes for its target point, its shape with the
+//! pointer, its shadow, and how it paints in the frame (a lightweight balloon of the layered pane).
+
+use std::sync::Arc;
+
+use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, RenderImage, Styled, Window, canvas, div, point, px};
+
+use crate::java2d::{self, Paint, Segment, Stroke};
+use crate::{ActiveTheme, Theme};
+
+/// Where the balloon is from its target (`Balloon.Position`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Below,
+    Above,
+}
+
+/// A balloon's look (`BalloonPopupBuilderImpl`'s settings as `BalloonImpl` takes them).
+#[derive(Clone, Copy, Debug)]
+pub struct BalloonStyle {
+    pub fill: Hsla,
+    pub border: Hsla,
+    /// The corners' radius (`getArc`).
+    pub arc: f32,
+    /// Around the content (`myBorderInsets`): top, left, bottom, right.
+    pub insets: (f32, f32, f32, f32),
+    /// The pointer's base and length (`getPointerWidth`, `getPointerLength`).
+    pub pointer_width: f32,
+    pub pointer_length: f32,
+    /// The room for the shadow around the balloon (`ide.balloon.shadow.size`), 0 without one.
+    pub shadow: f32,
+    /// How far the balloon keeps from the pane's edges (`myContainerInsets`).
+    pub container_insets: f32,
+    /// How far past the target the pointer's tip goes (`myCalloutShift`).
+    pub callout_shift: f32,
+}
+
+/// `BalloonImpl`'s pointer for a top or bottom edge (`TOPBOTTOM_POINTER_WIDTH`,
+/// `TOPBOTTOM_POINTER_LENGTH`), and the border insets a builder given none uses
+/// (`JBInsets.create(5, 8)`).
+pub const TOPBOTTOM_POINTER_WIDTH: f32 = 14.;
+pub const TOPBOTTOM_POINTER_LENGTH: f32 = 10.;
+pub const DEFAULT_INSETS: (f32, f32, f32, f32) = (5., 8., 5., 8.);
+/// `ide.balloon.shadow.size`.
+pub const SHADOW_SIZE: f32 = 24.;
+/// `BalloonPopupBuilderImpl.myContentInsets`.
+pub const CONTAINER_INSETS: f32 = 2.;
+
+impl BalloonStyle {
+    /// `IdeTooltipManager.doShow`'s balloon: the tooltip's colors (`ToolTip.background`,
+    /// `JBUI.CurrentTheme.Tooltip.borderColor`), the builder's default insets and pointer,
+    /// `RoundedTooltip`'s corners (`ToolTip.borderCornerRadius`), a shadow, and
+    /// `IdeTooltip`'s callout shift of 4.
+    pub fn tooltip(theme: &Theme) -> Self {
+        Self {
+            fill: theme.color_or("ToolTip.background", 0x3C3F41),
+            border: theme.color_or("ToolTip.borderColor", 0x636569),
+            arc: theme.int("ToolTip.borderCornerRadius", 4) as f32,
+            insets: DEFAULT_INSETS,
+            pointer_width: TOPBOTTOM_POINTER_WIDTH,
+            pointer_length: TOPBOTTOM_POINTER_LENGTH,
+            shadow: SHADOW_SIZE,
+            container_insets: CONTAINER_INSETS,
+            callout_shift: 4.,
+        }
+    }
+
+    /// The balloon's size around content of `content` size (`getContentSizeFor`: the pointless
+    /// border's insets with the pointer's length on the target's side), without the shadow.
+    pub fn size(&self, content: (f32, f32)) -> (f32, f32) {
+        let (top, left, bottom, right) = self.insets;
+        (content.0 + left + right, content.1 + top + bottom + self.pointer_length)
+    }
+}
+
+/// Where a balloon shows: its shape's bounds in the pane (without the shadow), its position,
+/// the pointer's tip and whether it has a pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub position: Position,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub target: (f32, f32),
+    pub pointer: bool,
+}
+
+impl Placement {
+    /// The content's origin in the pane (`createBorder`: the insets, the pointer's length on
+    /// the target's side).
+    pub fn content_origin(&self, style: &BalloonStyle) -> (f32, f32) {
+        let pointer_top = if self.pointer && self.position == Position::Below { style.pointer_length } else { 0. };
+        (self.x + style.insets.1, self.y + style.insets.0 + pointer_top)
+    }
+
+    /// The shadowed component's bounds (`MyComponent`), which `isInside` and the movement
+    /// toward the balloon look at.
+    pub fn component_bounds(&self, style: &BalloonStyle) -> (f32, f32, f32, f32) {
+        (self.x - style.shadow, self.y - style.shadow, self.width + 2. * style.shadow, self.height + 2. * style.shadow)
+    }
+}
+
+/// `getShiftedPoint`.
+fn shifted(position: Position, (x, y): (f32, f32), shift: f32) -> (f32, f32) {
+    match position {
+        Position::Below => (x, y + shift),
+        Position::Above => (x, y - shift),
+    }
+}
+
+/// `ScreenUtil.moveToFit` with `crop`: the rectangle moved (and cut) to stay in the container
+/// inside `padding`.
+fn move_to_fit(rect: &mut (f32, f32, f32, f32), container: (f32, f32), padding: f32) {
+    let (mut x, mut y, mut w, mut h) = (rect.0 - padding, rect.1 - padding, rect.2 + 2. * padding, rect.3 + 2. * padding);
+    if x + w > container.0 {
+        x = container.0 - w;
+    }
+    if x < 0. {
+        x = 0.;
+    }
+    if x + w > container.0 {
+        w = container.0 - x;
+    }
+    if y + h > container.1 {
+        y = container.1 - h;
+    }
+    if y < 0. {
+        y = 0.;
+    }
+    if y + h > container.1 {
+        h = container.1 - y;
+    }
+    *rect = (x + padding, y + padding, w - 2. * padding, h - 2. * padding);
+}
+
+/// `getUpdatedBounds`: a balloon with a pointer centered on the target past it
+/// (`getLocation`), one without centered on the target, then moved with its shadow to fit the
+/// pane; the bounds without the shadow.
+fn updated_bounds(
+    style: &BalloonStyle,
+    position: Position,
+    target: (f32, f32),
+    size: (f32, f32),
+    pointer: bool,
+    pane: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let (w, h) = size;
+    // `StartupUiUtil.getCenterPoint` of an empty rectangle: Java's division of the negative width.
+    let center_x = target.0 + ((-(w as i32)) / 2) as f32;
+    let (x, y) = if pointer {
+        match position {
+            Position::Below => (center_x, target.1),
+            Position::Above => (center_x, target.1 - h),
+        }
+    } else {
+        (target.0 - ((w as i32) / 2) as f32, target.1 - ((h as i32) / 2) as f32)
+    };
+    let s = style.shadow;
+    let mut rect = (x - s, y - s, w + 2. * s, h + 2. * s);
+    move_to_fit(&mut rect, pane, style.container_insets);
+    (rect.0 + s, rect.1 + s, rect.2 - 2. * s, rect.3 - 2. * s)
+}
+
+/// `AbstractPosition.isOkToHavePointer`: the target outside the balloon, as far from its
+/// pointless part as a pointer reaches, and the pointer between the corners.
+fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f32), bounds: (f32, f32, f32, f32)) -> bool {
+    let (x, y, w, h) = bounds;
+    if x < target.0 && x + w > target.0 && y < target.1 && y + h > target.1 {
+        return false;
+    }
+    let length = style.pointer_length;
+    let distance = match position {
+        Position::Below => (y + length) - target.1,
+        Position::Above => target.1 - (y + h - length),
+    };
+    if distance < length - 1. || distance > 2. * length {
+        return false;
+    }
+    let half = ((style.pointer_width as i32) / 2) as f32;
+    let (from, to) = (x + style.arc - 1., x + w - style.arc + 1.);
+    from <= target.0 - half && target.0 + half <= to
+}
+
+/// `BalloonImpl.show`'s placement for a balloon of content `content` size pointing at `point`
+/// from `preferred`: the target shifted by the callout; a balloon whose pointer can't reach it
+/// and that doesn't fit the pane moves to the other position that shows most of it, and one
+/// whose pointer still can't reach it shows without a pointer.
+pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), preferred: Position, pane: (f32, f32)) -> Placement {
+    let size = style.size(content);
+    let mut position = preferred;
+    let mut target = shifted(position, point, style.callout_shift);
+    let adjusted = updated_bounds(style, position, target, size, true, pane);
+    if !ok_to_have_pointer(style, position, target, adjusted) {
+        // `getRecForPosition(position, false)`: the balloon where it would be, with its shadow.
+        let relative = |position: Position, target: (f32, f32)| {
+            let x = target.0 - ((size.0 as i32) / 2) as f32;
+            let y = match position {
+                Position::Below => target.1,
+                Position::Above => target.1 - size.1,
+            };
+            (x - style.shadow, y - style.shadow, size.0 + 2. * style.shadow, size.1 + 2. * style.shadow)
+        };
+        let inset = style.container_insets;
+        let pane_rect = (inset, inset, pane.0 - inset, pane.1 - inset);
+        let area = |r: (f32, f32, f32, f32)| {
+            let w = (r.0 + r.2).min(pane_rect.0 + pane_rect.2) - r.0.max(pane_rect.0);
+            let h = (r.1 + r.3).min(pane_rect.1 + pane_rect.3) - r.1.max(pane_rect.1);
+            w.max(0.) * h.max(0.)
+        };
+        let rect = relative(position, target);
+        let fits = rect.0 >= pane_rect.0
+            && rect.1 >= pane_rect.1
+            && rect.0 + rect.2 <= pane_rect.0 + pane_rect.2
+            && rect.1 + rect.3 <= pane_rect.1 + pane_rect.3;
+        if !fits {
+            let other = if position == Position::Below { Position::Above } else { Position::Below };
+            let other_target = shifted(other, point, style.callout_shift);
+            if area(relative(other, other_target)) > area(rect) {
+                position = other;
+                target = other_target;
+            }
+        }
+    }
+    let bounds = updated_bounds(style, position, target, size, true, pane);
+    let pointer = ok_to_have_pointer(style, position, target, bounds);
+    let (x, y, width, height) = if pointer { bounds } else { updated_bounds(style, position, target, size, false, pane) };
+    Placement { position, x, y, width, height, target, pointer }
+}
+
+/// The balloon's outline (`getPointingShape` with `Shaper`, or `getPointlessShape`'s
+/// `RoundRectangle2D`), in the pane.
+pub fn shape(style: &BalloonStyle, placement: &Placement) -> Vec<Segment> {
+    let Placement { position, x, y, width, height, target, pointer } = *placement;
+    let arc = style.arc;
+    if !pointer {
+        return java2d::round_rectangle(x, y, width - 1., height - 1., 2. * arc, 2. * arc);
+    }
+    let (max_x, max_y) = ((x + width).trunc(), (y + height).trunc());
+    let half = ((style.pointer_width as i32) / 2) as f32;
+    let length = style.pointer_length;
+    let quad = |from: (f32, f32), control: (f32, f32), to: (f32, f32)| java2d::quad(from, control, to);
+    let mut path: Vec<Segment> = Vec::new();
+    let mut current;
+    match position {
+        Position::Below => {
+            // From the tip: down the pointer's right side, round the right, bottom and left
+            // sides, and back up its left side.
+            let tip = (target.0, target.1.min(y));
+            path.push(Segment::Move(tip.0, tip.1));
+            current = (tip.0 + half, tip.1 + length);
+            path.push(Segment::Line(current.0, current.1));
+            let right = max_x - arc - 1.;
+            current = (right, current.1);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 + arc, current.1 + arc);
+            path.push(quad(current, (current.0 + arc, current.1), next));
+            current = next;
+            current = (current.0, max_y - arc - 1.);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 - arc, current.1 + arc);
+            path.push(quad(current, (current.0, current.1 + arc), next));
+            current = next;
+            current = (x + arc, current.1);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 - arc, current.1 - arc);
+            path.push(quad(current, (current.0 - arc, current.1), next));
+            current = next;
+            current = (current.0, y + arc + length);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 + arc, current.1 - arc);
+            path.push(quad(current, (current.0, current.1 - arc), next));
+            current = next;
+            path.push(Segment::Line(tip.0 - half, current.1));
+            path.push(Segment::Line(tip.0, tip.1));
+            path.push(Segment::Close);
+        }
+        Position::Above => {
+            let tip = (target.0, target.1.max(max_y));
+            path.push(Segment::Move(tip.0, tip.1));
+            current = (tip.0 - half, tip.1 - length + 1.);
+            path.push(Segment::Line(current.0, current.1));
+            current = (x + arc, current.1);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 - arc, current.1 - arc);
+            path.push(quad(current, (current.0 - arc, current.1), next));
+            current = next;
+            current = (current.0, y + arc);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 + arc, current.1 - arc);
+            path.push(quad(current, (current.0, current.1 - arc), next));
+            current = next;
+            current = (max_x - arc - 1., current.1);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 + arc, current.1 + arc);
+            path.push(quad(current, (current.0 + arc, current.1), next));
+            current = next;
+            current = (current.0, max_y - arc - length - 1.);
+            path.push(Segment::Line(current.0, current.1));
+            current = (current.0, current.1 + 2.);
+            path.push(Segment::Line(current.0, current.1));
+            let next = (current.0 - arc, current.1 + arc);
+            path.push(quad(current, (current.0, current.1 + arc), next));
+            current = next;
+            path.push(Segment::Line(tip.0 + half, current.1));
+            path.push(Segment::Line(tip.0, tip.1));
+            path.push(Segment::Close);
+        }
+    }
+    path
+}
+
+/// `ShadowBorderPainter.createShadow(image, 0, 0, false, size)` from the alpha of the painted
+/// balloon, all in device pixels: the image scaled `size` wider (and as much taller in proportion)
+/// by repeating pixels (`SCALE_FAST`), its alpha box-averaged over `2 * size` pixels along the
+/// rows then the columns at a fifth of it, in black; with where it goes from the image's origin.
+pub fn shadow_image(source: &RenderImage, size: i32) -> Option<(Arc<RenderImage>, i32, i32)> {
+    let dimensions = source.size(0);
+    let (width, height) = (i32::from(dimensions.width) as usize, i32::from(dimensions.height) as usize);
+    let bytes = source.as_bytes(0)?;
+    let ratio = width as f32 / height as f32;
+    let scaled_width = (width as f32 + size as f32) as usize;
+    let scaled_height = (height as f32 + size as f32 / ratio) as usize;
+    // `ReplicateScaleFilter`: each pixel from the source pixel its center falls in.
+    let columns: Vec<usize> = (0..scaled_width).map(|x| (2 * x * width + width) / (2 * scaled_width)).collect();
+    let rows: Vec<usize> = (0..scaled_height).map(|y| (2 * y * height + height) / (2 * scaled_height)).collect();
+    let size = size as usize;
+    let window = 2 * size;
+    let (out_width, out_height) = (scaled_width + window, scaled_height + window);
+    let mut alpha = vec![0i32; out_width * out_height];
+    for (y, &row) in rows.iter().enumerate() {
+        for (x, &column) in columns.iter().enumerate() {
+            alpha[(y + size) * out_width + x + size] = bytes[(row * width + column) * 4 + 3] as i32;
+        }
+    }
+    // `boxAverage`: the sum over [i - size, i + size), values outside the line counting as none.
+    let box_average = |values: &[i32], start: usize, step: usize, length: usize, scale: f32, to: &mut [i32]| {
+        let mut prefix = vec![0i32; length + 1];
+        for i in 0..length {
+            prefix[i + 1] = prefix[i] + values[start + i * step];
+        }
+        for i in 0..length {
+            let low = i.saturating_sub(size);
+            let high = (i + size).min(length);
+            to[start + i * step] = ((prefix[high] - prefix[low]) as f32 * scale / window as f32) as i32;
+        }
+    };
+    let mut blurred_rows = vec![0i32; alpha.len()];
+    for y in 0..out_height {
+        box_average(&alpha, y * out_width, 1, out_width, 1., &mut blurred_rows);
+    }
+    let mut result = vec![0i32; alpha.len()];
+    for x in 0..out_width {
+        box_average(&blurred_rows, x, out_width, out_height, 0.2, &mut result);
+    }
+    let mut pixels = vec![0u8; out_width * out_height * 4];
+    for (i, value) in result.iter().enumerate() {
+        pixels[i * 4 + 3] = (*value).clamp(0, 255) as u8;
+    }
+    let buffer = image::RgbaImage::from_raw(out_width as u32, out_height as u32, pixels)?;
+    // `new Shadow(shadow, x - size - 5, y - size + 2)`.
+    Some((Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])), -(size as i32) - 5, -(size as i32) + 2))
+}
+
+/// The balloon in the frame (`MyComponent` in the layered pane): its shadow, its shape filled
+/// and outlined (a 1 pixel `BasicStroke`, antialiased) and `content` at its origin, at `opacity`
+/// while it fades (`myAlpha`).
+pub fn render(
+    style: &BalloonStyle,
+    placement: &Placement,
+    opacity: f32,
+    content: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (cx0, cy0, cw, ch) = placement.component_bounds(style);
+    let local = Placement { x: style.shadow, y: style.shadow, target: (placement.target.0 - cx0, placement.target.1 - cy0), ..*placement };
+    let segments = shape(style, &local);
+    let paint = Paint { fill: Some(style.fill), stroke: Some(Stroke::new(style.border, 1.)), normalize: true };
+    let scale = window.scale_factor();
+    let shadow = (style.shadow > 0.)
+        .then(|| {
+            java2d::render_path(&segments, paint, cw, ch, scale, cx).and_then(|image| shadow_image(&image, (style.shadow / 2.) as i32))
+        })
+        .flatten();
+    let (content_x, content_y) = placement.content_origin(style);
+    let style = *style;
+    let shape_layer = canvas(
+        move |_, _, _| {},
+        move |bounds, _, window, cx| {
+            if let Some((shadow, dx, dy)) = &shadow {
+                // In device pixels from the component's origin, drawn unscaled.
+                let size = shadow.size(0);
+                let shadow_bounds = gpui::Bounds::new(
+                    point(bounds.origin.x + px(*dx as f32 / scale), bounds.origin.y + px(*dy as f32 / scale)),
+                    gpui::size(px(i32::from(size.width) as f32 / scale), px(i32::from(size.height) as f32 / scale)),
+                );
+                window.paint_image(shadow_bounds, shadow_bounds, Default::default(), shadow.clone(), 0, false).ok();
+            }
+            let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let moved = Placement {
+                x: local.x + origin.0,
+                y: local.y + origin.1,
+                target: (local.target.0 + origin.0, local.target.1 + origin.1),
+                ..local
+            };
+            java2d::paint_path(&shape(&style, &moved), paint, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .size_full();
+    let theme = cx.theme();
+    gpui::deferred(
+        gpui::anchored().position(point(px(cx0), px(cy0))).child(
+            // No listeners of its own: the mouse goes through to what is under it.
+            div()
+                .relative()
+                .w(px(cw))
+                .h(px(ch))
+                .opacity(opacity)
+                .font(crate::fonts::ui_font(&theme.ui_font_family))
+                .text_size(theme.ui_font_size)
+                .child(shape_layer)
+                .child(div().absolute().left(px(content_x - cx0)).top(px(content_y - cy0)).child(content)),
+        ),
+    )
+    .with_priority(1)
+    .into_any_element()
+}

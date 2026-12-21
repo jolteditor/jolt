@@ -30,7 +30,7 @@ const H_GAP: f32 = 4.;
 const ICON_TEXT_GAP: f32 = 2.;
 /// A text component's caret width, which its preferred width includes (`Caret.width`), and which
 /// its text flows short of (`BasicTextUI.getVisibleEditorRect` takes the caret margin off).
-const CARET_WIDTH: f32 = 1.;
+pub(crate) const CARET_WIDTH: f32 = 1.;
 
 /// A reference on the commit, as the details label it.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -228,58 +228,6 @@ fn shape(x: f32, y: f32, width: f32, height: f32, py: Option<f32>) -> Vec<Segmen
     }
 }
 
-/// `ShadowBorderPainter.createShadow(image, 0, 0, false, size)` from the alpha of the painted
-/// balloon, all in device pixels: the image scaled `size` wider (and as much taller in proportion)
-/// by repeating pixels (`SCALE_FAST`), its alpha box-averaged over `2 * size` pixels along the
-/// rows then the columns at a fifth of it, in black; with where it goes from the image's origin.
-fn shadow_image(source: &RenderImage, size: i32) -> Option<(Arc<RenderImage>, i32, i32)> {
-    let dimensions = source.size(0);
-    let (width, height) = (i32::from(dimensions.width) as usize, i32::from(dimensions.height) as usize);
-    let bytes = source.as_bytes(0)?;
-    let ratio = width as f32 / height as f32;
-    let scaled_width = (width as f32 + size as f32) as usize;
-    let scaled_height = (height as f32 + size as f32 / ratio) as usize;
-    // `ReplicateScaleFilter`: each pixel from the source pixel its center falls in.
-    let columns: Vec<usize> = (0..scaled_width).map(|x| (2 * x * width + width) / (2 * scaled_width)).collect();
-    let rows: Vec<usize> = (0..scaled_height).map(|y| (2 * y * height + height) / (2 * scaled_height)).collect();
-    let size = size as usize;
-    let window = 2 * size;
-    let (out_width, out_height) = (scaled_width + window, scaled_height + window);
-    let mut alpha = vec![0i32; out_width * out_height];
-    for (y, &row) in rows.iter().enumerate() {
-        for (x, &column) in columns.iter().enumerate() {
-            alpha[(y + size) * out_width + x + size] = bytes[(row * width + column) * 4 + 3] as i32;
-        }
-    }
-    // `boxAverage`: the sum over [i - size, i + size), values outside the line counting as none.
-    let box_average = |values: &[i32], start: usize, step: usize, length: usize, scale: f32, to: &mut [i32]| {
-        let mut prefix = vec![0i32; length + 1];
-        for i in 0..length {
-            prefix[i + 1] = prefix[i] + values[start + i * step];
-        }
-        for i in 0..length {
-            let low = i.saturating_sub(size);
-            let high = (i + size).min(length);
-            to[start + i * step] = ((prefix[high] - prefix[low]) as f32 * scale / window as f32) as i32;
-        }
-    };
-    let mut blurred_rows = vec![0i32; alpha.len()];
-    for y in 0..out_height {
-        box_average(&alpha, y * out_width, 1, out_width, 1., &mut blurred_rows);
-    }
-    let mut result = vec![0i32; alpha.len()];
-    for x in 0..out_width {
-        box_average(&blurred_rows, x, out_width, out_height, 0.2, &mut result);
-    }
-    let mut pixels = vec![0u8; out_width * out_height * 4];
-    for (i, value) in result.iter().enumerate() {
-        pixels[i * 4 + 3] = (*value).clamp(0, 255) as u8;
-    }
-    let buffer = image::RgbaImage::from_raw(out_width as u32, out_height as u32, pixels)?;
-    // `new Shadow(shadow, x - size - 5, y - size + 2)`.
-    Some((Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])), -(size as i32) - 5, -(size as i32) + 2))
-}
-
 impl Render for ToolWindowBalloon {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shown) = &self.shown else { return div().into_any_element() };
@@ -354,7 +302,7 @@ impl Render for ToolWindowBalloon {
             let mut cached = shown.shadow.borrow_mut();
             if cached.as_ref().is_none_or(|(cached_scale, _)| *cached_scale != scale) {
                 let image = java2d::render_path(&segments, paint, component_width, component_height, scale, cx)
-                    .and_then(|image| shadow_image(&image, (SHADOW_SIZE / 2.) as i32));
+                    .and_then(|image| crate::balloon::shadow_image(&image, (SHADOW_SIZE / 2.) as i32));
                 *cached = Some((scale, image));
             }
             cached.as_ref().and_then(|(_, image)| image.clone())

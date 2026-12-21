@@ -188,6 +188,15 @@ struct Collapsed {
     edges: Vec<(String, String)>,
 }
 
+/// `TooltipReferencesPanel`: its layout's gaps (`ReferencesPanel.H_GAP`, `V_GAP`, which is none),
+/// `IdeTooltip`'s component border (`Borders.empty(1, 3, 2, 3)`: top, left, bottom, right) and the
+/// labels' icon gap (`setIconTextGap(2)`).
+const TOOLTIP_H_GAP: f32 = 4.;
+const TOOLTIP_BORDER: (f32, f32, f32, f32) = (1., 3., 2., 3.);
+const TOOLTIP_ICON_TEXT_GAP: f32 = 2.;
+/// A line of the labels' tooltip: its tags (their type and how many), and its text.
+type TooltipLine = (Option<(RefColor, usize)>, String);
+
 fn graph_width(row: &GraphRow, recommended: usize) -> f32 {
     const MAX_GRAPH_WIDTH: usize = 6;
     let furthest = row.edges.iter().map(|edge| (edge.from as f64).max((edge.from + edge.to) as f64 / 2.)).fold(row.node as f64, f64::max);
@@ -278,6 +287,8 @@ pub struct GitLogView {
     graph_hand: bool,
     /// Where the left button went down on the commit column, for `mouseClicked`.
     graph_press: Option<gpui::Point<Pixels>>,
+    /// The labels' tooltip (`GraphCommitCellController.showTooltip`), keyed by its row.
+    label_tooltip: jolt_ui::ide_tooltip::IdeTooltips,
     /// The graph's recommended width in elements (`VisibleGraph.getRecommendedWidth`).
     recommended_width: usize,
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
@@ -547,6 +558,7 @@ impl GitLogView {
             graph_selection: HashSet::new(),
             graph_hand: false,
             graph_press: None,
+            label_tooltip: Default::default(),
             recommended_width: 0,
             on_current_branch: HashSet::new(),
             selection: ListSelection::new(),
@@ -2561,6 +2573,149 @@ impl GitLogView {
         }
     }
 
+    /// `GraphCommitCellRenderer.getTooltip`'s test for right-aligned labels: the point (in the
+    /// cell's data) at or past the column's width less the labels' width. The data starts after
+    /// the New UI's gap, so the area begins that much before the labels.
+    fn on_labels(&self, row: usize, x: f32, window: &Window, cx: &App) -> bool {
+        let Some(label) = self.ref_label(&self.commits[row].hash) else { return false };
+        let Some(view) = self.columns.iter().position(|&column| column == LogColumn::Commit) else { return false };
+        let width = self.view_widths(self.table_width(cx), window, cx)[view];
+        width - label_width(&label, window, cx) <= x
+    }
+
+    /// A commit's references as its labels' tooltip lists them (`TooltipReferencesPanel`):
+    /// sorted by `getLabelsOrderComparator`, the first `REFS_LIMIT`, grouped by type in their
+    /// order; and how many more there are.
+    fn tooltip_refs(&self, row: usize) -> (Vec<(RefColor, Vec<String>)>, usize) {
+        const REFS_LIMIT: usize = 10;
+        let hash = &self.commits[row].hash;
+        let mut refs: Vec<commit_details::LabelKey> = self
+            .refs
+            .iter()
+            .filter(|r| r.target == *hash)
+            .map(|r| commit_details::LabelKey {
+                name: r.name.clone(),
+                kind: r.kind,
+                head: false,
+                current: self.current_branch.as_deref() == Some(r.name.as_str()),
+            })
+            .collect();
+        if self.head.as_deref() == Some(hash.as_str()) {
+            refs.push(commit_details::LabelKey { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false });
+        }
+        refs.sort_by(commit_details::labels_cmp);
+        let more = refs.len().saturating_sub(REFS_LIMIT);
+        let mut groups: Vec<(RefColor, Vec<String>)> = Vec::new();
+        for key in refs.into_iter().take(REFS_LIMIT) {
+            let color = if key.head {
+                RefColor::Head
+            } else {
+                match key.kind {
+                    RefKind::LocalBranch => RefColor::LocalBranch,
+                    RefKind::RemoteBranch => RefColor::RemoteBranch,
+                    RefKind::Tag => RefColor::Tag,
+                }
+            };
+            match groups.iter_mut().find(|(group, _)| *group == color) {
+                Some((_, names)) => names.push(key.name),
+                None => groups.push((color, vec![key.name])),
+            }
+        }
+        (groups, more)
+    }
+
+    /// The tooltip's lines (`ReferencesPanel.update`): each reference with a comma unless it ends
+    /// its group, the group's first with its type's tag (two when the group has several), the
+    /// rest with room for two; then the rest label.
+    fn refs_tooltip_lines(&self, row: usize) -> (Vec<TooltipLine>, bool) {
+        let (groups, more) = self.tooltip_refs(row);
+        let multiple = groups.iter().any(|(_, names)| names.len() > 1);
+        let mut lines = Vec::new();
+        for (color, names) in &groups {
+            for (index, name) in names.iter().enumerate() {
+                let ending = if index + 1 != names.len() { "," } else { "" };
+                let icon = (index == 0).then_some((*color, if names.len() > 1 { 2 } else { 1 }));
+                lines.push((icon, format!("{name}{ending}")));
+            }
+        }
+        if more > 0 {
+            lines.push((None, format!("... {more} more in details pane")));
+        }
+        (lines, multiple)
+    }
+
+    /// The tooltip's size (`VerticalFlowLayout.preferredLayoutSize` with gaps of `H_GAP` and
+    /// `V_GAP`, inside `IdeTooltip`'s component border).
+    fn refs_tooltip_size(&self, row: usize, window: &Window, cx: &App) -> (f32, f32) {
+        let (lines, multiple) = self.refs_tooltip_lines(row);
+        let theme = cx.theme();
+        let size = theme.ui_font_size - px(1.);
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let height = metrics.height as f32;
+        let icon_width = label_icon_width(height, if multiple { 2 } else { 1 });
+        let widest = lines
+            .iter()
+            // Copyable labels (`setCopyable`) lay their text out in an editor pane, whose preferred
+            // width holds the caret.
+            .map(|(_, text)| {
+                icon_width
+                    + TOOLTIP_ICON_TEXT_GAP
+                    + f32::from(jolt_ui::text_metrics::java_string_width(text, &font, size, window))
+                    + commit_details::CARET_WIDTH
+            })
+            .fold(0., f32::max);
+        let (top, left, bottom, right) = TOOLTIP_BORDER;
+        (widest + left + right + 2. * TOOLTIP_H_GAP, height * lines.len() as f32 + top + bottom)
+    }
+
+    /// The tooltip's content (`TooltipReferencesPanel`): a label a line, its tags on the
+    /// tooltip's background, in the reference font and the tooltip's foreground.
+    fn refs_tooltip(&self, row: usize, window: &Window, cx: &App) -> AnyElement {
+        let (lines, multiple) = self.refs_tooltip_lines(row);
+        let (width, total) = self.refs_tooltip_size(row, window, cx);
+        let theme = cx.theme();
+        let size = theme.ui_font_size - px(1.);
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+        let height = metrics.height as f32;
+        let icon_width = label_icon_width(height, if multiple { 2 } else { 1 });
+        let background = theme.color_or("ToolTip.background", 0x3C3F41);
+        let foreground = theme.color_or("ToolTip.foreground", 0xBFBFBF);
+        let gray = theme.color_or("Button.disabledText", 0x6F737A);
+        let (top, left, _, _) = TOOLTIP_BORDER;
+        let mut panel = div().relative().w(px(width)).h(px(total)).text_size(size);
+        let count = lines.len();
+        for (index, (icon, text)) in lines.into_iter().enumerate() {
+            let y = top + height * index as f32;
+            let rest = icon.is_none() && index + 1 == count && text.starts_with("... ");
+            if let Some((color, tags)) = icon {
+                let colors = vec![color.color(theme); tags];
+                panel = panel.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| paint_label_icon(bounds.origin, height, &colors, background, window, cx),
+                    )
+                    .absolute()
+                    .left(px(left + TOOLTIP_H_GAP))
+                    .top(px(y))
+                    .w(px(icon_width))
+                    .h(px(height)),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .absolute()
+                    .left(px(left + TOOLTIP_H_GAP + icon_width + TOOLTIP_ICON_TEXT_GAP))
+                    .top(px(y))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .text_color(if rest { gray } else { foreground })
+                    .child(text),
+            );
+        }
+        panel.into_any_element()
+    }
+
     /// The commit column's row under `position`, and the point in its data
     /// (`VcsLogGraphTable.getPointInCell`: from the cell's left after `getColumnDataRectLeft`'s
     /// New UI gap, and from the row's top), in whole points as AWT has them.
@@ -2630,8 +2785,22 @@ impl GitLogView {
             if std::mem::take(&mut self.graph_hand) {
                 cx.notify();
             }
+            // `IdeTooltipManager`'s mouse listener: a move elsewhere may hide the tooltip.
+            if self.label_tooltip.has_current() {
+                self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
+            }
             return;
         };
+        // `performMouseMove` with no graph element there: the labels' tooltip when the point is
+        // on them and no cell shows expanded, else the tooltip may hide.
+        if self.graph_element_at(row, x, y, window).is_none() {
+            if self.expanded_cell.is_none() && self.on_labels(row, x, window, cx) {
+                let size = self.refs_tooltip_size(row, window, cx);
+                self.label_tooltip.show(row as u64, position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
+            } else if self.label_tooltip.has_current() {
+                self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
+            }
+        }
         let element = self.graph_element_at(row, x, y, window).filter(|_| self.collapsible());
         let (selection, hand) = match element {
             Some(element) => {
@@ -3136,6 +3305,16 @@ impl GitLogView {
         // the table's own), each context around the one before.
         let table = div()
             .id("log-table-focus")
+            // `IdeTooltipManager`'s `MOUSE_EXITED`: leaving the table takes its tooltip away at once.
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered && this.label_tooltip.painted().is_some() {
+                    this.label_tooltip.hide_now(false, |this: &mut Self| &mut this.label_tooltip, window, cx);
+                }
+            }))
+            // `IdeTooltipManager`'s `MOUSE_PRESSED` (and `MOUSE_DRAGGED`): a press hides the tooltip.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.label_tooltip.hide_now(true, |this: &mut Self| &mut this.label_tooltip, window, cx);
+            }))
             .key_context(TABLE_KEY_CONTEXT)
             .track_focus(&self.table_focus)
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| {
@@ -3182,8 +3361,12 @@ impl GitLogView {
                     this.graph_press = None;
                 }),
             )
-            // `MyMouseAdapter.mouseMoved`, with no button down.
+            // `MyMouseAdapter.mouseMoved`, with no button down, after `IdeTooltipManager` has seen
+            // the move.
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                if event.pressed_button.is_none() && this.label_tooltip.painted().is_some() {
+                    this.label_tooltip.owner_mouse_moved(event.position, |this: &mut Self| &mut this.label_tooltip, window, cx);
+                }
                 if event.pressed_button.is_none()
                     && !this.commits.is_empty()
                     && !this.header_drag.resizing()
@@ -3491,6 +3674,13 @@ impl Render for GitLogView {
             .child(div().flex_none().w(px(1.)).h_full().bg(divider))
             .child(div().flex_1().min_w_0().child(branches));
         let log = div().size_full().flex().flex_col().child(filters).child(table);
+        let tooltip = self
+            .label_tooltip
+            .painted()
+            .filter(|&row| (row as usize) < self.commits.len())
+            .map(|row| self.refs_tooltip(row as usize, window, cx))
+            .and_then(|content| self.label_tooltip.render(content, window, cx));
+        let log = log.children(tooltip);
         let main = Splitter::new("log-changes-splitter", false, CHANGES_PROPORTION, log, details);
         div()
             .size_full()
