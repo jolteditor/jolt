@@ -162,6 +162,13 @@ pub struct ShowDiff(pub Vec<crate::change_diff::ChangeRequest>, pub usize);
 
 impl EventEmitter<ShowDiff> for CommitView {}
 
+/// Emitted as the tree's selection or changes change, for its diff preview to follow while it is
+/// open (`TreeHandlerDiffRequestProcessor`'s `ON_SELECTION_CHANGE` and `ON_MODEL_CHANGE`): the
+/// chain and the change to show, as Show Diff would.
+pub struct PreviewChange(pub Vec<crate::change_diff::ChangeRequest>, pub usize);
+
+impl EventEmitter<PreviewChange> for CommitView {}
+
 /// Emitted to roll back changes (`RollbackAction`): the files from the repository root that the
 /// Rollback Changes dialog includes.
 pub struct Rollback(pub Vec<PathBuf>);
@@ -213,8 +220,12 @@ impl CommitView {
             tree.expand_all_of([Node::Changes], cx);
             tree
         });
+        // A double click or Enter on a change opens the diff preview
+        // (`CommitChangesViewWithToolbarPanel.handleEnterOrDoubleClick` with
+        // `SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by default).
         cx.subscribe(&changes_tree, |this, _, event: &TreeEvent<Node>, cx| match event {
-            TreeEvent::Activated(Node::Change(path) | Node::Unversioned(path)) => cx.emit(OpenFile(this.absolute(path))),
+            TreeEvent::Activated(Node::Change(_) | Node::Unversioned(_)) => this.show_diff(cx),
+            TreeEvent::SelectionChanged(_) => this.update_preview(cx),
             TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(ShowChangesMenu { position: *position }),
             _ => {}
         })
@@ -233,8 +244,15 @@ impl CommitView {
             });
             tree
         });
+        // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
         cx.subscribe(&stage_tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
-            TreeEvent::Activated(NodeId::File(_, _, path)) => cx.emit(OpenFile(this.absolute(path))),
+            TreeEvent::Activated(NodeId::File(..)) => {
+                let (chain, index) = this.preview_chain(cx);
+                if !chain.is_empty() {
+                    cx.emit(ShowDiff(chain, index));
+                }
+            }
+            TreeEvent::SelectionChanged(_) => this.update_preview(cx),
             TreeEvent::ContextMenu { id: Some(_), position } => cx.emit(ShowStageMenu { position: *position }),
             _ => {}
         })
@@ -303,11 +321,30 @@ impl CommitView {
                     Err(error) => this.error = Some(error.to_string().into()),
                 }
                 this.rebuild_trees(cx);
+                this.update_preview(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The chain the diff preview shows: the changes tree's (`diff_chain`) or the staging tree's
+    /// selected files.
+    fn preview_chain(&self, cx: &App) -> (Vec<crate::change_diff::ChangeRequest>, usize) {
+        if self.staging {
+            let chain =
+                self.stage_selection(cx).iter().filter_map(|(kind, status, path)| self.stage_request(*kind, *status, path)).collect();
+            return (chain, 0);
+        }
+        let files = self.changes_tree.read(cx).selected().map(|node| self.files(node)).unwrap_or_default();
+        self.diff_chain(&files)
+    }
+
+    /// Lets the diff preview follow the tree, if it is open.
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        let (chain, index) = self.preview_chain(cx);
+        cx.emit(PreviewChange(chain, index));
     }
 
     /// A path from the repository root as an absolute path.
@@ -539,8 +576,7 @@ impl CommitView {
 
     /// `ShowDiffAction` from the Changes toolbar, on the selected node's files.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
-        let files = self.changes_tree.read(cx).selected().map(|node| self.files(node)).unwrap_or_default();
-        let (chain, index) = self.diff_chain(&files);
+        let (chain, index) = self.preview_chain(cx);
         if !chain.is_empty() {
             cx.emit(ShowDiff(chain, index));
         }

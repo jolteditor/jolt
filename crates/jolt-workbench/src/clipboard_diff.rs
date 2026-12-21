@@ -169,6 +169,11 @@ impl ClipboardDiff {
         diff
     }
 
+    /// The side of the editor last focused (`TwosideTextDiffViewer.getCurrentSide`).
+    pub(crate) fn current_side(&self, cx: &gpui::App) -> usize {
+        self.viewer.read(cx).current_side()
+    }
+
     /// `PrevNextDifferenceIterableBase.canGoNext`/`canGoPrev` by the current editor's caret.
     fn can_step_in_file(&self, next: bool, cx: &gpui::App) -> bool {
         self.viewer.read(cx).can_step(next, cx)

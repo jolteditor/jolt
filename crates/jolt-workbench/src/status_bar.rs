@@ -21,7 +21,8 @@ use jolt_ui::{ActiveTheme, FontMetrics, Insets, Theme, icon};
 
 /// One breadcrumb: its icon and text.
 pub struct Crumb {
-    pub icon: &'static str,
+    /// None for a folder between the module and the file (`NavBarItemComponent.effectiveIcon`).
+    pub icon: Option<&'static str>,
     pub text: SharedString,
 }
 
@@ -107,7 +108,7 @@ fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div 
         .pr(px(nav_insets.right as f32))
         .text_color(status_bar::breadcrumbs_foreground(theme))
         .children(crumbs.into_iter().enumerate().map(|(index, crumb)| {
-            let is_module = crumb.icon == nodes::MODULE_8X8;
+            let is_module = crumb.icon == Some(nodes::MODULE_8X8);
             let icon_size = if is_module { 8 } else { ICON };
             // The 8x8 module icon is drawn one pixel below center.
             let icon_top = (item_height - icon_size) / 2 + if is_module { 1 } else { 0 };
@@ -121,8 +122,10 @@ fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div 
                         .child(div().w(px(chevron_inset as f32)))
                 })
                 .child(div().w(px(ipad.left as f32)))
-                .child(div().mt(px(icon_top as f32)).child(icon(crumb.icon).size(px(icon_size as f32))))
-                .child(div().w(px(NAV_ICON_TEXT_GAP)))
+                .when_some(crumb.icon, |d, path| {
+                    d.child(div().mt(px(icon_top as f32)).child(icon(path).size(px(icon_size as f32))))
+                        .child(div().w(px(NAV_ICON_TEXT_GAP)))
+                })
                 .child(text_at_baseline(crumb.text, baseline, metrics))
                 .child(div().w(px(ipad.right as f32)))
         }))

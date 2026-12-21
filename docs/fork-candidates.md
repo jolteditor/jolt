@@ -219,6 +219,22 @@ be rediscovered.
 - **Jolt:** `Frame::paint_highlighters` in `jolt-editor`.
 - **Fork:** draw the border over the fill's width.
 
+### A diff preview's frame title keeps its first file
+
+- **IntelliJ:** `EditorsSplitters` sets the frame's title from the selected tab as another tab is
+  selected (`currentCompositeFlow`). A diff preview that moves to another file keeps its tab, so
+  the title still names the file it showed first ("Repository Diff: lib.rs" over main.rs).
+- **Jolt:** `Workbench::render`, which keeps `frame_title` until another tab is selected.
+- **Fork:** update the title as the tab's title changes.
+
+### Shortened diff titles keep a trailing space
+
+- **IntelliJ:** `DiffEditorTabTitleProvider.shorten` cuts a title of 30 characters or more before
+  its parenthesis, keeping the space before it ("main.rs " from "main.rs (/path/src)"), which the
+  frame's title shows too.
+- **Jolt:** `change_diff::tab_title`.
+- **Fork:** trim the cut title.
+
 ### Dialogs on older layout managers
 
 - **IntelliJ:** older dialogs are GUI Designer forms (`.form` files) laid out by `GridLayoutManager`

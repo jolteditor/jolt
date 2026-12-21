@@ -616,7 +616,7 @@ mod fake_key {
         }
     }
 
-    /// `class=… level=… hidesOnDeactivate=…` of the window.
+    /// `class=… level=… hidesOnDeactivate=… title=…` of the window.
     pub(super) fn describe_window(native: usize) -> String {
         let window = native as *mut AnyObject;
         // SAFETY: a window `native_window` found a moment ago, on the AppKit main thread.
@@ -629,8 +629,10 @@ mod fake_key {
             let style: usize = msg_send![window, styleMask];
             let shadow: Bool = msg_send![window, hasShadow];
             let opaque: Bool = msg_send![window, isOpaque];
+            let title: *mut objc2_foundation::NSString = msg_send![window, title];
+            let title = title.as_ref().map(|title| title.to_string()).unwrap_or_default();
             format!(
-                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={}",
+                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={} title='{title}'",
                 hides.as_bool(),
                 key.as_bool(),
                 main.as_bool(),

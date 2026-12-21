@@ -49,12 +49,85 @@ use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
-use crate::project_view::file_icon;
+use crate::project_view::file_icon_for;
+
+/// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
+const DIFF_ICON: &str = "expui/vcs/diff.svg";
 
 enum TabContent {
     Editor(Entity<Editor>),
     /// A file the editor cannot show, and why.
     Notice(SharedString),
+    /// A comparison (`DiffVirtualFile`'s `DiffEditorViewerFileEditor`).
+    Diff(DiffTab),
+}
+
+/// A comparison tab's viewer, the changes it moves between (`ChangeDiffRequestChain`), and its
+/// subscriptions (Go to Change, Jump to Source).
+struct DiffTab {
+    view: Entity<crate::clipboard_diff::ClipboardDiff>,
+    source: DiffSource,
+    chain: Vec<crate::change_diff::ChangeRequest>,
+    /// Each side's file, which the navigation bar shows for the current side (the viewer's
+    /// `VIRTUAL_FILE`).
+    files: [Option<DiffFile>; 2],
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
+/// A comparison side's file: its path, icon, and whether the side is that file in the work tree
+/// rather than a revision of it (a `LightVirtualFile`, outside the project).
+#[derive(Clone)]
+pub(crate) struct DiffFile {
+    pub path: PathBuf,
+    pub icon: &'static str,
+    pub local: bool,
+}
+
+impl DiffFile {
+    fn new(path: &Path, local: bool) -> Self {
+        Self { path: path.to_path_buf(), icon: file_icon_for(path), local }
+    }
+}
+
+/// Where a comparison tab comes from. A changes tree's diff preview has one tab, which follows the
+/// tree (`EditorTabDiffPreview.previewFile`); Show Diff opens a tab of its own each time
+/// (`ChainDiffVirtualFile`), as do the other comparisons.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DiffSource {
+    /// The Commit view's changes or staging area (`ChangesViewEditorDiffPreview`,
+    /// `GitStageEditorDiffPreview`).
+    Commit,
+    /// The Git log's changes (`VcsLogEditorDiffPreview`).
+    Log,
+    /// `ShowDiffAction`'s chain.
+    Chain,
+}
+
+impl DiffSource {
+    /// The preview's tab, kept as the preview changes; none for a chain, which gets a new tab.
+    fn preview(self) -> Option<&'static str> {
+        match self {
+            Self::Commit => Some("Commit"),
+            Self::Log => Some("Repository Diff"),
+            Self::Chain => None,
+        }
+    }
+
+    /// The tab's name (`getEditorTabName`): a preview's is VcsBundle
+    /// `commit.editor.diff.preview.title` or VcsLogBundle `vcs.log.diff.preview.editor.tab.name`
+    /// with the change's file name (`Wrapper.getPresentableName`); a chain's is its request's title
+    /// (`ChainDiffVirtualFile`).
+    fn title(self, request: &crate::change_diff::ChangeRequest) -> String {
+        match self.preview() {
+            Some(prefix) => format!("{prefix}: {}", request.file_name()),
+            None => request.title(),
+        }
+    }
+}
+
+/// The path a comparison tab has among the tabs (its `DiffVirtualFile`): no file has it.
+fn diff_key(name: &str) -> PathBuf {
+    PathBuf::from(format!("diff:{name}"))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -73,11 +146,18 @@ struct EditorTab {
     preview: bool,
     path: PathBuf,
     name: SharedString,
+    /// The file type's icon (`FileTypeManager`'s type, detected once from the content when the
+    /// extension doesn't tell it).
+    icon: &'static str,
     content: TabContent,
     stamp: Option<FileStamp>,
 }
 
 impl EditorTab {
+    fn is_diff(&self) -> bool {
+        matches!(self.content, TabContent::Diff(_))
+    }
+
     /// Only load a document for a new tab. Explicitly opening a preview must
     /// keep its editor, caret and undo stack.
     fn open(
@@ -117,6 +197,7 @@ impl EditorTab {
                         pinned: false,
                         mirrors: Default::default(),
                         file: None,
+                        icon: file_icon_for(&path),
                         path,
                         name: name.into(),
                         content,
@@ -150,21 +231,18 @@ pub struct EditorArea {
     tabs: Vec<EditorTab>,
     active: Option<usize>,
     focus_handle: FocusHandle,
-    /// The text or gutter popup while it shows.
-    comparison: Option<Entity<crate::clipboard_diff::ClipboardDiff>>,
     line_status: line_status::LineStatusBases,
-    /// The changes the comparison moves between (`ChangeDiffRequestChain`), and its subscription.
-    change_chain: Vec<crate::change_diff::ChangeRequest>,
-    _chain_subscription: Option<gpui::Subscription>,
-    /// The comparison's Jump to Source.
-    _jump_subscription: Option<gpui::Subscription>,
+    /// The comparison tabs opened, which names the next one's tab.
+    diffs_opened: usize,
+    /// The change each comparison tab was last asked to show while its texts load: a later
+    /// request replaces an earlier one.
+    diffs_requested: std::collections::HashMap<PathBuf, (Vec<crate::change_diff::ChangeRequest>, usize)>,
     /// The change markers' commit field: its message, kept between popups, and each file's
     /// amend state and width (`CommitChunkService`'s components, one per tracker).
     pub(crate) chunk_commit: crate::line_status_popup::ChunkCommitState,
     /// The open change marker popup, a hint in the window (`LineStatusMarkerPopupService`'s
     /// `LightweightHint`, forced lightweight).
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
-    comparison_active: bool,
     context_menu: ContextMenu,
     find_files: Option<Entity<crate::find_files::FindFiles>>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
@@ -186,6 +264,8 @@ pub enum EditorAreaEvent {
         index: usize,
         position: gpui::Point<Pixels>,
     },
+    /// Escape closed a diff preview, whose tree takes the focus back.
+    PreviewClosed(DiffSource),
     /// A file action was chosen in an editor's popup menu, for its file.
     FileAction {
         id: gpui::SharedString,
@@ -220,14 +300,11 @@ impl EditorArea {
             tabs: Vec::new(),
             active: None,
             focus_handle: cx.focus_handle(),
-            comparison: None,
             line_status: Default::default(),
-            change_chain: Vec::new(),
-            _chain_subscription: None,
-            _jump_subscription: None,
+            diffs_opened: 0,
+            diffs_requested: Default::default(),
             chunk_commit: Default::default(),
             line_status_popup: None,
-            comparison_active: false,
             context_menu: ContextMenu::default(),
             find_files: None,
             closed: Vec::new(),
@@ -237,20 +314,70 @@ impl EditorArea {
         }
     }
 
-    /// Shows the change at `index` of `chain` in the comparison tab (`ShowDiffAction` with
-    /// `ChangeDiffRequestChain`): its toolbar moves to the other changes. The local side follows
-    /// the file's open editor, if it has one.
+    /// Shows the change at `index` of `chain` in a comparison tab: its preview's for a changes
+    /// tree, or a new one for Show Diff (`ShowDiffAction` with `ChangeDiffRequestChain`). Its
+    /// toolbar moves to the other changes. The local side follows the file's open editor, if it
+    /// has one.
     pub(crate) fn show_change_diff(
         &mut self,
         chain: Vec<crate::change_diff::ChangeRequest>,
         index: usize,
+        source: DiffSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.diff_key(source);
+        self.load_change_diff(key, source, chain, index, true, window, cx);
+    }
+
+    /// A changes tree's diff preview follows the tree (`TreeHandlerDiffRequestProcessor`'s
+    /// selection and model updates): while its tab is open, it shows the tree's change.
+    pub(crate) fn update_preview(
+        &mut self,
+        chain: Vec<crate::change_diff::ChangeRequest>,
+        index: usize,
+        source: DiffSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = source.preview() else { return };
+        let key = diff_key(name);
+        if !self.tabs.iter().any(|tab| tab.path == key) {
+            return;
+        }
+        // `ChangeViewDiffRequestProcessor.refresh`: the same change stays as it is.
+        if chain.is_empty() || self.diffs_requested.get(&key).is_some_and(|(old, at)| *old == chain && *at == index) {
+            return;
+        }
+        self.load_change_diff(key, source, chain, index, false, window, cx);
+    }
+
+    /// A new comparison tab's path, or its preview's.
+    fn diff_key(&mut self, source: DiffSource) -> PathBuf {
+        match source.preview() {
+            Some(name) => diff_key(name),
+            None => {
+                self.diffs_opened += 1;
+                diff_key(&self.diffs_opened.to_string())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_change_diff(
+        &mut self,
+        key: PathBuf,
+        source: DiffSource,
+        chain: Vec<crate::change_diff::ChangeRequest>,
+        index: usize,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(request) = chain.get(index).cloned() else { return };
+        self.diffs_requested.insert(key.clone(), (chain.clone(), index));
         let count = chain.len();
         let counter = crate::change_diff::counter(&chain, index);
-        self.change_chain = chain;
         let local =
             request.after.as_ref().filter(|(revision, _)| *revision == crate::change_diff::Revision::Local).and_then(|(_, path)| {
                 self.tabs.iter().find_map(|tab| match &tab.content {
@@ -266,9 +393,12 @@ impl EditorArea {
         cx.spawn_in(window, async move |this, cx| {
             let loaded = task.await;
             this.update_in(cx, |this, window, cx| match loaded {
+                // A later request for the tab, or its closing, replaces this one.
+                _ if this.diffs_requested.get(&key).is_none_or(|(latest, at)| *latest != chain || *at != index)
+                    || (!focus && !this.tabs.iter().any(|tab| tab.path == key)) => {}
                 Ok(texts) => {
                     let titles = request.side_titles();
-                    let title = request.title();
+                    let title = source.title(&request);
                     let place = crate::clipboard_diff::ChainPlace {
                         chain: (index, count),
                         counter,
@@ -276,16 +406,25 @@ impl EditorArea {
                         included: request.included,
                         paths: request.title_paths(),
                     };
-                    let diff =
+                    let view =
                         cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, texts, local.as_ref(), place, window, cx));
-                    this._chain_subscription =
-                        Some(cx.subscribe_in(&diff, window, |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
-                            let chain = std::mem::take(&mut this.change_chain);
-                            this.show_change_diff(chain, event.0, window, cx);
-                        }));
-                    this.comparison = Some(diff);
-                    this.watch_comparison(window, cx);
-                    this.activate(this.tabs.len(), window, cx);
+                    let go_to = {
+                        let key = key.clone();
+                        cx.subscribe_in(&view, window, move |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
+                            let chain = this.tabs.iter().find(|tab| tab.path == key).and_then(|tab| match &tab.content {
+                                TabContent::Diff(diff) => Some(diff.chain.clone()),
+                                _ => None,
+                            });
+                            if let Some(chain) = chain {
+                                this.load_change_diff(key.clone(), source, chain, event.0, true, window, cx);
+                            }
+                        })
+                    };
+                    let jump = this.jump_to_source(&view, window, cx);
+                    let files = [&request.before, &request.after].map(|side| {
+                        side.as_ref().map(|(revision, path)| DiffFile::new(path, *revision == crate::change_diff::Revision::Local))
+                    });
+                    this.put_diff(key, DiffTab { view, source, chain, files, _subscriptions: vec![go_to, jump] }, focus, window, cx);
                 }
                 // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
                 Err(error) => log::error!("Can't load revision content: {error}"),
@@ -295,22 +434,94 @@ impl EditorArea {
         .detach();
     }
 
+    /// Shows a comparison in the tab with path `key`, opening one after the current tab as a file
+    /// opens (`DiffEditorTabFilesManager.showDiffFile`), and selects it, or only updates its
+    /// content when `focus` is false.
+    fn put_diff(&mut self, key: PathBuf, diff: DiffTab, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let name = diff.view.read(cx).title.clone();
+        let index = match self.tabs.iter().position(|tab| tab.path == key) {
+            Some(index) => {
+                self.tabs[index].content = TabContent::Diff(diff);
+                self.tabs[index].name = name;
+                index
+            }
+            None => {
+                let side = self.side();
+                let content = TabContent::Diff(diff);
+                let index = EditorTab::open(&mut self.tabs, side, self.active, key, false, move |_| content);
+                self.tabs[index].name = name;
+                self.tabs[index].icon = DIFF_ICON;
+                self.normalize_groups();
+                index
+            }
+        };
+        if focus {
+            self.activate(index, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Opens a comparison that isn't a change's in a new tab, `files` its sides' files.
+    fn show_diff(
+        &mut self,
+        view: Entity<crate::clipboard_diff::ClipboardDiff>,
+        files: [Option<&Path>; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.diff_key(DiffSource::Chain);
+        let jump = self.jump_to_source(&view, window, cx);
+        let files = files.map(|path| path.map(|path| DiffFile::new(path, true)));
+        self.put_diff(
+            key,
+            DiffTab { view, source: DiffSource::Chain, chain: Vec::new(), files, _subscriptions: vec![jump] },
+            true,
+            window,
+            cx,
+        );
+    }
+
     /// Opens the file the comparison's Jump to Source names (`OpenInEditorAction`), the caret at
     /// the start of its line.
-    fn watch_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(diff) = self.comparison.clone() else { return };
-        self._jump_subscription =
-            Some(cx.subscribe_in(&diff, window, |this, _, event: &crate::clipboard_diff::JumpToSource, window, cx| {
-                this.remember(cx);
-                this.open(event.0.clone(), window, cx);
-                if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
-                    let line = event.1;
-                    editor.update(cx, |editor, cx| {
-                        let offset = editor.document().char_index(line, 0);
-                        editor.select_range(offset, offset, cx);
-                    });
-                }
-            }));
+    fn jump_to_source(
+        &mut self,
+        view: &Entity<crate::clipboard_diff::ClipboardDiff>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Subscription {
+        cx.subscribe_in(view, window, |this, _, event: &crate::clipboard_diff::JumpToSource, window, cx| {
+            this.remember(cx);
+            this.open(event.0.clone(), window, cx);
+            if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
+                let line = event.1;
+                editor.update(cx, |editor, cx| {
+                    let offset = editor.document().char_index(line, 0);
+                    editor.select_range(offset, offset, cx);
+                });
+            }
+        })
+    }
+
+    /// The selected tab's comparison, in the main window.
+    fn active_diff(&self) -> Option<usize> {
+        self.active.filter(|&index| self.tabs.get(index).is_some_and(EditorTab::is_diff))
+    }
+
+    /// Escape in a comparison (`DiffEditorEscapeAction`, a preview's `handleEscapeKey`) closes
+    /// its tab; a preview gives the focus back to its tree.
+    fn close_diff(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let source = match self.tabs.get(index).map(|tab| &tab.content) {
+            Some(TabContent::Diff(diff)) => diff.source,
+            _ => DiffSource::Chain,
+        };
+        self.close(index, cx);
+        if source.preview().is_some() {
+            cx.emit(EditorAreaEvent::PreviewClosed(source));
+            cx.notify();
+        } else {
+            self.focus_active(window, cx);
+        }
     }
 
     pub(crate) fn compare(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -322,9 +533,8 @@ impl EditorArea {
         let a = a.clone();
         self.open(right.clone(), window, cx);
         let Some(TabContent::Editor(b)) = self.active.map(|i| &self.tabs[i].content) else { return };
-        self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::files(&right, b, &left, &a, window, cx)));
-        self.watch_comparison(window, cx);
-        self.activate(self.tabs.len(), window, cx);
+        let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::files(&right, b, &left, &a, window, cx));
+        self.show_diff(view, [Some(&left), Some(&right)], window, cx);
     }
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.location(cx).is_some_and(|(p, _)| p != path) {
@@ -394,7 +604,6 @@ impl EditorArea {
         if matches!(mode, OpenMode::Focus) {
             self.activate(index, window, cx);
         } else {
-            self.comparison_active = false;
             self.select_group(index);
             cx.notify();
         }
@@ -552,12 +761,6 @@ impl EditorArea {
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // `trackFileEditorChange`: another tab closes the marker popup.
         self.close_line_status_popup(cx);
-        self.comparison_active = index == self.tabs.len() && self.comparison.is_some();
-        if self.comparison_active {
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
-            return;
-        }
         self.select_group(index);
         match self.tabs.get(index).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
@@ -574,12 +777,18 @@ impl EditorArea {
             return;
         }
         let tab = self.tabs.remove(index);
-        if self.tabs.is_empty() {
-            self.comparison = None;
-            self.comparison_active = false;
+        self.diffs_requested.remove(&tab.path);
+        // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`).
+        if !tab.is_diff() {
+            self.closed.retain(|old| old.path != tab.path || old.side != tab.side);
+            self.closed.push(ClosedTab {
+                path: tab.path,
+                side: tab.side,
+                index,
+                pinned: tab.pinned,
+                view: workspace::view(&tab.content, cx),
+            });
         }
-        self.closed.retain(|old| old.path != tab.path || old.side != tab.side);
-        self.closed.push(ClosedTab { path: tab.path, side: tab.side, index, pinned: tab.pinned, view: workspace::view(&tab.content, cx) });
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active == index && self.tabs.iter().any(|t| t.in_side(tab.side)) => {
@@ -708,7 +917,7 @@ impl EditorArea {
     /// Closes the editors of deleted files, unsaved changes and all, as `FileEditorManagerImpl`
     /// closes a file's editors before its deletion.
     pub(crate) fn close_missing(&mut self, cx: &mut Context<Self>) {
-        while let Some(index) = self.tabs.iter().position(|tab| !tab.path.exists()) {
+        while let Some(index) = self.tabs.iter().position(|tab| !tab.is_diff() && !tab.path.exists()) {
             self.close(index, cx);
         }
     }
@@ -735,6 +944,7 @@ impl EditorArea {
                 tab.record(self.recovery_dir.as_deref(), cx);
             }
             tab.name = tab.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
+            tab.icon = file_icon_for(&tab.path);
         }
         cx.notify();
     }
@@ -878,22 +1088,14 @@ impl EditorArea {
             self.close_floating(side, window, cx);
             return;
         }
-        if index == self.tabs.len() {
-            self.comparison = None;
-            self.comparison_active = false;
-            self.focus_active(window, cx);
-        } else {
-            if self.close_view(index, window, cx) {
-                return;
-            }
-            if !self.save_one(index, window, cx) {
-                return;
-            }
-            self.close(index, cx);
-            if !self.comparison_active {
-                self.focus_active(window, cx)
-            }
+        if self.close_view(index, window, cx) {
+            return;
         }
+        if !self.save_one(index, window, cx) {
+            return;
+        }
+        self.close(index, cx);
+        self.focus_active(window, cx)
     }
 
     pub(crate) fn perform_goto_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -934,9 +1136,9 @@ impl EditorArea {
     }
 
     fn perform(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.comparison_active && self.floating_side(window).is_none() {
+        if let Some(index) = self.active_diff().filter(|_| self.floating_side(window).is_none()) {
             if matches!(action.id.as_ref(), "CloseContent" | "EditorEscape") {
-                self.close_label(self.tabs.len(), window, cx)
+                self.close_diff(index, window, cx)
             } else {
                 cx.propagate()
             }
@@ -953,9 +1155,9 @@ impl EditorArea {
             "PasteMultiple" => jolt_ui::clipboard::choose(window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
-                self.comparison = Some(cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, window, cx)));
-                self.watch_comparison(window, cx);
-                self.activate(self.tabs.len(), window, cx);
+                let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, window, cx));
+                let path = tab.path.clone();
+                self.show_diff(view, [None, Some(&path)], window, cx);
             }
             "ReplaceInPath" | "FindInPath" | "FindSelectionInPath" => {
                 let query = match &tab.content {
@@ -1029,9 +1231,49 @@ impl EditorArea {
     }
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
+    /// The selected tab's file from the project's folder; none for a comparison.
     pub fn active_path(&self) -> Option<&Path> {
-        let tab = self.tabs.get(self.active?)?;
+        let tab = self.tabs.get(self.active?).filter(|tab| !tab.is_diff())?;
         Some(tab.path.strip_prefix(&self.root).unwrap_or(&tab.path))
+    }
+
+    /// The selected tab's file for the navigation bar: its own, or the file of a comparison's
+    /// current side (the other side's when that one has none).
+    pub(crate) fn active_file(&self, cx: &App) -> Option<DiffFile> {
+        let tab = self.tabs.get(self.active?)?;
+        match &tab.content {
+            TabContent::Diff(diff) => {
+                let side = diff.view.read(cx).current_side(cx).min(1);
+                diff.files[side].clone().or_else(|| diff.files[1 - side].clone())
+            }
+            _ => Some(DiffFile { path: tab.path.clone(), icon: tab.icon, local: true }),
+        }
+    }
+
+    /// The selected tab, by its file (a comparison's own path).
+    pub(crate) fn active_tab(&self) -> Option<&Path> {
+        self.tabs.get(self.active?).map(|tab| tab.path.as_path())
+    }
+
+    /// The selected tab's part of the frame's title (`PlatformFrameTitleBuilder.getFileTitle`): its
+    /// tab title (`EditorTabPresentationUtil.getEditorTabTitle`, a comparison's own), or for a file
+    /// outside the project its path from the home folder (`FileUtil.getLocationRelativeToUserHome`).
+    pub(crate) fn file_title(&self, cx: &App) -> Option<String> {
+        let tab = self.tabs.get(self.active?)?;
+        if tab.is_diff() || tab.path.starts_with(&self.root) {
+            // `VirtualFile.getPresentableName`: without a known extension when tabs hide them.
+            let name = if TabOptions::get(cx).extensions || tab.is_diff() {
+                tab.name.to_string()
+            } else {
+                Path::new(tab.name.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            };
+            return Some(name);
+        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        Some(match home.as_deref().and_then(|home| tab.path.strip_prefix(home).ok()) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => tab.path.display().to_string(),
+        })
     }
 
     pub(crate) fn tab_context(&self, index: usize, cx: &App) -> Option<crate::context_menus::TabContext> {
@@ -1067,16 +1309,14 @@ impl EditorArea {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let options = TabOptions::get(cx);
-        let original = match tab {
-            Some(t) => t.name.clone(),
-            None => self.comparison.as_ref().expect("diff tab").read(cx).title.clone(),
-        };
-        let name = if options.extensions || tab.is_none() {
+        let diff = tab.is_some_and(EditorTab::is_diff);
+        let original = tab.map(|t| t.name.clone()).unwrap_or_default();
+        let name = if options.extensions || diff {
             original.clone()
         } else {
             SharedString::from(Path::new(original.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned())
         };
-        let selected = if self.comparison_active && side == self.side() { tab.is_none() } else { self.selected(side) == Some(index) };
+        let selected = self.selected(side) == Some(index);
         let group = SharedString::from(format!("editor-tab-{side}-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
         let geometry = TabGeometry::new(&name, TabKind::Strip { preview, badge: tab.is_some_and(|t| t.pinned || t.dirty()) }, window, cx);
@@ -1087,7 +1327,7 @@ impl EditorArea {
             Some(status) => crate::commit_view::status_color(status, theme),
             None => text,
         };
-        let file = if tab.is_none() { "expui/vcs/diff.svg" } else { file_icon(&original) };
+        let file = tab.map_or(DIFF_ICON, |tab| tab.icon);
         let label = geometry.content(name.clone(), file, text, (!selected).then_some(group.clone()), cx);
         let pill = jolt_ui::islands_tab::pill(
             editor_tabs::row_height(theme),
@@ -1223,8 +1463,8 @@ impl EditorArea {
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let vertical = TabOptions::get(cx).vertical();
-        let tabs: Vec<_> = (0..self.tabs.len() + usize::from(self.comparison.is_some()))
-            .filter(|&i| self.tabs.get(i).map_or(self.side() == side, |t| t.in_side(side)))
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .filter(|&i| self.tabs[i].in_side(side))
             .map(|index| self.render_tab(index, side, active, window, cx))
             .collect();
         div()
@@ -1380,10 +1620,12 @@ impl Render for EditorArea {
                 }),
             )
             .track_focus(&self.focus_handle)
-            .when(self.comparison_active, |d| {
+            .when(self.active_diff().is_some(), |d| {
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_label(this.tabs.len(), window, cx);
+                    if event.keystroke.key == "escape"
+                        && let Some(index) = this.active_diff()
+                    {
+                        this.close_diff(index, window, cx);
                         cx.stop_propagation();
                     }
                 }))

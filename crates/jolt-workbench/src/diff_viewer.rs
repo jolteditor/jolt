@@ -710,6 +710,11 @@ impl SimpleDiffViewer {
 
     /// The current side's caret line, which Jump to Source opens on the right side's file
     /// (`getNavigatable`): the right side's own, or the left's carried over.
+    /// The side of the editor last focused.
+    pub fn current_side(&self) -> usize {
+        self.current
+    }
+
     pub fn source_line(&self, cx: &App) -> usize {
         let line = self.caret_line(cx);
         if self.current == 1 { line } else { self.transfer_line(0, line, cx) }

@@ -408,7 +408,7 @@ impl LineStatusPopup {
         let relative = path.strip_prefix(repository.root()).unwrap_or(&path).to_path_buf();
         let change = jolt_git::Change { path: relative, status: jolt_git::FileStatus::Modified, old_path: None };
         let request = crate::change_diff::ChangeRequest::local(repository.root(), &change, repository.head().as_deref());
-        self.owner.update(cx, |area, cx| area.show_change_diff(vec![request], 0, window, cx)).ok();
+        self.owner.update(cx, |area, cx| area.show_change_diff(vec![request], 0, crate::editor_area::DiffSource::Chain, window, cx)).ok();
     }
 
     /// `CopyLineStatusRangeAction`: the base's lines of the range.

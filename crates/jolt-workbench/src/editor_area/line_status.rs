@@ -133,7 +133,7 @@ impl EditorArea {
     /// again (`LineStatusTrackerManager` on `VcsBaseContentProviderListener`).
     pub(super) fn reload_line_status_bases(&mut self, cx: &mut Context<Self>) {
         self.line_status.bases.clear();
-        let mut paths: Vec<PathBuf> = self.tabs.iter().map(|tab| tab.path.clone()).collect();
+        let mut paths: Vec<PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect();
         paths.dedup();
         for path in paths {
             self.refresh_line_status(&path, cx);

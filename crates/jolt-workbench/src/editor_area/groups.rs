@@ -350,7 +350,9 @@ impl EditorArea {
         if let Some(t) = self.tabs.get(i) {
             let local = self.tabs[..i].iter().filter(|other| other.in_side(t.side)).count();
             self.groups.scroll.entry(t.side).or_default().scroll_to_item(local);
-            self.history.visit(&t.path);
+            if !t.is_diff() {
+                self.history.visit(&t.path);
+            }
             self.groups.selected.insert(t.side, t.path.clone());
             self.active = Some(i);
         }
@@ -570,18 +572,14 @@ impl EditorArea {
     }
     pub(super) fn pane(&self, side: usize, window: &Window, cx: &Context<Self>) -> Div {
         let selected = self.selected(side);
-        let diff = self.comparison.as_ref().filter(|_| self.comparison_active && self.side() == side);
-        let content = if let Some(diff) = diff {
-            diff.clone().into_any_element()
-        } else {
-            match selected.map(|i| {
-                let t = &self.tabs[i];
-                if side == t.side { &t.content } else { &t.mirrors[&side] }
-            }) {
-                Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
-                Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
-                None => self.render_empty(cx).into_any_element(),
-            }
+        let content = match selected.map(|i| {
+            let t = &self.tabs[i];
+            if side == t.side { &t.content } else { &t.mirrors[&side] }
+        }) {
+            Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
+            Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
+            Some(TabContent::Diff(diff)) => diff.view.clone().into_any_element(),
+            None => self.render_empty(cx).into_any_element(),
         };
         let options = TabOptions::get(cx);
         div().size_full().min_h_0().min_w_0().child(
@@ -598,7 +596,7 @@ impl EditorArea {
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
-                .when(!options.hidden() && (selected.is_some() || diff.is_some()), |d| d.child(self.render_tab_row(side, window, cx)))
+                .when(!options.hidden() && selected.is_some(), |d| d.child(self.render_tab_row(side, window, cx)))
                 .child(
                     div()
                         .flex_1()
@@ -630,7 +628,6 @@ impl EditorArea {
                                 {
                                     this.choose_side(i, side);
                                     this.select_group(i);
-                                    this.comparison_active = false;
                                     cx.notify();
                                 }
                             }),

@@ -41,7 +41,7 @@ impl EditorArea {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .filter(|t| !t.preview)
+            .filter(|t| !t.preview && !t.is_diff())
             .map(|t| {
                 let mirrors: Vec<_> = t.mirrors.iter().map(|(n, c)| (n, view(c, cx))).collect();
                 json!({

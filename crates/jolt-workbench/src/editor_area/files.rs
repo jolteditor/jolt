@@ -73,11 +73,12 @@ impl EditorArea {
             Some(n) => self.selected(n),
             None => self.active,
         };
-        let Some(tab) = index.and_then(|i| self.tabs.get(i)) else { return vec![] };
+        // A comparison isn't a text editor, whose state the widgets show (`StatusBarUtil.getCurrentTextEditor`).
+        let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| !tab.is_diff()) else { return vec![] };
         let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
         let position = match content {
             TabContent::Editor(editor) => editor.read(cx).position_text(),
-            TabContent::Notice(_) => String::new(),
+            TabContent::Notice(_) | TabContent::Diff(_) => String::new(),
         };
         let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
         let mut widgets = vec![
@@ -288,7 +289,7 @@ impl EditorArea {
             let disk_text = disk.as_deref().and_then(jolt_editor::document::decode).map(|doc| doc.contents()).unwrap_or_default();
             let editor = match &tab.content {
                 TabContent::Editor(editor) => Some(editor.clone()),
-                TabContent::Notice(_) => None,
+                TabContent::Notice(_) | TabContent::Diff(_) => None,
             };
             self.prompting = true;
             let weak = cx.weak_entity();
@@ -373,7 +374,7 @@ impl EditorArea {
         let mut deleted = Vec::new();
         for index in 0..self.tabs.len() {
             let tab = &self.tabs[index];
-            if !paths.is_empty() && !paths.iter().any(|p| tab.path.starts_with(p)) {
+            if tab.is_diff() || (!paths.is_empty() && !paths.iter().any(|p| tab.path.starts_with(p))) {
                 continue;
             }
             let current = stamp(&tab.path);

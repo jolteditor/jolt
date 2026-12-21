@@ -301,6 +301,7 @@ pub struct GitLogView {
 }
 
 impl gpui::EventEmitter<crate::commit_view::ShowDiff> for GitLogView {}
+impl gpui::EventEmitter<crate::commit_view::PreviewChange> for GitLogView {}
 
 impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -393,6 +394,7 @@ impl GitLogView {
             // A double click or Enter (`setDoubleClickAndEnterKeyHandler`): the diff, when there
             // is one to show (`canShowDiff`).
             jolt_ui::tree::TreeEvent::Activated(_) => this.show_diff(cx),
+            jolt_ui::tree::TreeEvent::SelectionChanged(_) => this.update_preview(cx),
             _ => {}
         })
         .detach();
@@ -1017,6 +1019,7 @@ impl GitLogView {
                     tree.set_roots(roots, cx);
                     tree.expand_all(cx);
                 });
+                self.update_preview(cx);
             }
             None => {
                 self.selected_changes = None;
@@ -2319,8 +2322,28 @@ impl GitLogView {
     /// under the selected nodes in the tree's order when there are several, else all of them from
     /// the first selected one.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = &self.repository else { return };
-        let Some(nodes) = self.selected_changes.as_deref() else { return };
+        if let Some((chain, index)) = self.diff_chain(cx) {
+            cx.emit(crate::commit_view::ShowDiff(chain, index));
+        }
+    }
+
+    /// Focuses the changes tree, as the diff preview gives it the focus back.
+    pub(crate) fn focus_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&gpui::Focusable::focus_handle(&self.changes_tree, cx), cx);
+    }
+
+    /// Lets the diff preview follow the changes' selection and the shown commits' changes
+    /// (`VcsLogEditorDiffPreview`'s tracker), if it is open.
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some((chain, index)) = self.diff_chain(cx) {
+            cx.emit(crate::commit_view::PreviewChange(chain, index));
+        }
+    }
+
+    /// The chain Show Diff opens.
+    fn diff_chain(&self, cx: &App) -> Option<(Vec<crate::change_diff::ChangeRequest>, usize)> {
+        let repository = self.repository.as_ref()?;
+        let nodes = self.selected_changes.as_deref()?;
         let paths = |node: &stage_tree::Node| node.all_files().into_iter().map(|file| file.path.clone()).collect::<Vec<_>>();
         let all: Vec<PathBuf> = nodes.iter().flat_map(paths).collect();
         let tree = self.changes_tree.read(cx);
@@ -2343,9 +2366,7 @@ impl GitLogView {
             .filter_map(|path| self.commit_changes.iter().find(|change| change.as_change().path == *path))
             .map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change))
             .collect();
-        if !chain.is_empty() {
-            cx.emit(crate::commit_view::ShowDiff(chain, index.min(list.len().saturating_sub(1))));
-        }
+        (!chain.is_empty()).then(|| (chain, index.min(list.len().saturating_sub(1))))
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -45,11 +45,10 @@ use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 use crate::commit_view::CommitView;
 use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
 use crate::context_menus::{self, ChangesContext, ChangesNode, FileContext, StageContext};
-use crate::editor_area::EditorArea;
+use crate::editor_area::{DiffSource, EditorArea};
 use crate::island::{editor_island, island};
 use crate::log_view::GitLogView;
 use crate::main_toolbar::{self, MainToolbarModel};
-use crate::project_view::file_icon;
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::status_bar::{self, Crumb};
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
@@ -86,6 +85,9 @@ pub struct Workbench {
     header_menu_tool: Option<&'static str>,
     /// A tool window dragged by its stripe button or header (`ToolWindowDragHelper`).
     stripe_drag: Option<stripe_drag::StripeDrag>,
+    /// The tab whose title the frame's shows, and the title as last set
+    /// (`ProjectFrameHelper.updateTitle`).
+    frame_title: Option<(Option<PathBuf>, String)>,
     /// The islands' areas as they last painted, by tool window id and `stripe_drag::EDITOR`: the
     /// components they stand for are these grown by the islands' frame (`ToolWindowPane.getComponentAt`).
     island_bounds: StripeBounds,
@@ -267,9 +269,14 @@ impl Workbench {
         let stage_menu = cx.subscribe_in(&commit_view, window, |this, _, event: &ShowStageMenu, window, cx| {
             this.show_stage_menu(event.position, window, cx);
         });
+        // The Commit view's diff preview (`ChangesViewEditorDiffPreview`), which follows its tree.
         let commit_diff = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
             let (chain, index) = (event.0.clone(), event.1);
-            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
+            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Commit, window, cx));
+        });
+        let commit_preview = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::PreviewChange, window, cx| {
+            let (chain, index) = (event.0.clone(), event.1);
+            this.editors.update(cx, |editors, cx| editors.update_preview(chain, index, DiffSource::Commit, window, cx));
         });
         let commit_rollback = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::Rollback, window, cx| {
             let repository = jolt_git::Repository::discover(&this.root);
@@ -393,9 +400,14 @@ impl Workbench {
                 this.toolbar_popup = Some(popup);
             }
         });
+        // The log's diff preview (`VcsLogEditorDiffPreview`), which follows its changes.
         let log_diff = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
             let (chain, index) = (event.0.clone(), event.1);
-            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
+            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Log, window, cx));
+        });
+        let log_preview = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::PreviewChange, window, cx| {
+            let (chain, index) = (event.0.clone(), event.1);
+            this.editors.update(cx, |editors, cx| editors.update_preview(chain, index, DiffSource::Log, window, cx));
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
@@ -404,6 +416,14 @@ impl Workbench {
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
             }
             crate::editor_area::EditorAreaEvent::TabContextMenu { index, position } => this.show_tab_menu(*index, *position, window, cx),
+            // `ChangesViewEditorDiffPreview.returnFocusToComponent` activates the Commit tool
+            // window; `VcsLogEditorDiffPreview.returnFocusToTree` gives the focus back to the
+            // changes it came from.
+            crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
+                DiffSource::Commit => this.activate("Commit", window, cx),
+                DiffSource::Log => this.log_view.update(cx, |view, cx| view.focus_changes(window, cx)),
+                DiffSource::Chain => {}
+            },
             crate::editor_area::EditorAreaEvent::FileAction { id, path } => {
                 let annotated = this.editors.read(cx).is_annotated(path, cx);
                 let context = FileContext::read(path, annotated, crate::VcsSettings::get(cx).staging_area);
@@ -442,6 +462,7 @@ impl Workbench {
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             header_menu_tool: None,
             stripe_drag: None,
+            frame_title: None,
             island_bounds: Default::default(),
             stripe_press: None,
             toolbar_popup: None,
@@ -459,7 +480,9 @@ impl Workbench {
                 editors_changed,
                 commit_open,
                 commit_diff,
+                commit_preview,
                 log_diff,
+                log_preview,
                 commit_rollback,
                 commit_push,
                 log_requests,
@@ -2174,9 +2197,10 @@ impl Workbench {
                         this.show_rollback(vcs.repository.clone(), paths, window, cx);
                     }
                 }
-                // `ShowDiffAction` and `ShowStandaloneDiffAction`: the first selected change; the
-                // comparison tab is the only one, so both open it there.
+                // `ShowDiffAction` opens the diff preview (`DiffPreview.performDiffAction`),
+                // `ShowStandaloneDiffAction` a tab of its own, from the first selected change.
                 "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                    let source = if id == "Diff.ShowDiff" { DiffSource::Commit } else { DiffSource::Chain };
                     let view = this.commit_view.read(cx);
                     let root = context.file.vcs.as_ref().map(|vcs| vcs.repository.root().to_path_buf());
                     let selected: Vec<PathBuf> = root
@@ -2184,7 +2208,7 @@ impl Workbench {
                         .unwrap_or_default();
                     let (chain, index) = view.diff_chain(&selected);
                     if !chain.is_empty() {
-                        this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, window, cx));
+                        this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, source, window, cx));
                     }
                 }
                 // `ChangesViewPopupJumpToSourceAction`: the file in the editor.
@@ -2259,13 +2283,15 @@ impl Workbench {
                             this.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
                         }
                     }
-                    // `GitStageShowDiffAction`: the first selected file's two-sided comparison.
+                    // `GitStageShowDiffAction`: the first selected file's two-sided comparison, in
+                    // the staging area's diff preview (`GitStageEditorDiffPreview`) or a tab of its own.
                     "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                        let source = if id == "Diff.ShowDiff" { DiffSource::Commit } else { DiffSource::Chain };
                         let view = this.commit_view.read(cx);
                         let chain: Vec<_> =
                             files.iter().filter_map(|(kind, status, path)| view.stage_request(*kind, *status, path)).collect();
                         if !chain.is_empty() {
-                            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, 0, window, cx));
+                            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, 0, source, window, cx));
                         }
                     }
                     _ => log::info!("action {id} is not ported yet"),
@@ -2429,7 +2455,7 @@ impl Workbench {
                     && let Some(head) = vcs.repository.head()
                 {
                     let request = crate::change_diff::ChangeRequest::same_version(vcs.repository.root(), &vcs.relative, &head);
-                    self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, window, cx));
+                    self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, DiffSource::Chain, window, cx));
                 }
             }
             // `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
@@ -3848,14 +3874,24 @@ impl Workbench {
     }
 
     fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut crumbs = vec![Crumb { icon: nodes::MODULE_8X8, text: self.toolbar.project_name.clone() }];
-        let active_path = self.editors.read(cx).active_path().map(|path| path.to_path_buf());
-        if let Some(path) = &active_path {
-            let parts: Vec<String> = path.iter().map(|part| part.to_string_lossy().into_owned()).collect();
-            for (index, part) in parts.iter().enumerate() {
-                let icon = if index + 1 == parts.len() { file_icon(part) } else { nodes::FOLDER };
-                crumbs.push(Crumb { icon, text: part.clone().into() });
+        // `NavBarItemComponent.effectiveIcon`: the module's 8x8 icon (`isModuleContentRoot`), the
+        // file's, and none for the folders between them.
+        let mut crumbs = vec![Crumb { icon: Some(nodes::MODULE_8X8), text: self.toolbar.project_name.clone() }];
+        match self.editors.read(cx).active_file(cx) {
+            // A revision's file (a `LightVirtualFile`) is outside the project: its name alone.
+            Some(file) if !file.local => {
+                let name = file.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                crumbs = vec![Crumb { icon: Some(file.icon), text: name.into() }];
             }
+            Some(file) => {
+                let path = file.path.strip_prefix(&self.root).unwrap_or(&file.path);
+                let parts: Vec<String> = path.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+                for (index, part) in parts.iter().enumerate() {
+                    let icon = (index + 1 == parts.len()).then_some(file.icon);
+                    crumbs.push(Crumb { icon, text: part.clone().into() });
+                }
+            }
+            None => {}
         }
         // The editor widgets: caret position, line separator, encoding, indent.
         let widgets = self.editors.read(cx).status_widgets(None, cx);
@@ -4080,6 +4116,20 @@ impl Render for Workbench {
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
         self.commit_view.update(cx, |view, cx| view.set_last_active_file(active_file, cx));
+        // `ProjectFrameHelper.updateTitle`: the project's title, then the selected tab's, joined
+        // by an en dash (`appendTitlePart`). `EditorsSplitters` updates it as another tab is
+        // selected (`currentCompositeFlow`), so a diff preview showing another file keeps it.
+        let tab = self.editors.read(cx).active_tab().map(Path::to_path_buf);
+        if self.frame_title.as_ref().is_none_or(|(shown, _)| *shown != tab) {
+            let mut title = self.toolbar.project_name.to_string();
+            if let Some(file) = self.editors.read(cx).file_title(cx).filter(|file| !file.trim().is_empty()) {
+                title = if title.trim().is_empty() { file } else { format!("{title} \u{2013} {file}") };
+            }
+            if self.frame_title.as_ref().is_none_or(|(_, shown)| *shown != title) {
+                window.set_window_title(&title);
+            }
+            self.frame_title = Some((tab, title));
+        }
         // A drag gpui ended without a drop here (`processDragCancel`).
         if self.stripe_drag.is_some() && !cx.has_active_drag() {
             self.stripe_drag = None;

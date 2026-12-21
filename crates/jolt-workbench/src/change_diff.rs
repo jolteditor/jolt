@@ -23,7 +23,7 @@ pub(crate) enum Revision {
 
 /// A change to compare (`Change`): each side's revision and absolute path, `None` where the file
 /// doesn't exist.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeRequest {
     pub root: PathBuf,
     pub before: Option<(Revision, PathBuf)>,
@@ -52,6 +52,13 @@ pub(crate) fn counter(chain: &[ChangeRequest], index: usize) -> (usize, usize) {
 
 impl ChangeRequest {
     /// The file in the work tree the change's right side shows, which Jump to Source opens.
+    /// The changed file's name (`ChangesUtil.getFilePath`'s name: the file after the change, or
+    /// before it when it is gone).
+    pub(crate) fn file_name(&self) -> String {
+        let path = self.after.as_ref().or(self.before.as_ref()).map(|(_, path)| path.as_path());
+        path.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
     pub(crate) fn local_path(&self) -> Option<&Path> {
         self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
     }
