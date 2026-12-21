@@ -237,7 +237,11 @@ impl ExpandableItems {
         let owner_handle = owner.window_handle();
         let item_size = cell.size;
         let task = cx.open_window(options, move |window, cx| {
-            crate::popup_window::configure(window, crate::popup_window::PopupCornerType::None, None, cx);
+            // `MovablePopup`'s heavyweight `JWindow`: borderless and without a shadow
+            // (`myWindowShadow` stays false, so `Window.shadow` is false), which on macOS also
+            // leaves out the rim the window server draws around a shadowed window; the hint's
+            // own border is painted in its content, open at the cell's side.
+            crate::drag_image::make_popup(window, None, false, false, cx);
             let arc = item.arc;
             cx.new(|_| Hint { painter, shift, item_size, background, arc, owner: owner_handle, origin_in_owner })
         });
