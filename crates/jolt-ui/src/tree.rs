@@ -334,7 +334,9 @@ pub struct Tree<T: TreeId> {
     /// The hint showing the rest of a row cut off at the view's edge (`TreeExpandableItemsHandler`),
     /// where the hovered row is in the window, and the view's right edge there.
     expandable: crate::expandable_items::ExpandableItems,
-    hovered_row_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// The hovered row's bounds at its last paint, with the row they belong to: until the newly
+    /// hovered row paints, the bounds are the row hovered before.
+    hovered_row_bounds: Rc<std::cell::RefCell<Option<(T, gpui::Bounds<Pixels>)>>>,
     view_right: Option<Pixels>,
 }
 
@@ -1389,8 +1391,25 @@ impl<T: TreeId> Tree<T> {
     /// (`getPathBounds`) when it reaches past the view, while the window is active, rounded as
     /// the tree's selection (`Tree.ARC`), over the row's background (`DefaultTreeUI.setBackground`).
     fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(width), Some(view_right), Some(bounds)) = (self.cell_width.clone(), self.view_right, self.hovered_row_bounds.get())
-        else {
+        // `getPathBounds`: the hovered row's own bounds. Until it has painted, those recorded are
+        // another row's, so the hint waits for the next frame.
+        let recorded = self.hovered_row_bounds.borrow().clone();
+        let bounds = match recorded {
+            Some((id, bounds)) if self.hovered.as_ref() == Some(&id) => bounds,
+            _ => {
+                let next = self.hovered.clone();
+                if next.is_some() {
+                    cx.on_next_frame(window, move |this, window, cx| {
+                        if this.hovered == next {
+                            this.show_expanded(window, cx);
+                        }
+                    });
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        let (Some(width), Some(view_right)) = (self.cell_width.clone(), self.view_right) else {
             return;
         };
         let Some(index) = self.hovered.as_ref().and_then(|id| self.rows.iter().position(|row| &row.id == id)) else { return };
@@ -1507,6 +1526,7 @@ impl<T: TreeId> Tree<T> {
         let theme = cx.theme();
         let radius = tree::selection_radius(theme);
         let hover_id = row.id.clone();
+        let row_id_for_bounds = row.id.clone();
         let chevron_id = row.id.clone();
         div()
             .id(("tree-row", index))
@@ -1598,7 +1618,14 @@ impl<T: TreeId> Tree<T> {
             // Where the hovered row is, for its hint.
             .when(hovered, |row| {
                 let bounds = self.hovered_row_bounds.clone();
-                row.child(canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                let id = row_id_for_bounds.clone();
+                row.child(
+                    canvas(move |area, _, _| *bounds.borrow_mut() = Some((id.clone(), area)), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
             })
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 // A popup's selection follows the mouse.

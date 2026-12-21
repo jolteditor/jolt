@@ -306,7 +306,9 @@ pub struct GitLogView {
     /// hint showing the rest of it when it is cut off (`TableExpandableItemsHandler`), with the
     /// cell it expands and that cell's preferred width.
     hovered_cell: Option<(usize, usize)>,
-    hovered_cell_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    /// The hovered cell's bounds at its last paint, with the cell they belong to: until the newly
+    /// hovered cell paints, the bounds are the cell hovered before.
+    hovered_cell_bounds: std::rc::Rc<std::cell::Cell<Option<((usize, usize), gpui::Bounds<Pixels>)>>>,
     expandable: jolt_ui::expandable_items::ExpandableItems,
     expanded_cell: Option<(usize, usize, f32)>,
     /// The commits table's focus, which colors its selection as focused.
@@ -2837,10 +2839,9 @@ impl GitLogView {
             if std::mem::take(&mut self.graph_hand) {
                 cx.notify();
             }
-            // `IdeTooltipManager`'s mouse listener: a move elsewhere may hide the tooltip.
-            if self.label_tooltip.has_current() {
-                self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
-            }
+            // `IdeTooltipManager`'s mouse listener: a move where no tooltip is defined drops one
+            // waiting to show and may hide the one showing (`hideCurrent`).
+            self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
             return;
         };
         // `performMouseMove` with no graph element there: the labels' tooltip when the point is
@@ -2849,7 +2850,7 @@ impl GitLogView {
             if self.expanded_cell.is_none() && self.on_labels(row, x, window, cx) {
                 let size = self.refs_tooltip_size(row, window, cx);
                 self.label_tooltip.show(row as u64, position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
-            } else if self.label_tooltip.has_current() {
+            } else {
                 self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
             }
         }
@@ -2915,7 +2916,21 @@ impl GitLogView {
     /// window is active (`noIntersections`) and no column is dragged or resized.
     fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, view)) = self.hovered_cell else { return };
-        let Some(bounds) = self.hovered_cell_bounds.get() else { return };
+        // `getCellRect`: the hovered cell's own bounds. Until it has painted, those recorded are
+        // another cell's, so the hint waits for the next frame.
+        let bounds = match self.hovered_cell_bounds.get() {
+            Some((cell, bounds)) if cell == (index, view) => bounds,
+            _ => {
+                let next = self.hovered_cell;
+                cx.on_next_frame(window, move |this, window, cx| {
+                    if this.hovered_cell == next {
+                        this.show_expanded(window, cx);
+                    }
+                });
+                cx.notify();
+                return;
+            }
+        };
         if index >= self.commits.len() || !window.is_window_active() || self.header_drag.gesture().is_some() || self.resize_widths.is_some()
         {
             return;
@@ -3173,7 +3188,11 @@ impl GitLogView {
                         .when(self.hovered_cell == Some((index, view)), |cell| {
                             let bounds = self.hovered_cell_bounds.clone();
                             cell.child(
-                                canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+                                canvas(move |area, _, _| bounds.set(Some(((index, view), area))), |_, _, _, _| {})
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
                             )
                         });
                     let cell_div = if columns[view] == LogColumn::Commit && !resizing {
@@ -3357,9 +3376,10 @@ impl GitLogView {
         // the table's own), each context around the one before.
         let table = div()
             .id("log-table-focus")
-            // `IdeTooltipManager`'s `MOUSE_EXITED`: leaving the table takes its tooltip away at once.
+            // `IdeTooltipManager`'s `MOUSE_EXITED`: leaving the table takes its tooltip away at once,
+            // and drops one still waiting to show (`hideCurrent`'s `showRequests.tryEmit(null)`).
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                if !*hovered && this.label_tooltip.painted().is_some() {
+                if !*hovered {
                     this.label_tooltip.hide_now(false, |this: &mut Self| &mut this.label_tooltip, window, cx);
                 }
             }))
