@@ -45,6 +45,7 @@ impl Render for Detached {
             })
             .ok()
             .flatten();
+        let blocker = jolt_ui::dialog::input_blocker(window, cx);
         let theme = cx.theme();
         // `IslandsUICustomization.decorateAndReturnHolder`: the holder keeps its insets
         // (`Island.ToolWindow.insets`) in every mode, and paints the island border only for a
@@ -61,6 +62,7 @@ impl Render for Detached {
             .text_size(theme.ui_font_size)
             .text_color(window_theme::foreground(theme))
             .children(decorator)
+            .children(blocker)
     }
 }
 impl Workbench {

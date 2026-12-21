@@ -127,7 +127,7 @@ impl EditorArea {
                 journal.delete();
                 continue;
             }
-            if self.tabs.iter().any(|tab| tab.path == path && tab.dirty()) {
+            if self.entry(&path).is_some_and(EditorTab::dirty) {
                 continue;
             }
             self.open_at_path(path, OpenMode::Select, window, cx);
@@ -151,7 +151,7 @@ impl EditorArea {
 
     /// The files whose editors have unsaved changes.
     pub(crate) fn unsaved_paths(&self) -> Vec<PathBuf> {
-        self.tabs.iter().filter(|tab| tab.dirty()).map(|tab| tab.path.clone()).collect()
+        self.tabs.iter().chain(&self.documents).filter(|tab| tab.dirty()).map(|tab| tab.path.clone()).collect()
     }
 
     /// `FileDocumentManagerImpl.saveAllDocuments`: saves each unsaved document, the errors of
@@ -160,11 +160,11 @@ impl EditorArea {
     pub(crate) fn save_all(&mut self, automatic: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ok = true;
         let mut failures = Vec::new();
-        for i in 0..self.tabs.len() {
-            if automatic && self.tabs.get(i).and_then(|tab| tab.file.as_ref()).is_some_and(|s| s.recovered) {
+        for path in self.document_paths() {
+            if automatic && self.entry(&path).and_then(|tab| tab.file.as_ref()).is_some_and(|s| s.recovered) {
                 continue;
             }
-            match self.save_document(i, window, cx) {
+            match self.save_document(&path, window, cx) {
                 SaveOutcome::Saved => {}
                 SaveOutcome::Vetoed => ok = false,
                 SaveOutcome::Failed(path, error) => {
@@ -179,7 +179,8 @@ impl EditorArea {
 
     /// Saves one document (`saveDocument`); false when it stays unsaved.
     pub(super) fn save_one(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match self.save_document(i, window, cx) {
+        let Some(path) = self.tabs.get(i).map(|tab| tab.path.clone()) else { return true };
+        match self.save_document(&path, window, cx) {
             SaveOutcome::Saved => true,
             SaveOutcome::Vetoed => false,
             SaveOutcome::Failed(path, error) => {
@@ -194,8 +195,8 @@ impl EditorArea {
     /// queued conflict vetoes the save (`maySaveDocument`). The write replaces only the content
     /// the document was read from, or that Keep Memory Changes kept it over; another content
     /// there is a conflict too.
-    fn save_document(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
-        let Some(tab) = self.tabs.get(i) else { return SaveOutcome::Saved };
+    fn save_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
+        let Some(tab) = self.entry(path) else { return SaveOutcome::Saved };
         if !tab.dirty() {
             return SaveOutcome::Saved;
         }
@@ -206,8 +207,7 @@ impl EditorArea {
         if self.conflicts.contains(&path) {
             return SaveOutcome::Vetoed;
         }
-        let Some(i) = self.tabs.iter().position(|tab| tab.path == path) else { return SaveOutcome::Vetoed };
-        let tab = &mut self.tabs[i];
+        let Some(tab) = self.entry_mut(&path) else { return SaveOutcome::Vetoed };
         let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return SaveOutcome::Vetoed };
         let doc = ed.read(cx).document().clone();
         let bytes = state.format.encode(&doc);
@@ -252,9 +252,7 @@ impl EditorArea {
                     _ = handle.update(cx, |_, window, cx| {
                         weak.update(cx, |this, cx| {
                             for path in &paths {
-                                if let Some(index) = this.tabs.iter().position(|tab| &tab.path == path) {
-                                    this.replace(index, window, cx);
-                                }
+                                this.replace(path, window, cx);
                             }
                         })
                     });
@@ -280,11 +278,10 @@ impl EditorArea {
             return;
         }
         while let Some(path) = self.conflicts.first().cloned() {
-            let Some(index) = self.tabs.iter().position(|tab| tab.path == path && tab.dirty()) else {
+            let Some(tab) = self.entry(&path).filter(|tab| tab.dirty()) else {
                 self.conflicts.remove(0);
                 continue;
             };
-            let tab = &self.tabs[index];
             let disk = storage::read(&path).ok().flatten();
             let disk_text = disk.as_deref().and_then(jolt_editor::document::decode).map(|doc| doc.contents()).unwrap_or_default();
             let editor = match &tab.content {
@@ -305,13 +302,12 @@ impl EditorArea {
                         weak.update(cx, |this, cx| {
                             this.prompting = false;
                             this.conflicts.retain(|path| path != &shown);
-                            if let Some(index) = this.tabs.iter().position(|tab| tab.path == shown) {
-                                match choice {
-                                    file_dialogs::ConflictChoice::LoadFileSystemChanges => this.replace(index, window, cx),
-                                    // The document stays unsaved; its next save replaces what is
-                                    // on disk now.
-                                    file_dialogs::ConflictChoice::KeepMemoryChanges => {
-                                        let tab = &mut this.tabs[index];
+                            match choice {
+                                file_dialogs::ConflictChoice::LoadFileSystemChanges => this.replace(&shown, window, cx),
+                                // The document stays unsaved; its next save replaces what is
+                                // on disk now.
+                                file_dialogs::ConflictChoice::KeepMemoryChanges => {
+                                    if let Some(tab) = this.entry_mut(&shown) {
                                         tab.stamp = stamp(&tab.path);
                                         if let Some(state) = &mut tab.file {
                                             state.kept_over = Some(disk);
@@ -329,8 +325,12 @@ impl EditorArea {
         }
     }
 
-    fn replace(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[index];
+    /// Reads the file's document again (`reloadFromDisk`).
+    fn replace(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_find(path, cx);
+        // Without a tab, the document is read again when next asked for.
+        self.documents.retain(|document| document.path != path);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else { return };
         let (focused, offset) = match &tab.content {
             TabContent::Editor(ed) => (ed.focus_handle(cx).is_focused(window), ed.read(cx).caret_offset()),
             _ => (false, 0),
@@ -372,11 +372,11 @@ impl EditorArea {
     /// leaves the same.
     fn refresh_files(&mut self, paths: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut deleted = Vec::new();
-        for index in 0..self.tabs.len() {
-            let tab = &self.tabs[index];
-            if tab.is_diff() || (!paths.is_empty() && !paths.iter().any(|p| tab.path.starts_with(p))) {
+        for path in self.document_paths() {
+            if !paths.is_empty() && !paths.iter().any(|p| path.starts_with(p)) {
                 continue;
             }
+            let Some(tab) = self.entry_mut(&path) else { continue };
             let current = stamp(&tab.path);
             if current.map(|s| s.readonly) != tab.stamp.map(|s| s.readonly) {
                 cx.notify();
@@ -386,8 +386,7 @@ impl EditorArea {
                 continue;
             }
             if !content_changed(tab.stamp, current) {
-                self.tabs[index].stamp = current;
-                let tab = &self.tabs[index];
+                tab.stamp = current;
                 // Synchronize: a change the stamp missed shows in the content.
                 let changed = force
                     && tab.file.as_ref().is_some_and(|state| {
@@ -397,14 +396,14 @@ impl EditorArea {
                     continue;
                 }
             }
-            let path = self.tabs[index].path.clone();
-            self.tabs[index].stamp = current;
-            if self.tabs[index].dirty() {
+            tab.stamp = current;
+            if tab.dirty() {
                 self.queue_conflict(path, window, cx);
             } else {
-                self.replace(index, window, cx);
+                self.replace(&path, window, cx);
             }
         }
+        self.documents.retain(|document| !deleted.contains(&document.path));
         for path in deleted {
             while let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
                 self.close(index, cx);

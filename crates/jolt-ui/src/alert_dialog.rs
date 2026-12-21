@@ -254,7 +254,8 @@ impl AlertDialog {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
             titlebar: None,
-            kind: WindowKind::PopUp,
+            // `MyDialog` is a modal `JDialog`: a normal window, above the windows it blocks.
+            kind: WindowKind::Normal,
             is_movable: true,
             is_resizable: false,
             is_minimizable: false,
@@ -286,6 +287,7 @@ impl AlertDialog {
             let focus = dialog.read(cx).button_focus.get(preferred).cloned().unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
             modal.hold_for(&dialog, cx);
+            crate::dialog::enter_modal(window, &dialog, cx);
             dialog
         })
         .detach();

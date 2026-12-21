@@ -77,6 +77,47 @@ impl Drop for ModalGuard {
     }
 }
 
+/// The windows of the modal dialogs open, the last opened last: each blocks every window but its
+/// own and those opened over it (`IdeModalityType.IDE`, an application-modal `JDialog`).
+#[derive(Default)]
+struct ModalWindows(Vec<gpui::AnyWindowHandle>);
+
+impl gpui::Global for ModalWindows {}
+
+/// Makes `window` the topmost modal dialog for as long as `dialog`, its root, lives.
+pub(crate) fn enter_modal<T: 'static>(window: &Window, dialog: &Entity<T>, cx: &mut App) {
+    let own = window.window_handle();
+    cx.default_global::<ModalWindows>().0.push(own);
+    cx.observe_release(dialog, move |_, cx| {
+        cx.default_global::<ModalWindows>().0.retain(|handle| *handle != own);
+        cx.refresh_windows();
+    })
+    .detach();
+    // The blocked windows take their blockers.
+    cx.refresh_windows();
+}
+
+/// The modal dialog that blocks `window`, if one does.
+fn modal_blocker(window: &Window, cx: &App) -> Option<gpui::AnyWindowHandle> {
+    let top = *cx.try_global::<ModalWindows>()?.0.last()?;
+    (top != window.window_handle()).then_some(top)
+}
+
+/// What a window a modal dialog blocks has over its content: it takes the mouse input, and gives
+/// the window's activation to the dialog, which comes to the front above it (a click on a window
+/// a modal `JDialog` blocks activates the dialog). It goes last in the root of every window that
+/// can be blocked, positioned.
+pub fn input_blocker(window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+    let blocker = modal_blocker(window, cx)?;
+    // GPUI draws a window again as its activation changes.
+    if window.is_window_active() {
+        cx.defer(move |cx| {
+            blocker.update(cx, |_, window, _| window.activate_window()).ok();
+        });
+    }
+    Some(div().absolute().inset_0().occlude().cursor_default())
+}
+
 /// Escape and Enter in a dialog (`DialogWrapper.registerKeyboardShortcuts`, the default button),
 /// and Tab and Shift+Tab, which move the focus through the dialog's components in their order
 /// (the focus traversal keys, with `LayoutFocusTraversalPolicy`'s order: the components as laid
@@ -372,6 +413,7 @@ impl DialogWrapper {
             let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
             modal.hold_for(&dialog, cx);
+            enter_modal(window, &dialog, cx);
             dialog
         })
         .detach();
@@ -542,6 +584,7 @@ impl Render for DialogWrapper {
             let size = size(self.size.width, self.size.height + grown);
             window.defer(cx, move |window, _| window.resize(size));
         }
+        let blocker = input_blocker(window, cx);
         let south_additional = self.south_additional.clone().map(|panel| (panel.render)(window, cx));
         // `createDoNotAskCheckbox`: its border replaced by the gap after it, centered in the row.
         let do_not_ask = self.do_not_ask.clone().map(|option| {
@@ -664,6 +707,7 @@ impl Render for DialogWrapper {
                     .children(buttons),
             )
             .children(options_popup)
+            .children(blocker)
     }
 }
 

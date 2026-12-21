@@ -296,6 +296,16 @@ pub fn option_tooltip(key: &str, cx: &App) -> crate::help_tooltip::HelpTooltip {
     tooltip
 }
 
+/// An option's text without its mnemonic, and its shortcut's, as Find in Files' empty text names
+/// it (`getOptionText`): the mnemonic's first keystroke.
+pub fn option_text(key: &str, cx: &App) -> (String, String) {
+    let text = crate::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default();
+    let mnemonic = text.find('&').and_then(|i| text[i + 1..].chars().next()).map(|c| c.to_ascii_lowercase().to_string());
+    let mac = cfg!(target_os = "macos");
+    let shortcut = mnemonic.map(|key| crate::popup_menu::mac_shortcut_text(&[(mac, true, false, false, key.as_str())]));
+    (text.replacen('&', "", 1), shortcut.unwrap_or_default())
+}
+
 /// `SearchTextArea.NewLineAction`: FindBundle's text, and its keystroke, Shift with Command on
 /// macOS and Control elsewhere and Enter (`getNewLineKeystroke`).
 pub fn new_line_tooltip(cx: &App) -> crate::help_tooltip::HelpTooltip {

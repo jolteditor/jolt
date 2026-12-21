@@ -27,6 +27,7 @@
 
 //! The editor area: editor tabs over the open file's editor.
 
+mod documents;
 mod file_dialogs;
 mod files;
 mod floating;
@@ -159,6 +160,22 @@ impl EditorTab {
         matches!(self.content, TabContent::Diff(_))
     }
 
+    fn new(path: PathBuf, side: usize, preview: bool, content: TabContent) -> Self {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Self {
+            side,
+            pinned: false,
+            mirrors: Default::default(),
+            file: None,
+            icon: file_icon_for(&path),
+            name: name.into(),
+            content,
+            stamp: stamp(&path),
+            preview,
+            path,
+        }
+    }
+
     /// Only load a document for a new tab. Explicitly opening a preview must
     /// keep its editor, caret and undo stack.
     fn open(
@@ -176,7 +193,6 @@ impl EditorTab {
                 index
             }
             None => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let stamp = stamp(&path);
                 let content = load(&path);
                 // EditorWindow inserts a preview at the old preview's position,
@@ -191,21 +207,8 @@ impl EditorTab {
                         index -= 1;
                     }
                 }
-                tabs.insert(
-                    index,
-                    EditorTab {
-                        side,
-                        pinned: false,
-                        mirrors: Default::default(),
-                        file: None,
-                        icon: file_icon_for(&path),
-                        path,
-                        name: name.into(),
-                        content,
-                        stamp,
-                        preview,
-                    },
-                );
+                // The stamp from before the read, so that a change since shows.
+                tabs.insert(index, EditorTab { stamp, ..EditorTab::new(path, side, preview, content) });
                 index
             }
         }
@@ -230,6 +233,8 @@ pub struct EditorArea {
     recovery_dir: Option<PathBuf>,
     root: PathBuf,
     tabs: Vec<EditorTab>,
+    /// The documents of files changed without a tab (`documents`).
+    documents: Vec<EditorTab>,
     active: Option<usize>,
     focus_handle: FocusHandle,
     line_status: line_status::LineStatusBases,
@@ -300,6 +305,7 @@ impl EditorArea {
             recovery_dir: files::recovery_dir(&root),
             root,
             tabs: Vec::new(),
+            documents: Vec::new(),
             active: None,
             focus_handle: cx.focus_handle(),
             line_status: Default::default(),
@@ -595,10 +601,7 @@ impl EditorArea {
             return;
         }
         let existing = self.tabs.iter().any(|t| t.path == path);
-        let index = EditorTab::open(&mut self.tabs, side, self.active, path, matches!(mode, OpenMode::Preview), |path| {
-            Self::load(path, window, cx)
-        });
-        self.tabs[index].attach(cx);
+        let index = self.open_tab(side, self.active, path, matches!(mode, OpenMode::Preview), window, cx);
         if self.tabs[index].in_side(side) {
             self.choose_side(index, side);
         }
@@ -648,8 +651,9 @@ impl EditorArea {
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe(&editor, |this, editor, event, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
-                    EditorEvent::DocumentChanged { start, end, inserted_lines } => {
-                        if let Some(tab) = this.tabs.iter_mut().find(|tab| {
+                    EditorEvent::DocumentChanged(change) => {
+                        let jolt_editor::DocumentChange { start, end, inserted_lines, .. } = change;
+                        if let Some(tab) = this.tabs.iter_mut().chain(&mut this.documents).find(|tab| {
                             std::iter::once(&tab.content)
                                 .chain(tab.mirrors.values())
                                 .any(|c| matches!(c,TabContent::Editor(e) if *e==editor))
@@ -675,6 +679,7 @@ impl EditorArea {
                             // `LocalLineStatusTracker` follows the document's changes.
                             let path = tab.path.clone();
                             this.refresh_line_status(&path, cx);
+                            this.notify_find(&path, &editor, change, cx);
                             cx.notify();
                         }
                     }
@@ -890,9 +895,8 @@ impl EditorArea {
             }
             if old.path.is_file() {
                 let side = if self.groups.layout.contains(old.side) { old.side } else { self.side() };
-                let i = EditorTab::open(&mut self.tabs, side, None, old.path, false, |p| Self::load(p, window, cx));
+                let i = self.open_tab(side, None, old.path, false, window, cx);
                 let mut tab = self.tabs.remove(i);
-                tab.attach(cx);
                 tab.side = side;
                 tab.pinned = old.pinned;
                 if let (Some(view), TabContent::Editor(ed)) = (old.view, &tab.content) {
@@ -922,6 +926,7 @@ impl EditorArea {
         while let Some(index) = self.tabs.iter().position(|tab| !tab.is_diff() && !tab.path.exists()) {
             self.close(index, cx);
         }
+        self.documents.retain(|document| document.path.exists());
     }
 
     /// Follows a file or folder that moved from `old` to `new`: its editors, and those of the
@@ -939,7 +944,7 @@ impl EditorArea {
                 *path = if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) };
             }
         }
-        for tab in &mut self.tabs {
+        for tab in self.tabs.iter_mut().chain(&mut self.documents) {
             let Ok(rest) = tab.path.strip_prefix(old) else { continue };
             tab.path = if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) };
             if tab.dirty() {
@@ -1919,8 +1924,10 @@ impl EditorArea {
             })
             .collect();
         let directory = (root != self.root).then_some(root);
-        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, query, replace, window, cx));
-        cx.subscribe_in(&popup, window, |this, popup, event, window, cx| {
+        let documents = self.cached_documents(cx);
+        let area = cx.weak_entity();
+        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, documents, area, query, replace, window, cx));
+        cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
             // Replace leaves the popup open; everything else closes it.
             let stays = matches!(event, FindEvent::Replace(_, false));
             if !stays && let Some((_, handle)) = this.find_files.take() {
@@ -1929,23 +1936,10 @@ impl EditorArea {
                 });
             }
             match event {
-                FindEvent::Replace(changes, close) => {
-                    let mut edits = vec![];
-                    for change in changes {
-                        this.open(change.path.clone(), window, cx);
-                        let Some(TabContent::Editor(ed)) = this.active.map(|i| &this.tabs[i].content) else { return };
-                        if crate::find_files::stamp(ed.read(cx).document()) != change.stamp {
-                            ed.update(cx, |ed, cx| ed.information_hint("File changed. Run search again.", cx));
-                            return;
-                        }
-                        edits.push((ed.clone(), change));
-                    }
-                    for (ed, change) in edits {
-                        ed.update(cx, |ed, cx| ed.replace_range(change.start, change.end, &change.text, cx));
-                        if !close {
-                            let doc = ed.read(cx).document().clone();
-                            popup.update(cx, |popup, cx| popup.replaced(change, doc, cx));
-                        }
+                FindEvent::Replace(changes, closes) => {
+                    this.replace_in_files(changes, window, cx);
+                    if *closes {
+                        this.focus_active(window, cx);
                     }
                 }
                 FindEvent::Close => this.focus_active(window, cx),

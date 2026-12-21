@@ -1,0 +1,151 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java.
+
+//! The documents of files (`FileDocumentManager`): a file's document is its tab's, or, for a file
+//! changed without one (Replace in Files, a usage preview), one of its own, which is saved,
+//! reloaded and asked about as a tab's is, and which a tab opened later shows.
+
+use super::*;
+use jolt_editor::{Document, DocumentChange};
+use std::sync::Arc;
+
+impl EditorArea {
+    /// The file's document and its state on disk, of its tab or its own.
+    pub(super) fn entry(&self, path: &Path) -> Option<&EditorTab> {
+        self.tabs.iter().chain(&self.documents).find(|tab| tab.path == path)
+    }
+
+    pub(super) fn entry_mut(&mut self, path: &Path) -> Option<&mut EditorTab> {
+        self.tabs.iter_mut().chain(&mut self.documents).find(|tab| tab.path == path)
+    }
+
+    /// The files with a document (comparisons have none of their own).
+    pub(super) fn document_paths(&self) -> Vec<PathBuf> {
+        self.tabs.iter().chain(&self.documents).filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect()
+    }
+
+    /// The editor whose document and history are the file's (`getCachedDocument`), if it has any.
+    pub(crate) fn cached_editor(&self, path: &Path) -> Option<Entity<Editor>> {
+        match &self.entry(path)?.content {
+            TabContent::Editor(editor) => Some(editor.clone()),
+            _ => None,
+        }
+    }
+
+    /// The texts of the files whose documents may differ from the disk.
+    pub(super) fn cached_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
+        self.documents
+            .iter()
+            .filter_map(|tab| match &tab.content {
+                TabContent::Editor(editor) => Some((tab.path.clone(), editor.read(cx).document().clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `FileDocumentManager.getDocument`: the file's editor, made without a tab when it has none.
+    /// `read` is the file's text if the caller has read it: a save then takes a later change on
+    /// disk for the conflict it is.
+    pub(super) fn document_editor(
+        &mut self,
+        path: &Path,
+        read: Option<Arc<Document>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Editor>> {
+        if let Some(editor) = self.cached_editor(path) {
+            return Some(editor);
+        }
+        if self.entry(path).is_some() {
+            return None;
+        }
+        let opened = read.map_or_else(|| jolt_editor::document::open(path), Opened::Text);
+        let content = Self::build_content(opened, window, cx);
+        let TabContent::Editor(editor) = &content else { return None };
+        let editor = editor.clone();
+        let mut tab = EditorTab::new(path.to_path_buf(), 0, false, content);
+        tab.attach(cx);
+        self.documents.push(tab);
+        Some(editor)
+    }
+
+    /// A usage preview's editor changed the file's text: the file's document takes the change and
+    /// its undo history. `before` is the text the preview had read.
+    pub(crate) fn preview_edited(
+        &mut self,
+        path: &Path,
+        before: Arc<Document>,
+        preview: &Entity<Editor>,
+        change: DocumentChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.document_editor(path, Some(before), window, cx)
+            && !Arc::ptr_eq(editor.read(cx).document(), preview.read(cx).document())
+        {
+            editor.update(cx, |editor, cx| editor.adopt_document(preview, change, cx));
+        }
+    }
+
+    /// Opens the file's tab among the tabs as [`EditorTab::open`] does. A document the file already
+    /// has becomes the tab's, its unsaved changes and undo history with it.
+    pub(super) fn open_tab(
+        &mut self,
+        side: usize,
+        active: Option<usize>,
+        path: PathBuf,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let kept = self.documents.iter().position(|document| document.path == path).map(|at| self.documents.remove(at));
+        // A changed file's tab isn't a preview (`FileEditorManagerImpl.fileUpdateChannel`).
+        let preview = preview && !kept.as_ref().is_some_and(EditorTab::dirty);
+        let index = EditorTab::open(&mut self.tabs, side, active, path, preview, |path| match kept.as_ref().map(|kept| &kept.content) {
+            // An editor belongs to the window it was made in: the tab gets one of its own.
+            Some(TabContent::Editor(source)) => {
+                let content = Self::build_content(Opened::Text(source.read(cx).document().clone()), window, cx);
+                if let TabContent::Editor(editor) = &content {
+                    editor.update(cx, |editor, cx| editor.sync_document(source, cx));
+                }
+                content
+            }
+            _ => Self::load(path, window, cx),
+        });
+        if let Some(kept) = kept {
+            self.tabs[index].file = kept.file;
+            self.tabs[index].stamp = kept.stamp;
+        }
+        self.tabs[index].attach(cx);
+        index
+    }
+
+    /// The file's document changed in memory: Find in Files' usages and preview follow it.
+    pub(super) fn notify_find(&mut self, path: &Path, editor: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+        if let Some((popup, _)) = &self.find_files {
+            let (popup, path, editor, change) = (popup.clone(), path.to_path_buf(), editor.clone(), change.clone());
+            cx.defer(move |cx| popup.update(cx, |popup, cx| popup.document_changed(&path, &editor, &change, cx)));
+        }
+    }
+
+    /// The file's document is read again from disk: so is Find in Files' copy of it.
+    pub(super) fn reload_find(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some((popup, _)) = &self.find_files {
+            let (popup, path) = (popup.clone(), path.to_path_buf());
+            cx.defer(move |cx| popup.update(cx, |popup, cx| popup.document_reloaded(&path, cx)));
+        }
+    }
+
+    /// Makes Replace in Files' replacements in the files' documents, their editors left as they
+    /// are and none opened (`ReplaceInProjectManager.replaceUsage`: `document.replaceString`).
+    pub(super) fn replace_in_files(&mut self, changes: &[crate::find_files::FileChange], window: &mut Window, cx: &mut Context<Self>) {
+        for change in changes {
+            let Some(editor) = self.document_editor(&change.path, None, window, cx) else { continue };
+            // Another text than the one the usages were found in has none of them there.
+            if crate::find_files::stamp(editor.read(cx).document()) != change.stamp {
+                continue;
+            }
+            editor.update(cx, |editor, cx| editor.replace_text(change.start, change.end, &change.text, cx));
+        }
+    }
+}

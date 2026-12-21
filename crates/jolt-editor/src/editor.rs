@@ -191,7 +191,7 @@ pub struct EditMenuState {
 /// What an editor tells its owner.
 pub enum EditorEvent {
     /// Text has changed, including via undo or redo.
-    DocumentChanged { start: Position, end: Position, inserted_lines: usize },
+    DocumentChanged(crate::DocumentChange),
     /// A right click in the gutter at a window position, on a line: its popup menu
     /// (`EditorGutterComponentImpl.invokePopup` with `IdeActions.GROUP_EDITOR_GUTTER`).
     GutterPopup { position: Point<Pixels>, line: usize },
@@ -869,14 +869,9 @@ impl Editor {
     /// Takes `source`'s document and history as `sync_document` does, as an edit of its own: it
     /// tells its listeners of the change `source` made (a comparison's side editing the file's
     /// document, which the file's editor shows too).
-    pub fn adopt_document(
-        &mut self,
-        source: &gpui::Entity<Self>,
-        (start, end, inserted_lines): (Position, Position, usize),
-        cx: &mut Context<Self>,
-    ) {
+    pub fn adopt_document(&mut self, source: &gpui::Entity<Self>, change: crate::DocumentChange, cx: &mut Context<Self>) {
         self.sync_document(source, cx);
-        cx.emit(EditorEvent::DocumentChanged { start, end, inserted_lines });
+        cx.emit(EditorEvent::DocumentChanged(change));
         cx.notify();
     }
 
@@ -1008,7 +1003,12 @@ impl Editor {
         self.column_mode = false;
         self.anchor = Some(self.position_of(start));
         self.move_caret(self.position_of(end), cx);
-        self.scroll_caret_to_center(cx);
+        // An editor that hasn't been shown has no visible area to center in yet.
+        if self.painted.get().0.size.height > px(0.) {
+            self.scroll_caret_to_center(cx);
+        } else {
+            self.center_pending = true;
+        }
     }
 
     /// The caret's offset in characters (`CaretModel.getOffset`).
@@ -1774,7 +1774,13 @@ impl Editor {
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let inserted_lines = text.matches('\n').count();
-        cx.emit(EditorEvent::DocumentChanged { start: edit_start, end: edit_end, inserted_lines });
+        cx.emit(EditorEvent::DocumentChanged(crate::DocumentChange {
+            start: edit_start,
+            end: edit_end,
+            inserted_lines,
+            range: start..end,
+            inserted: text.chars().count(),
+        }));
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
         }

@@ -575,6 +575,13 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     color) over a Jolt editor of the `PREVIEW` kind. It has no folding area, no extra lines or
     columns, no error stripe or inspection widget, and the VCS change markers. The usage is
     highlighted with `SEARCH_RESULT_ATTRIBUTES` and centered on the caret.
+  - The preview edits the file: its text and undo history are the file's, in a tab or not, and
+    the usages follow the changes (`RangeMarkerImpl.applyChange`).
+  - Replace changes files without opening them (`FileDocumentManager`'s documents,
+    `editor_area/documents.rs`): they stay unsaved until the next save, a change on disk
+    meanwhile asks as for a tab, and a tab opened later has the change and its undo.
+  - Once Replace has removed every row: Nothing found, and Select item to preview.
+  - Nothing found names the options used, with links to clear them or to search with Regex.
   - The bottom panel: Open results in new tab, the ⌘⏎ hint (`MacKeymapUtil.RETURN`) and Open in
     Find Window, centered by MigLayout's rounding.
 - **Checked:** against the reference at 649×558:
@@ -584,15 +591,14 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - A second usage in the same file; no hover; no hint on a cut-off row.
   - The replace state: both fields focused and not, their options selected, the buttons, Replace
     All's tooltip and its question, the rows after a Replace, the window's level.
+  - The emptied results after Replace, with an option used.
+  - Not yet on screen (the display was locked): alerts' window order and focus over the windows
+    they block.
   - The shortcuts in Jolt only: the reference took no key events with the display locked.
 - **Differs:**
-  - Replace and Replace All open the files they change in tabs (IntelliJ edits their documents
-    without opening them).
   - The preview has no syntax colors (Jolt's editor has no highlighter yet).
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
 - **Missing:**
-  - Editing in the preview (IntelliJ's is an editor; Jolt's is a viewer, its edits not yet shared
-    with the file's tabs).
   - Multiple selection in the results (`MULTIPLE_INTERVAL_SELECTION`), the load-more row and the
     results' cap message.
   - The file column's unique paths for files of the same name (`UniqueVFilePathBuilder`).
@@ -600,11 +606,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The scope cards: the Directory chooser's browse button and Recursive toggle, the scope chooser
     (only All Places, its browse button missing), the module combo box's searching by module.
   - The File mask and Open results in new tab mnemonics; multiline text (the New Line button).
-  - Alerts (`AlertDialog`), Replace All's question among them, float over other apps' windows;
-    IntelliJ's are normal windows.
+  - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
+    Cannot Save Files instead).
   - The window can't be moved or resized by its edges, and its size and place aren't remembered.
-  - Open in Find Window, the filter button (search context), Open results in new tab and the
-    empty text's option hints and links do nothing or are missing.
+  - Open in Find Window, the filter button (search context) and Open results in new tab do nothing.
   - Directory browser, custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).

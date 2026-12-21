@@ -59,6 +59,7 @@ impl Render for Satellite {
                     self.title = area.tabs[i].name.clone();
                     window.set_window_title(&self.title);
                 }
+                let blocker = jolt_ui::dialog::input_blocker(window, cx);
                 let theme = cx.theme();
                 // DockWindow.centerPanel uses BorderLayout(0, 2) with the empty north panel.
                 // ToolWindowLeftToolbar and ToolWindowRightToolbar.createBorder:
@@ -102,7 +103,8 @@ impl Render for Satellite {
                                 ),
                         )
                         .child(crate::status_bar::render(vec![], widgets, &owner, window, cx))
-                        .children(area.context_menu.render(window)),
+                        .children(area.context_menu.render(window))
+                        .children(blocker),
                 )
             })
         });

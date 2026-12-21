@@ -4162,6 +4162,7 @@ impl Render for Workbench {
         if self.stripe_drag.is_some() && !cx.has_active_drag() {
             self.stripe_drag = None;
         }
+        let blocker = jolt_ui::dialog::input_blocker(window, cx);
         let status_bar = self.render_status_bar(window, cx);
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
@@ -4351,6 +4352,7 @@ impl Render for Workbench {
             .child(status_bar)
             .children(self.render_stripe_drag_overlay(window, cx))
             .children(self.context_menu.render(window))
+            .children(blocker)
     }
 }
 

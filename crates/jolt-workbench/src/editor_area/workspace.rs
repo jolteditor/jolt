@@ -76,9 +76,8 @@ impl EditorArea {
         if let Some(tabs) = data["tabs"].as_array() {
             for row in tabs {
                 let Some(path) = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) else { continue };
-                let i = EditorTab::open(&mut self.tabs, 0, None, path, false, |p| Self::load(p, window, cx));
+                let i = self.open_tab(0, None, path, false, window, cx);
                 let tab = &mut self.tabs[i];
-                tab.attach(cx);
                 tab.side = row["side"].as_u64().map_or(usize::from(row["side"] == true), |n| n as usize);
                 if !self.groups.layout.contains(tab.side) {
                     tab.side = self.groups.layout.first()

@@ -29,6 +29,8 @@ use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
 
+type EmptyLines = Rc<dyn Fn(&App) -> Vec<crate::status_text::StatusLine>>;
+
 actions!(table, [SelectPreviousRow, SelectNextRow, SelectNextRowCell]);
 
 const KEY_CONTEXT: &str = "JoltTable";
@@ -98,6 +100,8 @@ pub struct Table {
     /// `setPreferredScrollableViewportSize`'s width.
     viewport_width: f32,
     empty_text: SharedString,
+    /// The empty text's lines, with their links, instead of a text alone (`appendLine`).
+    empty_lines: Option<EmptyLines>,
     renderer: Rc<Renderer>,
     cell_width: Option<Rc<CellWidth>>,
     focus_handle: FocusHandle,
@@ -192,6 +196,7 @@ impl Table {
             viewport_width,
             // `StatusText.getDefaultEmptyText`.
             empty_text: "Nothing to show".into(),
+            empty_lines: None,
             renderer: Rc::new(renderer),
             cell_width: None,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -215,6 +220,11 @@ impl Table {
     pub fn set_expandable_items_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.expandable.set_enabled(enabled, cx);
         self.header_expandable.set_enabled(enabled, cx);
+    }
+
+    /// The empty text by its lines, read as the empty table paints.
+    pub fn set_empty_lines(&mut self, lines: impl Fn(&App) -> Vec<crate::status_text::StatusLine> + 'static) {
+        self.empty_lines = Some(Rc::new(lines));
     }
 
     pub fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -707,7 +717,11 @@ impl Table {
         let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let status = (self.row_count == 0).then(|| {
             let rows = gpui::size(size.width, (size.height - self.shown_header_height(cx)).max(0.));
-            crate::status_text::status_text(self.empty_text.clone(), rows, self.look.empty_text_above_center, window, cx)
+            let lines = match &self.empty_lines {
+                Some(lines) => lines(cx),
+                None => vec![crate::status_text::StatusLine::text(self.empty_text.clone(), cx)],
+            };
+            crate::status_text::status_lines(lines, rows, self.look.empty_text_above_center, window, cx)
         });
         let row_widths = widths.clone();
         div()

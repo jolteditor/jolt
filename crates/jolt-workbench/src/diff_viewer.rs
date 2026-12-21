@@ -30,7 +30,7 @@ use gpui::{
 };
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea};
-use jolt_editor::{Document, Editor, EditorEvent, EditorKind, Position};
+use jolt_editor::{Document, Editor, EditorEvent, EditorKind};
 use jolt_ui::{ActiveTheme as _, Theme};
 
 /// `HighlighterLayer.SELECTION` and `HighlighterLayer.ERROR`.
@@ -248,8 +248,8 @@ impl SimpleDiffViewer {
         for side in 0..2 {
             let editor = editors[side].clone();
             subscriptions.push(cx.subscribe(&editor, move |this, editor, event, cx| {
-                if let EditorEvent::DocumentChanged { start, end, inserted_lines } = event {
-                    this.side_changed(side, &editor, (*start, *end, *inserted_lines), cx);
+                if let EditorEvent::DocumentChanged(change) = event {
+                    this.side_changed(side, &editor, change.clone(), cx);
                 }
             }));
             subscriptions.push(cx.observe(&editor, move |this, _, cx| this.visible_area_changed(side, cx)));
@@ -262,7 +262,7 @@ impl SimpleDiffViewer {
             }));
             if let Some(source) = sources[side].as_ref().and_then(WeakEntity::upgrade) {
                 subscriptions.push(cx.subscribe(&source, move |this, source, event, cx| {
-                    if matches!(event, EditorEvent::DocumentChanged { .. }) {
+                    if matches!(event, EditorEvent::DocumentChanged(_)) {
                         this.source_changed(side, &source, cx);
                     }
                 }));
@@ -296,7 +296,7 @@ impl SimpleDiffViewer {
 
     /// A side's editor changed its document: the side's editor follows it into its source's,
     /// and the comparison is redone (`scheduleRediff`).
-    fn side_changed(&mut self, side: usize, editor: &Entity<Editor>, change: (Position, Position, usize), cx: &mut Context<Self>) {
+    fn side_changed(&mut self, side: usize, editor: &Entity<Editor>, change: jolt_editor::DocumentChange, cx: &mut Context<Self>) {
         if let Some(source) = self.sources[side].as_ref().and_then(WeakEntity::upgrade)
             && !Arc::ptr_eq(source.read(cx).document(), editor.read(cx).document())
         {
