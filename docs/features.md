@@ -540,7 +540,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 #### Find in Files
 
 - **Works:**
-  - Project, Directory and Open Files scopes.
+  - Searching the project (In Project; Module, the project's one module; Scope's All Places) or a
+    directory.
   - The popup is a window of its own (`FindPopupPanel.showUI`): rounded, the root's
     `PopupBorder`, sized and placed as `showUI` sizes it, closing when it loses the focus unless
     pinned.
