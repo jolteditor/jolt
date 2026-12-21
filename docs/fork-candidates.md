@@ -663,6 +663,18 @@ be rediscovered.
   win the same way (`log_view::TABLE_ACTIONS`).
 - **Fork** could drop Left and Right from `ScrollingUtil` and keep Home and End for the ends.
 
+### Two edges between the same commits swap places from run to run
+
+- **IntelliJ:** a filtered log keeps a shown edge and adds a dotted one between the same two commits
+  when they are also joined through hidden ones (`CollapsedGraph`, `DottedFilterEdgesGenerator`).
+  `GraphElementComparatorByLayoutIndex` puts each of the two before the other, and the rows' edges
+  come from a `HashSet` whose `GraphEdge.hashCode` takes the edge type's identity hash, so which
+  of them `TimSort` puts left (and the columns of everything after) changes between runs of the IDE.
+- **Jolt** follows Java's sort steps for rows of fewer than 32 elements (`log_graph::java_sort`) and
+  feeds them the shown edge first, the order the reference showed when checked.
+- **Fork** could draw the dotted edge only where no shown one joins the same commits, or order the
+  two by type.
+
 ### The graph's recommended width rounds from NaN
 
 - **IntelliJ:** `PrintElementGeneratorImpl.calculateRecommendedWidth` adds the weighted standard

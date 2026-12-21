@@ -304,6 +304,8 @@ pub struct GitLogView {
     resize_widths: Option<Vec<f32>>,
     /// A fetch runs, which disables Fetch (`GitFetch.update`).
     fetching: bool,
+    /// Whether the log is being read (`VcsLogProgress`'s keys showing).
+    loading: bool,
 }
 
 impl gpui::EventEmitter<crate::commit_view::ShowDiff> for GitLogView {}
@@ -436,6 +438,7 @@ impl GitLogView {
             header_drag: Default::default(),
             resize_widths: None,
             fetching: false,
+            loading: false,
             selected_changes: None,
             commit_changes: Vec::new(),
             grouping: Default::default(),
@@ -492,6 +495,7 @@ impl GitLogView {
     /// Reads the log again, off the main thread.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
+        self.loading = true;
         let task = cx.background_spawn(async move {
             let commits = repository.log(1000)?;
             let refs = repository.refs()?;
@@ -502,6 +506,7 @@ impl GitLogView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                this.loading = false;
                 match result {
                     Ok((commits, refs, remotes, head, branch, me)) => {
                         // The selection follows its commits into the new list (`apply_filters`).
@@ -693,22 +698,20 @@ impl GitLogView {
             visible[row] = true;
         }
         let shown_row: HashMap<usize, usize> = shown.iter().enumerate().map(|(row, &all)| (all, row)).collect();
-        let mut parents: Vec<Vec<usize>> =
-            shown.iter().map(|&all| all_parents[all].iter().filter_map(|parent| shown_row.get(parent).copied()).collect()).collect();
-        // IntelliJ keeps a dotted edge beside a shown one between the same commits (the
-        // `CollapsedGraph` gives both); here the shown one stands alone.
-        let mut dotted = HashSet::new();
+        let mut parents: Vec<Vec<(usize, bool)>> = shown
+            .iter()
+            .map(|&all| all_parents[all].iter().filter_map(|parent| shown_row.get(parent).map(|&row| (row, false))).collect())
+            .collect();
+        // A dotted edge also where a shown one joins the same commits: the `CollapsedGraph`
+        // keeps both, side by side.
         for (up, down) in log_graph::dotted_edges(&all_parents, &visible) {
-            if let (Some(&up), Some(&down)) = (shown_row.get(&up), shown_row.get(&down))
-                && !parents[up].contains(&down)
-            {
-                parents[up].push(down);
-                dotted.insert((up, down));
+            if let (Some(&up), Some(&down)) = (shown_row.get(&up), shown_row.get(&down)) {
+                parents[up].push((down, true));
             }
         }
         let layout: Vec<i32> = shown.iter().map(|&row| layout.get(row).copied().unwrap_or(0)).collect();
         let colors: Vec<i32> = shown.iter().map(|&row| colors.get(row).copied().unwrap_or(log_graph::DEFAULT_COLOR)).collect();
-        self.graph = log_graph::rows(&parents, &layout, &colors, &dotted);
+        self.graph = log_graph::rows(&parents, &layout, &colors);
         self.recommended_width = log_graph::recommended_width(&self.graph);
         // The commits HEAD reaches, through hidden ones too.
         self.on_current_branch.clear();
@@ -752,6 +755,11 @@ impl GitLogView {
         self.restore_scroll(snapshot, permanent_changed);
         cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
+    }
+
+    /// Whether any filter is set (`VcsLogFilterCollection.isEmpty`, negated).
+    fn has_filters(&self) -> bool {
+        !self.applied_filter.trim().is_empty()
     }
 
     /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no text filter, its field
@@ -832,13 +840,18 @@ impl GitLogView {
         let last = ((viewport.offset + viewport.height - 1.) / ROW_HEIGHT).floor() as usize;
         let rows: Vec<String> = self.selection.rows().map(|row| row.to_string()).collect();
         let index = |row: Option<usize>| row.map_or(-1, |row| row as isize);
+        let bounds = self.table_scroll.0.borrow().base_handle.bounds();
         format!(
-            "rows={} anchor={} lead={} visible={first}..{} y={}",
+            "rows={} anchor={} lead={} visible={first}..{} y={} view={},{} {}x{}",
             rows.join(","),
             index(self.selection.anchor()),
             index(self.selection.lead()),
             last.min(self.commits.len().saturating_sub(1)),
-            viewport.offset
+            viewport.offset,
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height)
         )
     }
 
@@ -1443,11 +1456,13 @@ impl GitLogView {
     /// tree starts expanded.
     /// Builds the branches tree, filtered by the search field; returns the filter's best match.
     fn rebuild_branches(&mut self, cx: &mut Context<Self>) -> Option<(i32, String)> {
+        let current = self.current_branch.iter().map(|name| (RefKind::LocalBranch, name.clone()));
         let favorites: HashSet<(RefKind, String)> = self
             .refs
             .iter()
-            .filter(|r| crate::branches_popup::is_favorite(r.kind, &r.name, cx))
             .map(|r| (r.kind, r.name.clone()))
+            .chain(current)
+            .filter(|(kind, name)| crate::branches_popup::is_favorite(*kind, name, cx))
             .collect();
         let mut cells: HashMap<String, (Option<&'static str>, String)> = HashMap::new();
         let mut roots = Vec::new();
@@ -1461,7 +1476,15 @@ impl GitLogView {
         let mut best: Option<(i32, String)> = None;
         let groups = [("Local", RefKind::LocalBranch), ("Remote", RefKind::RemoteBranch), ("Tags", RefKind::Tag)];
         for (title, kind) in groups {
-            let all: Vec<&str> = self.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
+            let mut all: Vec<&str> = self.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
+            // `BranchesDashboardUtil.getLocalBranches`: the current branch too, even before its
+            // first commit makes it a ref.
+            if kind == RefKind::LocalBranch
+                && let Some(current) = self.current_branch.as_deref()
+                && !all.contains(&current)
+            {
+                all.push(current);
+            }
             if all.is_empty() {
                 continue;
             }
@@ -2250,22 +2273,38 @@ impl GitLogView {
             None
         };
         let dragging = self.header_drag.gesture().is_some();
-        // `VcsLogMainGraphTable.updateEmptyText`: no commit matching the filters shows
-        // `VcsLogFilterUiEx.setCustomEmptyText`'s text, with Reset Filters below it
-        // (`appendResetFiltersActionToEmptyText`), in the table's `StatusText` above the center.
-        let empty = (self.commits.is_empty() && !self.applied_filter.trim().is_empty()).then(|| {
+        // `VcsLogMainGraphTable.updateEmptyText`, in the table's `StatusText` above the center:
+        // "Loading commits…" while the log loads (`MyProgressListener`); with no commits and no
+        // filters, Commit Local Changes and its shortcut; with no commit matching the filters,
+        // `VcsLogFilterUiEx.setCustomEmptyText`'s text with Reset Filters below it
+        // (`appendResetFiltersActionToEmptyText`).
+        let empty = self.commits.is_empty().then(|| {
             let owner = gpui::size(table_width, self.table_viewport().height);
-            let weak = cx.entity().downgrade();
-            let lines = vec![
-                jolt_ui::status_text::StatusLine::text("No commits matching filters", cx),
-                jolt_ui::status_text::StatusLine::link(
-                    "Reset filters",
-                    move |_, cx| {
-                        weak.update(cx, |this, cx| this.clear_filters(cx)).ok();
-                    },
+            let lines = if self.loading {
+                vec![jolt_ui::status_text::StatusLine::text("Loading commits\u{2026}", cx)]
+            } else if !self.has_filters() {
+                let mut link = jolt_ui::status_text::StatusLine::link(
+                    "Commit local changes",
+                    |window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "CheckinProject".into() }), cx),
                     cx,
-                ),
-            ];
+                );
+                if let Some(shortcut) = jolt_ui::popup_menu::ActionShortcuts::text("CheckinProject", cx) {
+                    link = link.append_text(format!(" ({shortcut})"), cx);
+                }
+                vec![jolt_ui::status_text::StatusLine::text("No changes committed.", cx), link]
+            } else {
+                let weak = cx.entity().downgrade();
+                vec![
+                    jolt_ui::status_text::StatusLine::text("No commits matching filters", cx),
+                    jolt_ui::status_text::StatusLine::link(
+                        "Reset filters",
+                        move |_, cx| {
+                            weak.update(cx, |this, cx| this.clear_filters(cx)).ok();
+                        },
+                        cx,
+                    ),
+                ]
+            };
             jolt_ui::status_text::status_lines(lines, owner, true, window, cx)
         });
         let view = cx.entity();
@@ -2837,9 +2876,10 @@ fn paint_graph_row(
 ) {
     let scale = window.scale_factor();
     let m = GraphMetrics::new(scale);
-    // Java2D's stroke normalization: a line an odd number of device pixels wide is moved half a
-    // pixel, onto a whole column of pixels.
-    let nudge = if (m.line * scale).round() as i32 % 2 == 1 { 0.5 / scale } else { 0. };
+    // Java2D's stroke normalization (Marlin's `NormMode.ON_WITH_AA`, `NearestPixelCenter`): each
+    // point of the path, across and down, moves to the center of its device pixel before the
+    // path is dashed and stroked.
+    let normalize = |c: f32| jolt_ui::java2d::normalize(c * scale) / scale;
     let color = |id: i32| -> Hsla {
         let (r, g, b) = log_graph::color(id, saturation, brightness);
         gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
@@ -2856,27 +2896,27 @@ fn paint_graph_row(
             // Slanted halves reach the other row's center, clipped by the row.
             (x(edge.to), if edge.down { center + ROW_HEIGHT } else { center - ROW_HEIGHT })
         };
-        let mut path = gpui::PathBuilder::stroke(px(m.line));
+        let (x1, y1, x2, y2) = (normalize(x1), normalize(y1), normalize(x2), normalize(y2));
+        // `getOrdinaryStroke` and `getDashedStroke`: round caps, bevel joins.
+        let mut path = gpui::PathBuilder::stroke(px(m.line)).with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+            line_width: m.line,
+            line_cap: gpui::LineCap::Round,
+            line_join: gpui::LineJoin::Bevel,
+            ..Default::default()
+        }));
         if edge.dotted {
-            // `getDashedStroke`: dashes with round caps, starting half a dash in, sized by
-            // `getDashLength` so that a whole number of them spans the edge (a vertical half
-            // counts the row's height).
-            path = path.with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
-                line_width: m.line,
-                line_cap: gpui::LineCap::Round,
-                line_join: gpui::LineJoin::Round,
-                ..Default::default()
-            }));
+            // Dashes starting half a dash in, sized by `getDashLength` so that a whole number of
+            // them spans the edge (a vertical half counts the row's height).
             let length = (x2 - x1).hypot(y2 - y1);
             for (a, b) in dashes(length, if edge.from == edge.to { ROW_HEIGHT } else { length }) {
-                let at = |t: f32| point(px(x1 + nudge + (x2 - x1) * t / length), px(y1 + (y2 - y1) * t / length));
+                let at = |t: f32| point(px(x1 + (x2 - x1) * t / length), px(y1 + (y2 - y1) * t / length));
                 path.move_to(at(a));
                 path.line_to(at(b));
             }
         } else {
-            // Across only: the rows' clips meet at whole pixels, where Java2D's round caps join them.
-            path.move_to(point(px(x1 + nudge), px(y1)));
-            path.line_to(point(px(x2 + nudge), px(y2)));
+            // Each half within its row's clip.
+            path.move_to(point(px(x1), px(y1)));
+            path.line_to(point(px(x2), px(y2)));
         }
         if let Ok(path) = path.build() {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color(edge.color)));

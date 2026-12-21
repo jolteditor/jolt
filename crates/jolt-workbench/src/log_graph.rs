@@ -32,6 +32,8 @@ pub struct EdgeHalf {
     pub color: i32,
     /// An edge through hidden commits (`GraphEdgeType.DOTTED`), painted dashed.
     pub dotted: bool,
+    /// The rows of the edge's upper and lower nodes (`NormalEdge`).
+    pub nodes: (usize, usize),
 }
 
 /// `PrintElementGeneratorImpl.SAMPLE_SIZE` and `K`: the rows the recommended width looks at, and
@@ -53,8 +55,12 @@ pub fn recommended_width(rows: &[Row]) -> usize {
     let n = rows.len().min(SAMPLE_SIZE);
     let (mut sum, mut sum_squares) = (0f64, 0f64);
     for (i, row) in rows.iter().take(n).enumerate() {
-        let above = row.edges.iter().filter(|edge| !edge.down).count();
-        let below = row.edges.iter().filter(|edge| edge.down).count();
+        // The edges crossing above and below the row, each pair of nodes once (a `NormalEdge`
+        // set: a dotted edge beside a shown one between the same nodes counts once).
+        let crossing = |down: bool| {
+            row.edges.iter().filter(|edge| edge.down == down).map(|edge| edge.nodes).collect::<std::collections::HashSet<_>>().len()
+        };
+        let (above, below) = (crossing(false), crossing(true));
         let width = above.max(below) as f64;
         let weight = 2. / (n as f64 * (K + 1.)) * (1. + (K - 1.) * i as f64 / (n as f64 - 1.));
         sum += width * weight;
@@ -65,11 +71,12 @@ pub fn recommended_width(rows: &[Row]) -> usize {
     if width.is_nan() { 0 } else { width as usize }
 }
 
-/// An element of a row: a node, or an edge between two rows (up above down).
+/// An element of a row: a node, or an edge between two rows (up above down), dotted or not
+/// (`GraphEdge`, whose type is part of its identity).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Element {
     Node(usize),
-    Edge(usize, usize),
+    Edge(usize, usize, bool),
 }
 
 /// Lays out the graph of `parents` (the rows of each row's parents, rows newest first) from
@@ -78,7 +85,8 @@ enum Element {
 #[cfg(test)]
 pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> Vec<Row> {
     let (layout, colors) = layout_indexes(parents, heads, head_ref);
-    rows(parents, &layout, &colors, &std::collections::HashSet::new())
+    let edges: Vec<Vec<(usize, bool)>> = parents.iter().map(|row| row.iter().map(|&parent| (parent, false)).collect()).collect();
+    rows(&edges, &layout, &colors)
 }
 
 /// `DottedFilterEdgesGenerator.update` over the whole graph of `parents` with the nodes `visible`
@@ -217,65 +225,136 @@ pub fn layout_indexes(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn
     (layout, colors)
 }
 
-/// The rows of a graph of `parents` whose nodes have the layout indexes `layout` and the color
-/// ids `colors` (`PrintElementGeneratorImpl` with `GraphElementComparatorByLayoutIndex` and
-/// `PrintElementPresentationManagerImpl`): those of its own layout, or of the whole graph's for a
-/// filtered log.
-pub fn rows(parents: &[Vec<usize>], layout: &[i32], colors: &[i32], dotted: &std::collections::HashSet<(usize, usize)>) -> Vec<Row> {
+/// The rows of a graph of `parents` (each row's parents, with whether the edge is dotted) whose
+/// nodes have the layout indexes `layout` and the color ids `colors` (`PrintElementGeneratorImpl`
+/// with `GraphElementComparatorByLayoutIndex` and `PrintElementPresentationManagerImpl`): those of
+/// its own layout, or of the whole graph's for a filtered log.
+pub fn rows(parents: &[Vec<(usize, bool)>], layout: &[i32], colors: &[i32]) -> Vec<Row> {
     let count = parents.len();
-    let mut children = vec![Vec::new(); count];
-    for (row, row_parents) in parents.iter().enumerate() {
-        for &parent in row_parents {
-            children[parent].push(row);
+    // Each node's adjacent edges as `CollapsedGraph.getAdjacentEdges` lists them: the whole
+    // graph's (up, then down), then the dotted ones it added.
+    let mut adjacent: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); count];
+    for (up, row_parents) in parents.iter().enumerate() {
+        for &(down, dotted) in row_parents {
+            adjacent[down].push((up, down, dotted));
         }
+    }
+    for (up, row_parents) in parents.iter().enumerate() {
+        adjacent[up].extend(row_parents.iter().map(|&(down, dotted)| (up, down, dotted)));
+    }
+    for edges in &mut adjacent {
+        edges.sort_by_key(|&(_, _, dotted)| dotted);
     }
     let node_color = |node: usize| colors[node];
     let edge_color = |up: usize, down: usize| if layout[up] >= layout[down] { node_color(up) } else { node_color(down) };
 
-    // The elements of each row in layout order (`PrintElementGeneratorImpl`): the node and the
-    // edges passing through.
+    // The elements of each row in layout order (`getSortedVisibleElementsInRow`): the node, then
+    // the edges passing through, sorted as `Collections.sort` sorts them.
     let compare = |a: &Element, b: &Element| compare_elements(a, b, layout);
-    let mut elements: Vec<Vec<Element>> = vec![Vec::new(); count];
-    for (up, row_parents) in parents.iter().enumerate() {
-        for &down in row_parents {
-            for row_elements in &mut elements[up + 1..down] {
-                row_elements.push(Element::Edge(up, down));
-            }
+    let mut elements: Vec<Vec<Element>> = (0..count).map(|row| vec![Element::Node(row)]).collect();
+    let mut passing: Vec<(usize, usize, bool)> = parents
+        .iter()
+        .enumerate()
+        .flat_map(|(up, row_parents)| row_parents.iter().map(move |&(down, dotted)| (up, down, dotted)))
+        .collect();
+    // `EdgesInRowGenerator`'s set, iterated in hash order: a shown edge before a dotted one
+    // between the same nodes, as the reference ordered them (`GraphEdge.hashCode` takes the
+    // type's identity hash, so IntelliJ's order between those two changes from run to run).
+    passing.sort();
+    for (up, down, dotted) in passing {
+        for row_elements in &mut elements[up + 1..down] {
+            row_elements.push(Element::Edge(up, down, dotted));
         }
     }
-    for (row, row_elements) in elements.iter_mut().enumerate() {
-        row_elements.push(Element::Node(row));
-        row_elements.sort_by(compare);
+    for row_elements in &mut elements {
+        java_sort(row_elements, compare);
     }
-    let position = |row: usize, element: Element| elements[row].iter().position(|e| *e == element).unwrap_or(0);
-    // Where an edge is in a row next to its end: the node itself, or the edge passing through.
-    let end_position = |row: usize, edge: (usize, usize)| {
-        if edge.0 == row || edge.1 == row { position(row, Element::Node(row)) } else { position(row, Element::Edge(edge.0, edge.1)) }
+    let position = |row: usize, element: Element| elements[row].iter().position(|e| *e == element);
+    // Where an edge is in a row next to its end (`createEndPositionFunction`): the edge passing
+    // through, or the node at its end.
+    let end_position = |row: usize, (up, down, dotted): (usize, usize, bool)| {
+        position(row, Element::Edge(up, down, dotted))
+            .or_else(|| (up == row || down == row).then(|| position(row, Element::Node(row))).flatten())
     };
 
     (0..count)
         .map(|row| {
-            let node = position(row, Element::Node(row));
+            // `getPrintElements`: each element in its order, a node with the halves of its
+            // adjacent edges, an edge with its halves down then up.
             let mut edges = Vec::new();
-            for &child in &children[row] {
-                let (to, color, dotted) = (end_position(row - 1, (child, row)), edge_color(child, row), dotted.contains(&(child, row)));
-                edges.push(EdgeHalf { from: node, to, down: false, color, dotted });
-            }
-            for &parent in &parents[row] {
-                let (to, color, dotted) = (end_position(row + 1, (row, parent)), edge_color(row, parent), dotted.contains(&(row, parent)));
-                edges.push(EdgeHalf { from: node, to, down: true, color, dotted });
-            }
+            let mut node = 0;
             for (index, element) in elements[row].iter().enumerate() {
-                if let Element::Edge(up, down) = *element {
+                let mut halves = |edge: (usize, usize, bool)| {
+                    let (up, down, dotted) = edge;
                     let color = edge_color(up, down);
-                    let dotted = dotted.contains(&(up, down));
-                    edges.push(EdgeHalf { from: index, to: end_position(row - 1, (up, down)), down: false, color, dotted });
-                    edges.push(EdgeHalf { from: index, to: end_position(row + 1, (up, down)), down: true, color, dotted });
+                    let nodes = (up, down);
+                    if row + 1 < count
+                        && let Some(to) = end_position(row + 1, edge)
+                    {
+                        edges.push(EdgeHalf { from: index, to, down: true, color, dotted, nodes });
+                    }
+                    if row > 0
+                        && let Some(to) = end_position(row - 1, edge)
+                    {
+                        edges.push(EdgeHalf { from: index, to, down: false, color, dotted, nodes });
+                    }
+                };
+                match *element {
+                    Element::Node(_) => {
+                        node = index;
+                        for &edge in &adjacent[row] {
+                            halves(edge);
+                        }
+                    }
+                    Element::Edge(up, down, dotted) => halves((up, down, dotted)),
                 }
             }
             Row { node, node_color: node_color(row), edges }
         })
         .collect()
+}
+
+/// `Arrays.sort` with a comparator (`TimSort`) on fewer than `MIN_MERGE` elements: the run at
+/// the start made ascending, then a binary insertion sort of the rest. The comparator can be
+/// inconsistent (two edges between the same nodes each sort before the other), so the order
+/// follows Java's steps. Longer rows sort stably, as `TimSort` sorts consistent elements.
+fn java_sort<T: Copy>(a: &mut [T], compare: impl Fn(&T, &T) -> Ordering) {
+    /// `TimSort.MIN_MERGE`.
+    const MIN_MERGE: usize = 32;
+    let n = a.len();
+    if n < 2 {
+        return;
+    }
+    if n >= MIN_MERGE {
+        a.sort_by(compare);
+        return;
+    }
+    // `countRunAndMakeAscending`.
+    let mut run = 2;
+    if compare(&a[1], &a[0]) == Ordering::Less {
+        while run < n && compare(&a[run], &a[run - 1]) == Ordering::Less {
+            run += 1;
+        }
+        a[..run].reverse();
+    } else {
+        while run < n && compare(&a[run], &a[run - 1]) != Ordering::Less {
+            run += 1;
+        }
+    }
+    // `binarySort`.
+    for start in run..n {
+        let pivot = a[start];
+        let (mut left, mut right) = (0, start);
+        while left < right {
+            let mid = (left + right) / 2;
+            if compare(&pivot, &a[mid]) == Ordering::Less {
+                right = mid;
+            } else {
+                left = mid + 1;
+            }
+        }
+        a[left..=start].rotate_right(1);
+    }
 }
 
 /// `GraphElementComparatorByLayoutIndex`.
@@ -286,7 +365,7 @@ fn compare_elements(a: &Element, b: &Element, layout: &[i32]) -> Ordering {
         if edge_index != node_index { edge_index - node_index } else { up as i32 - node as i32 }
     };
     let result = match (*a, *b) {
-        (Element::Edge(up1, down1), Element::Edge(up2, down2)) => {
+        (Element::Edge(up1, down1, _), Element::Edge(up2, down2, _)) => {
             if up1 == up2 {
                 if down1 < down2 { -edge_node((up2, down2), down1) } else { edge_node((up1, down1), down2) }
             } else if up1 < up2 {
@@ -295,8 +374,8 @@ fn compare_elements(a: &Element, b: &Element, layout: &[i32]) -> Ordering {
                 -edge_node((up2, down2), up1)
             }
         }
-        (Element::Edge(up, down), Element::Node(node)) => edge_node((up, down), node),
-        (Element::Node(node), Element::Edge(up, down)) => -edge_node((up, down), node),
+        (Element::Edge(up, down, _), Element::Node(node)) => edge_node((up, down), node),
+        (Element::Node(node), Element::Edge(up, down, _)) => -edge_node((up, down), node),
         (Element::Node(_), Element::Node(_)) => 0,
     };
     result.cmp(&0)
