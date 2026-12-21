@@ -122,9 +122,13 @@ fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, c
         is_minimizable: false,
         ..Default::default()
     };
-    let task = cx.open_window(options, |window, cx| {
+    // `SettingsDialog` builds its content in `init`, before it enters the modality.
+    let modal = jolt_ui::dialog::ModalGuard::new();
+    let task = cx.open_window(options, move |window, cx| {
         jolt_ui::dialog::show_native_title(window);
-        cx.new(|cx| SettingsDialog::new(window, cx))
+        let dialog = cx.new(|cx| SettingsDialog::new(window, cx));
+        modal.hold_for(&dialog, cx);
+        dialog
     });
     cx.spawn(async move |cx| match task.await {
         Ok(handle) => cx.update(|cx| {

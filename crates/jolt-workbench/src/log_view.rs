@@ -1040,6 +1040,17 @@ impl GitLogView {
         self.apply_filters(cx);
     }
 
+    /// `SelectPathsInTreeAction.actionPerformed`: the repository's tree with the filter's paths
+    /// checked; OK sets the filter to the checked ones and remembers them (`setStructureFilter`).
+    fn show_structure_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.repository.as_ref().map(|repository| repository.root().to_owned()) else { return };
+        let initial = self.filters.paths.clone().unwrap_or_default();
+        let view = cx.entity().downgrade();
+        crate::structure_chooser::show(&root, initial, window, cx, move |values, cx| {
+            view.update(cx, |this, cx| this.set_filter_values(FilterKind::Paths, values, true, cx)).ok();
+        });
+    }
+
     /// `SelectMultipleValuesAction.actionPerformed`: the filter's values, one a line, in a
     /// `MultilinePopupBuilder` popup under the component; finished, the values typed set the
     /// filter (and are remembered), or clear it when there are none.
@@ -1168,7 +1179,8 @@ impl GitLogView {
             FilterKind::Paths => {
                 // `StructureFilterPopupComponent.createActionGroup`: Select, Select in Tree, then
                 // the recent paths (`SelectFromHistoryAction`), the current one checked.
-                entries.push(ListEntry::Item(ListItem::new("tree", "Select in Tree\u{2026}").unported()));
+                entries.push(ListEntry::Item(ListItem::new("tree", "Select in Tree\u{2026}")));
+                steps.push(("tree".into(), FilterChoice::SelectInTree));
                 let recent = self.recent_filters.get(kind.name());
                 if !recent.is_empty() {
                     entries.push(ListEntry::Header("Recent".into()));
@@ -1269,6 +1281,17 @@ impl GitLogView {
                         let popup = make_popup(entries.clone(), false, cx);
                         chain.open_step(level, popup, cx);
                     }
+                    FilterChoice::SelectInTree => {
+                        chain.close(cx);
+                        let view = view.clone();
+                        cx.defer(move |cx| {
+                            main_window
+                                .update(cx, |_, window, cx| {
+                                    view.update(cx, |this, cx| this.show_structure_chooser(window, cx)).ok();
+                                })
+                                .ok();
+                        });
+                    }
                     FilterChoice::Select => {
                         chain.close(cx);
                         // Once the list's windows are gone, so that the frame's activation as they
@@ -1292,7 +1315,7 @@ impl GitLogView {
                                 this.filters.date = Some(date);
                                 this.apply_filters(cx);
                             }
-                            FilterChoice::Group(_) | FilterChoice::Select => {}
+                            FilterChoice::Group(_) | FilterChoice::Select | FilterChoice::SelectInTree => {}
                         })
                         .ok();
                     }
@@ -4192,6 +4215,8 @@ enum FilterChoice {
     Group(Vec<jolt_ui::list_popup::ListEntry>),
     /// Select…: the values typed in a popup (`SelectMultipleValuesAction`).
     Select,
+    /// Select in Tree…: the paths checked in a dialog (`SelectPathsInTreeAction`).
+    SelectInTree,
 }
 
 /// The Branch filter's actions as a popup's entries, each item's choice in `steps`: a branch with

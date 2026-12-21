@@ -264,6 +264,7 @@ impl AlertDialog {
         let AlertOptions { title, options, default, icon, help, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         let (option_count, preferred) = (options.len(), preferred_focus(&options, default));
+        let modal = crate::dialog::ModalGuard::new();
         cx.open_window(window_options, move |window, cx| {
             // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the
             // root pane's border on the window in a dark theme.
@@ -284,6 +285,7 @@ impl AlertDialog {
             });
             let focus = dialog.read(cx).button_focus.get(preferred).cloned().unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
+            modal.hold_for(&dialog, cx);
             dialog
         })
         .detach();

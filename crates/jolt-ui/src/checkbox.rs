@@ -26,6 +26,20 @@ pub const BASELINE: i32 = 17;
 /// there is text.
 pub const INSETS: (f32, f32, f32, f32) = (4., 4., 4., 0.);
 
+/// The box's icon (`LafIconLookup`): checkBox|radio, then [Selected][Focused|Disabled].
+pub fn icon_path(radio: bool, checked: bool, enabled: bool, focused: bool) -> String {
+    let base = if radio { "radio" } else { "checkBox" };
+    let state = match (checked, enabled, focused) {
+        (false, false, _) => "Disabled",
+        (true, false, _) => "SelectedDisabled",
+        (false, true, false) => "",
+        (false, true, true) => "Focused",
+        (true, true, false) => "Selected",
+        (true, true, true) => "SelectedFocused",
+    };
+    format!("dark/{base}{state}.svg")
+}
+
 type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
@@ -133,17 +147,7 @@ impl CheckBox {
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
         let width = Self::width(&self.label, window, cx);
         let theme = cx.theme();
-        // `LafIconLookup`: checkBox|radio, then [Selected][Focused|Disabled].
-        let base = if self.radio { "radio" } else { "checkBox" };
-        let state = match (self.checked, self.enabled, focused) {
-            (false, false, _) => "Disabled",
-            (true, false, _) => "SelectedDisabled",
-            (false, true, false) => "",
-            (false, true, true) => "Focused",
-            (true, true, false) => "Selected",
-            (true, true, true) => "SelectedFocused",
-        };
-        let icon = format!("dark/{base}{state}.svg");
+        let icon = icon_path(self.radio, self.checked, self.enabled, focused);
         let color =
             if self.enabled { theme.color_or("CheckBox.foreground", 0xD1D3D9) } else { theme.color_or("CheckBox.disabledText", 0x4C4F56) };
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);

@@ -135,6 +135,10 @@ pub struct Scrollbar {
     paging_scroll: Option<Pixels>,
     /// The offset and track bounds at the last paint, to notice moves as `updateThumbBounds` does.
     last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
+    /// The modality the bar was made in (`ModalityState.defaultModalityState`, which
+    /// `MacScrollBarAnimationBehavior` hides the thumb in): while a dialog over it is open, the
+    /// thumb stays shown.
+    modality: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -166,6 +170,7 @@ impl Scrollbar {
             paging: None,
             paging_scroll: None,
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
+            modality: crate::dialog::modal_dialogs(),
         }
     }
 
@@ -175,7 +180,9 @@ impl Scrollbar {
     }
 
     /// `MacScrollBarAnimationBehavior.onThumbMove`: the content moved, so show the thumb at once
-    /// and hide it 700ms after the last move unless the pointer is over the track.
+    /// and hide it 700ms after the last move unless the pointer is over the track. The hide runs in
+    /// the modality the bar was made in, so it waits while a modal dialog opened since is open: a
+    /// dialog's own bars, made before it went modal, keep their thumb until it closes.
     pub fn thumb_moved(&mut self, cx: &mut Context<Self>) {
         if self.tabs || style(cx) == Style::Legacy {
             return;
@@ -190,6 +197,10 @@ impl Scrollbar {
         let hide = !self.track_hovered;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(700)).await;
+            let modality = this.read_with(cx, |this, _| this.modality).unwrap_or(0);
+            while crate::dialog::modal_dialogs() > modality {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
             this.update(cx, |this, cx| {
                 if this.hide_requests == request && hide {
                     this.animate(Which::Thumb, false, cx);
@@ -602,15 +613,13 @@ impl Render for Scrollbar {
                 move |bounds, _, window, cx| {
                     let range = range.get();
                     let geometry = Geometry::new(bounds, axis, range, track_frame);
-                    // `updateThumbBounds` animates the thumb when the value or the track moves.
+                    // `updateThumbBounds` animates the thumb when the value or the track moves,
+                    // the track's first bounds included: a bar shows its thumb as it is laid out.
                     let (last_offset, last_bounds) = last.get();
                     if last_offset != range.offset || last_bounds != geometry.track {
-                        let first = last_offset < px(0.);
                         last.set((range.offset, geometry.track));
-                        if !first {
-                            let entity = entity.clone();
-                            cx.defer(move |cx| entity.update(cx, |this, cx| this.thumb_moved(cx)));
-                        }
+                        let entity = entity.clone();
+                        cx.defer(move |cx| entity.update(cx, |this, cx| this.thumb_moved(cx)));
                     }
 
                     // `MacScrollBarUI.paintTrack`: always for an opaque bar, else only while both the

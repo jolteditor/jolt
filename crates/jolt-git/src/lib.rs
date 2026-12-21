@@ -645,6 +645,17 @@ impl Repository {
         self.run(&mut command).map(|_| ())
     }
 
+    /// The paths git ignores, relative to the root, an ignored folder once and not its contents
+    /// (`git ls-files --others --ignored --exclude-standard --directory`).
+    pub fn ignored_paths(&self) -> Result<Vec<PathBuf>> {
+        let output = self.run(self.git().args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]))?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|line| !line.is_empty())
+            .map(|line| PathBuf::from(line.trim_end_matches('/')))
+            .collect())
+    }
+
     /// The tracked files at or under `path`, relative to the root (`git ls-files`).
     pub fn tracked_files(&self, path: &Path) -> Result<Vec<PathBuf>> {
         let output = self.run(self.git().args(["ls-files", "-z", "--"]).arg(path))?;

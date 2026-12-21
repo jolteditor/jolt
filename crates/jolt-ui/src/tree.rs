@@ -37,7 +37,7 @@ use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, icon};
 
-actions!(tree, [SelectPrevious, SelectNext, SelectFirst, SelectLast, ExpandSelected, CollapseSelected, ActivateSelected]);
+actions!(tree, [SelectPrevious, SelectNext, SelectFirst, SelectLast, SelectAll, ExpandSelected, CollapseSelected, ActivateSelected]);
 
 const KEY_CONTEXT: &str = "Tree";
 
@@ -52,6 +52,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", ExpandSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("left", CollapseSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", ActivateSelected, Some(KEY_CONTEXT)),
+        // `Tree.ancestorInputMap`'s selectAll: Cmd+A in the Aqua look and feel, Ctrl+A elsewhere.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-a", SelectAll, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -195,6 +200,9 @@ pub struct CellState {
     pub selected: bool,
     /// Whether the tree paints its selection as focused.
     pub focused: bool,
+    /// Whether the row is the lead selection, the one the selection last moved to: with the
+    /// focus, the one a renderer is told has it (`JTree.getTreeCellRendererComponent`'s `hasFocus`).
+    pub lead: bool,
     pub hovered: bool,
     pub row_height: f32,
 }
@@ -822,13 +830,20 @@ impl<T: TreeId> Tree<T> {
 
     /// Selects a node and scrolls to it.
     pub fn select(&mut self, id: Option<T>, cx: &mut Context<Self>) {
+        self.set_selected(id, true, cx);
+    }
+
+    /// Selects a node, scrolling to it when asked: a click selects without scrolling
+    /// (`BasicTreeUI.selectPathForEvent`; `Tree.onPathSelected` scrolls only sideways), so a row
+    /// cut off at the view's edge stays where it is.
+    fn set_selected(&mut self, id: Option<T>, reveal: bool, cx: &mut Context<Self>) {
         self.anchor = id.clone();
         if self.selected == id && self.also_selected.is_empty() {
             return;
         }
         self.also_selected.clear();
         self.selected = id.clone();
-        if let Some(index) = self.selected_index() {
+        if reveal && let Some(index) = self.selected_index() {
             self.scroll_handle.scroll_to_item(index, ScrollStrategy::Nearest);
         }
         cx.emit(TreeEvent::SelectionChanged(id));
@@ -962,6 +977,29 @@ impl<T: TreeId> Tree<T> {
         self.select_index(self.rows.len().saturating_sub(1), cx);
     }
 
+    /// `BasicTreeUI.Actions.selectAll`: every row, keeping the lead and the anchor where they show
+    /// (the last row leads otherwise), without scrolling; a tree of single selection keeps its lead,
+    /// or selects and shows the first row.
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if self.rows.is_empty() {
+            return;
+        }
+        if !self.multiple || self.popup {
+            if self.selected.is_none() {
+                self.select_index(0, cx);
+            }
+            return;
+        }
+        let shown = |id: &Option<T>, rows: &[TreeRow<T>]| id.as_ref().filter(|id| rows.iter().any(|row| &row.id == *id)).cloned();
+        let lead = shown(&self.selected, &self.rows).unwrap_or_else(|| self.rows[self.rows.len() - 1].id.clone());
+        let anchor = shown(&self.anchor, &self.rows).unwrap_or_else(|| self.rows[0].id.clone());
+        self.also_selected = self.rows.iter().map(|row| row.id.clone()).filter(|id| *id != lead).collect();
+        self.selected = Some(lead);
+        self.anchor = Some(anchor);
+        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        cx.notify();
+    }
+
     /// `selectChild`: expands a collapsed node, or moves into an expanded one.
     fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected_index() else { return };
@@ -1043,7 +1081,7 @@ impl<T: TreeId> Tree<T> {
             cx.notify();
             return;
         }
-        self.select(Some(row.id.clone()), cx);
+        self.set_selected(Some(row.id.clone()), false, cx);
         if self.popup {
             // `toggleClickCount` 1: a node toggles, a leaf is chosen.
             if row.leaf {
@@ -1069,7 +1107,7 @@ impl<T: TreeId> Tree<T> {
         window.focus(&self.focus_handle, cx);
         let id = index.and_then(|index| self.rows.get(index)).map(|row| row.id.clone());
         if id.as_ref().is_some_and(|id| !self.is_selected(id)) {
-            self.select(id.clone(), cx);
+            self.set_selected(id.clone(), false, cx);
         }
         cx.emit(TreeEvent::ContextMenu { id, position: event.position });
     }
@@ -1132,6 +1170,7 @@ impl<T: TreeId> Tree<T> {
             expanded: row.expanded,
             selected,
             focused,
+            lead: self.selected.as_ref() == Some(&row.id),
             hovered: true,
             row_height: layout.row_height,
         };
@@ -1173,8 +1212,18 @@ impl<T: TreeId> Tree<T> {
         let neighbour = |index: Option<usize>| index.and_then(|index| self.rows.get(index)).is_some_and(|row| self.is_selected(&row.id));
         let (joined_top, joined_bottom) = (several && neighbour(index.checked_sub(1)), several && neighbour(Some(index + 1)));
         let hovered = self.hovered.as_ref() == Some(&row.id);
-        let state =
-            CellState { index, depth: row.depth, leaf: row.leaf, expanded: row.expanded, selected, focused, hovered, row_height: height };
+        let lead = self.selected.as_ref() == Some(&row.id);
+        let state = CellState {
+            index,
+            depth: row.depth,
+            leaf: row.leaf,
+            expanded: row.expanded,
+            selected,
+            focused,
+            lead,
+            hovered,
+            row_height: height,
+        };
         // `DefaultTreeUI.getBackground`: the selection, or the hover where the tree paints it.
         let background = if selected {
             Some(tree::selection_background(theme, focused))
@@ -1404,6 +1453,7 @@ impl<T: TreeId> Tree<T> {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
             .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::expand_selected))
             .on_action(cx.listener(Self::collapse_selected))
             .on_action(cx.listener(Self::activate_selected))

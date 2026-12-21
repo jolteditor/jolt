@@ -500,6 +500,11 @@ pub mod list {
     pub fn row_height(t: &Theme) -> Pixels {
         t.px("List.rowHeight", 24)
     }
+
+    /// `UIUtil.getListBackground`.
+    pub fn background(t: &Theme) -> Hsla {
+        t.color_or("List.background", 0x2B2D30)
+    }
 }
 
 pub mod tree {

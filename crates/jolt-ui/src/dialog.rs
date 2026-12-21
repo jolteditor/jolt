@@ -10,9 +10,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyView, App, AppContext as _, Bounds, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point,
-    px, size,
+    AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Pixels, Render, SharedString, Size, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    div, point, px, size,
 };
 
 use crate::button::{Button, HelpButton};
@@ -38,6 +38,44 @@ const ERROR_SIDE: f32 = 1.;
 actions!(dialog, [CancelDialog, ConfirmDialog, FocusNextComponent, FocusPreviousComponent]);
 
 const KEY_CONTEXT: &str = "Dialog";
+
+/// The modal dialogs open, each one a modality level (`LaterInvocator`'s modal entities).
+static MODAL_DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many modal dialogs are open: the modality a component made now belongs to
+/// (`ModalityState.defaultModalityState`).
+pub fn modal_dialogs() -> usize {
+    MODAL_DIALOGS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A modal dialog's place in the modality count, taken before its content's window opens (a
+/// `DialogWrapper` builds its content in `init`, before `show` enters the modality) and given up
+/// when the dialog goes.
+pub struct ModalGuard(());
+
+impl ModalGuard {
+    pub fn new() -> Self {
+        MODAL_DIALOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(())
+    }
+
+    /// Keeps the dialog modal for as long as `dialog` lives.
+    pub fn hold_for<T: 'static>(self, dialog: &Entity<T>, cx: &mut App) {
+        cx.observe_release(dialog, move |_, _| drop(self)).detach();
+    }
+}
+
+impl Default for ModalGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for ModalGuard {
+    fn drop(&mut self) {
+        MODAL_DIALOGS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Escape and Enter in a dialog (`DialogWrapper.registerKeyboardShortcuts`, the default button),
 /// and Tab and Shift+Tab, which move the focus through the dialog's components in their order
@@ -290,6 +328,7 @@ impl DialogWrapper {
         } = options;
         let on_close: CloseHandler = Box::new(on_close);
         let (left_count, right_count) = (left_buttons.len(), buttons.len());
+        let modal = ModalGuard::new();
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
             let dialog = cx.new(|cx| Self {
@@ -322,6 +361,7 @@ impl DialogWrapper {
             });
             let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
+            modal.hold_for(&dialog, cx);
             dialog
         })
         .detach();

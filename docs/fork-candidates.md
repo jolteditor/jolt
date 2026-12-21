@@ -159,6 +159,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `date_picker::raster_image` does the same.
 - **Fork:** draw them as SVG icons (or ship 2x artwork).
 
+### SVG icons antialiased differently at 2x
+
+- **IntelliJ:** JSVG rasterizes the check box icons (`checkBoxSelected.svg` and its disabled
+  variant) with thin, crisp edges at 2x.
+- **Jolt:** gpui's SVG rasterizer spreads the check mark's edges over a pixel more, a difference of
+  up to about 80 levels on its edge pixels (seen in the Select Paths to Filter by dialog).
+- **Fork:** pick one rasterizer for icons and tune it for the screen's scale, rather than matching
+  JSVG's output.
+
 ### Fractional scales untested
 
 - **IntelliJ:** at fractional scales (125%, 150%, 175% on Windows and Linux) it rounds many sizes
@@ -169,6 +178,29 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   1-device-pixel hairlines, and scale icons from vectors.
 
 ## Git log
+
+### The paths chooser paints part of its selection as a list
+
+- **IntelliJ:** `VcsStructureChooser`'s renderer puts a `VirtualFileListCellRenderer` (a list's
+  renderer, on a fictive `JBList`) beside the check box. It paints the list's colors over the tree's
+  rounded selection: the focused selection only for the row the tree says has the focus (the lead),
+  so in a focused tree every other selected row shows the unfocused gray beside a blue check box
+  column, and the renderer, stretched to the tree's width, squares the selection off at its right
+  end.
+- **Jolt:** `structure_chooser::StructureChooser::cell`, with `CellState::lead` added to the tree.
+- **Fork:** render the name as a tree cell (`ColoredTreeCellRenderer`) and let the tree paint the
+  selection.
+
+### A double click on the paths chooser's check box toggles it once
+
+- **IntelliJ:** the chooser toggles a check box in a `ClickListener` on the tree, but
+  `FileSystemTreeImpl` installed a `DoubleClickListener` first, which consumes the second click of a
+  double click (for `performEnterAction`, which does nothing there but fire OK actions the chooser
+  never adds). So the first click toggles, the second doesn't, and a third does again; on a folder
+  the double click also opens or closes it.
+- **Jolt:** `structure_chooser::StructureChooser::cell` skips a release with a click count of 2.
+- **Fork:** ignore check box clicks for expansion and toggle on each click, or on single clicks
+  only.
 
 ### The labels' tooltip flickers as the mouse moves
 
@@ -402,6 +434,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   with the one text layout.
 
 ## Appearance
+
+### The overlay scroll bar's thumb never hides in a modal dialog
+
+- **IntelliJ:** `MacScrollBarAnimationBehavior` hides the overlay thumb 700 ms after it moved, in a
+  coroutine dispatched in `ModalityState.defaultModalityState()` taken when the bar was made. A
+  `DialogWrapper` builds its content in `init`, before `show` enters its modality, so its bars hide in
+  the modality outside it: the hide can't run while the dialog is open, and a thumb that showed once
+  (when the bar was laid out, or after a scroll) stays until the dialog closes. Bars in the frame
+  likewise keep their thumb while any modal dialog is open.
+- **Jolt:** `jolt_ui::scrollbar::Scrollbar` records `jolt_ui::dialog::modal_dialogs()` when made, and
+  its hide waits while more modal dialogs are open; `DialogWrapper`, `AlertDialog` and the Settings
+  dialog hold a `ModalGuard` from before their content's window opens.
+- **Fork:** hide the thumb in the modality current when it moved, so dialog scroll bars fade as the
+  frame's do.
 
 ### Project colour assigned in opening order
 

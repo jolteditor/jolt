@@ -163,6 +163,39 @@ pub fn normalizes(scale: f32) -> bool {
     scale == 1.
 }
 
+/// `Graphics.drawRect(0, 0, width - 1, height - 1)` with the default stroke (1 wide, default
+/// hint) around a box, as its edges' extents in logical pixels: normalized at 1x, each edge is the
+/// row or column of pixels inside the box; above it the stroke straddles the outline, so the top
+/// and left edges show their inner half (a device pixel at 2x) and the right and bottom ones lie
+/// half a pixel in from the box's sides, a whole pixel wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectOutline {
+    /// The top and left edges' width, from the box's sides.
+    pub near: f32,
+    /// How far the right and bottom edges lie in from the box's sides.
+    pub far_inset: f32,
+    /// The right and bottom edges' width.
+    pub line: f32,
+}
+
+impl RectOutline {
+    pub fn new(scale: f32) -> Self {
+        if normalizes(scale) { Self { near: 1., far_inset: 0., line: 1. } } else { Self { near: 0.5, far_inset: 0.5, line: 1. } }
+    }
+
+    /// The edges as elements to lay over the box (absolutely placed in it).
+    pub fn elements(self, color: Hsla) -> [gpui::Div; 4] {
+        use gpui::{Styled as _, div, px};
+        let Self { near, far_inset, line } = self;
+        [
+            div().absolute().left_0().top_0().right(px(far_inset)).h(px(near)).bg(color),
+            div().absolute().left_0().top_0().bottom(px(far_inset)).w(px(near)).bg(color),
+            div().absolute().top_0().right(px(far_inset)).bottom(px(far_inset)).w(px(line)).bg(color),
+            div().absolute().left_0().right(px(far_inset)).bottom(px(far_inset)).h(px(line)).bg(color),
+        ]
+    }
+}
+
 /// Paints `segments` with `paint`, clipped to `clip` (in window coordinates).
 pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let scale = window.scale_factor();
