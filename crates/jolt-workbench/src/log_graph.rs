@@ -7,6 +7,9 @@
 // - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/facade/PrintElementPresentationManagerImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/graph/GraphColorManagerImpl.kt
 // - platform/vcs-log/impl/shared/src/com/intellij/vcs/log/graph/DefaultColorGenerator.kt
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/collapsing/LinearFragmentGenerator.java
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/collapsing/FragmentGenerator.java
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/collapsing/TreeSetNodeIterator.java
 
 //! The commit graph of the log: each commit's layout index from walks down from the heads
 //! (`GraphLayoutBuilder`), the order of the nodes and edges in each row by those indexes, and
@@ -357,6 +360,184 @@ fn java_sort<T: Copy>(a: &mut [T], compare: impl Fn(&T, &T) -> Ordering) {
     }
 }
 
+/// A node or an edge of the shown graph, as the mouse finds it (`GraphElement`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GraphElement {
+    Node(usize),
+    /// An edge between two rows, upper first, and whether it is dotted.
+    Edge(usize, usize, bool),
+}
+
+/// The shown graph as `LiteLinearGraph` walks it: each row's rows above and below, an edge each,
+/// dotted ones too.
+pub struct LiteGraph {
+    up: Vec<Vec<usize>>,
+    down: Vec<Vec<usize>>,
+}
+
+/// `LinearFragmentGenerator.SHORT_FRAGMENT_MAX_SIZE` and `MAX_SEARCH_SIZE`.
+const SHORT_FRAGMENT_MAX_SIZE: usize = 10;
+const MAX_SEARCH_SIZE: usize = 10;
+/// `getPartLongFragment`'s bound: how far a hover's fragment reaches.
+const PART_LONG_FRAGMENT_BOUND: usize = 500;
+
+impl LiteGraph {
+    pub fn new(parents: &[Vec<(usize, bool)>]) -> Self {
+        let mut up = vec![Vec::new(); parents.len()];
+        let mut down = vec![Vec::new(); parents.len()];
+        for (row, row_parents) in parents.iter().enumerate() {
+            for &(parent, _) in row_parents {
+                if parent < parents.len() {
+                    down[row].push(parent);
+                    up[parent].push(row);
+                }
+            }
+        }
+        Self { up, down }
+    }
+
+    fn nodes(&self, node: usize, is_up: bool) -> &[usize] {
+        if is_up { &self.up[node] } else { &self.down[node] }
+    }
+
+    /// `getFragment`: from `start`, the nodes its next ones lead to, one at a time once all its
+    /// previous ones are in, until a single node closes the fragment (at most
+    /// `SHORT_FRAGMENT_MAX_SIZE` in it); `pinned` nodes can't be in its middle.
+    fn fragment(&self, start: usize, is_down: bool, pinned: &std::collections::HashSet<usize>) -> Option<(usize, usize)> {
+        let (next, previous) = (!is_down, is_down);
+        let mut black: std::collections::HashSet<usize> = std::collections::HashSet::from([start]);
+        let mut gray: Vec<usize> = Vec::new();
+        for &node in self.nodes(start, next) {
+            if !gray.contains(&node) {
+                gray.push(node);
+            }
+        }
+        let mut end = None;
+        while black.len() < SHORT_FRAGMENT_MAX_SIZE {
+            let next_black = gray.iter().copied().find(|&node| self.nodes(node, previous).iter().all(|prev| black.contains(prev)))?;
+            if gray.len() == 1 {
+                end = Some(next_black);
+                break;
+            }
+            let next_gray = self.nodes(next_black, next);
+            if next_gray.is_empty() || pinned.contains(&next_black) {
+                return None;
+            }
+            black.insert(next_black);
+            gray.retain(|&node| node != next_black);
+            for &node in next_gray {
+                if !gray.contains(&node) {
+                    gray.push(node);
+                }
+            }
+        }
+        let end = end?;
+        Some(if is_down { (start, end) } else { (end, start) })
+    }
+
+    fn down_fragment(&self, node: usize, pinned: &std::collections::HashSet<usize>) -> Option<(usize, usize)> {
+        self.fragment(node, true, pinned)
+    }
+
+    fn up_fragment(&self, node: usize, pinned: &std::collections::HashSet<usize>) -> Option<(usize, usize)> {
+        self.fragment(node, false, pinned)
+    }
+
+    /// `getRelativeFragment`: the fragment down from the element's upper node, or from the nodes
+    /// above it one at a time, that reaches its lower node.
+    fn relative_fragment(&self, element: GraphElement, pinned: &std::collections::HashSet<usize>) -> Option<(usize, usize)> {
+        let (mut up, down) = match element {
+            GraphElement::Node(node) => (node, node),
+            GraphElement::Edge(up, down, _) => (up, down),
+        };
+        for _ in 0..MAX_SEARCH_SIZE {
+            if let Some(fragment) = self.down_fragment(up, pinned)
+                && fragment.1 >= down
+            {
+                return Some(fragment);
+            }
+            match self.nodes(up, true) {
+                [single] => up = *single,
+                _ => break,
+            }
+        }
+        None
+    }
+
+    /// `getLongFragment`: the fragment grown down and up by more fragments (no further than
+    /// `bound` rows each way), or the fragment itself where it has more than one way down.
+    fn long_fragment(
+        &self,
+        start: Option<(usize, usize)>,
+        bound: usize,
+        pinned: &std::collections::HashSet<usize>,
+    ) -> Option<(usize, usize)> {
+        let start = start?;
+        let mut max_down = start.1;
+        while let Some(fragment) = self.down_fragment(max_down, pinned)
+            && !pinned.contains(&max_down)
+        {
+            max_down = fragment.1;
+            if max_down - start.1 > bound {
+                break;
+            }
+        }
+        let mut max_up = start.0;
+        while let Some(fragment) = self.up_fragment(max_up, pinned)
+            && !pinned.contains(&max_up)
+        {
+            max_up = fragment.0;
+            if start.0 - max_up > bound {
+                break;
+            }
+        }
+        if max_up != start.0 || max_down != start.1 {
+            Some((max_up, max_down))
+        } else if self.nodes(start.0, false).len() != 1 {
+            Some(start)
+        } else {
+            None
+        }
+    }
+
+    /// `getPartLongFragment`: the fragment a hovered element highlights.
+    pub fn part_long_fragment(&self, element: GraphElement, pinned: &std::collections::HashSet<usize>) -> Option<(usize, usize)> {
+        self.long_fragment(self.relative_fragment(element, pinned), PART_LONG_FRAGMENT_BOUND, pinned)
+    }
+
+    /// `getLongFragment(element)`: the fragment a click collapses.
+    pub fn long_fragment_of(&self, element: GraphElement, pinned: &std::collections::HashSet<usize>) -> Option<(usize, usize)> {
+        self.long_fragment(self.relative_fragment(element, pinned), usize::MAX, pinned)
+    }
+
+    /// `FragmentGenerator.getWalkNodes`: the nodes reached from `start` going up or down, the
+    /// nearest first (`TreeSetNodeIterator`), not past `stop`.
+    fn walk(&self, start: usize, is_up: bool, stop: impl Fn(usize) -> bool) -> std::collections::HashSet<usize> {
+        let mut nodes = std::collections::HashSet::new();
+        let mut pending = std::collections::BTreeSet::from([start]);
+        while let Some(next) = if is_up { pending.pop_last() } else { pending.pop_first() } {
+            if !stop(next) {
+                nodes.insert(next);
+                pending.extend(self.nodes(next, is_up).iter().copied());
+            }
+        }
+        nodes
+    }
+
+    /// `getMiddleNodes`: the nodes between `up` and `down` on paths from one to the other, the
+    /// ends left out when `strict`.
+    pub fn middle_nodes(&self, up: usize, down: usize, strict: bool) -> std::collections::HashSet<usize> {
+        let down_walk = self.walk(up, false, |node| node > down);
+        let up_walk = self.walk(down, true, |node| node < up);
+        let mut middle: std::collections::HashSet<usize> = down_walk.intersection(&up_walk).copied().collect();
+        if strict {
+            middle.remove(&up);
+            middle.remove(&down);
+        }
+        middle
+    }
+}
+
 /// `GraphElementComparatorByLayoutIndex`.
 fn compare_elements(a: &Element, b: &Element, layout: &[i32]) -> Ordering {
     let edge_node = |(up, down): (usize, usize), node: usize| -> i32 {
@@ -452,6 +633,28 @@ fn hsb_to_rgb(hue: f32, saturation: f32, brightness: f32) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linear_fragments_stop_at_pinned_and_forks() {
+        // 0 - 1 - 2 - 3 - 4 - 5, then 5 forks to 6 and 7, which join at 8; 0 pinned (a head).
+        let parents: Vec<Vec<(usize, bool)>> = vec![
+            vec![(1, false)],
+            vec![(2, false)],
+            vec![(3, false)],
+            vec![(4, false)],
+            vec![(5, false)],
+            vec![(6, false), (7, false)],
+            vec![(8, false)],
+            vec![(8, false)],
+            vec![],
+        ];
+        let graph = LiteGraph::new(&parents);
+        let pinned = std::collections::HashSet::from([0]);
+        // An edge in the linear run highlights the run down through the fork's diamond.
+        assert_eq!(graph.part_long_fragment(GraphElement::Edge(2, 3, false), &pinned), Some((0, 8)));
+        assert_eq!(graph.middle_nodes(0, 8, true), (1..8).collect());
+        assert_eq!(graph.middle_nodes(5, 8, false), std::collections::HashSet::from([5, 6, 7, 8]));
+    }
 
     #[test]
     fn hashes_as_java() {

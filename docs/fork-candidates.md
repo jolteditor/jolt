@@ -82,6 +82,9 @@ be rediscovered.
 - **Jolt:** `jolt_ui::java2d::paint_path` normalises strokes only. Shapes and icons are
   supersampled and averaged down to match Marlin's area coverage, because tiny-skia draws strokes
   1px wide or thinner as hairlines.
+- **Also:** the Git log's graph strokes through gpui's path rasteriser, whose round caps cover their
+  last pixel row more than Marlin's (fully where Marlin covers 85%), so the pixel where two rows'
+  halves of an edge meet, and the ends of dashes, are a shade off.
 - **Fork:** paint shapes with one rasteriser and no normalisation emulation, and snap fills and
   strokes the same way where crispness matters.
 

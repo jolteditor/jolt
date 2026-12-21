@@ -42,7 +42,7 @@ use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 use crate::commit_details;
 use crate::log_changes::{self, LogChange};
 use crate::log_filters;
-use crate::log_graph::{self, Row as GraphRow};
+use crate::log_graph::{self, GraphElement, Row as GraphRow};
 use crate::stage_tree::{self, NodeId};
 
 /// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's unaligned lane width
@@ -180,6 +180,14 @@ impl RefColor {
 /// `GraphCommitCellUtil.getGraphWidth`: a row's graph up to its furthest element (an edge's
 /// furthest point at the middle of its ends) and one more, at least the graph's recommended width
 /// up to `MAX_GRAPH_WIDTH`, then the gap before the text, each truncated.
+/// `CollapsedGraph`'s changes to the graph, by commit: the commits collapsing hid, and the dotted
+/// edges (upper and lower commit) standing in for them.
+#[derive(Default)]
+struct Collapsed {
+    hidden: HashSet<String>,
+    edges: Vec<(String, String)>,
+}
+
 fn graph_width(row: &GraphRow, recommended: usize) -> f32 {
     const MAX_GRAPH_WIDTH: usize = 6;
     let furthest = row.edges.iter().map(|edge| (edge.from as f64).max((edge.from + edge.to) as f64 / 2.)).fold(row.node as f64, f64::max);
@@ -256,6 +264,20 @@ pub struct GitLogView {
     /// The users the current user resolves to among the log's (`VcsLogUserResolver.resolveCurrentUser`).
     my_users: HashSet<log_filters::User>,
     graph: Vec<GraphRow>,
+    /// The shown graph as its actions walk it (`LinearGraph`): each row's edges, dotted ones too.
+    lite_graph: log_graph::LiteGraph,
+    /// Each shown row's parents (row, dotted) as the graph has them.
+    graph_parents: Vec<Vec<(usize, bool)>>,
+    /// What clicks on the graph collapsed (`CollapsedController`'s `CollapsedGraph`), until the
+    /// shown commits are filtered or read again, which builds a new graph.
+    collapsed: Collapsed,
+    /// The rows of the graph's nodes the pointer highlights, with the edges between them
+    /// (`PrintElementPresentationManagerImpl`'s selection, `Selection.FromNodeIds`).
+    graph_selection: HashSet<usize>,
+    /// The pointer is on an element of the graph (`LinearGraphUtils.getCursor(true)`).
+    graph_hand: bool,
+    /// Where the left button went down on the commit column, for `mouseClicked`.
+    graph_press: Option<gpui::Point<Pixels>>,
     /// The graph's recommended width in elements (`VisibleGraph.getRecommendedWidth`).
     recommended_width: usize,
     /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
@@ -519,6 +541,12 @@ impl GitLogView {
             single_user: false,
             my_users: HashSet::new(),
             graph: Vec::new(),
+            lite_graph: log_graph::LiteGraph::new(&[]),
+            graph_parents: Vec::new(),
+            collapsed: Collapsed::default(),
+            graph_selection: HashSet::new(),
+            graph_hand: false,
+            graph_press: None,
             recommended_width: 0,
             on_current_branch: HashSet::new(),
             selection: ListSelection::new(),
@@ -762,6 +790,15 @@ impl GitLogView {
         for &row in &shown {
             visible[row] = true;
         }
+        // What collapsing hid isn't filtered out: its dotted edges are the collapse's own.
+        let collapsible = self.collapsible();
+        if collapsible {
+            for hash in &self.collapsed.hidden {
+                if let Some(&row) = all_rows.get(hash.as_str()) {
+                    visible[row] = true;
+                }
+            }
+        }
         let shown_row: HashMap<usize, usize> = shown.iter().enumerate().map(|(row, &all)| (all, row)).collect();
         let mut parents: Vec<Vec<(usize, bool)>> = shown
             .iter()
@@ -774,9 +811,21 @@ impl GitLogView {
                 parents[up].push((down, true));
             }
         }
+        // `CollapsedGraph`'s additional edges.
+        if collapsible {
+            for (up, down) in &self.collapsed.edges {
+                let row = |hash: &String| all_rows.get(hash.as_str()).and_then(|all| shown_row.get(all)).copied();
+                if let (Some(up), Some(down)) = (row(up), row(down)) {
+                    parents[up].push((down, true));
+                }
+            }
+        }
+        self.lite_graph = log_graph::LiteGraph::new(&parents);
+        self.graph_selection.clear();
         let layout: Vec<i32> = shown.iter().map(|&row| layout.get(row).copied().unwrap_or(0)).collect();
         let colors: Vec<i32> = shown.iter().map(|&row| colors.get(row).copied().unwrap_or(log_graph::DEFAULT_COLOR)).collect();
         self.graph = log_graph::rows(&parents, &layout, &colors);
+        self.graph_parents = parents;
         self.recommended_width = log_graph::recommended_width(&self.graph);
         // The commits HEAD reaches, through hidden ones too.
         self.on_current_branch.clear();
@@ -805,6 +854,14 @@ impl GitLogView {
     /// `VcsLogGraphTable.updateDataPack`: the shown commits for the filters, `permanent_changed`
     /// when the log itself was read again.
     fn refilter(&mut self, permanent_changed: bool, cx: &mut Context<Self>) {
+        // A new visible graph (`PermanentGraphImpl.createVisibleGraph`) starts with nothing collapsed.
+        self.collapsed = Collapsed::default();
+        self.show_commits(permanent_changed, true, cx);
+    }
+
+    /// The shown commits for the filters and what the graph has collapsed; the scroll position
+    /// kept by the commit at the top (`SelectionSnapshot.restore`) when `scroll`, else as it is.
+    fn show_commits(&mut self, permanent_changed: bool, scroll: bool, cx: &mut Context<Self>) {
         // The Paths filter asks Git (`VcsLogFiltererImpl.filterByDetails` through the log
         // provider): the shown commits stay until it answers.
         if let Some(paths) = self.filters.paths.clone()
@@ -814,7 +871,10 @@ impl GitLogView {
             return;
         }
         let (commits, highlight) = crate::log_filter::filter(&self.all_commits, &self.applied_filter, self.regex, self.match_case);
-        let commits = self.filter_by_others(commits);
+        let mut commits = self.filter_by_others(commits);
+        if self.collapsible() {
+            commits.retain(|commit| !self.collapsed.hidden.contains(&commit.hash));
+        }
         // `updateDataPack`: other filters measure the dynamic columns again.
         let text = (!self.applied_filter.trim().is_empty()).then(|| (self.applied_filter.clone(), self.regex, self.match_case));
         let filters = (text.is_some() || !self.filters.is_empty()).then(|| (text, self.filters.clone()));
@@ -827,7 +887,9 @@ impl GitLogView {
         self.highlight = highlight;
         self.build_graph();
         self.carry_selection(&old, cx);
-        self.restore_scroll(snapshot, permanent_changed);
+        if scroll {
+            self.restore_scroll(snapshot, permanent_changed);
+        }
         cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
     }
@@ -2371,6 +2433,7 @@ impl GitLogView {
     /// on a dynamic column's edge (`MyMouseAdapter.mouseClicked`), which resets its width: the
     /// edge toward the commit column, which takes or gives the room.
     fn table_mouse_down(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.graph_press = (event.click_count == 1).then_some(event.position);
         let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
         let (x, y) = (f32::from(event.position.x - origin.x), f32::from(event.position.y - origin.y));
         let (specs, width) = self.column_specs(window, cx);
@@ -2498,6 +2561,135 @@ impl GitLogView {
         }
     }
 
+    /// The commit column's row under `position`, and the point in its data
+    /// (`VcsLogGraphTable.getPointInCell`: from the cell's left after `getColumnDataRectLeft`'s
+    /// New UI gap, and from the row's top), in whole points as AWT has them.
+    fn point_in_commit_cell(&self, position: gpui::Point<Pixels>, window: &Window, cx: &App) -> Option<(usize, f32, f32)> {
+        let view = self.columns.iter().position(|&column| column == LogColumn::Commit)?;
+        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        let widths = self.view_widths(self.table_width(cx), window, cx);
+        let left: f32 = widths[..view].iter().sum();
+        let x = f32::from(position.x - origin.x).floor() - left;
+        let y = f32::from(position.y - origin.y).floor() + self.table_viewport().offset;
+        if x < 0. || x >= widths[view] || y < 0. {
+            return None;
+        }
+        let row = (y / ROW_HEIGHT) as usize;
+        if row >= self.commits.len() {
+            return None;
+        }
+        let gap = if view == 0 { ADDITIONAL_GAP } else { 0. };
+        Some((row, x - gap, y - row as f32 * ROW_HEIGHT))
+    }
+
+    /// `GraphCommitCellController.findPrintElement`: the graph's element under the point.
+    fn graph_element_at(&self, row: usize, x: f32, y: f32, window: &Window) -> Option<GraphElement> {
+        graph_element_at(self.graph.get(row)?, row, x, y, &GraphMetrics::new(window.scale_factor()))
+    }
+
+    /// The commits filtered by branches alone (`VisiblePackBuilder` matches no commits), so the
+    /// graph is `CollapsedController`'s, whose clicks collapse; other filters make it
+    /// `FilteredController`'s, which takes no actions.
+    fn collapsible(&self) -> bool {
+        self.applied_filter.trim().is_empty() && self.filters.user.is_none() && self.filters.date.is_none() && self.filters.paths.is_none()
+    }
+
+    /// The shown rows a fragment can't pass through (`PermanentGraphInfo.getBranchNodeIds`, the
+    /// commits of `RefsModel.branches`: `HEAD`, local and remote branches).
+    fn pinned_rows(&self) -> HashSet<usize> {
+        let mut targets: HashSet<&str> = self.refs.iter().filter(|r| r.kind != RefKind::Tag).map(|r| r.target.as_str()).collect();
+        targets.extend(self.head.as_deref());
+        self.commits.iter().enumerate().filter(|(_, commit)| targets.contains(commit.hash.as_str())).map(|(row, _)| row).collect()
+    }
+
+    /// `CollapsedActionManager.getDottedEdge`, for a collapse's own edges (`isForDelegateGraph`):
+    /// the element if it is one, else the first at the node.
+    fn collapse_edge(&self, element: GraphElement) -> Option<(usize, usize)> {
+        let mine = |up: usize, down: usize| {
+            let (up, down) = (&self.commits[up].hash, &self.commits[down].hash);
+            self.collapsed.edges.iter().any(|(a, b)| a == up && b == down)
+        };
+        let edge = match element {
+            GraphElement::Edge(up, down, true) => Some((up, down)),
+            GraphElement::Edge(..) => None,
+            GraphElement::Node(node) => {
+                let above = (0..node).find(|&up| self.graph_parents[up].contains(&(node, true))).map(|up| (up, node));
+                above.or_else(|| self.graph_parents[node].iter().find(|(_, dotted)| *dotted).map(|&(down, _)| (node, down)))
+            }
+        }?;
+        mine(edge.0, edge.1).then_some(edge)
+    }
+
+    /// `GraphCommitCellController.performMouseMove`: the pointer over the graph highlights what a
+    /// click there would collapse or expand (`LINEAR_EXPAND_CASE`, `LINEAR_COLLAPSE_CASE` with
+    /// `getPartLongFragment`), with the hand cursor; elsewhere nothing.
+    fn graph_mouse_move(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // Other columns have no controller: the cursor goes back (`restoreCursor`), the graph
+        // keeps what it highlights.
+        let Some((row, x, y)) = self.point_in_commit_cell(position, window, cx) else {
+            if std::mem::take(&mut self.graph_hand) {
+                cx.notify();
+            }
+            return;
+        };
+        let element = self.graph_element_at(row, x, y, window).filter(|_| self.collapsible());
+        let (selection, hand) = match element {
+            Some(element) => {
+                if let Some((up, down)) = self.collapse_edge(element) {
+                    (HashSet::from([up, down]), true)
+                } else if let Some((up, down)) = self.lite_graph.part_long_fragment(element, &self.pinned_rows()) {
+                    (self.lite_graph.middle_nodes(up, down, false), true)
+                } else {
+                    (HashSet::new(), false)
+                }
+            }
+            None => (HashSet::new(), false),
+        };
+        if selection != self.graph_selection || hand != self.graph_hand {
+            self.graph_selection = selection;
+            self.graph_hand = hand;
+            cx.notify();
+        }
+    }
+
+    /// `GraphCommitCellController.performMouseClick`: a click on the graph expands the collapse
+    /// there (`LINEAR_EXPAND_CASE`: the commits between its ends shown again) or collapses its
+    /// linear fragment (`LINEAR_COLLAPSE_CASE` with `getLongFragment`: the commits inside hidden
+    /// behind a dotted edge). The selection stays and the table doesn't scroll
+    /// (`handleGraphAnswer`).
+    fn graph_click(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.collapsible() {
+            return;
+        }
+        let Some((row, x, y)) = self.point_in_commit_cell(position, window, cx) else { return };
+        let Some(element) = self.graph_element_at(row, x, y, window) else { return };
+        if let Some((up, down)) = self.collapse_edge(element) {
+            let (up_hash, down_hash) = (self.commits[up].hash.clone(), self.commits[down].hash.clone());
+            let all_rows: HashMap<&str, usize> =
+                self.all_commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+            let all_parents: Vec<Vec<(usize, bool)>> = self
+                .all_commits
+                .iter()
+                .map(|commit| commit.parents.iter().filter_map(|parent| all_rows.get(parent.as_str()).map(|&row| (row, false))).collect())
+                .collect();
+            let (Some(&up), Some(&down)) = (all_rows.get(up_hash.as_str()), all_rows.get(down_hash.as_str())) else { return };
+            let middle = log_graph::LiteGraph::new(&all_parents).middle_nodes(up, down, true);
+            for row in middle {
+                self.collapsed.hidden.remove(&self.all_commits[row].hash);
+            }
+            self.collapsed.edges.retain(|(a, b)| *a != up_hash || *b != down_hash);
+        } else if let Some((up, down)) = self.lite_graph.long_fragment_of(element, &self.pinned_rows()) {
+            let hidden: HashSet<String> =
+                self.lite_graph.middle_nodes(up, down, true).into_iter().map(|row| self.commits[row].hash.clone()).collect();
+            self.collapsed.edges.retain(|(a, b)| !hidden.contains(a) && !hidden.contains(b));
+            self.collapsed.hidden.extend(hidden);
+            self.collapsed.edges.push((self.commits[up].hash.clone(), self.commits[down].hash.clone()));
+        } else {
+            return;
+        }
+        self.show_commits(false, false, cx);
+    }
+
     /// `doHandleSelectionChange`: the hint for the hovered cell when it is cut off, while the
     /// window is active (`noIntersections`) and no column is dragged or resized.
     fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2576,6 +2768,14 @@ impl GitLogView {
         let count = columns.len();
         let commit = &self.commits[index];
         let graph = self.graph.get(index).cloned();
+        // `FromNodeIds.isSelected`: a node in the selection, an edge with both ends in it.
+        let graph_selected = graph.as_ref().map_or((false, Vec::new()), |graph| {
+            let selected = &self.graph_selection;
+            let edges = graph.edges.iter().map(|edge| selected.contains(&edge.nodes.0) && selected.contains(&edge.nodes.1)).collect();
+            (selected.contains(&index), edges)
+        });
+        // `SimpleGraphCellPainter.MARK_COLOR`: `JBColor.BLACK`, the label's foreground in dark themes.
+        let mark = if theme.is_dark() { theme.color_or("Label.foreground", 0xBBBBBB) } else { gpui::black() };
         let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.recommended_width));
         let is_head = self.head.as_deref() == Some(commit.hash.as_str());
         let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
@@ -2612,7 +2812,7 @@ impl GitLogView {
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
+                            paint_graph_row(&graph, is_head, &graph_selected, mark, bounds, row_background, saturation, brightness, window)
                         },
                     )
                     .absolute()
@@ -2814,6 +3014,14 @@ impl GitLogView {
                             cx.emit(LogRequest::ContextMenu(event.position));
                             return;
                         }
+                        // A press on the graph's elements leaves the selection for the click
+                        // (`shouldChangeSelect`, `GraphCommitCellController.shouldSelectCell`).
+                        if let Some((row, x, y)) = this.point_in_commit_cell(event.position, window, cx)
+                            && this.graph_element_at(row, x, y, window).is_some()
+                        {
+                            this.selecting = None;
+                            return;
+                        }
                         // A press selects (`BasicTableUI.Handler.mousePressed`): the menu
                         // shortcut key toggles its row, Shift extends from the anchor.
                         let toggle = event.modifiers.secondary(cx);
@@ -2883,6 +3091,8 @@ impl GitLogView {
             Some(gpui::CursorStyle::ResizeLeftRight)
         } else if self.header_drag.moving().is_some() {
             Some(gpui::CursorStyle::ClosedHand)
+        } else if self.graph_hand {
+            Some(gpui::CursorStyle::PointingHand)
         } else {
             None
         };
@@ -2955,8 +3165,33 @@ impl GitLogView {
                     cx.propagate();
                 }
             }))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = None))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = None))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                    this.selecting = None;
+                    // `mouseClicked`: released where it was pressed, once.
+                    if this.graph_press.take() == Some(event.position) && event.click_count == 1 {
+                        this.graph_click(event.position, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.selecting = None;
+                    this.graph_press = None;
+                }),
+            )
+            // `MyMouseAdapter.mouseMoved`, with no button down.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                if event.pressed_button.is_none()
+                    && !this.commits.is_empty()
+                    && !this.header_drag.resizing()
+                    && this.header_drag.moving().is_none()
+                {
+                    this.graph_mouse_move(event.position, window, cx);
+                }
+            }))
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -3444,10 +3679,16 @@ struct GraphMetrics {
     line: f32,
     circle_diameter: f32,
     circle_radius: f32,
-    /// `HeadNodePainter`: the outer circle and the rings' width.
+    /// A highlighted element's line and circle (`selectedLineThickness`, `selectedCircleDiameter`).
+    selected_line: f32,
+    selected_circle_diameter: f32,
+    selected_circle_radius: f32,
+    /// `HeadNodePainter`: the outer circle and the rings' width, and the highlighted outer circle.
     head_diameter: f32,
     head_radius: f32,
     head_delta: f32,
+    selected_head_diameter: f32,
+    selected_head_radius: f32,
 }
 
 impl GraphMetrics {
@@ -3462,16 +3703,26 @@ impl GraphMetrics {
         let scaled = |value: f32| value * ROW_HEIGHT / 22.;
         let circle_diameter = align(2. * scaled(4.), true);
         let head_diameter = align(2. * scaled(4. + 2.), true);
+        let line = align(scaled(1.5), true).max(1. / scale);
+        // `SELECT_THICK_LINE`, at least a device pixel wider on each side than the line.
+        let selected_line = align(scaled(2.5), true).max(line + 2. / scale);
+        let selected_circle_diameter = circle_diameter + selected_line - line;
+        let selected_head_diameter = head_diameter + selected_line - line;
         Self {
             element_width: align(scaled(16.), true),
             element_center: align(scaled(16.) / 2., false),
             row_center: align(ROW_HEIGHT / 2., true),
-            line: align(scaled(1.5), true).max(1. / scale),
+            line,
             circle_diameter,
             circle_radius: align(circle_diameter / 2., false),
+            selected_line,
+            selected_circle_diameter,
+            selected_circle_radius: align(selected_circle_diameter / 2., false),
             head_diameter,
             head_radius: align(head_diameter / 2., false),
             head_delta: align(scaled(2.), false),
+            selected_head_diameter,
+            selected_head_radius: align(selected_head_diameter / 2., false),
         }
     }
 }
@@ -3495,11 +3746,34 @@ fn dashes(length: f32, edge_length: f32) -> Vec<(f32, f32)> {
     stretches
 }
 
-/// `SimpleGraphCellPainter`: the row's edge halves, then its node; the HEAD commit's node is
-/// `HeadNodePainter`'s circle, ring of the row's background and dot.
+/// `SimpleGraphCellPainter.getElementUnderCursor`: the row's node when the point is within its
+/// circle (`isOverNode`), else the first edge half it is on (`isOverEdge`: the way to the half's
+/// ends through the point at most a line's width longer than the half).
+fn graph_element_at(row: &GraphRow, index: usize, x: f32, y: f32, m: &GraphMetrics) -> Option<GraphElement> {
+    let center = |position: usize| f64::from(m.element_width * position as f32 + m.element_center);
+    let (x, y, row_center) = (f64::from(x), f64::from(y), f64::from(m.row_center));
+    if (center(row.node) - x).hypot(row_center - y) <= f64::from(m.circle_radius) {
+        return Some(GraphElement::Node(index));
+    }
+    row.edges.iter().find_map(|edge| {
+        let (x1, y1) = (center(edge.from), row_center);
+        let x2 = center(edge.to);
+        let y2 = if edge.down { f64::from(ROW_HEIGHT) + row_center } else { row_center - f64::from(ROW_HEIGHT) };
+        let over = (x1 - x).hypot(y1 - y) + (x2 - x).hypot(y2 - y) < (x1 - x2).hypot(y1 - y2) + f64::from(m.line);
+        over.then_some(GraphElement::Edge(edge.nodes.0, edge.nodes.1, edge.dotted))
+    })
+}
+
+/// `SimpleGraphCellPainter.paint`: the row's edge halves, then its node; highlighted ones
+/// (`selected`, the node's and each half's) after the rest, first wider in `mark` and then as
+/// they are. The HEAD commit's node is `HeadNodePainter`'s circle, ring of the row's background
+/// and dot, or one circle highlighted.
+#[allow(clippy::too_many_arguments)]
 fn paint_graph_row(
     row: &GraphRow,
     is_head: bool,
+    selected: &(bool, Vec<bool>),
+    mark: Hsla,
     bounds: Bounds<Pixels>,
     background: Hsla,
     saturation: f32,
@@ -3520,7 +3794,7 @@ fn paint_graph_row(
     let top = f32::from(bounds.origin.y);
     let x = |position: usize| left + m.element_width * position as f32 + m.element_center;
     let center = top + m.row_center;
-    for edge in &row.edges {
+    let paint_edge = |edge: &log_graph::EdgeHalf, color: Hsla, highlighted: bool, window: &mut Window| {
         let (x1, y1) = (x(edge.from), center);
         let (x2, y2) = if edge.from == edge.to {
             (x1, if edge.down { top + ROW_HEIGHT } else { top })
@@ -3529,9 +3803,11 @@ fn paint_graph_row(
             (x(edge.to), if edge.down { center + ROW_HEIGHT } else { center - ROW_HEIGHT })
         };
         let (x1, y1, x2, y2) = (normalize(x1), normalize(y1), normalize(x2), normalize(y2));
-        // `getOrdinaryStroke` and `getDashedStroke`: round caps, bevel joins.
-        let mut path = gpui::PathBuilder::stroke(px(m.line)).with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
-            line_width: m.line,
+        // `getOrdinaryStroke` and `getDashedStroke` (`selectedStroke`, `getSelectedDashedStroke`
+        // highlighted): round caps, bevel joins.
+        let width = if highlighted { m.selected_line } else { m.line };
+        let mut path = gpui::PathBuilder::stroke(px(width)).with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+            line_width: width,
             line_cap: gpui::LineCap::Round,
             line_join: gpui::LineJoin::Bevel,
             ..Default::default()
@@ -3551,27 +3827,52 @@ fn paint_graph_row(
             path.line_to(point(px(x2), px(y2)));
         }
         if let Ok(path) = path.build() {
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color(edge.color)));
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color));
         }
-    }
-    let node_color = color(row.node_color);
+    };
     let (cx, cy) = (x(row.node), center);
     let circle = |x: f32, y: f32, diameter: f32, color: Hsla, window: &mut Window| {
         window.paint_quad(
             gpui::fill(Bounds::new(point(px(x), px(y)), gpui::size(px(diameter), px(diameter))), color).corner_radii(px(diameter / 2.)),
         );
     };
-    if is_head {
-        let (mut x0, mut y0, mut diameter) = (cx - m.head_radius, cy - m.head_radius, m.head_diameter);
-        circle(x0, y0, diameter, node_color, window);
-        for fill in [background, node_color] {
-            diameter -= 2. * m.head_delta;
-            x0 += m.head_delta;
-            y0 += m.head_delta;
-            circle(x0, y0, diameter, fill, window);
+    let paint_node = |color: Hsla, highlighted: bool, window: &mut Window| {
+        if is_head && highlighted {
+            circle(cx - m.selected_head_radius, cy - m.selected_head_radius, m.selected_head_diameter, color, window);
+        } else if is_head {
+            let (mut x0, mut y0, mut diameter) = (cx - m.head_radius, cy - m.head_radius, m.head_diameter);
+            circle(x0, y0, diameter, color, window);
+            for fill in [background, color] {
+                diameter -= 2. * m.head_delta;
+                x0 += m.head_delta;
+                y0 += m.head_delta;
+                circle(x0, y0, diameter, fill, window);
+            }
+        } else if highlighted {
+            circle(cx - m.selected_circle_radius, cy - m.selected_circle_radius, m.selected_circle_diameter, color, window);
+        } else {
+            circle(cx - m.circle_radius, cy - m.circle_radius, m.circle_diameter, color, window);
         }
-    } else {
-        circle(cx - m.circle_radius, cy - m.circle_radius, m.circle_diameter, node_color, window);
+    };
+    let (node_selected, edges_selected) = selected;
+    let edge_selected = |index: usize| edges_selected.get(index).copied().unwrap_or(false);
+    for (index, edge) in row.edges.iter().enumerate() {
+        if !edge_selected(index) {
+            paint_edge(edge, color(edge.color), false, window);
+        }
+    }
+    if !node_selected {
+        paint_node(color(row.node_color), false, window);
+    }
+    for highlighted in [true, false] {
+        for (index, edge) in row.edges.iter().enumerate() {
+            if edge_selected(index) {
+                paint_edge(edge, if highlighted { mark } else { color(edge.color) }, highlighted, window);
+            }
+        }
+        if *node_selected {
+            paint_node(if highlighted { mark } else { color(row.node_color) }, highlighted, window);
+        }
     }
 }
 
