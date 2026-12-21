@@ -124,7 +124,8 @@ fn install(cx: &mut App) {
         }
     }
     // Plain keys of the Project view's actions on its selection (`DeleteAction`'s Delete and
-    // Backspace), bound only there as IntelliJ's editor actions leave them to it.
+    // Backspace), bound only there as IntelliJ's editor actions leave them to it. The tree's speed
+    // search takes a plain Backspace first (see `jolt_ui::tree`), so only Delete reaches it.
     let project_context =
         Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("ProjectView").expect("a valid context predicate")));
     for id in ["$Delete"] {

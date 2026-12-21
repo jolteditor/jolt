@@ -12,7 +12,7 @@
 // - platform/util/text-matching/src/com/intellij/util/text/matching/AsciiUtils.kt (isAscii)
 // - platform/util/text-matching/src/com/intellij/util/text/matching/KeyboardLayoutConverter.kt
 // - platform/util/text-matching/src/com/intellij/util/text/matching/KeyboardLayoutUtil.java
-// - platform/util/base/src/com/intellij/util/text/NameUtilCore.kt (nextWord, isWordStart)
+// - platform/util/base/src/com/intellij/util/text/NameUtilCore.kt (nextWord, isWordStart, nameToWordList)
 // - platform/util/base/src/com/intellij/util/text/CodePoint.kt
 // - platform/util/text-matching/test/com/intellij/platform/util/text/matching/NameUtilMatchingTest.kt
 
@@ -256,6 +256,69 @@ pub fn byte_ranges(name: &str, fragments: &[Range<usize>]) -> Vec<Range<usize>> 
     let mut offsets: Vec<usize> = name.char_indices().map(|(offset, _)| offset).collect();
     offsets.push(name.len());
     fragments.iter().map(|fragment| offsets[fragment.start]..offsets[fragment.end]).collect()
+}
+
+/// `NameUtilCore.splitNameIntoWordList`: `name` split at underscores, then into its words
+/// (camel humps, digit runs, other characters one by one).
+pub fn split_name_into_word_list(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for part in name.split('_') {
+        let text = utf16(part);
+        let mut start = 0;
+        while start < text.len() {
+            let next = next_word(&text, start);
+            words.push(String::from_utf16_lossy(&text[start..next]));
+            start = next;
+        }
+    }
+    words
+}
+
+/// `NameUtilCore.nameToWordList`: `name` split into runs of digits, of capitals (the last of
+/// several starting the next word when lowercase follows), of capitals then lowercase, and of other
+/// characters; blank runs are dropped.
+pub fn name_to_word_list(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let word_start = index;
+        let (mut upper, mut lower, mut digits, mut special) = (0, 0, 0, 0);
+        while index < chars.len() {
+            let c = chars[index];
+            if c.is_numeric() {
+                if upper > 0 || lower > 0 || special > 0 {
+                    break;
+                }
+                digits += 1;
+            } else if c.is_uppercase() {
+                if lower > 0 || digits > 0 || special > 0 {
+                    break;
+                }
+                upper += 1;
+            } else if c.is_lowercase() {
+                if digits > 0 || special > 0 {
+                    break;
+                }
+                if upper > 1 {
+                    index -= 1;
+                    break;
+                }
+                lower += 1;
+            } else {
+                if upper > 0 || lower > 0 || digits > 0 {
+                    break;
+                }
+                special += 1;
+            }
+            index += 1;
+        }
+        let word: String = chars[word_start..index].iter().collect();
+        if !word.trim().is_empty() {
+            words.push(word);
+        }
+    }
+    words
 }
 
 fn utf16(text: &str) -> Vec<u16> {

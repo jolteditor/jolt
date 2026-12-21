@@ -469,6 +469,15 @@ pub fn title_bar(title: SharedString, cx: &App) -> impl IntoElement {
         .child(title)
 }
 
+/// Where a window's content pane starts (`getContentPane().getLocationOnScreen()`): below a
+/// dialog's title bar row, at the top of other windows.
+pub fn content_top(window: &Window) -> f32 {
+    match window.root::<DialogWrapper>() {
+        Some(Some(_)) => TITLE_BAR_HEIGHT,
+        _ => 0.,
+    }
+}
+
 /// Shows the window title that macOS draws in the title bar row. A dialog's title bar is
 /// transparent and its content fills the window (`ToolbarServiceImpl.setTransparentTitleBar`), but
 /// unless content is merged into the row (`MacWindowTitleBar.merge`) the system keeps drawing the

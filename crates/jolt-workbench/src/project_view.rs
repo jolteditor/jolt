@@ -81,7 +81,10 @@ impl ProjectView {
             let rows = rows.clone();
             let (root, location) = (root.clone(), location.clone());
             move |row: &jolt_ui::tree::TreeRow<PathBuf>, state: jolt_ui::tree::CellState, _: &mut Window, cx: &mut App| {
-                project_cell(row, &root, &location, state.row_height, &rows.borrow(), cx).into_any_element()
+                // `ColoredTreeCellRenderer`: the speed search's matches marked in the name, the main
+                // text (the location and details are appended as other text).
+                let cell = project_cell(row, &root, &location, state.row_height, &rows.borrow(), cx);
+                jolt_ui::speed_search::highlight(cell, 1, state.speed_search.as_deref()).into_any_element()
             }
         };
         let layout = TreeLayout::from_theme(cx);

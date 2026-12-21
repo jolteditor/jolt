@@ -53,6 +53,7 @@ pub mod search_text_area;
 pub mod segmented_button;
 mod size_aware;
 pub use size_aware::size_aware;
+pub mod speed_search;
 pub mod splitter;
 pub mod status_text;
 pub mod strings;

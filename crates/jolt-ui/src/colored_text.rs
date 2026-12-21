@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java
 // - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (drawSearchMatch)
+// - platform/platform-api/src/com/intellij/ui/speedSearch/SpeedSearchUtil.java (applySpeedSearchHighlighting)
 
 //! Text in fragments of their own weight and color, with an icon before them, as
 //! `SimpleColoredComponent` (and so `ColoredTreeCellRenderer` and `ColoredListCellRenderer`)
@@ -158,6 +159,52 @@ impl ColoredCell {
     pub fn append(mut self, fragment: Fragment) -> Self {
         self.fragments.push(fragment);
         self
+    }
+
+    /// `SpeedSearchUtil.applySpeedSearchHighlighting` with the main text only: the first
+    /// `main_fragments` fragments' text, where `ranges` (byte ranges in that text) split them and
+    /// mark the parts inside as search matches (`STYLE_SEARCH_MATCH`).
+    pub fn highlight_matches(mut self, main_fragments: usize, ranges: &[std::ops::Range<usize>]) -> Self {
+        if ranges.is_empty() {
+            return self;
+        }
+        let main = main_fragments.min(self.fragments.len());
+        let rest = self.fragments.split_off(main);
+        let mut offset = 0;
+        let mut split = Vec::new();
+        for fragment in self.fragments.drain(..) {
+            let text = fragment.text.to_string();
+            let (start, end) = (offset, offset + text.len());
+            offset = end;
+            // The fragment's boundaries: its own ends and the ranges' ends inside it.
+            let mut cuts = vec![start, end];
+            for range in ranges {
+                for edge in [range.start, range.end] {
+                    if edge > start && edge < end {
+                        cuts.push(edge);
+                    }
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            for pair in cuts.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let inside = ranges.iter().any(|range| range.start <= a && b <= range.end);
+                let mut part = fragment.clone();
+                part.text = text[a - start..b - start].to_owned().into();
+                part.search_match = fragment.search_match || inside;
+                split.push(part);
+            }
+        }
+        split.extend(rest);
+        self.fragments = split;
+        self
+    }
+
+    /// The first `count` fragments' text (`getCharSequence(mainTextOnly)` for a renderer whose
+    /// main text is those fragments).
+    pub fn main_text(&self, count: usize) -> String {
+        self.fragments.iter().take(count).map(|fragment| fragment.text.as_ref()).collect()
     }
 
     pub fn append_all(mut self, fragments: impl IntoIterator<Item = Fragment>) -> Self {

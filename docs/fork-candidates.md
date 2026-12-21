@@ -191,6 +191,25 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork:** render the name as a tree cell (`ColoredTreeCellRenderer`) and let the tree paint the
   selection.
 
+### A Space typed in the paths chooser's speed search also toggles a check box
+
+- **IntelliJ:** `VcsStructureChooser` toggles the selected rows' check boxes on Space's key press,
+  and the tree's speed search adds typed characters on the key typed event, so with the search
+  popup open a Space goes into the pattern and toggles the check boxes too.
+- **Jolt:** the tree's speed search doesn't stop the key from going on (`Tree::search_key`), so the
+  chooser's Space handler still runs.
+- **Fork:** let the speed search consume the keys it types, or toggle only while no search shows.
+
+### Backspace never deletes in the Project view
+
+- **IntelliJ:** `IdeKeyEventDispatcher` keeps a plain Backspace (with Space, letters and digits)
+  from the keymap whenever the focused component has a speed search, even with no search going,
+  so `$Delete`'s Backspace shortcut does nothing in the Project view; only Delete and
+  Cmd+Backspace delete.
+- **Jolt:** the tree binds Backspace in its context (`SpeedSearchBackspace`), ahead of the Project
+  view's `$Delete` binding.
+- **Fork:** let Backspace reach the keymap when no search is going.
+
 ### A double click on the paths chooser's check box toggles it once
 
 - **IntelliJ:** the chooser toggles a check box in a `ClickListener` on the tree, but
