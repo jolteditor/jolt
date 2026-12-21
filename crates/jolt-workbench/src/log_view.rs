@@ -1052,7 +1052,18 @@ impl GitLogView {
                 paths.sort_by(|a, b| log_filters::plain_path(a).cmp(log_filters::plain_path(b)));
                 paths
             }),
-            FilterKind::Date => return,
+            FilterKind::Date => {
+                let (after, before) = self.filters.date.map_or((None, None), |date| (date.after, date.before));
+                let view = cx.entity().downgrade();
+                crate::date_filter_dialog::show(after, before, window, cx, move |after, before, cx| {
+                    view.update(cx, |this, cx| {
+                        this.filters.date = Some(log_filters::DateFilter { after, before });
+                        this.apply_filters(cx);
+                    })
+                    .ok();
+                });
+                return;
+            }
         };
         let separators: &'static [char] = if kind == FilterKind::Paths { &['\n'] } else { crate::multiline_popup::SEPARATORS };
         let root = self.repository.as_ref().map(|repository| repository.root().to_owned());
@@ -1101,7 +1112,7 @@ impl GitLogView {
         // `SelectMultipleValuesAction` (Branch, User), the Date's period dialog and the Paths'
         // `EditPathsAction`; the last two aren't ported.
         let select = ListItem::new("select", "Select\u{2026}");
-        let mut entries = vec![ListEntry::Item(if kind == FilterKind::Date { select.unported() } else { select })];
+        let mut entries = vec![ListEntry::Item(select)];
         steps.push(("select".into(), FilterChoice::Select));
         let min_width = match kind {
             FilterKind::Branch => {

@@ -35,6 +35,9 @@ pub struct Button {
     label: SharedString,
     /// An icon in place of the text, in a square button (`FixedSizeButton`).
     icon: Option<SharedString>,
+    /// A raster icon (an `ImageIcon`) centered in a regular button, already in its enabled or
+    /// disabled look.
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
     /// A width the button grows to, as a preferred size set on it.
     min_width: f32,
     default: bool,
@@ -62,6 +65,7 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: None,
+            image: None,
             min_width: 0.,
             default: false,
             enabled: true,
@@ -88,6 +92,12 @@ impl Button {
     /// A square button with an icon (`FixedSizeButton`, as a browse button: `General.Ellipsis`).
     pub fn icon(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
         Self { icon: Some(icon.into()), ..Self::new(id, "") }
+    }
+
+    /// A raster icon centered in the body (`setIcon` with an `ImageIcon`), 16 pixels square.
+    pub fn image(mut self, image: Option<std::sync::Arc<gpui::RenderImage>>) -> Self {
+        self.image = image;
+        self
     }
 
     /// The dialog's default button (`DEFAULT_ACTION`), filled.
@@ -197,6 +207,12 @@ impl Button {
                 // `BasicButtonUI` centers the icon in the body.
                 let offset = INSETS + ((28 - 16) / 2) as f32;
                 div().absolute().left(px(offset)).top(px(offset)).child(crate::icon(icon).disabled(!self.enabled))
+            }))
+            .children(self.image.clone().map(|image| {
+                // `BasicButtonUI` centers the icon in the body, halving each size as an int.
+                let left = INSETS + ((body_width as i32) / 2 - 16 / 2) as f32;
+                let top = INSETS + ((28 - 16) / 2) as f32;
+                gpui::img(gpui::ImageSource::Render(image)).absolute().left(px(left)).top(px(top)).w(px(16.)).h(px(16.))
             }))
             .child(
                 div()

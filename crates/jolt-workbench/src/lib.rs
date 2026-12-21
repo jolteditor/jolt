@@ -10,6 +10,7 @@ mod clipboard_diff;
 mod commit_details;
 mod commit_view;
 mod context_menus;
+mod date_filter_dialog;
 mod dialogs;
 mod diff_viewer;
 mod diff_window;

@@ -27,7 +27,7 @@ pub const FIELD_HEIGHT: f32 = 34.;
 pub const FIELD_INSETS: f32 = 3.;
 /// `DarculaTextFieldUI.getDefaultMargins` for a `DarculaTextBorderNew` field: (2, 9, 2, 6) inside
 /// the insets.
-fn field_margins() -> gpui::Edges<gpui::Pixels> {
+pub(crate) fn field_margins() -> gpui::Edges<gpui::Pixels> {
     gpui::Edges { top: px(2.), left: px(9.), bottom: px(2.), right: px(6.) }
 }
 
@@ -91,11 +91,19 @@ pub struct BorderedField {
     /// A background other than the text field's, such as a search field's with no matches.
     background: Option<gpui::Hsla>,
     outline: Option<Outline>,
+    enabled: bool,
 }
 
 impl BorderedField {
     pub fn new(field: Entity<TextField>, width: f32) -> Self {
-        Self { field, width, extensions: Vec::new(), font: None, text_insets: None, background: None, outline: None }
+        Self { field, width, extensions: Vec::new(), font: None, text_insets: None, background: None, outline: None, enabled: true }
+    }
+
+    /// A disabled field (`DarculaTextFieldUI.paintDarculaBackground` paints no background for
+    /// it, and `paintComponentBorder` its outline in `Component.disabledBorderColor`).
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// A validation outline in place of the border (`JComponent.outline`).
@@ -145,7 +153,7 @@ impl RenderOnce for BorderedField {
         let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
         let theme = cx.theme();
         let width = self.width;
-        let ring = if let Some(color) = outline_ring(self.outline, focused, cx) {
+        let ring = if let Some(color) = outline_ring(self.outline.filter(|_| self.enabled), focused, cx) {
             div()
                 .absolute()
                 .left(px(FIELD_INSETS - 1.))
@@ -162,7 +170,11 @@ impl RenderOnce for BorderedField {
                 .w(px(width - 2. * FIELD_INSETS))
                 .h(px(28.))
                 .border_1()
-                .border_color(theme.color_or("Component.borderColor", 0x40434A))
+                .border_color(if self.enabled {
+                    theme.color_or("Component.borderColor", 0x40434A)
+                } else {
+                    theme.color_or("Component.disabledBorderColor", 0x393B40)
+                })
         };
         let field = self.field.clone();
         div()
@@ -178,7 +190,9 @@ impl RenderOnce for BorderedField {
                     .w(px(width - 2. * FIELD_INSETS))
                     .h(px(28.))
                     .rounded(px(4.))
-                    .bg(self.background.unwrap_or_else(|| theme.color_or("TextField.background", 0x191A1C))),
+                    .when(self.enabled, |body| {
+                        body.bg(self.background.unwrap_or_else(|| theme.color_or("TextField.background", 0x191A1C)))
+                    }),
             )
             .child(ring.rounded(px(4.)))
             .child(

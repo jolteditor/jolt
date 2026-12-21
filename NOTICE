@@ -22,3 +22,9 @@ the Apache License.
 
 crates/jolt-ui/src/uniform_list.rs is modified from gpui 0.3.0 (https://github.com/zed-industries/gpui),
 Copyright 2022 - 2025 Zed Industries, Inc., licensed under the Apache License, Version 2.0.
+
+The icons in crates/jolt-ui/microba are bundled unmodified from microba (libraries/microba in
+intellij-community), and crates/jolt-ui/src/date_picker.rs is ported from its source.
+Copyright (c) 2005-2014, Michael Baranov
+It is licensed under the BSD 3-Clause License (see LICENSE in that folder), not under the Apache
+License.

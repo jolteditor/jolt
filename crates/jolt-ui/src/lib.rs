@@ -17,6 +17,7 @@ pub mod combo_box;
 pub mod content_tab;
 pub mod current_theme;
 pub mod darcula;
+pub mod date_picker;
 pub mod dialog;
 pub mod drag_image;
 pub mod expandable_items;
