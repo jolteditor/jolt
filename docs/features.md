@@ -541,13 +541,31 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 - **Works:**
   - Project, Directory and Open Files scopes.
-  - The search field is a `SearchTextArea` as IntelliJ's, shared with the editor's find bar; its
-    rings painted as Java2D paints them.
+  - The popup is a window of its own (`FindPopupPanel.showUI`): rounded, the root's
+    `PopupBorder`, sized and placed as `showUI` sizes it, closing when it loses the focus unless
+    pinned.
+  - The header (`FindPopupHeader`): bold title, the matches count in the info label, the File
+    mask check box and its editable combo box (IntelliJ IDEA's recent masks, `*.java` selected),
+    the filter and pin buttons, placed by the UI DSL's gaps on the title's baseline.
+  - The search field is a `SearchTextArea` as IntelliJ's, shared with the editor's find bar.
+  - The scopes row: In Project, Module, Directory and Scope toggles (`ActionButtonWithText`, their
+    mnemonics) and the scope's card.
+  - The results' empty text (`message.type.search.query`, Searching…, Nothing found).
+  - The bottom panel: Open results in new tab, the ⌘↩ hint and Open in Find Window.
+- **Checked:** the empty popup at 649×558 against the reference: header, search field, scopes row
+  and bottom panel in place.
+- **Differs:** scope labels can measure a pixel wider (glyph advance rounding, see UI text metrics).
 - **Missing:**
-  - Directory browser, custom scopes, mask exclusions, context filter, pinning.
-  - No Find tool window to open results in.
-  - No preview highlighting.
-  - New Line shows but multiline search isn't ported.
+  - The results are still Jolt's own rows, not the `JBTable` and its renderer; no hints there.
+  - The preview isn't `UsagePreviewPanel` (an editor); the title isn't its `SimpleColoredComponent`.
+  - The scope cards: the Directory chooser's browse button and Recursive toggle, the scope chooser
+    (only All Places, its browse button missing), the module combo box's searching by module.
+  - The replace field isn't a `SearchTextArea`.
+  - The window can't be moved or resized by its edges, and its size and place aren't remembered.
+  - Open in Find Window, the filter button (search context), Open results in new tab and the
+    empty text's option hints and links do nothing or are missing.
+  - The preferred width is a pixel over the reference's (647).
+  - Directory browser, custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).
 

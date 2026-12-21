@@ -55,6 +55,13 @@ pub fn alpha_blending(foreground: Hsla, background: Hsla) -> Hsla {
     ])
 }
 
+/// `ColorUtil.dimmer`: each channel four fifths of the way from white.
+pub fn dimmer(color: Hsla) -> Hsla {
+    let rgb = color.to_rgb();
+    let channel = |value: f32| value * 0.8 + 0.2;
+    Rgba { r: channel(rgb.r), g: channel(rgb.g), b: channel(rgb.b), a: 1. }.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

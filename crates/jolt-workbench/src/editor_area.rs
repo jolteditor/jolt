@@ -244,7 +244,8 @@ pub struct EditorArea {
     /// `LightweightHint`, forced lightweight).
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
     context_menu: ContextMenu,
-    find_files: Option<Entity<crate::find_files::FindFiles>>,
+    /// Find in Files, and its window.
+    find_files: Option<(Entity<crate::find_files::FindFiles>, gpui::AnyWindowHandle)>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<ClosedTab>,
     back: Vec<(PathBuf, usize)>,
@@ -1636,14 +1637,6 @@ impl Render for EditorArea {
             .flex_col()
             .child(self.render_groups(window, cx))
             .children(self.context_menu.render(window))
-            .children(self.find_files.clone().map(|popup| {
-                jolt_ui::popup_menu::window_overlay(
-                    popup.clone().into(),
-                    move |cx| popup.update(cx, |_, cx| cx.emit(crate::find_files::FindEvent::Close)),
-                    |_| {},
-                    window,
-                )
-            }))
     }
 }
 
@@ -1922,7 +1915,11 @@ impl EditorArea {
         let directory = (root != self.root).then_some(root);
         let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, query, replace, window, cx));
         cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
-            this.find_files = None;
+            if let Some((_, handle)) = this.find_files.take() {
+                cx.defer(move |cx| {
+                    handle.update(cx, |_, window, _| window.remove_window()).ok();
+                });
+            }
             match event {
                 FindEvent::Replace(changes) => {
                     let mut edits = vec![];
@@ -1951,7 +1948,16 @@ impl EditorArea {
             cx.notify();
         })
         .detach();
-        self.find_files = Some(popup);
+        if let Some((_, handle)) = self.find_files.take() {
+            handle.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+        let task = crate::find_files::show(popup.clone(), window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(handle) = task.await {
+                this.update(cx, |this, _| this.find_files = Some((popup, handle))).ok();
+            }
+        })
+        .detach();
         cx.notify();
     }
 }

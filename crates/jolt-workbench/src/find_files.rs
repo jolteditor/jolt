@@ -125,20 +125,43 @@ fn scan(root: &std::path::Path, buffers: &Buffers, search: &Search, open_only: b
     hits
 }
 
+/// `FindPopupScopeUIImpl`'s scopes, in the toolbar's order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Project,
+    Module,
+    Directory,
+    Custom,
+}
+
+impl Scope {
+    /// FindBundle `find.popup.scope.*`, the mnemonic after `&`.
+    const ALL: [(Scope, &'static str); 4] =
+        [(Scope::Project, "In &Project"), (Scope::Module, "&Module"), (Scope::Directory, "&Directory"), (Scope::Custom, "&Scope")];
+}
+
 pub(super) struct FindFiles {
     replace: bool,
     history: jolt_ui::popup_menu::ContextMenu,
     replacement: Entity<TextField>,
-    directory: Entity<TextField>,
-    in_directory: bool,
+    /// `FindPopupDirectoryChooser`'s combo box, `FindPopupScopeUIImpl`'s module combo box and the
+    /// scope chooser's.
+    directory: Entity<jolt_ui::combo_box::ComboBox>,
+    module: Entity<jolt_ui::combo_box::ComboBox>,
+    custom_scope: Entity<jolt_ui::combo_box::ComboBox>,
+    scope: Scope,
     confirm: bool,
     root: PathBuf,
     buffers: Arc<Buffers>,
     field: Entity<TextField>,
-    mask: Entity<TextField>,
+    /// `FindPopupHeader`'s file mask combo box and its check box.
+    mask: Entity<jolt_ui::combo_box::ComboBox>,
     mask_on: bool,
     options: SearchOptions,
-    open_only: bool,
+    /// `MyPinAction` (`UISettings.pinFindInPath`) and the Open results in new tab check box
+    /// (`FindSettings.isShowResultsInSeparateView`).
+    pinned: bool,
+    new_tab: bool,
     hits: Arc<Vec<Hit>>,
     status: String,
     selected: usize,
@@ -166,8 +189,18 @@ impl FindFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let directory = cx.new(TextField::new);
-        directory.update(cx, |f, cx| f.set_text(&directory_root.as_ref().unwrap_or(&root).display().to_string(), cx));
+        let directory_text = directory_root.as_ref().unwrap_or(&root).display().to_string();
+        // `ComboBox(200)`, editable, the recent directories its items.
+        let directory = cx.new(|cx| {
+            let mut combo = jolt_ui::combo_box::ComboBox::editable(vec![directory_text.clone().into()], &directory_text, cx);
+            combo.set_width(DIRECTORY_COMBO_WIDTH);
+            combo
+        });
+        // `FindPopupScopeUIImpl`: the project's modules (one, the project's folder, as Jolt has no
+        // modules), and the scope chooser on its default scope.
+        let module_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let module = cx.new(|cx| jolt_ui::combo_box::ComboBox::new(vec![module_name.into()], 0, cx));
+        let custom_scope = cx.new(|cx| jolt_ui::combo_box::ComboBox::new(vec!["All Places".into()], 0, cx));
         let replacement = cx.new(|cx| {
             let mut field = TextField::new(cx);
             // The results move on Up and Down.
@@ -189,7 +222,10 @@ impl FindFiles {
                 ..jolt_ui::form::field_style(cx)
             });
         });
-        let mask = cx.new(TextField::new);
+        // `FindSettings.getRecentFileMasks`, newest last, listed newest first, the newest selected
+        // (`initByModel`): `LangFindSettingsImpl`'s masks for IntelliJ IDEA's primary language.
+        let masks: Vec<gpui::SharedString> = RECENT_FILE_MASKS.iter().rev().map(|mask| (*mask).into()).collect();
+        let mask = cx.new(|cx| jolt_ui::combo_box::ComboBox::editable(masks, RECENT_FILE_MASKS[RECENT_FILE_MASKS.len() - 1], cx));
         // The shared single-line field can also show a multiline selection as a
         // literal regex. Keep Windows and Unix line breaks interchangeable.
         let multiline = query.contains(['\n', '\r']);
@@ -199,17 +235,17 @@ impl FindFiles {
             query
         };
         field.update(cx, |f, cx| f.set_text(&query, cx));
-        mask.update(cx, |f, cx| {
-            f.set_placeholder("*.java");
-            f.set_enabled(false, cx);
-        });
+        mask.update(cx, |combo, cx| combo.set_enabled(false, cx));
         cx.subscribe(&replacement, |this, _, _, cx| {
             this.confirm = false;
             cx.notify()
         })
         .detach();
-        for input in [&field, &mask, &directory] {
-            cx.subscribe(input, |this, _, _, cx| this.search(cx)).detach();
+        cx.subscribe(&field, |this, _, _, cx| this.search(cx)).detach();
+        for combo in [&mask, &directory] {
+            if let Some(editor) = combo.read(cx).editor().cloned() {
+                cx.subscribe(&editor, |this, _, _, cx| this.search(cx)).detach();
+            }
         }
         TextField::focus(&field, window, cx);
         let mut panel = Self {
@@ -217,7 +253,9 @@ impl FindFiles {
             replace,
             replacement,
             directory,
-            in_directory: directory_root.is_some(),
+            module,
+            custom_scope,
+            scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
             confirm: false,
             root,
             buffers: Arc::new(buffers),
@@ -225,7 +263,8 @@ impl FindFiles {
             mask,
             mask_on: false,
             options: SearchOptions { regex: multiline, ..Default::default() },
-            open_only: false,
+            pinned: false,
+            new_tab: false,
             hits: Arc::default(),
             status: String::new(),
             selected: 0,
@@ -261,8 +300,8 @@ impl FindFiles {
             Some(Ok(s)) => s,
         };
         self.status = "Searching…".into();
-        let root = if self.in_directory {
-            let path = self.root.join(self.directory.read(cx).text());
+        let root = if self.scope == Scope::Directory {
+            let path = self.root.join(self.directory.read(cx).selected_text(cx).as_ref());
             let Some(dir) = path.canonicalize().ok().filter(|p| p.is_dir() && self.root.canonicalize().is_ok_and(|r| p.starts_with(r)))
             else {
                 self.status = "Choose a directory in this project".into();
@@ -273,8 +312,8 @@ impl FindFiles {
             self.root.clone()
         };
         let buffers = self.buffers.clone();
-        let open_only = self.open_only;
-        let mask = if self.mask_on { self.mask.read(cx).text().to_owned() } else { String::new() };
+        let open_only = false;
+        let mask = if self.mask_on { self.mask.read(cx).selected_text(cx).to_string() } else { String::new() };
         let cancel = self.cancel.clone();
         self.job = Some(cx.spawn(async move |this, cx| {
             // FindPopupPanel.myPreviewUpdater coalesces document changes for 50ms.
@@ -379,17 +418,21 @@ impl FindFiles {
         }
     }
 
-    fn results(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn results(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(hit) = self.hits.get(self.selected) else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().color_or("Component.infoForeground", 0x868A91))
-                .child(self.status.clone())
-                .into_any_element();
+            // `showEmptyText`: the table's status text, centered (`setShowAboveCenter(false)`);
+            // FindBundle `message.type.search.query` before anything is asked for.
+            let text = if self.field.read(cx).text().is_empty() && !self.mask_on {
+                "Type search query to find in files".to_owned()
+            } else {
+                self.status.clone()
+            };
+            return jolt_ui::size_aware(move |size, window, cx| {
+                jolt_ui::status_text::status_text(text.into(), size.map(f32::from), false, window, cx)
+            })
+            .into_any_element();
         };
+        let _ = window;
         let root = self.root.clone();
         let hits = self.hits.clone();
         let selected = self.selected;
@@ -489,39 +532,316 @@ impl FindFiles {
     }
 }
 
+/// `ComboBox(200)`: the directory chooser's combo box's preferred width.
+const DIRECTORY_COMBO_WIDTH: f32 = 200.;
+/// `FindSettings.getRecentFileMasks` on a fresh configuration, newest last: `LangFindSettingsImpl`
+/// with IntelliJ IDEA's primary language, Java (its `properties` and `jsp`), then `xml`, `html`
+/// and `css`, each added in reverse.
+const RECENT_FILE_MASKS: &[&str] = &["*.css", "*.html", "*.xml", "*.jsp", "*.properties", "*.java"];
+/// `FindPopupHeader`: the title's gap to the info label (`UnscaledGaps(right = 12)`).
+const TITLE_RIGHT_GAP: f32 = 12.;
+/// `wrapTextAreaComponent`: `JBUI.Borders.empty(2, 5)`.
+const TEXT_AREA_WRAPPER: (f32, f32) = (2., 5.);
+/// The scopes panel's `RowBuilder.gap(26)` between the toolbar and the details.
+const SCOPES_GAP: f32 = 26.;
+/// The results' scroll pane's `JBUI.Borders.emptyBottom(4)`.
+const RESULTS_BOTTOM: f32 = 4.;
+/// The bottom panel's gap before a button (`12 - insets.left - insets.right`, at least none).
+const BUTTON_GAP_LEFT: f32 = 12.;
+/// The header's hidden loading icon (`EmptyIcon.ICON_16`).
+const LOADING_ICON: f32 = 16.;
+
+/// `JBUI.CurrentTheme.ComplexPopup` and `FindPopup`.
+fn header_insets(cx: &App) -> gpui::Edges<gpui::Pixels> {
+    cx.theme().insets("ComplexPopup.Header.insets", jolt_theme::Insets::new(13, 20, 11, 15))
+}
+fn scopes_insets(cx: &App) -> gpui::Edges<gpui::Pixels> {
+    cx.theme().insets("FindPopup.scopesPanelInsets", jolt_theme::Insets::new(4, 20, 4, 20))
+}
+fn bottom_insets(cx: &App) -> gpui::Edges<gpui::Pixels> {
+    cx.theme().insets("FindPopup.bottomPanelInsets", jolt_theme::Insets::new(5, 18, 5, 18))
+}
+
+impl FindFiles {
+    /// The scope toolbar's buttons (`createScopeToolbar`: `ActionButtonWithText` in the New UI,
+    /// its margins and 4, 2, 4, 2 more, an empty right border of 4, `JBFont.medium()`, set after
+    /// `updateUI`), the scope's empty icon taking no room.
+    fn scope_toggle(selected: bool, cx: &App) -> jolt_ui::TextToggle {
+        jolt_ui::TextToggle {
+            selected,
+            margins: (4., 6., 4., 6.),
+            border: (0., 0., 0., 4.),
+            font_size: cx.theme().ui_font_size - px(1.),
+            empty_icon: false,
+            foreground: None,
+        }
+    }
+
+    /// `FindPopupHeader`'s row (a UI DSL row with no vertical component gaps): the bold title with
+    /// the header's insets as its gaps, the info label, the loading icon in a resizable column,
+    /// the File mask check box, the mask combo box, the filter button and the pin, on the title's
+    /// baseline (the buttons and the icon centered), from the header's left and right insets.
+    fn render_header(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use jolt_ui::{checkbox::CheckBox, form_layout::DEFAULT_GAP, form_layout::SMALL_GAP};
+        let mask_width = self.mask_width(window, cx);
+        self.mask.update(cx, |combo, _| combo.set_width(mask_width));
+        let theme = cx.theme();
+        let insets = header_insets(cx);
+        let (top, left, bottom, right) = (f32::from(insets.top), f32::from(insets.left), f32::from(insets.bottom), f32::from(insets.right));
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let bold = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let bold = gpui::Font { weight: gpui::FontWeight::BOLD, ..bold };
+        let title = if self.replace { "Replace in Files" } else { "Find in Files" };
+        let title_width = f32::from(jolt_ui::text_metrics::java_string_width(title, &bold, theme.ui_font_size, window));
+        let row_height = top + metrics.height as f32 + bottom;
+        let info: gpui::SharedString = if self.hits.is_empty() { "".into() } else { self.status.clone().into() };
+        let regular = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let info_width = f32::from(jolt_ui::text_metrics::java_string_width(&info, &regular, theme.ui_font_size, window));
+        let info_x = left + title_width + TITLE_RIGHT_GAP;
+        let baseline = top + metrics.ascent as f32;
+        let separator = theme.color_or("Separator.separatorColor", 0x393B40);
+        let background = theme.color_chain(&["ComplexPopup.Header.background", "Popup.background"], 0x2B2D30);
+        // From the right: the pin, the filter button (a small gap), the combo box (a default gap
+        // between what is drawn: less its focus room), the check box (a small gap).
+        let button = jolt_ui::action_toolbar::MINIMUM_BUTTON_SIZE;
+        let pin_x = width - right - button;
+        let filter_x = pin_x - SMALL_GAP - button;
+        let combo_padding = jolt_ui::combo_box::INSETS;
+        let mask_x = filter_x - DEFAULT_GAP + combo_padding - mask_width;
+        let check_width = CheckBox::width("File mask:", window, cx);
+        let check_x = mask_x + combo_padding - SMALL_GAP - check_width;
+        let button_y = ((row_height - button) / 2.).floor();
+        let mask_toggle = cx.listener(|this, on: &bool, window, cx| {
+            this.mask_on = *on;
+            this.mask.update(cx, |combo, cx| combo.set_enabled(*on, cx));
+            match (*on, this.mask.read(cx).editor().cloned()) {
+                (true, Some(editor)) => TextField::focus(&editor, window, cx),
+                _ => TextField::focus(&this.field, window, cx),
+            }
+            this.search(cx);
+        });
+        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(row_height + 1.))
+            .bg(background)
+            .border_b_1()
+            .border_color(separator)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(baseline) - px(metrics.ascent as f32) + metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(foreground)
+                    .child(title),
+            )
+            // The info label: the matches and files found (FindBundle `message.matches.in.files`),
+            // in `JBUI.CurrentTheme.ContextHelp.FOREGROUND`.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(info_x))
+                    .top(px(baseline) - px(metrics.ascent as f32) + metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .text_color(theme.color_or("Label.infoForeground", 0x8C8C8C))
+                    .child(info.clone()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(info_x + info_width + SMALL_GAP))
+                    .top(px(((row_height - LOADING_ICON) / 2.).floor()))
+                    .size(px(LOADING_ICON)),
+            )
+            .child(div().absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
+                CheckBox::new("find-mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(mask_x))
+                    .top(px(baseline - jolt_ui::form_layout::FIELD_BASELINE as f32))
+                    .w(px(mask_width))
+                    .child(self.mask.clone()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(filter_x))
+                    .top(px(button_y))
+                    .child(ActionButton::new("find-filter", "expui/general/filter.svg").unported()),
+            )
+            .child(div().absolute().left(px(pin_x)).top(px(button_y)).child(
+                ActionButton::new("find-pin", "expui/general/pin.svg").on_click(cx.listener(|this, _, _, cx| {
+                    this.pinned = !this.pinned;
+                    cx.notify();
+                })),
+            ))
+            .into_any_element()
+    }
+
+    /// `createFileFilter`'s preferred width: its parts' (the editor and the arrow button) or the
+    /// selected item's text and the button, the larger, a letter "m" more and the insets, between
+    /// 80 and 500.
+    fn mask_width(&self, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
+        let text = self.mask.read(cx).selected_text(cx);
+        // `getArrowButtonPreferredSize`: the arrow area and the right inset; the editor
+        // (`BorderlessTextField`), its text and the caret's pixel (`BasicTextUI`).
+        let button = theme.int("Component.arrowAreaWidth", 23) as f32 + jolt_ui::combo_box::INSETS;
+        let editor = width(&text) + 1.;
+        let parts = editor + button;
+        (parts.max(width(&text) + button) + width("m") + 2. * jolt_ui::combo_box::INSETS).clamp(80., 500.)
+    }
+}
+
+/// `FindPopupScopeUIImpl`: the module combo box's width, `as ScopeChooser`'s.
+const SCOPE_COMBO_WIDTH: f32 = 300.;
+/// `mySearchComponent.setColumns(25)`.
+const SEARCH_COLUMNS: f32 = 25.;
+/// The scope chooser's browse button and the directory chooser's (`FixedSizeButton`, as tall as
+/// its combo box, square), and the directory chooser's Recursive toolbar (a 26 by 24 button in
+/// the toolbar's 3 pixel insets).
+const FIXED_SIZE_BUTTON: f32 = jolt_ui::combo_box::HEIGHT;
+const RECURSIVE_TOOLBAR: f32 = 26. + 2. * 3.;
+/// `showUI`: the room for the header's hidden loading icon, and the popup's place from the
+/// frame's top (135 with the navigation bar, `UISettings.showNavigationBar`, on by default).
+const LOADING_ICON_ROOM: f32 = 24.;
+const TOP_OFFSET: f32 = 135.;
+
+impl FindFiles {
+    /// The panel's preferred size (`MigLayout`): its rows' widest and their heights, the
+    /// results' scroll pane at the table's preferred viewport (`1 + getRowHeight() * 4`).
+    pub(super) fn preferred_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+        use jolt_ui::{button::Button, checkbox::CheckBox, form_layout::DEFAULT_GAP, form_layout::SMALL_GAP};
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let bold = gpui::Font { weight: gpui::FontWeight::BOLD, ..font.clone() };
+        let width =
+            |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(text, font, theme.ui_font_size, window));
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let header = header_insets(cx);
+        let title = if self.replace { "Replace in Files" } else { "Find in Files" };
+        let (check_left, _, _, check_right) = (jolt_ui::checkbox::INSETS.1, 0., 0., jolt_ui::checkbox::INSETS.3);
+        let padding = jolt_ui::combo_box::INSETS;
+        let button = jolt_ui::action_toolbar::MINIMUM_BUTTON_SIZE;
+        let header_width = f32::from(header.left) + width(title, &bold) + TITLE_RIGHT_GAP + SMALL_GAP + LOADING_ICON + DEFAULT_GAP
+            - check_left
+            + CheckBox::width("File mask:", window, cx)
+            + SMALL_GAP
+            - check_right
+            - padding
+            + self.mask_width(window, cx)
+            + DEFAULT_GAP
+            - padding
+            + button
+            + SMALL_GAP
+            + button
+            + f32::from(header.right);
+        let header_height = f32::from(header.top + header.bottom) + metrics.height as f32 + 1.;
+        let (wrap_y, wrap_x) = TEXT_AREA_WRAPPER;
+        let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
+        let style = jolt_ui::search_text_area::Style {
+            islands: false,
+            border: jolt_ui::search_text_area::FieldBorder::SearchArea,
+            reserve_clear: true,
+        };
+        let search_width =
+            jolt_ui::search_text_area::SearchTextArea::preferred_width(frame, style, SEARCH_COLUMNS * width("m", &font), false, 3)
+                + 2. * wrap_x;
+        let search_height = 2. * wrap_y + jolt_ui::search_text_area::SearchTextArea::height(frame, style);
+        let scopes = scopes_insets(cx);
+        let toolbar: f32 = Scope::ALL
+            .iter()
+            .map(|(_, label)| {
+                jolt_ui::ActionButtonWithText::toggle_size(&label.replace('&', ""), &Self::scope_toggle(false, cx), window, cx).0
+            })
+            .sum();
+        let cards = (DIRECTORY_COMBO_WIDTH + FIXED_SIZE_BUTTON + RECURSIVE_TOOLBAR)
+            .max(SCOPE_COMBO_WIDTH)
+            .max(SCOPE_COMBO_WIDTH + FIXED_SIZE_BUTTON);
+        let scopes_width = f32::from(scopes.left + scopes.right) + toolbar + SCOPES_GAP + cards;
+        let scopes_height = f32::from(scopes.top + scopes.bottom) + jolt_ui::combo_box::HEIGHT;
+        let bottom = bottom_insets(cx);
+        let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
+        let bottom_width = f32::from(bottom.left + bottom.right)
+            + CheckBox::width("Open results in new tab", window, cx)
+            + width("⌘↩", &font)
+            + gap
+            + Button::width("Open in Find Window", window, cx);
+        let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::HEIGHT;
+        let results = 1. + jolt_ui::table::Table::row_height(cx) * 4. + RESULTS_BOTTOM;
+        gpui::size(
+            header_width.max(search_width).max(scopes_width).max(bottom_width),
+            header_height + search_height + 2. * wrap_y + scopes_height + results + bottom_height,
+        )
+    }
+}
+
+/// `FindPopupPanel.showUI`: the popup in an undecorated window of its own (a modeless
+/// `DialogWrapper`, its root's `PopupBorder`, rounded), as wide as the panel and the loading
+/// icon's room by 1.15 and twice as tall by 1.5, the panel centered across the frame 135 pixels
+/// from its top; it closes when its window loses the focus, unless pinned (`closeIfPossible`).
+pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) -> gpui::Task<Option<gpui::AnyWindowHandle>> {
+    let preferred = popup.read(cx).preferred_size(parent, cx);
+    let minimum = gpui::size(preferred.width + LOADING_ICON_ROOM, preferred.height * 2.);
+    let size = gpui::size((minimum.width * 1.15).trunc(), (minimum.height * 1.5).trunc());
+    let frame = parent.bounds();
+    let x = ((f32::from(frame.size.width) - preferred.width) / 2.).trunc();
+    let origin = frame.origin + gpui::point(px(x), px(TOP_OFFSET));
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+        titlebar: None,
+        focus: true,
+        kind: gpui::WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        window_min_size: Some(gpui::size(px(minimum.width), px(minimum.height))),
+        ..Default::default()
+    };
+    let root = popup.clone();
+    let task = cx.open_window(options, move |window, cx| {
+        // `WindowRoundedCornersManager.configure(myDialog)` rounds the window; the root's
+        // `PopupBorder` draws the border inside it.
+        jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, None, cx);
+        root.update(cx, |_, cx| {
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && !this.pinned {
+                    cx.emit(FindEvent::Close);
+                }
+            })
+            .detach();
+        });
+        let field = root.read(cx).field.clone();
+        TextField::focus(&field, window, cx);
+        root
+    });
+    cx.spawn(async move |_| task.await.ok().map(Into::into))
+}
+
 impl Render for FindFiles {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use jolt_ui::{button::Button, checkbox::CheckBox};
-        let results = self.results(cx);
+        // The panel, inside the root's border.
+        let width = f32::from(window.viewport_size().width) - 2.;
+        let header = self.render_header(width, window, cx);
+        let results = self.results(window, cx);
         let theme = cx.theme();
         let bg = theme.color_or("Popup.background", 0x26282C);
-        let border = theme.color_or("Separator.separatorColor", 0x33353B);
-        let muted = theme.color_or("Component.infoForeground", 0x868A91);
         let selected = theme.color_or("SearchOption.selectedBackground", 0x43454A);
         let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
         let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
         let fg = theme.color_or("Label.foreground", 0xD1D3D9);
-        let (panel, _) = jolt_ui::popup_menu::popup_frame(bg, cx);
-        // FindPopupPanel starts with the preferred footer width plus the hidden
-        // loading icon. The initial dialog scales that by 1.15. JBUI.CurrentTheme
-        // FindPopup.bottomPanelInsets and ComplexPopup.headerInsets below.
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let measure = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
-        let preferred = CheckBox::width("Open results in new tab", window, cx)
-            + measure("Use ⌘G and ⇧⌘G to select usages")
-            + measure("⌘↩")
-            + Button::width("Open in Find Window", window, cx)
-            + 2. * 18.
-            + 26.;
-        let size = window.viewport_size();
-        let width = px(((preferred + 24.) * 1.15).floor()).min(size.width);
-        let row = jolt_ui::current_theme::list::row_height(theme);
-        let label = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).line_height();
-        // Four result rows and fifteen preview lines. FindPopupPanel doubles
-        // panel height before the first-show 1.5 multiplier, bounded here by the frame.
-        let y = px(135.).min(size.height / 3.);
-        let height = ((row * 4. + px(1.) + label * 15.) * 2. * 1.5).min(size.height - y);
-        let x = ((size.width - px(preferred)) / 2.).min(size.width - width).max(px(0.));
         // `SearchTextArea`, in the border `configureTextAreaComponent` gives it (5, 3).
         let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
         let history = ActionButton::new("find-history", "expui/inline/searchHistory.svg")
@@ -573,120 +893,103 @@ impl Render for FindFiles {
                     })),
             );
         }
-        let mask_toggle = cx.listener(|this, on: &bool, window, cx| {
-            this.mask_on = *on;
-            this.mask.update(cx, |f, cx| f.set_enabled(*on, cx));
-            TextField::focus(if *on { &this.mask } else { &this.field }, window, cx);
-            this.search(cx);
+        let (wrap_y, wrap_x) = TEXT_AREA_WRAPPER;
+        // The scopes panel (`RowBuilder`: the toolbar, 26, the details' card).
+        let scope_insets = scopes_insets(cx);
+        let toggles = Scope::ALL.into_iter().enumerate().map(|(i, (scope, label))| {
+            let mnemonic = label.find('&');
+            let text = label.replace('&', "");
+            jolt_ui::ActionButtonWithText::new(("find-scope", i), text)
+                .toggle(Self::scope_toggle(self.scope == scope, cx))
+                .when_some(mnemonic, |button, index| button.mnemonic(index))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.scope = scope;
+                    TextField::focus(&this.field, window, cx);
+                    this.search(cx);
+                }))
         });
-        let header = div()
-            .flex()
-            .items_center()
-            .pl(px(20.))
-            .pr(px(15.))
-            .pt(px(13.))
-            .pb(px(11.))
-            .border_b_1()
-            .border_color(border)
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(if self.replace { "Replace in Files" } else { "Find in Files" }))
-            .child(div().flex_1())
-            .child(CheckBox::new("mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)))
-            .child(
-                div()
-                    .w(px(measure("*.java") + 2. * 24.))
-                    .h(row)
-                    .ml(px(8.))
-                    .border_1()
-                    .border_color(border)
-                    .px(px(6.))
-                    .child(self.mask.clone()),
-            );
+        let details = match self.scope {
+            Scope::Project => None,
+            Scope::Module => Some(div().w(px(300.)).child(self.module.clone()).into_any_element()),
+            Scope::Directory => Some(div().flex().child(div().flex_1().child(self.directory.clone())).into_any_element()),
+            Scope::Custom => Some(div().w(px(300.)).child(self.custom_scope.clone()).into_any_element()),
+        };
         let scopes = div()
             .flex()
+            .flex_none()
             .items_center()
-            .px(px(20.))
-            .py(px(4.))
-            .children([(false, "In Project"), (false, "Directory"), (true, "Open Files")].into_iter().map(|(open, label)| {
-                div()
-                    .id(label)
-                    .h(row)
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .when(open == self.open_only && self.in_directory == (label == "Directory"), |d| d.bg(selected))
-                    .hover(|s| s.bg(selected))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.in_directory = label == "Directory";
-                        this.open_only = open;
-                        TextField::focus(&this.field, window, cx);
-                        this.search(cx);
-                    }))
-            }))
-            .child(div().flex_1())
-            .when(!self.hits.is_empty(), |d| d.child(div().text_color(muted).child(self.status.clone())));
+            .pt(scope_insets.top)
+            .pb(scope_insets.bottom)
+            .pl(scope_insets.left)
+            .pr(scope_insets.right)
+            .h(px(f32::from(scope_insets.top + scope_insets.bottom) + jolt_ui::combo_box::HEIGHT))
+            .child(div().flex().flex_none().children(toggles))
+            .child(div().w(px(SCOPES_GAP)).flex_none())
+            .child(div().flex_1().min_w_0().children(details));
+        // The bottom panel (`MigLayout`): the check box, the navigation hint, glue, the OK hint and
+        // the buttons, each `BUTTON_GAP_LEFT` less its insets after what precedes it.
+        let bottom = bottom_insets(cx);
+        let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
+        let disabled = theme.color_or("Label.disabledForeground", 0x6F737A);
+        let has_hits = !self.hits.is_empty();
         let footer = div()
             .flex()
+            .flex_none()
             .items_center()
-            .px(px(18.))
-            .py(px(5.))
-            .border_t_1()
-            .border_color(border)
-            .child(div().flex_1().text_color(muted).child("Use ⌘G and ⇧⌘G to select usages"))
+            .pt(bottom.top)
+            .pb(bottom.bottom)
+            .pl(bottom.left)
+            .pr(bottom.right)
+            .bg(theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C))
+            .child(CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).on_toggle({
+                let this = cx.weak_entity();
+                move |on, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.new_tab = on;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }))
+            .child(div().flex_1())
+            .child(div().text_color(disabled).child("⌘↩"))
+            .child(div().w(px(gap)))
+            .child(Button::new("find-open-window", "Open in Find Window").enabled(has_hits).unported())
             .when(self.replace, |d| {
-                d.child(
-                    Button::new("replace-one", "Replace")
-                        .enabled(!self.hits.is_empty())
-                        .on_click(cx.listener(|this, _, _, cx| this.replace_hits(false, cx))),
-                )
-                .child(
-                    Button::new(
-                        "replace-all",
-                        if self.confirm { format!("Confirm {} replacements", self.hits.len()) } else { "Replace All".to_owned() },
+                d.child(div().w(px(gap)))
+                    .child(
+                        Button::new("replace-all", "Replace All")
+                            .enabled(has_hits && self.hits.len() < MATCHES_LIMIT)
+                            .on_click(cx.listener(|this, _, _, cx| this.replace_hits(true, cx))),
                     )
-                    .enabled(!self.hits.is_empty() && self.hits.len() < MATCHES_LIMIT)
-                    .on_click(cx.listener(|this, _, _, cx| this.replace_hits(true, cx))),
-                )
-            })
-            .child(Button::new("open-match", "Open").enabled(!self.hits.is_empty()).on_click(cx.listener(|this, _, _, cx| this.open(cx))));
-        panel
-            .absolute()
-            .left(x)
-            .top(y)
-            .w(width)
-            .h(height)
+                    .child(div().w(px(gap)))
+                    .child(
+                        Button::new("replace-one", "Replace")
+                            .enabled(has_hits)
+                            .on_click(cx.listener(|this, _, _, cx| this.replace_hits(false, cx))),
+                    )
+            });
+        div()
+            .size_full()
             .flex()
             .flex_col()
+            .bg(bg)
+            // `PopupBorder.Factory.create(true, true)`: the root's border, a pixel wide.
+            .border_1()
+            .border_color(jolt_ui::popup_window::default_border(cx))
+            .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+            .text_size(theme.ui_font_size)
             .on_action(cx.listener(Self::perform))
             .child(header)
-            // `wrapTextAreaComponent`: `JBUI.Borders.empty(2, 5)` around the field.
-            .child(div().px(px(5.)).py(px(2.)).flex_none().child(field))
-            .when(self.replace, |d| {
-                d.child(
-                    div()
-                        .mx(px(12.))
-                        .px(px(6.))
-                        .h(row)
-                        .border_1()
-                        .border_color(border)
-                        .flex()
-                        .child(div().flex_1().child(self.replacement.clone()))
-                        .child(
-                            ActionButton::new("replace-history", "expui/inline/searchHistory.svg")
-                                .help(jolt_ui::search_text_area::history_tooltip(false, cx))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let field = this.replacement.clone();
-                                    jolt_editor::FindHistory::show(this, |a| &mut a.history, 1, field, window, cx);
-                                })),
-                        ),
-                )
-            })
+            .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).child(field))
+            // The replace area's wrapper, its border alone while the area is hidden.
+            .child(
+                div().flex_none().px(px(wrap_x)).py(px(wrap_y)).when(self.replace, |d| {
+                    d.child(div().h(jolt_ui::current_theme::list::row_height(theme)).child(self.replacement.clone()))
+                }),
+            )
             .child(scopes)
-            .when(self.in_directory, |d| {
-                d.child(div().mx(px(20.)).px(px(6.)).h(row).border_1().border_color(border).child(self.directory.clone()))
-            })
-            .child(div().flex_1().min_h_0().child(results))
+            .child(div().flex_1().min_h_0().pb(px(RESULTS_BOTTOM)).child(results))
             .child(footer)
             .children(self.history.render(window))
     }

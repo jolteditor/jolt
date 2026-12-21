@@ -4,6 +4,7 @@
 //! An icon-only toolbar button. Until the action system is ported it takes a click handler
 //! directly instead of an `AnAction`.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -306,7 +307,27 @@ pub struct ActionButtonWithText {
     /// The character `setDisplayedMnemonicIndex` underlines.
     mnemonic: Option<usize>,
     on_click: Option<ClickHandler>,
+    /// A toggle without the drop-down arrow (`displayTextInToolbar` on a toggle action), laid out
+    /// as `getPreferredSize` and `paintComponent` lay it out; none for the drop-down button.
+    toggle: Option<TextToggle>,
 }
+
+/// An arrow-less `ActionButtonWithText`'s layout: its margins (`getMargins`), its border's
+/// insets, the font size, an empty icon (its text gap still applies, `layoutCompoundLabel`) and
+/// whether it is selected (`IdeaActionButtonLook` paints a pushed button).
+#[derive(Clone, Copy)]
+pub struct TextToggle {
+    pub selected: bool,
+    pub margins: (f32, f32, f32, f32),
+    pub border: (f32, f32, f32, f32),
+    pub font_size: Pixels,
+    pub empty_icon: bool,
+    /// The text's color (`getForeground`), none for the label's.
+    pub foreground: Option<Hsla>,
+}
+
+/// `ActionButtonWithText.ICON_TEXT_SPACE`.
+const ICON_TEXT_SPACE: f32 = 2.;
 
 /// `ActionButtonWithText`'s margins (`BUTTONS_GAP` at each side) and the room between the text
 /// and the arrow (`TEXT_ARROW_SPACE`); the arrow is `AllIcons.General.LinkDropTriangle`.
@@ -317,7 +338,103 @@ const DOWN_ARROW_SIZE: f32 = 16.;
 
 impl ActionButtonWithText {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), mnemonic: None, on_click: None }
+        Self { id: id.into(), text: text.into(), mnemonic: None, on_click: None, toggle: None }
+    }
+
+    /// An arrow-less toggle laid out by `toggle`.
+    pub fn toggle(mut self, toggle: TextToggle) -> Self {
+        self.toggle = Some(toggle);
+        self
+    }
+
+    /// An arrow-less toggle's preferred size (`getPreferredSize`): the text (after an empty icon's
+    /// gap) in the border's insets and the margins, at least the minimum button size
+    /// (`ActionButton.getPreferredSize`: `DEFAULT_MINIMUM_BUTTON_SIZE` and the insets).
+    pub fn toggle_size(text: &str, toggle: &TextToggle, window: &Window, cx: &App) -> (f32, f32) {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let metrics = crate::FontMetrics::new(&theme.ui_font_family, toggle.font_size, gpui::FontWeight::NORMAL, cx);
+        let text_width = f32::from(crate::text_metrics::java_string_width(text, &font, toggle.font_size, window));
+        let gap = if toggle.empty_icon { ICON_TEXT_SPACE } else { 0. };
+        let (bt, bl, bb, br) = toggle.border;
+        let (mt, ml, mb, mr) = toggle.margins;
+        let minimum = crate::action_toolbar::MINIMUM_BUTTON_SIZE;
+        let width = (gap + text_width + bl + br + ml + mr).max(minimum + bl + br);
+        let height = (metrics.height as f32 + bt + bb + mt + mb).max(minimum + bt + bb);
+        (width, height)
+    }
+
+    /// `paintComponent` for an arrow-less toggle: the pushed look's background in the button less
+    /// its border, the text centered in the view (the button less the border and margins).
+    fn render_toggle(self, toggle: TextToggle, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let size = toggle.font_size;
+        let metrics = crate::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let (width, height) = Self::toggle_size(&self.text, &toggle, window, cx);
+        let text_width = f32::from(crate::text_metrics::java_string_width(&self.text, &font, size, window));
+        let gap = if toggle.empty_icon { ICON_TEXT_SPACE } else { 0. };
+        let (bt, bl, bb, br) = toggle.border;
+        let (mt, ml, mb, mr) = toggle.margins;
+        let (view_x, view_y) = (bl + ml, bt + mt);
+        let (view_width, view_height) = (width - view_x - br - mr, height - view_y - bb - mb);
+        // `SwingUtilities.layoutCompoundLabel`, centered: the label (the empty icon, its gap, the
+        // text) by halves rounded down, the text after the icon's gap.
+        let label_width = gap + text_width;
+        let text_x = view_x + ((view_width - label_width) as i32 / 2) as f32 + gap;
+        let text_y = view_y + ((view_height as i32) / 2 - metrics.height / 2) as f32;
+        let underline = self.mnemonic.and_then(|index| {
+            let before: String = self.text.chars().take(index).collect();
+            let ch: String = self.text.chars().nth(index)?.to_string();
+            let x = text_x + f32::from(crate::text_metrics::java_string_width(&before, &font, size, window));
+            let w = f32::from(crate::text_metrics::java_string_width(&ch, &font, size, window));
+            Some((x, w))
+        });
+        let foreground = toggle.foreground.unwrap_or_else(|| theme.color_or("Label.foreground", 0xD1D3D9));
+        let group = SharedString::from(format!("action-button-text-{}", self.id));
+        let hover = action_button::hover_background(theme);
+        let pressed = crate::current_theme::action_button::pressed_background(theme);
+        let radius = action_button::radius(theme);
+        let mut button =
+            div()
+                .id(self.id)
+                .group(group.clone())
+                .relative()
+                .flex_none()
+                .w(px(width))
+                .h(px(height))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(bl))
+                        .right(px(br))
+                        .top(px(bt))
+                        .bottom(px(bb))
+                        .rounded(radius)
+                        .when(toggle.selected, |d| d.bg(pressed))
+                        .when(!toggle.selected, |d| d.group_hover(group.clone(), move |s| s.bg(hover))),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(text_x))
+                        .top(px(text_y) + metrics.top_for_baseline(metrics.ascent))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .font(crate::fonts::painter_font(&theme.ui_font_family))
+                        .text_size(size)
+                        .text_color(foreground)
+                        .child(self.text.clone()),
+                )
+                .children(underline.map(|(x, w)| {
+                    div().absolute().left(px(x)).top(px(text_y + metrics.ascent as f32 + 1.)).w(px(w)).h(px(1.)).bg(foreground)
+                }));
+        if let Some(handler) = self.on_click {
+            button = button
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        button
     }
 
     pub fn mnemonic(mut self, index: usize) -> Self {
@@ -342,6 +459,9 @@ impl ActionButtonWithText {
 
 impl RenderOnce for ActionButtonWithText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(toggle) = self.toggle {
+            return self.render_toggle(toggle, window, cx);
+        }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;

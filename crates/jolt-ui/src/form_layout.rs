@@ -23,6 +23,8 @@ pub const SMALL_ROW_GAP: f32 = 8.;
 pub const MEDIUM_ROW_GAP: f32 = 20.;
 /// `verticalCommentBottomGap`.
 pub const COMMENT_BOTTOM_GAP: f32 = 2.;
+/// A text field's, an editable combo box's or a button's baseline.
+pub const FIELD_BASELINE: i32 = 21;
 /// `buttonGroupHeaderBottomGap`.
 pub const BUTTON_GROUP_HEADER_BOTTOM_GAP: f32 = 2.;
 
@@ -135,7 +137,7 @@ impl Cell {
 
     /// A combo box, text field or button: 3 pixels of focus room, baseline 21.
     pub fn field(element: impl IntoElement, width: f32) -> Self {
-        Self::new(element, width, 34., Padding::all(3.), Some(21))
+        Self::new(element, width, 34., Padding::all(3.), Some(FIELD_BASELINE))
     }
 
     /// A combo box with a plain text renderer: its baseline is a pixel lower than a text field's,
