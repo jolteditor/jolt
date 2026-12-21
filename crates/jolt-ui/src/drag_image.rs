@@ -303,7 +303,9 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
         cx.foreground_executor()
             .spawn(async move {
                 use objc2_app_kit::NSWindowStyleMask;
-                native.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+                // Only a popup's panel leaves the app inactive on a click, not a dialog's window.
+                let nonactivating = native.styleMask() & NSWindowStyleMask::NonactivatingPanel;
+                native.setStyleMask(NSWindowStyleMask::Borderless | nonactivating);
                 native.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
                 native.setOpaque(false);
                 native.setHasShadow(shadow);

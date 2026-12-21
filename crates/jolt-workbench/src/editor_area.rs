@@ -1902,6 +1902,11 @@ mod preview_tests {
 }
 
 impl EditorArea {
+    /// The Find in Files popup's window, while it is open.
+    pub(crate) fn find_window(&self) -> Option<gpui::AnyWindowHandle> {
+        self.find_files.as_ref().map(|(_, handle)| *handle)
+    }
+
     pub(crate) fn find_in(&mut self, root: PathBuf, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::find_files::{FindEvent, FindFiles};
 
@@ -1915,14 +1920,16 @@ impl EditorArea {
             .collect();
         let directory = (root != self.root).then_some(root);
         let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, query, replace, window, cx));
-        cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
-            if let Some((_, handle)) = this.find_files.take() {
+        cx.subscribe_in(&popup, window, |this, popup, event, window, cx| {
+            // Replace leaves the popup open; everything else closes it.
+            let stays = matches!(event, FindEvent::Replace(_, false));
+            if !stays && let Some((_, handle)) = this.find_files.take() {
                 cx.defer(move |cx| {
                     handle.update(cx, |_, window, _| window.remove_window()).ok();
                 });
             }
             match event {
-                FindEvent::Replace(changes) => {
+                FindEvent::Replace(changes, close) => {
                     let mut edits = vec![];
                     for change in changes {
                         this.open(change.path.clone(), window, cx);
@@ -1935,6 +1942,10 @@ impl EditorArea {
                     }
                     for (ed, change) in edits {
                         ed.update(cx, |ed, cx| ed.replace_range(change.start, change.end, &change.text, cx));
+                        if !close {
+                            let doc = ed.read(cx).document().clone();
+                            popup.update(cx, |popup, cx| popup.replaced(change, doc, cx));
+                        }
                     }
                 }
                 FindEvent::Close => this.focus_active(window, cx),

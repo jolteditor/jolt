@@ -811,6 +811,9 @@ impl Render for TextField {
                                 None => metrics.string_y(height),
                             };
                             let top = bounds.origin.y + metrics.top_for_baseline(baseline);
+                            // The line's rectangle (`modelToView`), at whole pixels: the baseline
+                            // less the rounded ascent, not the glyphs' exact one.
+                            let line_top = bounds.origin.y + px((baseline - metrics.ascent) as f32);
                             // Right-aligned text ends a caret's width before the edge.
                             let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };
                             // The view scrolls to keep the caret, a pixel wide, in it
@@ -830,7 +833,7 @@ impl Render for TextField {
                                 // (`FontMetrics.getHeight`, with its leading).
                                 let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
                                 window.paint_quad(fill(
-                                    Bounds::new(point(x + x0, top), size(x1 - x0, px(metrics.height as f32))),
+                                    Bounds::new(point(x + x0, line_top), size(x1 - x0, px(metrics.height as f32))),
                                     style.selection,
                                 ));
                             }
@@ -861,7 +864,7 @@ impl Render for TextField {
                                 // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
                                 // as the font (`FontMetrics.getHeight`), a pixel wide.
                                 window.paint_quad(fill(
-                                    Bounds::new(point(x + caret_x, top), size(px(1.), px(metrics.height as f32))),
+                                    Bounds::new(point(x + caret_x, line_top), size(px(1.), px(metrics.height as f32))),
                                     style.caret,
                                 ));
                             }

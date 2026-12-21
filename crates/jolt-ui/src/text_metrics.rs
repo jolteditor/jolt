@@ -111,6 +111,24 @@ pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &g
     px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
 }
 
+/// `FontMetrics.stringWidth` for a component whose font render context has no fractional metrics
+/// hint (`FRACTIONALMETRICS_DEFAULT`, integer): one no look and feel delegate set up, such as an
+/// `ActionButtonWithText`. Each glyph's advance is rounded to whole pixels, then summed, whatever
+/// the UI's own metrics (a `JLabel`'s are fractional on a Retina default screen).
+pub fn integer_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
+    let id = window.text_system().resolve_font(font);
+    px(text
+        .chars()
+        .map(|ch| {
+            let exact = match window.text_system().advance(id, size, ch) {
+                Ok(advance) => f32::from(advance.width),
+                Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
+            };
+            (exact + 0.5).floor()
+        })
+        .sum())
+}
+
 /// A `TextLayout`'s advance for UI text (`SimpleColoredComponent.computeTextWidth` sums these as
 /// floats and rounds the total up): the advances' sum, which isn't rounded when the UI uses
 /// fractional metrics (with integer ones each advance is whole already).

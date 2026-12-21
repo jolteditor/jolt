@@ -139,7 +139,9 @@ impl Workbench {
             if window.is_window_active() {
                 // The floating tool windows are the frame's (`FloatingDecorator` is its dialog):
                 // they come to the front with it.
-                let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).collect();
+                // So does the Find in Files popup, a dialog of the frame's too.
+                let find = this.editors.read(cx).find_window();
+                let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).chain(find).collect();
                 jolt_ui::owned_window::order_above_owner(window, floats, cx);
                 this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
                 crate::main_menu::refresh(this.root.clone(), cx);

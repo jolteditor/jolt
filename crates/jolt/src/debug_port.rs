@@ -452,10 +452,17 @@ impl State {
                     return Ok(if shown.is_empty() { "none".into() } else { shown.join("\n") });
                 }
                 "textwidth" => {
-                    let text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
+                    // textwidth [@SIZE] TEXT: at the UI font's size unless one is given.
+                    let mut text = line.split_once(' ').map_or("", |(_, text)| text).to_owned();
                     let theme = jolt_ui::ActiveTheme::theme(cx);
                     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-                    let size = theme.ui_font_size;
+                    let mut size = theme.ui_font_size;
+                    if let Some((at, rest)) = text.strip_prefix('@').and_then(|t| t.split_once(' '))
+                        && let Ok(value) = at.parse::<f32>()
+                    {
+                        size = gpui::px(value);
+                        text = rest.to_owned();
+                    }
                     let width = jolt_ui::text_metrics::java_string_width(&text, &font, size, window);
                     let chars: Vec<String> = text
                         .chars()

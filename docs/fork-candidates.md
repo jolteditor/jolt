@@ -854,6 +854,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** sizes `jolt_ui::list_popup::ListPopup` the same way (`status_text::NOTHING_TO_SHOW`).
 - **Fork** could count the empty text only while the list is empty.
 
+### The Find in Files mask combo box counts a hidden child
+
+- **IntelliJ:** `FindPopupHeader.createFileFilter` sums its children's preferred widths, the combo
+  box UI's hidden `CellRendererPane` included, whose AWT peer answers 1 by 1.
+- **Jolt:** `find_files`'s `CELL_RENDERER_PANE_WIDTH`.
+- **Fork:** size it from the text and the button alone.
+
 ### Find in Files' results never show hints
 
 - **IntelliJ:** `TableExpandableItemsHandler.isEnabled` holds only for a table straight in a

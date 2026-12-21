@@ -354,7 +354,7 @@ impl ActionButtonWithText {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let metrics = crate::FontMetrics::new(&theme.ui_font_family, toggle.font_size, gpui::FontWeight::NORMAL, cx);
-        let text_width = f32::from(crate::text_metrics::java_string_width(text, &font, toggle.font_size, window));
+        let text_width = f32::from(crate::text_metrics::integer_string_width(text, &font, toggle.font_size, window));
         let gap = if toggle.empty_icon { ICON_TEXT_SPACE } else { 0. };
         let (bt, bl, bb, br) = toggle.border;
         let (mt, ml, mb, mr) = toggle.margins;
@@ -372,7 +372,7 @@ impl ActionButtonWithText {
         let size = toggle.font_size;
         let metrics = crate::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let (width, height) = Self::toggle_size(&self.text, &toggle, window, cx);
-        let text_width = f32::from(crate::text_metrics::java_string_width(&self.text, &font, size, window));
+        let text_width = f32::from(crate::text_metrics::integer_string_width(&self.text, &font, size, window));
         let gap = if toggle.empty_icon { ICON_TEXT_SPACE } else { 0. };
         let (bt, bl, bb, br) = toggle.border;
         let (mt, ml, mb, mr) = toggle.margins;
@@ -452,7 +452,7 @@ impl ActionButtonWithText {
     pub fn width(text: &str, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let text = f32::from(crate::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
+        let text = f32::from(crate::text_metrics::integer_string_width(text, &font, theme.ui_font_size, window));
         2. * crate::action_toolbar::BUTTON_INSET_X + text + DOWN_ARROW_SIZE + TEXT_ARROW_SPACE + 2. * TEXT_BUTTON_MARGIN
     }
 }
@@ -469,7 +469,7 @@ impl RenderOnce for ActionButtonWithText {
         let width = Self::width(&self.text, window, cx);
         let height = crate::action_toolbar::BUTTON_HEIGHT;
         let (inset_x, inset_y) = (crate::action_toolbar::BUTTON_INSET_X, crate::action_toolbar::BUTTON_INSET_Y);
-        let text_width = f32::from(crate::text_metrics::java_string_width(&self.text, &font, size, window));
+        let text_width = f32::from(crate::text_metrics::integer_string_width(&self.text, &font, size, window));
         // `paintComponent`: the text centered in the view (the button less its insets and margins),
         // moved left by half the arrow less 2 for the arrow after it; the arrow `TEXT_ARROW_SPACE`
         // past the text, centered on it a pixel lower.

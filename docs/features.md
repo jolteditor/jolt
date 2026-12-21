@@ -545,10 +545,18 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The popup is a window of its own (`FindPopupPanel.showUI`): rounded, the root's
     `PopupBorder`, sized and placed as `showUI` sizes it. It closes when another of the app's
     windows takes the focus, unless pinned; switching apps leaves it open (`canBeClosed`).
+    It is a normal window the frame owns, not one floating over other apps.
   - The header (`FindPopupHeader`): bold title, the matches count in the info label, the File
     mask check box and its editable combo box (IntelliJ IDEA's recent masks, `*.java` selected),
     the filter and pin buttons, placed by the UI DSL's gaps on the title's baseline.
-  - The search field is a `SearchTextArea` as IntelliJ's, shared with the editor's find bar.
+  - The search and replace fields are `SearchTextArea`s as IntelliJ's, shared with the editor's
+    find bar; the replace field's option is Preserve case.
+  - Replace: the selected usage's replacement, its row removed and the next one selected, the popup
+    kept open. It is the default button, and Enter's action.
+  - Replace All: after `showReplaceAllConfirmDialog`'s question (for more than one file), every
+    usage in the scope, past the results' limit too.
+  - The panel's own shortcuts: the options' and scopes' mnemonics (⌃⌥ or ⌥ with the letter on
+    macOS), ⌥⇧⏎ for Replace All, ⌥⇧⌫ to reset the filters, Escape and Enter from any control.
   - The scopes row: In Project, Module, Directory and Scope toggles (`ActionButtonWithText`, their
     mnemonics) and the scope's card.
   - The results' empty text (`message.type.search.query`, Searching…, Nothing found).
@@ -574,8 +582,12 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The results for `fn` and for a cut-off line: rows, selection, match boxes, file column,
     divider, title, gutter, markers, highlight and scroll.
   - A second usage in the same file; no hover; no hint on a cut-off row.
+  - The replace state: both fields focused and not, their options selected, the buttons, Replace
+    All's tooltip and its question, the rows after a Replace, the window's level.
+  - The shortcuts in Jolt only: the reference took no key events with the display locked.
 - **Differs:**
-  - Scope labels can measure a pixel wider (glyph advance rounding, see UI text metrics).
+  - Replace and Replace All open the files they change in tabs (IntelliJ edits their documents
+    without opening them).
   - The preview has no syntax colors (Jolt's editor has no highlighter yet).
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
 - **Missing:**
@@ -587,11 +599,12 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The preview's replacement balloon in replace mode, and its boxed usage.
   - The scope cards: the Directory chooser's browse button and Recursive toggle, the scope chooser
     (only All Places, its browse button missing), the module combo box's searching by module.
-  - The replace field isn't a `SearchTextArea`.
+  - The File mask and Open results in new tab mnemonics; multiline text (the New Line button).
+  - Alerts (`AlertDialog`), Replace All's question among them, float over other apps' windows;
+    IntelliJ's are normal windows.
   - The window can't be moved or resized by its edges, and its size and place aren't remembered.
   - Open in Find Window, the filter button (search context), Open results in new tab and the
     empty text's option hints and links do nothing or are missing.
-  - The preferred width is a pixel over the reference's (647).
   - Directory browser, custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).

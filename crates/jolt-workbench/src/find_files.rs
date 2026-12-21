@@ -27,7 +27,8 @@ type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(super) enum FindEvent {
     Close,
     Open(PathBuf, usize, usize),
-    Replace(Vec<FileChange>),
+    /// The replacements to make, and whether the popup closes (Replace All) or stays (Replace).
+    Replace(Vec<FileChange>, bool),
 }
 impl EventEmitter<FindEvent> for FindFiles {}
 
@@ -46,7 +47,7 @@ pub(super) fn stamp(doc: &Document) -> u64 {
     hash.finish()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Hit {
     path: Arc<PathBuf>,
     line: usize,
@@ -121,6 +122,7 @@ fn scan(
     search: &Search,
     open_only: bool,
     mask: &str,
+    limit: usize,
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
@@ -142,7 +144,7 @@ fn scan(
         })
         .collect();
     for path in paths {
-        if cancel.load(Ordering::Relaxed) || hits.len() >= MATCHES_LIMIT {
+        if cancel.load(Ordering::Relaxed) || hits.len() >= limit {
             break;
         }
         if !masks.is_empty() && !masks.iter().any(|m| m.is_match(&path.file_name().unwrap_or_default().to_string_lossy())) {
@@ -150,7 +152,7 @@ fn scan(
         }
         let Some(doc) = load(&path, buffers) else { continue };
         let path = Arc::new(path);
-        let matches = search.find_all(&doc, MATCHES_LIMIT - hits.len());
+        let matches = search.find_all(&doc, limit - hits.len());
         if matches.is_empty() {
             continue;
         }
@@ -170,6 +172,22 @@ fn scan(
         });
     }
     hits
+}
+
+/// `REPLACE_ALL`'s keystroke text (`KeymapUtil.getKeystrokeText`): Option, Shift and Enter on
+/// macOS (`MacKeymapUtil`'s symbols), else Alt+Shift+Enter.
+fn replace_all_text() -> String {
+    if cfg!(target_os = "macos") {
+        jolt_ui::popup_menu::mac_shortcut_text(&[(false, true, true, false, "enter")])
+    } else {
+        "Alt+Shift+Enter".to_owned()
+    }
+}
+
+/// FindBundle `find.popup.replace.selected.button`: "Replace", with the count from two selected
+/// usages.
+fn replace_selected_text(selected: usize) -> String {
+    if selected < 2 { "Replace".to_owned() } else { format!("Replace {selected} Occurrences") }
 }
 
 /// `myOKHintLabel`: `KeymapUtil.getKeystrokeText(ENTER_WITH_MODIFIERS)`, Enter with Command on
@@ -318,7 +336,12 @@ pub(super) struct FindFiles {
     module: Entity<jolt_ui::combo_box::ComboBox>,
     custom_scope: Entity<jolt_ui::combo_box::ComboBox>,
     scope: Scope,
-    confirm: bool,
+    /// The counts the info label shows, quoted by Replace All's question (`myUsagesCount`,
+    /// `myFilesCount`).
+    usages_count: String,
+    files_count: String,
+    /// The header's info label (`header.infoLabel`).
+    info: String,
     root: PathBuf,
     buffers: Arc<Buffers>,
     /// The open files in their tabs' order (`FileEditorManager.getOpenFiles`).
@@ -382,21 +405,23 @@ impl FindFiles {
             field.claim_keys(&["up", "down"]);
             field
         });
-        replacement.update(cx, |f, _| f.set_placeholder("Replace"));
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.claim_keys(&["up", "down"]);
             field
         });
-        // `SearchTextArea`'s text area: its first line at the top, its empty text while unfocused.
-        field.update(cx, |f, cx| {
-            f.set_placeholder("Search");
-            f.set_style(jolt_ui::text_field::TextFieldStyle {
-                top_aligned: true,
-                placeholder: jolt_ui::text_field::PlaceholderShows::Unfocused,
-                ..jolt_ui::form::field_style(cx)
+        // `SearchTextArea`'s text areas: their first line at the top, their empty text
+        // (`find.popup.search.empty.text`, `find.popup.replace.empty.text`) while unfocused.
+        for (area, placeholder) in [(&field, "Search"), (&replacement, "Replace")] {
+            area.update(cx, |f, cx| {
+                f.set_placeholder(placeholder);
+                f.set_style(jolt_ui::text_field::TextFieldStyle {
+                    top_aligned: true,
+                    placeholder: jolt_ui::text_field::PlaceholderShows::Unfocused,
+                    ..jolt_ui::form::field_style(cx)
+                });
             });
-        });
+        }
         // `FindSettings.getRecentFileMasks`, newest last, listed newest first, the newest selected
         // (`initByModel`): `LangFindSettingsImpl`'s masks for IntelliJ IDEA's primary language.
         let masks: Vec<gpui::SharedString> = RECENT_FILE_MASKS.iter().rev().map(|mask| (*mask).into()).collect();
@@ -411,11 +436,6 @@ impl FindFiles {
         };
         field.update(cx, |f, cx| f.set_text(&query, cx));
         mask.update(cx, |combo, cx| combo.set_enabled(false, cx));
-        cx.subscribe(&replacement, |this, _, _, cx| {
-            this.confirm = false;
-            cx.notify()
-        })
-        .detach();
         cx.subscribe(&field, |this, _, _, cx| this.search(cx)).detach();
         for combo in [&mask, &directory] {
             if let Some(editor) = combo.read(cx).editor().cloned() {
@@ -439,7 +459,9 @@ impl FindFiles {
             module,
             custom_scope,
             scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
-            confirm: false,
+            usages_count: String::new(),
+            files_count: String::new(),
+            info: String::new(),
             root,
             open: Arc::new(open.iter().map(|(path, _)| path.clone()).collect()),
             buffers: Arc::new(open.into_iter().collect()),
@@ -466,7 +488,6 @@ impl FindFiles {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.confirm = false;
         self.job = None;
         self.preview_job = None;
         self.cancel.store(true, Ordering::Relaxed);
@@ -475,6 +496,8 @@ impl FindFiles {
         self.set_hits(Arc::default(), cx);
         self.preview = None;
         self.status.clear();
+        // `resetUi`.
+        self.info.clear();
         cx.notify();
         let query = self.field.read(cx).text().to_owned();
         let search = match Search::new(&query, self.options) {
@@ -486,42 +509,64 @@ impl FindFiles {
             Some(Ok(s)) => s,
         };
         self.status = "Searching…".into();
-        let root = if self.scope == Scope::Directory {
-            let path = self.root.join(self.directory.read(cx).selected_text(cx).as_ref());
-            let Some(dir) = path.canonicalize().ok().filter(|p| p.is_dir() && self.root.canonicalize().is_ok_and(|r| p.starts_with(r)))
-            else {
-                self.status = "Choose a directory in this project".into();
-                return;
-            };
-            dir
-        } else {
-            self.root.clone()
+        let Some(root) = self.search_root(cx) else {
+            self.status = "Choose a directory in this project".into();
+            return;
         };
         let buffers = self.buffers.clone();
         let open = self.open.clone();
         let open_only = false;
-        let mask = if self.mask_on { self.mask.read(cx).selected_text(cx).to_string() } else { String::new() };
+        let mask = self.file_mask(cx);
         let cancel = self.cancel.clone();
         self.job = Some(cx.spawn(async move |this, cx| {
             // FindPopupPanel.myPreviewUpdater coalesces document changes for 50ms.
             cx.background_executor().timer(Duration::from_millis(50)).await;
-            let hits = cx.background_spawn(async move { scan(&root, &buffers, &open, &search, open_only, &mask, &cancel) }).await;
+            let hits =
+                cx.background_spawn(async move { scan(&root, &buffers, &open, &search, open_only, &mask, MATCHES_LIMIT, &cancel) }).await;
             this.update(cx, |this, cx| {
                 let files = hits.chunk_by(|a, b| a.path == b.path).count();
-                this.status = match hits.len() {
-                    0 => "Nothing found".into(),
-                    n => format!(
-                        "{n}{} {} in {files} {}",
-                        if n == MATCHES_LIMIT { "+" } else { "" },
-                        if n == 1 { "match" } else { "matches" },
-                        if files == 1 { "file" } else { "files" }
-                    ),
-                };
+                this.update_info_label(hits.len(), files, hits.len() == MATCHES_LIMIT);
+                if hits.is_empty() {
+                    this.status = "Nothing found".into();
+                }
                 this.set_hits(Arc::new(hits), cx);
                 this.select(0, cx);
             })
             .ok();
         }));
+    }
+
+    /// `updateInfoLabel`: FindBundle `message.matches.in.files`, or `.incomplete` while more
+    /// results could be loaded, and the counts `showReplaceAllConfirmDialog` quotes; nothing
+    /// without results.
+    fn update_info_label(&mut self, occurrences: usize, files: usize, loading_more: bool) {
+        if occurrences == 0 {
+            self.info.clear();
+            return;
+        }
+        let plus = if loading_more { "+" } else { "" };
+        self.usages_count = format!("{occurrences}{plus}");
+        self.files_count = format!("{files}{plus}");
+        self.info = format!(
+            "{occurrences}{plus} {} in {files}{plus} {}",
+            if occurrences == 1 { "match" } else { "matches" },
+            if files == 1 { "file" } else { "files" }
+        );
+    }
+
+    /// The folder the scope searches: the project's, or the Directory scope's when it is one of
+    /// the project's folders.
+    fn search_root(&self, cx: &App) -> Option<PathBuf> {
+        if self.scope != Scope::Directory {
+            return Some(self.root.clone());
+        }
+        let path = self.root.join(self.directory.read(cx).selected_text(cx).as_ref());
+        path.canonicalize().ok().filter(|p| p.is_dir() && self.root.canonicalize().is_ok_and(|r| p.starts_with(r)))
+    }
+
+    /// The file mask, when its check box is on (`FindModel.getFileFilter`).
+    fn file_mask(&self, cx: &App) -> String {
+        if self.mask_on { self.mask.read(cx).selected_text(cx).to_string() } else { String::new() }
     }
 
     fn remember(&self, cx: &mut App) {
@@ -655,40 +700,141 @@ impl FindFiles {
         }));
     }
 
-    fn replace_hits(&mut self, all: bool, cx: &mut Context<Self>) {
-        if self.hits.is_empty() {
-            return;
-        }
-        if all && !self.confirm {
-            self.confirm = true;
-            cx.notify();
-            return;
-        }
-        let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
-        let replacement = self.replacement.read(cx).text().to_owned();
-        let hits = if all { &self.hits[..] } else { &self.hits[self.selected..=self.selected] };
+    /// The replacements for `hits`, one per file, or `None` when a file changed since the search
+    /// (`ReplaceInProjectManager.replaceUsage` revalidates each match).
+    fn changes(&self, hits: &[Hit], search: &Search, replacement: &str) -> Option<Vec<FileChange>> {
         let mut changes = Vec::new();
-        // ReplaceInProjectManager.replaceUsage revalidates the original match.
-        // Reject the whole request on a changed document, before touching a buffer.
         for group in hits.chunk_by(|a, b| a.path == b.path) {
             let first = &group[0];
-            let Some(doc) = load(&first.path, &self.buffers).filter(|d| stamp(d) == first.stamp) else {
-                self.set_hits(Arc::default(), cx);
-                self.status = "File changed. Run search again.".into();
-                cx.notify();
-                return;
-            };
+            let doc = load(&first.path, &self.buffers).filter(|d| stamp(d) == first.stamp)?;
             let mut text = String::new();
             let mut end = first.start;
             for hit in group {
                 text.push_str(&doc.text(end, hit.start));
-                text.push_str(&search.replacement(&doc, hit.start, hit.end, &replacement));
+                text.push_str(&search.replacement(&doc, hit.start, hit.end, replacement));
                 end = hit.end;
             }
             changes.push(FileChange { path: (*first.path).clone(), stamp: first.stamp, start: first.start, end, text });
         }
+        Some(changes)
+    }
+
+    fn file_changed(&mut self, cx: &mut Context<Self>) {
+        self.set_hits(Arc::default(), cx);
+        self.status = "File changed. Run search again.".into();
+        cx.notify();
+    }
+
+    /// `myReplaceSelectedButton`: the selected usage replaced, its row removed and the row at its
+    /// index selected (`replaced`), the popup left open.
+    fn replace_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(self.selected) else { return };
+        let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
+        let replacement = self.replacement.read(cx).text().to_owned();
+        let Some(changes) = self.changes(std::slice::from_ref(hit), &search, &replacement) else {
+            return self.file_changed(cx);
+        };
         self.remember(cx);
-        cx.emit(FindEvent::Replace(changes));
+        cx.emit(FindEvent::Replace(changes, false));
+    }
+
+    /// The editor area made the selected usage's replacement in `doc`: `tableModel.removeRow`,
+    /// the same file's later usages moved by the change (their range markers), and the row at
+    /// the removed one's index selected (`ScrollingUtil.ensureSelectionExists`).
+    pub(super) fn replaced(&mut self, change: &FileChange, doc: Arc<Document>, cx: &mut Context<Self>) {
+        let row = self.selected;
+        let delta = change.text.len() as isize - (change.end - change.start) as isize;
+        let new_stamp = stamp(&doc);
+        Arc::make_mut(&mut self.buffers).insert(change.path.clone(), doc);
+        let mut hits: Vec<Hit> = self.hits.iter().cloned().collect();
+        if row < hits.len() {
+            hits.remove(row);
+        }
+        for hit in hits.iter_mut().filter(|hit| *hit.path == change.path) {
+            hit.stamp = new_stamp;
+            if hit.start >= change.end {
+                hit.start = (hit.start as isize + delta) as usize;
+                hit.end = (hit.end as isize + delta) as usize;
+            }
+        }
+        // The info label keeps its counts (`onRowRemoved` only forgets the row).
+        self.set_hits(Arc::new(hits), cx);
+        self.preview_usage = None;
+        self.preview_editor = None;
+        let count = self.hits.len();
+        if count > 0 {
+            self.select(row.min(count - 1), cx);
+        }
+        cx.notify();
+    }
+
+    /// `myReplaceAllButton` (`doOK(false)`): with more than one row in more than one file, after
+    /// `ReplaceInProjectManager.showReplaceAllConfirmDialog`; then every usage in the scope, found
+    /// again without the popup's limit, is replaced and the popup closes.
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let find = self.field.read(cx).text().to_owned();
+        let replacement = self.replacement.read(cx).text().to_owned();
+        if self.hits.len() > 1 && self.files_count != "1" {
+            // FindBundle `find.replace.all.confirmation` (`.long.text` past 400 characters).
+            let message = if find.encode_utf16().count() < 400 && replacement.encode_utf16().count() < 400 {
+                format!("Replace {} occurrences of '{find}'\nacross {} files with '{replacement}'?", self.usages_count, self.files_count)
+            } else {
+                format!(
+                    "Replace {} occurrences of\n'{}'\n\nacross {} files with\n'{}'?",
+                    self.usages_count,
+                    jolt_ui::strings::shorten_text_with_ellipsis(&find, 400, 200),
+                    self.files_count,
+                    jolt_ui::strings::shorten_text_with_ellipsis(&replacement, 400, 200)
+                )
+            };
+            let options = jolt_ui::alert_dialog::AlertOptions {
+                title: "Replace All".into(),
+                message: message.into(),
+                // `MessageDialogBuilder.yesNo`: `find.replace.command` and `Messages.getCancelButton`.
+                options: vec!["Replace".into(), "Cancel".into()],
+                default: 0,
+                icon: jolt_ui::alert_dialog::AlertIcon::Question,
+                do_not_ask: None,
+                help: false,
+            };
+            let this = cx.weak_entity();
+            let handle = window.window_handle();
+            jolt_ui::alert_dialog::AlertDialog::show(
+                options,
+                window,
+                move |choice, cx| {
+                    if choice == Some(0) {
+                        handle.update(cx, |_, _, cx| this.update(cx, |this, cx| this.do_replace_all(cx)).ok()).ok();
+                    }
+                },
+                cx,
+            );
+            return;
+        }
+        self.do_replace_all(cx);
+    }
+
+    fn do_replace_all(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
+        let Some(root) = self.search_root(cx) else { return };
+        let replacement = self.replacement.read(cx).text().to_owned();
+        let (buffers, open, mask) = (self.buffers.clone(), self.open.clone(), self.file_mask(cx));
+        self.remember(cx);
+        self.job = Some(cx.spawn(async move |this, cx| {
+            let search = Arc::new(search);
+            let found = search.clone();
+            let hits = cx
+                .background_spawn(async move { scan(&root, &buffers, &open, &found, false, &mask, usize::MAX, &AtomicBool::new(false)) })
+                .await;
+            this.update(cx, |this, cx| match this.changes(&hits, &search, &replacement) {
+                Some(changes) => cx.emit(FindEvent::Replace(changes, true)),
+                None => this.file_changed(cx),
+            })
+            .ok();
+        }));
     }
 
     fn open(&self, cx: &mut Context<Self>) {
@@ -701,13 +847,189 @@ impl FindFiles {
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "EditorEscape" => cx.emit(FindEvent::Close),
-            "EditorEnter" if self.replace => self.replace_hits(false, cx),
+            // `MyEnterAction`: in the replace state, the Replace button.
+            "EditorEnter" if self.replace => self.replace_selected(cx),
             "EditorTab" if self.replace => TextField::focus(&self.replacement, window, cx),
             "EditorEnter" => self.open(cx),
             "EditorDown" | "FindNext" => self.select((self.selected + 1).min(self.hits.len().saturating_sub(1)), cx),
             "EditorUp" | "FindPrevious" => self.select(self.selected.saturating_sub(1), cx),
             _ => {}
         }
+    }
+
+    /// `mySearchTextArea` (index 0) or `myReplaceTextArea` (1), in the border
+    /// `configureTextAreaComponent` gives them (5, 3): the history button, the clear and new line
+    /// buttons, then the extra actions (`setExtraActions`): Match case, Words and Regex for the
+    /// search, Preserve case for the replacement.
+    fn text_area(
+        &self,
+        index: usize,
+        selected: gpui::Hsla,
+        (selected_hovered, selected_pressed): (gpui::Hsla, gpui::Hsla),
+        fg: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> jolt_ui::search_text_area::SearchTextArea {
+        use jolt_ui::search_text_area::{FieldBorder, SearchTextArea, Style};
+        let editor = if index == 0 { self.field.clone() } else { self.replacement.clone() };
+        let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
+        let history = ActionButton::new(("find-history", index), "expui/inline/searchHistory.svg")
+            .help(jolt_ui::search_text_area::history_tooltip(index == 0, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let field = if index == 0 { this.field.clone() } else { this.replacement.clone() };
+                jolt_editor::FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
+            }));
+        // `NewLineAction`: multiline search isn't ported.
+        let new_line = ActionButton::new(("find-new-line", index), "expui/inline/newLine.svg")
+            .help(jolt_ui::search_text_area::new_line_tooltip(cx))
+            .unported();
+        // `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the
+        // clear button's room.
+        let style = Style { islands: false, border: FieldBorder::SearchArea, reserve_clear: true };
+        let clear = (!editor.read(cx).text().is_empty())
+            .then(|| SearchTextArea::clear_button(if index == 0 { "find-clear" } else { "replace-clear" }, editor.clone()));
+        let mut area = SearchTextArea::new(
+            if index == 0 { "find-field" } else { "replace-field" },
+            editor,
+            frame,
+            style,
+            SearchTextArea::button(history),
+            SearchTextArea::button(new_line),
+        )
+        .clear(clear);
+        let options: &[(&str, &str, fn(&mut SearchOptions) -> &mut bool)] = if index == 0 {
+            &[
+                ("expui/inline/matchCase.svg", "find.popup.case.sensitive", |o| &mut o.case_sensitive),
+                ("expui/inline/exactWords.svg", "find.whole.words", |o| &mut o.whole_words),
+                ("expui/inline/regex.svg", "find.regex", |o| &mut o.regex),
+            ]
+        } else {
+            &[("expui/inline/preserveCase.svg", "find.options.replace.preserve.case", |o| &mut o.preserve_case)]
+        };
+        for (i, &(icon, key, option)) in options.iter().enumerate() {
+            let help = jolt_ui::search_text_area::option_tooltip(key, cx);
+            let active = *option(&mut self.options.clone());
+            area = area.extra(
+                SearchTextArea::button(ActionButton::new(("find-option", index * 3 + i), icon))
+                    .help(help)
+                    .selected(active, selected, fg)
+                    .selected_states(selected_hovered, selected_pressed)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let value = option(&mut this.options);
+                        *value = !*value;
+                        let field = if index == 0 { this.field.clone() } else { this.replacement.clone() };
+                        TextField::focus(&field, window, cx);
+                        this.search(cx);
+                    })),
+            );
+        }
+        area
+    }
+
+    /// The shortcuts registered on the panel: each search option's mnemonic
+    /// (`ActionUtil.getMnemonicAsShortcut`, `KeymapUtil.getShortcutsForMnemonicCode`: Control
+    /// and Option, or Option alone, with the letter on macOS; Alt elsewhere), each scope toggle's
+    /// (`ActionButtonWithText.updateMnemonic`: Control and Option on macOS, Alt elsewhere),
+    /// `REPLACE_ALL` (Shift, Alt and Enter) and `RESET_FILTERS` (Shift, Alt and Backspace).
+    fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let handled = match stroke.key.as_str() {
+            // Escape is registered on the root pane and Enter (`MyEnterAction`) on the panel, for
+            // whatever has the focus, such as a button; the text fields' come as actions
+            // (`perform`).
+            "escape" if !stroke.modifiers.modified() => {
+                cx.emit(FindEvent::Close);
+                true
+            }
+            "enter" if !stroke.modifiers.modified() => {
+                if self.replace {
+                    self.replace_selected(cx)
+                } else {
+                    self.open(cx)
+                }
+                true
+            }
+            _ => self.custom_shortcut(stroke, window, cx),
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The same shortcuts when the keymap binds their keys to an action, which gpui dispatches
+    /// before key listeners: the panel's own come first, as `IdeKeyEventDispatcher` takes a
+    /// component's custom shortcuts before the keymap's.
+    fn shortcut_action(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let strokes = cx.try_global::<jolt_ui::popup_menu::ActionKeystrokes>().map(|strokes| (strokes.0)(&action.id)).unwrap_or_default();
+        for stroke in strokes {
+            // gpui's keystroke syntax: the modifiers, then the key, joined by dashes.
+            let mut parts: Vec<&str> = stroke.split('-').collect();
+            let Some(key) = parts.pop() else { continue };
+            let mut keystroke = gpui::Keystroke { key: key.to_owned(), ..Default::default() };
+            for part in parts {
+                match part {
+                    "ctrl" => keystroke.modifiers.control = true,
+                    "alt" => keystroke.modifiers.alt = true,
+                    "shift" => keystroke.modifiers.shift = true,
+                    "cmd" => keystroke.modifiers.platform = true,
+                    _ => {}
+                }
+            }
+            if self.custom_shortcut(&keystroke, window, cx) {
+                return cx.stop_propagation();
+            }
+        }
+    }
+
+    /// Runs the panel's shortcut for `stroke`, if it has one.
+    fn custom_shortcut(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modifiers = &stroke.modifiers;
+        let key = stroke.key.as_str();
+        if modifiers.alt && modifiers.shift && !modifiers.control && !modifiers.platform {
+            match key {
+                "enter" if self.replace => self.replace_all(window, cx),
+                "backspace" => self.reset_all_filters(cx),
+                _ => return false,
+            }
+            return true;
+        }
+        if !modifiers.alt || modifiers.shift || modifiers.platform {
+            return false;
+        }
+        let mac = cfg!(target_os = "macos");
+        let option_mnemonic = if mac { true } else { !modifiers.control };
+        let scope_mnemonic = if mac { modifiers.control } else { !modifiers.control };
+        let option = match key {
+            "c" => Some(&mut self.options.case_sensitive),
+            "w" => Some(&mut self.options.whole_words),
+            "x" => Some(&mut self.options.regex),
+            "e" => Some(&mut self.options.preserve_case),
+            _ => None,
+        };
+        if let Some(option) = option.filter(|_| option_mnemonic) {
+            *option = !*option;
+            // `MySwitchStateToggleAction.setSelected`: `scheduleResultsUpdate`.
+            self.search(cx);
+            return true;
+        }
+        let scope = Scope::ALL.into_iter().find(|(_, label)| {
+            label.find('&').and_then(|i| label[i + 1..].chars().next()).is_some_and(|c| c.to_ascii_lowercase().to_string() == key)
+        });
+        if let Some((scope, _)) = scope.filter(|_| scope_mnemonic) {
+            self.scope = scope;
+            self.search(cx);
+            return true;
+        }
+        false
+    }
+
+    /// `resetAllFilters`: the file mask off and the search options cleared.
+    fn reset_all_filters(&mut self, cx: &mut Context<Self>) {
+        self.mask_on = false;
+        self.mask.update(cx, |combo, cx| combo.set_enabled(false, cx));
+        self.options.case_sensitive = false;
+        self.options.whole_words = false;
+        self.options.regex = false;
+        self.search(cx);
     }
 
     /// The results (`myPreviewSplitter`, vertical at a third): the table in its scroll pane (an
@@ -742,6 +1064,8 @@ const DIRECTORY_COMBO_WIDTH: f32 = 200.;
 const RECENT_FILE_MASKS: &[&str] = &["*.css", "*.html", "*.xml", "*.jsp", "*.properties", "*.java"];
 /// `FindPopupHeader`: the title's gap to the info label (`UnscaledGaps(right = 12)`).
 const TITLE_RIGHT_GAP: f32 = 12.;
+/// The width an empty `CellRendererPane` prefers (AWT's `NullComponentPeer.getMinimumSize`).
+const CELL_RENDERER_PANE_WIDTH: f32 = 1.;
 /// `wrapTextAreaComponent`: `JBUI.Borders.empty(2, 5)`.
 const TEXT_AREA_WRAPPER: (f32, f32) = (2., 5.);
 /// The scopes panel's `RowBuilder.gap(26)` between the toolbar and the details.
@@ -796,7 +1120,7 @@ impl FindFiles {
         let title = if self.replace { "Replace in Files" } else { "Find in Files" };
         let title_width = f32::from(jolt_ui::text_metrics::java_string_width(title, &bold, theme.ui_font_size, window));
         let row_height = top + metrics.height as f32 + bottom;
-        let info: gpui::SharedString = if self.hits.is_empty() { "".into() } else { self.status.clone().into() };
+        let info: gpui::SharedString = self.info.clone().into();
         let regular = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let info_width = f32::from(jolt_ui::text_metrics::java_string_width(&info, &regular, theme.ui_font_size, window));
         let info_x = left + title_width + TITLE_RIGHT_GAP;
@@ -877,10 +1201,11 @@ impl FindFiles {
                     .absolute()
                     .left(px(filter_x))
                     .top(px(button_y))
-                    .child(ActionButton::new("find-filter", "expui/general/filter.svg").unported()),
+                    // `ActionButton`s at `DEFAULT_MINIMUM_BUTTON_SIZE`.
+                    .child(ActionButton::new("find-filter", "expui/general/filter.svg").size(px(button)).unported()),
             )
             .child(div().absolute().left(px(pin_x)).top(px(button_y)).child(
-                ActionButton::new("find-pin", "expui/general/pin.svg").on_click(cx.listener(|this, _, _, cx| {
+                ActionButton::new("find-pin", "expui/general/pin.svg").size(px(button)).on_click(cx.listener(|this, _, _, cx| {
                     this.pinned = !this.pinned;
                     cx.notify();
                 })),
@@ -896,11 +1221,14 @@ impl FindFiles {
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
         let text = self.mask.read(cx).selected_text(cx);
-        // `getArrowButtonPreferredSize`: the arrow area and the right inset; the editor
-        // (`BorderlessTextField`), its text and the caret's pixel (`BasicTextUI`).
+        // `FindPopupHeader.createFileFilter`'s `getPreferredSize` sums its children's preferred
+        // widths: the arrow button (`getArrowButtonPreferredSize`: the arrow area and the right
+        // inset), the editor (`BorderlessTextField`: its text and the caret's pixel,
+        // `BasicTextUI`), and the hidden `CellRendererPane`, which an empty lightweight container
+        // sizes at its peer's minimum (`NullComponentPeer.getMinimumSize`, 1 by 1).
         let button = theme.int("Component.arrowAreaWidth", 23) as f32 + jolt_ui::combo_box::INSETS;
         let editor = width(&text) + 1.;
-        let parts = editor + button;
+        let parts = editor + button + CELL_RENDERER_PANE_WIDTH;
         (parts.max(width(&text) + button) + width("m") + 2. * jolt_ui::combo_box::INSETS).clamp(80., 500.)
     }
 }
@@ -974,16 +1302,25 @@ impl FindFiles {
         let scopes_height = f32::from(scopes.top + scopes.bottom) + jolt_ui::combo_box::HEIGHT;
         let bottom = bottom_insets(cx);
         let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
-        let bottom_width = f32::from(bottom.left + bottom.right)
+        let mut bottom_width = f32::from(bottom.left + bottom.right)
             + CheckBox::width("Open results in new tab", window, cx)
             + width(&ok_hint_text(), &font)
             + gap
             + Button::width("Open in Find Window", window, cx);
+        if self.replace {
+            bottom_width += gap + Button::width("Replace All", window, cx) + gap + Button::width(&replace_selected_text(0), window, cx);
+        }
         let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::HEIGHT;
         let results = 1. + jolt_ui::table::Table::row_height(cx) * 4. + RESULTS_BOTTOM;
         gpui::size(
             header_width.max(search_width).max(scopes_width).max(bottom_width),
-            header_height + search_height + 2. * wrap_y + scopes_height + results + bottom_height,
+            // The replace area's wrapper, the area hidden in the find state.
+            header_height
+                + search_height
+                + if self.replace { search_height } else { 2. * wrap_y }
+                + scopes_height
+                + results
+                + bottom_height,
         )
     }
 }
@@ -1003,7 +1340,8 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
         window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
         titlebar: None,
         focus: true,
-        kind: gpui::WindowKind::PopUp,
+        // A dialog the frame owns: a normal window, which the frame's activation orders above it.
+        kind: gpui::WindowKind::Normal,
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -1028,7 +1366,9 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                     this.update(cx, |this, cx| {
-                        if !this.pinned && cx.active_window().is_some_and(|active| active != own) {
+                        // A modal dialog over the popup (Replace All's question) isn't leaving it.
+                        let modal = jolt_ui::dialog::modal_dialogs() > 0;
+                        if !this.pinned && !modal && cx.active_window().is_some_and(|active| active != own) {
                             cx.emit(FindEvent::Close);
                         }
                     })
@@ -1054,65 +1394,29 @@ impl Render for FindFiles {
         self.update_preview(window, cx);
         let results = self.results(window, cx);
         let theme = cx.theme();
-        let bg = theme.color_or("Popup.background", 0x26282C);
         let selected = theme.color_or("SearchOption.selectedBackground", 0x43454A);
         let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
         let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
         let fg = theme.color_or("Label.foreground", 0xD1D3D9);
-        // `SearchTextArea`, in the border `configureTextAreaComponent` gives it (5, 3).
-        let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
-        let history = ActionButton::new("find-history", "expui/inline/searchHistory.svg")
-            .help(jolt_ui::search_text_area::history_tooltip(true, cx))
-            .on_click(cx.listener(|this, _, window, cx| {
-                let field = this.field.clone();
-                jolt_editor::FindHistory::show(this, |a| &mut a.history, 0, field, window, cx);
-            }));
-        // `NewLineAction`: multiline search isn't ported.
-        let new_line =
-            ActionButton::new("find-new-line", "expui/inline/newLine.svg").help(jolt_ui::search_text_area::new_line_tooltip(cx)).unported();
-        use jolt_ui::search_text_area::{FieldBorder, SearchTextArea, Style};
-        // `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the
-        // clear button's room.
-        let style = Style { islands: false, border: FieldBorder::SearchArea, reserve_clear: true };
-        let clear = (!self.field.read(cx).text().is_empty()).then(|| SearchTextArea::clear_button("find-clear", self.field.clone()));
-        let mut field = SearchTextArea::new(
-            "find-field",
-            self.field.clone(),
-            frame,
-            style,
-            SearchTextArea::button(history),
-            SearchTextArea::button(new_line),
-        )
-        .clear(clear);
-        for (i, (icon, active, key)) in [
-            ("expui/inline/matchCase.svg", self.options.case_sensitive, "find.popup.case.sensitive"),
-            ("expui/inline/exactWords.svg", self.options.whole_words, "find.whole.words"),
-            ("expui/inline/regex.svg", self.options.regex, "find.regex"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let help = jolt_ui::search_text_area::option_tooltip(key, cx);
-            field = field.extra(
-                SearchTextArea::button(ActionButton::new(("find-option", i), icon))
-                    .help(help)
-                    .selected(active, selected, fg)
-                    .selected_states(selected_hovered, selected_pressed)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let option = match i {
-                            0 => &mut this.options.case_sensitive,
-                            1 => &mut this.options.whole_words,
-                            _ => &mut this.options.regex,
-                        };
-                        *option = !*option;
-                        TextField::focus(&this.field, window, cx);
-                        this.search(cx);
-                    })),
+        let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, cx);
+        let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, cx));
+        let has_hits = !self.hits.is_empty();
+        // `myReplaceAllButton`, its tooltip `REPLACE_ALL`'s keystroke.
+        let replace_all = self.replace.then(|| {
+            let button = div().id("replace-all-tip").child(
+                Button::new("replace-all", "Replace All")
+                    .enabled(has_hits)
+                    .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
             );
-        }
+            jolt_ui::help_tooltip::HelpTooltip::new(replace_all_text()).install_on(button, "replace-all-tip", window, cx)
+        });
+        let theme = cx.theme();
+        let bg = theme.color_or("Popup.background", 0x26282C);
         let (wrap_y, wrap_x) = TEXT_AREA_WRAPPER;
         // The scopes panel (`RowBuilder`: the toolbar, 26, the details' card).
         let scope_insets = scopes_insets(cx);
+        let toolbar_height = jolt_ui::ActionButtonWithText::toggle_size("", &Self::scope_toggle(false, cx), window, cx).1;
+        let toolbar_top = ((jolt_ui::combo_box::HEIGHT - toolbar_height) / 2.).floor();
         let toggles = Scope::ALL.into_iter().enumerate().map(|(i, (scope, label))| {
             let mnemonic = label.find('&');
             let text = label.replace('&', "");
@@ -1140,7 +1444,9 @@ impl Render for FindFiles {
             .pl(scope_insets.left)
             .pr(scope_insets.right)
             .h(px(f32::from(scope_insets.top + scope_insets.bottom) + jolt_ui::combo_box::HEIGHT))
-            .child(div().flex().flex_none().children(toggles))
+            // `RowBuilder`'s cells are `VerticalAlign.CENTER` in a `GridLayout`: offset by half the
+            // room left, in whole pixels.
+            .child(div().flex().flex_none().self_start().mt(px(toolbar_top)).children(toggles))
             .child(div().w(px(SCOPES_GAP)).flex_none())
             .child(div().flex_1().min_w_0().children(details));
         // The bottom panel (`MigLayout`): the check box, the navigation hint, glue, the OK hint and
@@ -1148,7 +1454,6 @@ impl Render for FindFiles {
         let bottom = bottom_insets(cx);
         let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
         let disabled = theme.color_or("Label.disabledForeground", 0x6F737A);
-        let has_hits = !self.hits.is_empty();
         // MigLayout centers a component in its row by its whole-pixel offset, rounded
         // (`Math.round`); the row is as tall as the buttons.
         let row = jolt_ui::button::HEIGHT;
@@ -1184,19 +1489,14 @@ impl Render for FindFiles {
             )
             .child(div().w(px(gap)))
             .child(Button::new("find-open-window", "Open in Find Window").enabled(has_hits).unported())
-            .when(self.replace, |d| {
-                d.child(div().w(px(gap)))
-                    .child(
-                        Button::new("replace-all", "Replace All")
-                            .enabled(has_hits && self.hits.len() < MATCHES_LIMIT)
-                            .on_click(cx.listener(|this, _, _, cx| this.replace_hits(true, cx))),
-                    )
-                    .child(div().w(px(gap)))
-                    .child(
-                        Button::new("replace-one", "Replace")
-                            .enabled(has_hits)
-                            .on_click(cx.listener(|this, _, _, cx| this.replace_hits(false, cx))),
-                    )
+            .when_some(replace_all, |d, replace_all| {
+                // `myReplaceSelectedButton`, the root pane's default button in the replace state.
+                d.child(div().w(px(gap))).child(replace_all).child(div().w(px(gap))).child(
+                    Button::new("replace-one", replace_selected_text(usize::from(has_hits)))
+                        .default_button(true)
+                        .enabled(has_hits)
+                        .on_click(cx.listener(|this, _, _, cx| this.replace_selected(cx))),
+                )
             });
         div()
             .size_full()
@@ -1209,14 +1509,12 @@ impl Render for FindFiles {
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
             .on_action(cx.listener(Self::perform))
+            .capture_key_down(cx.listener(Self::key_down))
+            .capture_action(cx.listener(Self::shortcut_action))
             .child(header)
             .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).child(field))
             // The replace area's wrapper, its border alone while the area is hidden.
-            .child(
-                div().flex_none().px(px(wrap_x)).py(px(wrap_y)).when(self.replace, |d| {
-                    d.child(div().h(jolt_ui::current_theme::list::row_height(theme)).child(self.replacement.clone()))
-                }),
-            )
+            .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).children(replace_field))
             .child(scopes)
             .child(div().flex_1().min_h_0().child(results))
             .child(footer)
@@ -1251,10 +1549,10 @@ mod tests {
         ]);
         let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
         let open: Vec<PathBuf> = buffers.keys().cloned().collect();
-        let hits = scan(root, &buffers, &open, &search, true, "*.txt", &AtomicBool::new(false));
+        let hits = scan(root, &buffers, &open, &search, true, "*.txt", MATCHES_LIMIT, &AtomicBool::new(false));
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
         assert_eq!(hits[0].snippet, ["é ", "apple", ""]);
-        assert!(scan(root, &buffers, &open, &search, true, "", &AtomicBool::new(true)).is_empty());
+        assert!(scan(root, &buffers, &open, &search, true, "", MATCHES_LIMIT, &AtomicBool::new(true)).is_empty());
     }
 }
