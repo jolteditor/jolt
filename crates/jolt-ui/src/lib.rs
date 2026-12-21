@@ -18,6 +18,7 @@ pub mod current_theme;
 pub mod darcula;
 pub mod dialog;
 pub mod drag_image;
+pub mod expandable_items;
 pub mod field_extensions;
 pub mod filter_component;
 pub mod fonts;

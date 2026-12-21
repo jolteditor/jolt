@@ -269,6 +269,13 @@ pub struct GitLogView {
     selecting: Option<bool>,
     /// The row under the pointer (`TableHoverListener`, `getHoveredRow`).
     hovered_row: Option<usize>,
+    /// The cell under the mouse (its row and view column), where it is in the window, and the
+    /// hint showing the rest of it when it is cut off (`TableExpandableItemsHandler`), with the
+    /// cell it expands and that cell's preferred width.
+    hovered_cell: Option<(usize, usize)>,
+    hovered_cell_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    expandable: jolt_ui::expandable_items::ExpandableItems,
+    expanded_cell: Option<(usize, usize, f32)>,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
     table_scroll: UniformListScrollHandle,
@@ -518,6 +525,10 @@ impl GitLogView {
             shown: Vec::new(),
             selecting: None,
             hovered_row: None,
+            hovered_cell: None,
+            hovered_cell_bounds: Default::default(),
+            expandable: Default::default(),
+            expanded_cell: None,
             table_focus: cx.focus_handle(),
             table_scroll: table_scroll.clone(),
             table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx),
@@ -2429,13 +2440,237 @@ impl GitLogView {
         }
     }
 
-    fn render_rows(&self, range: std::ops::Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// A cell's renderer's preferred width (`getCellRendererAndBounds`): the commit column's
+    /// graph, subject and labels (`RealCommitRendererComponent.getPreferredSize`), the others'
+    /// text and padding, each with the New UI's gap on an outer side.
+    fn cell_preferred_width(&self, index: usize, view: usize, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let width = |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(text, font, size, window));
+        let commit = &self.commits[index];
+        let column = self.columns[view];
+        let left = if view == 0 { ADDITIONAL_GAP } else { 0. };
+        let right = if view + 1 == self.columns.len() { ADDITIONAL_GAP } else { 0. };
+        let content = match column {
+            LogColumn::Commit => {
+                let graph = self.graph.get(index).map_or(0., |graph| graph_width(graph, self.recommended_width));
+                let labels = self.ref_label(&commit.hash).map_or(0., |label| label_width(&label, window, cx));
+                // `SimpleColoredComponent.getPreferredSize` counts its ipad and its border at both
+                // sides, though the graph's padding places the text.
+                let colored = 2. * (jolt_ui::colored_text::IPAD_LEFT + jolt_ui::colored_text::TEXT_BORDER);
+                graph + width(&commit.subject, &font) + colored + labels
+            }
+            LogColumn::Author => {
+                let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
+                width(&author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }) + CELL_PADDING
+            }
+            LogColumn::Date => width(&pretty_date(commit.author_time, &Local::now()), &font) + CELL_PADDING,
+        };
+        left + content + right
+    }
+
+    /// The mouse entered or left a cell (`AbstractExpandableItemsHandler.handleMouseEvent`): a
+    /// new cell hides the hint, then after `SHOW_DELAY` shows its own if it is cut off.
+    fn cell_hovered(&mut self, index: usize, view: usize, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let cell = (index, view);
+        let next = if hovered {
+            Some(cell)
+        } else if self.hovered_cell == Some(cell) {
+            None
+        } else {
+            return;
+        };
+        if next == self.hovered_cell {
+            return;
+        }
+        self.hovered_cell = next;
+        self.hide_expanded(cx);
+        if next.is_some() {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(jolt_ui::expandable_items::SHOW_DELAY).await;
+                this.update_in(cx, |this, window, cx| {
+                    if this.hovered_cell == next {
+                        this.show_expanded(window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// `doHandleSelectionChange`: the hint for the hovered cell when it is cut off, while the
+    /// window is active (`noIntersections`) and no column is dragged or resized.
+    fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, view)) = self.hovered_cell else { return };
+        let Some(bounds) = self.hovered_cell_bounds.get() else { return };
+        if index >= self.commits.len() || !window.is_window_active() || self.header_drag.gesture().is_some() || self.resize_widths.is_some()
+        {
+            return;
+        }
+        let width = self.cell_preferred_width(index, view, window, cx);
+        // `VcsLogNewUiCellWrapper`: the outer columns' selection rounds (`Popup.Selection.arc`),
+        // and the right one's is inset while hovered or selected.
+        let outer = view == 0 || view + 1 == self.columns.len();
+        let item = jolt_ui::expandable_items::ExpandedItem {
+            cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
+            visible_right: bounds.right(),
+            arc: if outer { cx.theme().int("Popup.Selection.arc", 8) as f32 } else { 0. },
+            inset_right: if view + 1 == self.columns.len() { SELECTION_INSET } else { 0. },
+        };
+        if !item.is_cut_off() {
+            return;
+        }
+        self.expanded_cell = Some((index, view, width));
+        let background = self.row_background(index, window, cx);
+        let log = cx.entity().downgrade();
+        let painter: jolt_ui::expandable_items::ItemPainter = std::rc::Rc::new(move |window, cx| {
+            log.upgrade().map_or_else(|| div().into_any_element(), |log| log.read(cx).render_cell(index, view, Some(width), window, cx))
+        });
+        self.expandable.show(item, background, painter, window, cx);
+        cx.notify();
+    }
+
+    /// `hideHint`.
+    fn hide_expanded(&mut self, cx: &mut Context<Self>) {
+        self.expandable.hide(cx);
+        if self.expanded_cell.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The background a row's cells paint under their content (`VcsLogGraphTable.getStyle`): the
+    /// selection's, focused or not, the hovered row's, the current branch's, or the table's.
+    fn row_background(&self, index: usize, window: &Window, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        if self.selection.contains(index) {
+            return if self.table_focus.is_focused(window) {
+                theme.color_chain(&["VersionControl.Log.Commit.selectionBackground", "List.selectionBackground"], 0x2E436E)
+            } else {
+                theme.color_chain(&["VersionControl.Log.Commit.selectionInactiveBackground", "List.selectionInactiveBackground"], 0x393B40)
+            };
+        }
+        let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
+        let unselected =
+            if self.on_current_branch.contains(&index) { current_branch } else { jolt_ui::current_theme::tool_window::background(theme) };
+        if self.hovered_row == Some(index) {
+            hovered_background(theme.color_opt("VersionControl.Log.Commit.hoveredBackground"), unselected)
+        } else {
+            unselected
+        }
+    }
+
+    /// A cell's content (`VcsLogNewUiCellWrapper`: the outer columns hold the New UI's gap on their
+    /// outer side, before or after the cell's renderer). Expanded to `expanded` (its renderer's
+    /// preferred width, `ExpandedItemRendererComponentWrapper`), the content keeps that width
+    /// rather than the cell's, its labels after its text.
+    fn render_cell(&self, index: usize, view: usize, expanded: Option<f32>, window: &Window, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
         let foreground = tree::foreground(theme);
-        // `MergeCommitsHighlighter`: merge commits in the unmatched color, in every column.
         let merge_foreground = theme.color_or("VersionControl.Log.Commit.unmatchedForeground", 0x606060);
+        let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
+        let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
+        let now = Local::now();
+        let columns = &self.columns;
+        let count = columns.len();
+        let commit = &self.commits[index];
+        let graph = self.graph.get(index).cloned();
+        let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.recommended_width));
+        let is_head = self.head.as_deref() == Some(commit.hash.as_str());
+        let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
+        let row_background = self.row_background(index, window, cx);
+        let is_me = self.highlights_author(commit);
+        let subject_matches =
+            self.highlight.as_ref().map(|filter| filter.matching_ranges(&commit.subject)).filter(|ranges| !ranges.is_empty());
+
+        let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
+        let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
+        let text = |value: SharedString, bold: bool| {
+            div()
+                .absolute()
+                .left(px(CELL_INSET))
+                .top(metrics.top_for_baseline(baseline))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .text_color(row_foreground)
+                .when(bold, |text| text.font_weight(FontWeight::SEMIBOLD))
+                .child(value)
+                .into_any_element()
+        };
+        // The renderer between the gaps (`createWrappablePanel`'s `BorderLayout`).
+        let inner = div().absolute().top_0().bottom_0().left(px(left_pad)).overflow_hidden();
+        let inner = match expanded {
+            Some(width) => inner.w(px(width - left_pad - right_pad)),
+            None => inner.right(px(right_pad)),
+        };
+        match columns[view] {
+            // `GraphCommitCellRenderer`: the graph, the subject after it, the labels at
+            // the end.
+            LogColumn::Commit => inner
+                .children(graph.clone().map(|graph| {
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
+                        },
+                    )
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(px(ELEMENT_WIDTH * 8.))
+                    .h_full()
+                }))
+                .child(match subject_matches.clone() {
+                    // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
+                    // filter's matches (`vcs.log.filter.text.highlight.matches`).
+                    Some(ranges) => {
+                        let subject = &commit.subject;
+                        let mut fragments = Vec::new();
+                        let mut at = 0;
+                        for range in ranges {
+                            if range.start > at {
+                                fragments.push(Fragment::new(subject[at..range.start].to_owned(), row_foreground));
+                            }
+                            fragments.push(Fragment::new(subject[range.clone()].to_owned(), row_foreground).search_match(true));
+                            at = range.end;
+                        }
+                        if at < subject.len() {
+                            fragments.push(Fragment::new(subject[at..].to_owned(), row_foreground));
+                        }
+                        div()
+                            .absolute()
+                            .left(px(graph_width - jolt_ui::colored_text::TEXT_BORDER))
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .overflow_hidden()
+                            .child(ColoredCell::new(ROW_HEIGHT).ipad(0., 0.).append_all(fragments))
+                            .into_any_element()
+                    }
+                    None => div()
+                        .absolute()
+                        .left(px(graph_width))
+                        .right_0()
+                        .top(metrics.top_for_baseline(baseline))
+                        .line_height(metrics.line_height())
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(row_foreground)
+                        .child(commit.subject.clone())
+                        .into_any_element(),
+                })
+                .children(self.ref_label(&commit.hash).map(|label| render_label(label, row_background, window, cx)))
+                .into_any_element(),
+            LogColumn::Author => inner.child(text(author_presentation(commit).into(), is_me)).into_any_element(),
+            LogColumn::Date => inner.child(text(pretty_date(commit.author_time, &now).into(), false)).into_any_element(),
+        }
+    }
+
+    fn render_rows(&self, range: std::ops::Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme();
         let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
         let table_background = jolt_ui::current_theme::tool_window::background(theme);
         // `VcsLogGraphTable.getSelectionBackground`: focused or not.
@@ -2448,11 +2683,6 @@ impl GitLogView {
         // `VcsLogNewUiCellWrapper`: the selection, and the hover, as one rounded rectangle across
         // the row, `INSETS` in from its outer columns' outer sides, its arc the popup selection's.
         let selection_radius = px(theme.int("Popup.Selection.arc", 8) as f32 / 2.);
-        // `DefaultColorGenerator`: the theme's saturation and brightness, as floats.
-        let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
-        let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
-        let recommended = self.recommended_width;
-        let now = Local::now();
         let table_width = self.table_width(cx);
         let widths = self.view_widths(table_width, window, cx);
         let lefts: Vec<f32> = widths.iter().scan(0., |x, width| Some(std::mem::replace(x, *x + width))).collect();
@@ -2462,11 +2692,6 @@ impl GitLogView {
         let count = columns.len();
         range
             .map(|index| {
-                let commit = &self.commits[index];
-                let graph = self.graph.get(index).cloned();
-                let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, recommended));
-                let is_head = self.head.as_deref() == Some(commit.hash.as_str());
-                let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
                 let selected = self.selection.contains(index);
                 // `VcsLogNewUiCellWrapper`: a selected row's corners round where its run of
                 // selected rows starts and ends; a hovered one is a run of its own.
@@ -2482,97 +2707,11 @@ impl GitLogView {
                 // background in every cell, the labels' too.
                 let hover = hovered_background(hovered, unselected_background);
                 let is_hovered = !selected && self.hovered_row == Some(index);
-                let row_background = if selected {
-                    selection
-                } else if is_hovered {
-                    hover
-                } else {
-                    unselected_background
-                };
                 let group = SharedString::from(format!("log-row-{index}"));
-                let is_me = self.highlights_author(commit);
-                let subject_matches =
-                    self.highlight.as_ref().map(|filter| filter.matching_ranges(&commit.subject)).filter(|ranges| !ranges.is_empty());
-                // A cell's content (`VcsLogNewUiCellWrapper`: the outer columns hold the New
-                // UI's gap on their outer side, before or after the cell's renderer).
-                let cell = |view: usize| -> AnyElement {
-                    let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
-                    let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
-                    let text = |value: SharedString, bold: bool| {
-                        div()
-                            .absolute()
-                            .left(px(CELL_INSET))
-                            .top(metrics.top_for_baseline(baseline))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(row_foreground)
-                            .when(bold, |text| text.font_weight(FontWeight::SEMIBOLD))
-                            .child(value)
-                            .into_any_element()
-                    };
-                    // The renderer between the gaps (`createWrappablePanel`'s `BorderLayout`).
-                    let inner = div().absolute().top_0().bottom_0().left(px(left_pad)).right(px(right_pad)).overflow_hidden();
-                    match columns[view] {
-                        // `GraphCommitCellRenderer`: the graph, the subject after it, the labels at
-                        // the end.
-                        LogColumn::Commit => inner
-                            .children(graph.clone().map(|graph| {
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, _| {
-                                        paint_graph_row(&graph, is_head, bounds, row_background, saturation, brightness, window)
-                                    },
-                                )
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .w(px(ELEMENT_WIDTH * 8.))
-                                .h_full()
-                            }))
-                            .child(match subject_matches.clone() {
-                                // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
-                                // filter's matches (`vcs.log.filter.text.highlight.matches`).
-                                Some(ranges) => {
-                                    let subject = &commit.subject;
-                                    let mut fragments = Vec::new();
-                                    let mut at = 0;
-                                    for range in ranges {
-                                        if range.start > at {
-                                            fragments.push(Fragment::new(subject[at..range.start].to_owned(), row_foreground));
-                                        }
-                                        fragments.push(Fragment::new(subject[range.clone()].to_owned(), row_foreground).search_match(true));
-                                        at = range.end;
-                                    }
-                                    if at < subject.len() {
-                                        fragments.push(Fragment::new(subject[at..].to_owned(), row_foreground));
-                                    }
-                                    div()
-                                        .absolute()
-                                        .left(px(graph_width - jolt_ui::colored_text::TEXT_BORDER))
-                                        .right_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .overflow_hidden()
-                                        .child(ColoredCell::new(ROW_HEIGHT).ipad(0., 0.).append_all(fragments))
-                                        .into_any_element()
-                                }
-                                None => div()
-                                    .absolute()
-                                    .left(px(graph_width))
-                                    .right_0()
-                                    .top(metrics.top_for_baseline(baseline))
-                                    .line_height(metrics.line_height())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(row_foreground)
-                                    .child(commit.subject.clone())
-                                    .into_any_element(),
-                            })
-                            .children(self.ref_label(&commit.hash).map(|label| render_label(label, row_background, window, cx)))
-                            .into_any_element(),
-                        LogColumn::Author => inner.child(text(author_presentation(commit).into(), is_me)).into_any_element(),
-                        LogColumn::Date => inner.child(text(pretty_date(commit.author_time, &now).into(), false)).into_any_element(),
-                    }
+                let expanded = self.expanded_cell.filter(|(row, _, _)| *row == index);
+                let cell = |view: usize| {
+                    let width = expanded.filter(|(_, expanded_view, _)| *expanded_view == view).map(|(_, _, width)| width);
+                    self.render_cell(index, view, width, window, cx)
                 };
                 let mut row = div()
                     .id(("log-row", index))
@@ -2605,7 +2744,19 @@ impl GitLogView {
                 // The cells in the columns' order: the commit column takes the rest, unless a
                 // resize gives every column its width.
                 for view in 0..count {
-                    let cell_div = div().relative().h_full().overflow_hidden();
+                    let cell_div = div()
+                        .id(("log-cell", index * 16 + view))
+                        .relative()
+                        .h_full()
+                        .overflow_hidden()
+                        .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.cell_hovered(index, view, *hovered, window, cx)))
+                        // Where the hovered cell is, for its hint.
+                        .when(self.hovered_cell == Some((index, view)), |cell| {
+                            let bounds = self.hovered_cell_bounds.clone();
+                            cell.child(
+                                canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+                            )
+                        });
                     let cell_div = if columns[view] == LogColumn::Commit && !resizing {
                         cell_div.flex_1().min_w_0()
                     } else {
@@ -3126,6 +3277,24 @@ impl Render for GitLogView {
 /// The label at the subject cell's right end (`LabelPainter.paint`, right-aligned): 4 pixels in,
 /// the tags icon, a pixel, the name in the reference font (the label font a point smaller), and
 /// 4 pixels, over the row's background so it covers the subject's end.
+/// A reference label's width (`VcsLogLabelPainter.getSize`), as [`render_label`] lays it out.
+fn label_width(label: &RefLabel, window: &Window, cx: &App) -> f32 {
+    const LEFT_PADDING: f32 = 4.;
+    const RIGHT_PADDING: f32 = 4.;
+    const ICON_TEXT_PADDING: f32 = 1.;
+    let theme = cx.theme();
+    let size = theme.ui_font_size - px(1.);
+    let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+    let icon_width = label_icon_width(metrics.height as f32, label.colors.len());
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let text_width = if label.name.is_empty() {
+        0.
+    } else {
+        ICON_TEXT_PADDING + f32::from(jolt_ui::text_metrics::java_string_width(&label.name, &font, size, window))
+    };
+    LEFT_PADDING + icon_width + text_width + RIGHT_PADDING
+}
+
 fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) -> AnyElement {
     const LEFT_PADDING: f32 = 4.;
     const RIGHT_PADDING: f32 = 4.;
