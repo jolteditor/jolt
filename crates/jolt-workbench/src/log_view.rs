@@ -925,7 +925,7 @@ impl GitLogView {
     /// component (`showUnderneathOf`), with the reset shortcut advertised at its bottom and
     /// bound in it.
     fn show_filter_popup(&mut self, kind: FilterKind, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain};
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain, SearchShow};
         if let Some(popup) = self.filter_popup.take() {
             popup.close(cx);
         }
@@ -938,18 +938,41 @@ impl GitLogView {
                     crate::branches_popup::is_favorite(kind, name, cx)
                 });
                 entries.extend(branch_entries(&actions, "b", &mut steps));
+                // `BranchLogSpeedSearchPopup.createSpeedSearchActionGroup`: while searching, each
+                // submenu's branches under its name instead of the submenu.
+                for (index, action) in actions.iter().enumerate() {
+                    if let log_filters::BranchAction::Group { text, actions } = action {
+                        entries.push(ListEntry::Header(text.clone().into()));
+                        let mut flat = Vec::new();
+                        let items = branch_entries(actions, &format!("b{index}."), &mut flat);
+                        entries.extend(items.into_iter().map(|entry| match entry {
+                            ListEntry::Item(item) => ListEntry::Item(item.search(SearchShow::OnlyWhileSearching)),
+                            entry => entry,
+                        }));
+                    }
+                }
                 BRANCH_POPUP_MIN_WIDTH
             }
             FilterKind::User => {
                 // `UserFilterPopupComponent.createActionGroup`: me, when the current user is known,
                 // then the recent values.
+                // While searching (`UserLogSpeedSearchPopup.shouldBeShowing`), single values show
+                // only from the searchable group.
                 if self.me.is_some() {
-                    entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT)));
+                    entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::NotWhileSearching)));
                     steps.push(("me".into(), FilterChoice::Values(vec![log_filters::ME.to_owned()], true)));
                 }
                 entries.extend(recent_entries(self.recent_filters.get(kind.name()), &mut steps, |values| {
                     log_filters::action_name(&log_filters::localized_users(values))
                 }));
+                // `createSpeedSearchActionGroup`: me, then every user, shown only while searching.
+                entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::OnlyWhileSearching)));
+                entries.push(ListEntry::Separator);
+                for (index, user) in log_filters::user_names(&log_filters::all_users(&self.all_commits)).into_iter().enumerate() {
+                    let id = SharedString::from(format!("u{index}"));
+                    entries.push(ListEntry::Item(ListItem::new(id.clone(), user.clone()).search(SearchShow::OnlyWhileSearching)));
+                    steps.push((id, FilterChoice::Values(vec![user], true)));
+                }
                 USER_POPUP_MIN_WIDTH
             }
             FilterKind::Date => {
@@ -990,6 +1013,8 @@ impl GitLogView {
                 let ad = root.then(|| format!("Press {shortcut} to clear the filter"));
                 cx.new(|cx| {
                     let popup = ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style);
+                    // `FlatSpeedSearchPopup`: typing filters the Branch and User popups.
+                    let popup = if matches!(kind, FilterKind::Branch | FilterKind::User) { popup.with_speed_search() } else { popup };
                     let popup = match ad {
                         Some(ad) => popup.with_ad_text(ad),
                         None => popup,
@@ -3377,7 +3402,10 @@ fn branch_entries(
                 log_filters::BranchAction::Group { text, actions } => {
                     let entries = branch_entries(actions, &format!("{id}."), steps);
                     steps.push((id.clone(), FilterChoice::Group(entries)));
-                    ListEntry::Item(ListItem::new(id, text.clone()).submenu(true))
+                    // `BranchLogSpeedSearchPopup.shouldBeShowing`: no groups while searching.
+                    ListEntry::Item(
+                        ListItem::new(id, text.clone()).submenu(true).search(jolt_ui::list_popup::SearchShow::NotWhileSearching),
+                    )
                 }
                 log_filters::BranchAction::Values { text, values, favorite, add_to_recent } => {
                     let mut item = ListItem::new(id.clone(), text.clone());
@@ -3410,14 +3438,16 @@ fn recent_entries(
     steps: &mut Vec<(SharedString, FilterChoice)>,
     text: impl Fn(&[String]) -> String,
 ) -> Vec<jolt_ui::list_popup::ListEntry> {
-    use jolt_ui::list_popup::{ListEntry, ListItem};
+    use jolt_ui::list_popup::{ListEntry, ListItem, SearchShow};
     if recent.is_empty() {
         return Vec::new();
     }
     let mut entries = vec![ListEntry::Header("Recent".into())];
     for (index, values) in recent.iter().enumerate().filter(|(_, values)| !values.is_empty()) {
         let id = SharedString::from(format!("r{index}"));
-        entries.push(ListEntry::Item(ListItem::new(id.clone(), text(values))));
+        // While searching, only groups of several values (`UserLogSpeedSearchPopup`).
+        let search = if values.len() > 1 { SearchShow::Always } else { SearchShow::NotWhileSearching };
+        entries.push(ListEntry::Item(ListItem::new(id.clone(), text(values)).search(search)));
         steps.push((id, FilterChoice::Values(values.clone(), true)));
     }
     entries.push(ListEntry::Separator);

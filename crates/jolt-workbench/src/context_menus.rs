@@ -964,6 +964,7 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
                     selected_icon: None,
                     custom: None,
                     submenu: false,
+                    search: Default::default(),
                 })),
                 "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => Some(ListEntry::Item(ListItem {
                     unported: false,
@@ -976,6 +977,7 @@ pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jol
                     selected_icon: None,
                     custom: None,
                     submenu: false,
+                    search: Default::default(),
                 })),
                 _ => None,
             },

@@ -1620,6 +1620,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 column: None,
                 selected_icon: None,
                 custom: None,
+                search: Default::default(),
             }),
         })
         .collect()

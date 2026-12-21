@@ -215,7 +215,6 @@ fn name_from_email(email: &str) -> Option<&str> {
 }
 
 /// `VcsUserUtil.getUserName`: the name, or else the email's name part, or the email.
-#[allow(dead_code)] // For the User popup's speed search, still to port.
 pub(crate) fn user_name(name: &str, email: &str) -> String {
     if !name.is_empty() {
         return name.to_owned();
@@ -252,7 +251,6 @@ pub(crate) fn name_in_standard_form(name: &str) -> String {
 }
 
 /// `VcsUserUtil.capitalizeName`.
-#[allow(dead_code)] // For the User popup's speed search, still to port.
 fn capitalize_name(name: &str) -> String {
     let mut chars = name.chars();
     match chars.next() {
@@ -263,7 +261,6 @@ fn capitalize_name(name: &str) -> String {
 
 /// `UserFilterPopupComponent.collectUsers`: each user's short presentation, a two word name
 /// capitalized, sorted and once.
-#[allow(dead_code)] // For the User popup's speed search, still to port.
 pub(crate) fn user_names(users: &HashSet<User>) -> Vec<String> {
     let names: std::collections::BTreeSet<String> = users
         .iter()

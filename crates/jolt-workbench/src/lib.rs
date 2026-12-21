@@ -85,6 +85,9 @@ impl OpenProjects {
 
 /// The keymap actions components register on themselves, by the key context they are bound in
 /// while the component has the focus.
+/// The key contexts of components with a speed search, which keep plain typing keys for it.
+pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [log_view::FILTER_POPUP_KEY_CONTEXT];
+
 pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),

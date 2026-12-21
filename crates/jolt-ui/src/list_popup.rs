@@ -88,6 +88,21 @@ pub struct ListItem {
     pub submenu: bool,
     /// Shown but not working yet (`crate::unported`): the row carries the unported mark.
     pub unported: bool,
+    /// Whether the item shows while the popup's speed search holds a pattern, or only then.
+    pub search: SearchShow,
+}
+
+/// When an item shows in a popup with a speed search (`ListPopupImpl.shouldBeShowing` as
+/// `FlatSpeedSearchPopup` and its subclasses decide).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchShow {
+    /// Always, matching the pattern while there is one.
+    #[default]
+    Always,
+    /// Only while searching (a `SpeedsearchAction`), matching the pattern.
+    OnlyWhileSearching,
+    /// Only while not searching (as a group, flattened while searching).
+    NotWhileSearching,
 }
 
 /// A popup's entries from a group's menu entries (`ActionGroupPopup`'s list): each item with its
@@ -114,6 +129,7 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 column: None,
                 selected_icon: None,
                 custom: None,
+                search: SearchShow::Always,
             }),
         })
         .collect()
@@ -165,6 +181,7 @@ impl ListItem {
             selected_icon: None,
             custom: None,
             submenu: false,
+            search: SearchShow::Always,
         }
     }
 
@@ -175,6 +192,11 @@ impl ListItem {
 
     pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn search(mut self, search: SearchShow) -> Self {
+        self.search = search;
         self
     }
 
@@ -344,6 +366,9 @@ pub struct ListPopup {
     ad_text: Option<SharedString>,
     /// Runs the keymap actions bound in the popup's key context; true when it ran one.
     on_action: Option<ActionHandler>,
+    /// The speed search (`WizardPopup.mySpeedSearch`): the pattern typed, the entries it filters
+    /// and the popup's size when typing began, which it keeps.
+    speed_search: Option<SpeedSearch>,
     /// Where it shows, in the window (`showInBestPositionFor`).
     position: Point<Pixels>,
     focus_handle: FocusHandle,
@@ -375,6 +400,7 @@ impl ListPopup {
             on_icon_click: None,
             ad_text: None,
             on_action: None,
+            speed_search: None,
             position,
             focus_handle: cx.focus_handle(),
         }
@@ -450,6 +476,70 @@ impl ListPopup {
     pub fn with_ad_text(mut self, text: impl Into<SharedString>) -> Self {
         self.ad_text = Some(text.into());
         self
+    }
+
+    /// Typing filters the items (`ListPopupImpl`'s speed search): the pattern shows in a field at
+    /// the top while it holds one.
+    pub fn with_speed_search(mut self) -> Self {
+        self.speed_search = Some(SpeedSearch { pattern: String::new(), all: self.entries.clone(), size: None });
+        self.refilter();
+        self
+    }
+
+    /// `ListPopupModel.rebuildLists` and `ListPopupImpl.onSpeedSearchPatternChanged`: the items to
+    /// show, each separator carried to the next item shown, and the item whose text is the
+    /// pattern, or else starts with it, selected, or else the first selectable one.
+    fn refilter(&mut self) {
+        let Some(search) = &self.speed_search else { return };
+        let holding = !search.pattern.is_empty();
+        let matcher = holding.then(|| {
+            crate::name_matcher::MatcherBuilder::new(&format!("*{}", search.pattern))
+                .with_matching_mode(crate::name_matcher::MatchingMode::IgnoreCase)
+                .with_separators(SPEED_SEARCH_HARD_SEPARATORS)
+                .build()
+        });
+        let upper = search.pattern.to_uppercase();
+        let (mut full, mut starts) = (None, None);
+        let mut entries = Vec::new();
+        let mut separator: Option<ListEntry> = None;
+        for entry in &search.all {
+            match entry {
+                ListEntry::Separator | ListEntry::Header(_) => separator = Some(entry.clone()),
+                ListEntry::Item(item) => {
+                    let shown = match item.search {
+                        SearchShow::Always => true,
+                        SearchShow::OnlyWhileSearching => holding,
+                        SearchShow::NotWhileSearching => !holding,
+                    } && matcher.as_ref().is_none_or(|matcher| matcher.matches(&item.text));
+                    if !shown {
+                        continue;
+                    }
+                    entries.extend(separator.take());
+                    let text = item.text.to_uppercase();
+                    if holding && full.is_none() && text == upper {
+                        full = Some(entries.len());
+                    }
+                    if holding && starts.is_none() && text.starts_with(&upper) {
+                        starts = Some(entries.len());
+                    }
+                    entries.push(entry.clone());
+                }
+            }
+        }
+        self.entries = entries;
+        let selectable = |index: usize| matches!(self.entries.get(index), Some(ListEntry::Item(item)) if item.enabled);
+        self.selected =
+            full.or(starts).filter(|&index| selectable(index)).or_else(|| (0..self.entries.len()).find(|&index| selectable(index)));
+    }
+
+    /// The speed search's pattern changed: the popup keeps its size from before typing.
+    fn set_pattern(&mut self, pattern: String, window: &Window, cx: &mut Context<Self>) {
+        let size = self.size(window, cx);
+        let Some(search) = &mut self.speed_search else { return };
+        search.size.get_or_insert(size);
+        search.pattern = pattern;
+        self.refilter();
+        cx.notify();
     }
 
     /// `on_action` runs the keymap actions bound in the popup's `key_context`, returning whether
@@ -528,6 +618,11 @@ impl ListPopup {
         self.size(window, cx)
     }
 
+    /// The pattern the speed search holds, if any.
+    fn pattern(&self) -> Option<&str> {
+        self.speed_search.as_ref().map(|search| search.pattern.as_str()).filter(|pattern| !pattern.is_empty())
+    }
+
     /// Where the selected item's next step shows, from the popup's top (`showNextStepPopup`):
     /// the item's cell (which holds the separator above it, `indexToLocation`), lower by a
     /// `SeparatorWithText`'s height less 1 when a separator is above it.
@@ -580,7 +675,41 @@ impl ListPopup {
         self.set_selected(selectable[next], cx);
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // `SpeedSearch.processKeyEvent`: a typed character extends the pattern, Backspace
+        // shortens it, and Escape clears it before it closes the popup (`goBack`).
+        if self.speed_search.is_some() {
+            let modifiers = event.keystroke.modifiers;
+            let pattern = self.speed_search.as_ref().map(|search| search.pattern.clone()).unwrap_or_default();
+            let typed = event
+                .keystroke
+                .key_char
+                .clone()
+                .filter(|text| !modifiers.control && !modifiers.platform && !modifiers.alt && text.chars().all(|c| !c.is_control()));
+            match event.keystroke.key.as_str() {
+                "backspace" if !modifiers.modified() => {
+                    if !pattern.is_empty() {
+                        let mut pattern = pattern;
+                        pattern.pop();
+                        self.set_pattern(pattern, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "escape" if !pattern.is_empty() => {
+                    self.set_pattern(String::new(), window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {
+                    if let Some(text) = typed.filter(|text| !text.is_empty()) {
+                        self.set_pattern(pattern + &text, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+            }
+        }
         match event.keystroke.key.as_str() {
             "down" => self.step(true, cx),
             "up" => self.step(false, cx),
@@ -669,6 +798,9 @@ impl ListPopup {
     /// The popup's size: the widest of the title and the rows, the header, the rows and the
     /// bottom inset (`pack`).
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+        if let Some(size) = self.speed_search.as_ref().and_then(|search| search.size) {
+            return size;
+        }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
@@ -738,6 +870,66 @@ impl ListPopup {
     }
 }
 
+/// A popup's speed search (`WizardPopup.mySpeedSearch`).
+struct SpeedSearch {
+    pattern: String,
+    /// Every entry, which the pattern filters.
+    all: Vec<ListEntry>,
+    /// The popup's size when typing began.
+    size: Option<gpui::Size<f32>>,
+}
+
+/// `SpeedSearchUtil.getDefaultHardSeparators`.
+const SPEED_SEARCH_HARD_SEPARATORS: &str = "\u{1F}";
+
+/// The speed search's pattern field (`ListPopupImpl.mySpeedSearchPatternField`, a
+/// `SearchTextField` as `AbstractPopup.customizeSearchFieldLook` shows it): the search icon, the
+/// pattern and the clear icon, a line below, at the popup's top.
+fn render_pattern_field(pattern: String, width: f32, popup: gpui::WeakEntity<ListPopup>, cx: &App) -> gpui::AnyElement {
+    let theme = cx.theme();
+    let (outer, input, height) = search_geometry(cx);
+    let separator = theme.color_or("Popup.separatorColor", 0x33353B);
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    // The text field inside the borders (an empty border and no margins, `TextFieldWithoutMargins`),
+    // its extensions laid out as `TextFieldWithPopupHandlerUI.updateIconsLayout` lays them.
+    let left = outer.left + input.left;
+    let top = outer.top + input.top;
+    let field_width = width - f32::from(left + outer.right + input.right);
+    let field_height = metrics.height as f32;
+    let search = crate::field_extensions::Extension::search(false);
+    let clear = crate::field_extensions::Extension::clear(true, move |window, cx| {
+        popup.update(cx, |popup, cx| popup.set_pattern(String::new(), window, cx)).ok();
+    });
+    let layout = crate::field_extensions::layout(field_width, field_height, 0., gpui::Edges::default(), &[search.clone(), clear.clone()]);
+    let holders: Vec<gpui::AnyElement> = [search, clear]
+        .iter()
+        .zip(layout.holders.iter().copied())
+        .enumerate()
+        .filter_map(|(index, (extension, holder))| crate::field_extensions::render_holder(("pattern-holder", index), extension, holder))
+        .collect();
+    div()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        // The line below the field (`customLine` at the bottom), inside the outer border.
+        .child(div().absolute().left(outer.left).right(outer.right).top(px(height) - outer.bottom - px(1.)).h(px(1.)).bg(separator))
+        .child(
+            div().absolute().left(left).top(top).w(px(field_width)).h(px(field_height)).children(holders).child(
+                div()
+                    .absolute()
+                    .left(px(layout.text_left))
+                    .right(px(layout.text_right))
+                    .top(metrics.top_for_baseline(metrics.ascent))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_color(theme.color_or("TextField.foreground", 0xD1D3D9))
+                    .child(pattern),
+            ),
+        )
+        .into_any_element()
+}
+
 /// `JBUI.CurrentTheme.Popup.minimumHintWidth`.
 const MINIMUM_HINT_WIDTH: f32 = 170.;
 
@@ -794,7 +986,8 @@ fn search_geometry(cx: &App) -> (gpui::Edges<Pixels>, gpui::Edges<Pixels>, f32) 
     let t = cx.theme();
     let outside = t.insets("Popup.SearchField.borderInsets", jolt_theme::Insets::new(4, 12, 4, 12));
     let input = t.insets("Popup.SearchField.inputInsets", jolt_theme::Insets::new(4, 8, 8, 2));
-    let line = FontMetrics::new(&t.ui_font_family, t.ui_font_size, FontWeight::NORMAL, cx).line_height();
+    // The text field's height: the font's (`FontMetrics.getHeight`), or the icon's.
+    let line = px(FontMetrics::new(&t.ui_font_family, t.ui_font_size, FontWeight::NORMAL, cx).height as f32);
     let height = outside.top + outside.bottom + input.top + input.bottom + line.max(px(ICON_SIZE)) + px(1.);
     (outside, input, f32::from(height))
 }
@@ -1005,13 +1198,25 @@ impl Render for ListPopup {
                 .bg(background)
                 .font(font)
                 .text_size(font_size)
+                // The content's center (the list, which the popup's size can leave room below) and
+                // its south (the ad, `setFooterComponent`).
                 .child(
                     div()
-                        .w(px(width))
+                        .size_full()
+                        .flex()
+                        .flex_col()
                         .when_some(header, |list, header| list.child(header))
-                        .when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET)))
-                        .children(rows)
-                        .when_some(self.ad_text.clone(), |list, ad| list.child(div().h(px(BOTTOM_INSET))).child(render_ad(ad, width, cx))),
+                        .children(
+                            self.pattern().map(|pattern| render_pattern_field(pattern.to_owned(), width, cx.entity().downgrade(), cx)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .child(div().when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET))).children(rows)),
+                        )
+                        .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
                 )
                 // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
                 .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))

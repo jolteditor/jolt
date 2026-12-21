@@ -145,8 +145,20 @@ fn install(cx: &mut App) {
     // the log table's own.
     for (context, ids) in jolt_workbench::component_keymap_actions() {
         let predicate = Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse(context).expect("a valid context predicate")));
+        // `IdeKeyEventDispatcher`: a component with a speed search keeps plain Backspace, Space,
+        // letters and digits for it.
+        let speed_search = jolt_workbench::SPEED_SEARCH_KEY_CONTEXTS.contains(&context);
         for id in ids {
             for shortcut in system.keymap.shortcuts(id) {
+                let first = &shortcut.first;
+                let plain = !(first.ctrl || first.alt || first.meta || first.shift);
+                if speed_search
+                    && shortcut.second.is_none()
+                    && plain
+                    && (matches!(first.key.as_str(), "backspace" | "space") || first.key.chars().count() == 1)
+                {
+                    continue;
+                }
                 let action = Box::new(PerformAction { id: id.into() });
                 match KeyBinding::load(&shortcut.to_string(), action, predicate.clone(), false, None, cx) {
                     Ok(binding) => bindings.push(binding),
