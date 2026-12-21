@@ -369,6 +369,13 @@ impl State {
                     std::fs::write(path, text).map_err(|error| error.to_string())?;
                     return Ok(format!("ok {count} popups"));
                 }
+                // choose ID: chooses an item of the open popup menu, at any depth, as a click does.
+                "choose" => {
+                    let id = args.first().ok_or("expected ID")?;
+                    if !jolt_ui::popup_menu::choose_open(id, cx) {
+                        return Err(format!("no open menu item {id}"));
+                    }
+                }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

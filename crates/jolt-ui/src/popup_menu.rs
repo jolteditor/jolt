@@ -303,6 +303,25 @@ thread_local! {
     static OPEN_MENUS: std::cell::RefCell<Vec<gpui::WeakEntity<PopupMenu>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Chooses the enabled item `id` (at any depth, without a submenu) in the newest popup menu that
+/// holds it, as a click on it does, for development tools; whether one was found.
+pub fn choose_open(id: &str, cx: &mut App) -> bool {
+    fn find(entries: &[MenuEntry], id: &str) -> bool {
+        entries.iter().any(|entry| match entry {
+            MenuEntry::Item(item) => {
+                (item.id.as_ref() == id && item.enabled && item.submenu.is_none())
+                    || item.submenu.as_ref().is_some_and(|children| find(children, id))
+            }
+            MenuEntry::Separator => false,
+        })
+    }
+    let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());
+    let Some(menu) = menus.into_iter().rev().find(|menu| find(&menu.read(cx).entries, id)) else { return false };
+    let id = SharedString::from(id.to_owned());
+    menu.update(cx, |_, cx| cx.emit(PopupMenuEvent::Chosen(id)));
+    true
+}
+
 /// The entries of the popup menus and list popups that are alive (shown, or kept by a view until it
 /// shows another), oldest first, for development tools: one line per entry, indented by submenu
 /// depth, as `TEXT[ >]\t[SHORTCUT]\t(disabled,checked,unported)\t#ID`, `---` for a separator.

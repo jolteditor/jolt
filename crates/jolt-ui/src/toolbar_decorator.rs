@@ -67,6 +67,14 @@ impl ToolbarDecorator {
         self
     }
 
+    /// The panel's minimum size around a component's scroll pane of `content` minimum size: the
+    /// toolbar's (`CommonActionsPanel`'s toolbar: the expand icon by a minimum button, no insets,
+    /// and its line) over it, and the border on each side.
+    pub fn minimum_size(content: gpui::Size<f32>) -> gpui::Size<f32> {
+        let toolbar = gpui::size(action_toolbar::EXPAND_ICON_SIZE, action_toolbar::MINIMUM_BUTTON_SIZE + TOOLBAR_LINE);
+        gpui::size(content.width.max(toolbar.width) + 2. * BORDER, content.height + toolbar.height + 2. * BORDER)
+    }
+
     /// The panel's preferred size around a component's scroll pane of `content` size: the
     /// toolbar (its buttons' height and its line) and the border on each side.
     pub fn preferred_size(content: gpui::Size<f32>) -> gpui::Size<f32> {

@@ -88,18 +88,31 @@ impl RemotesDialog {
         let table = {
             let remotes = remotes.clone();
             cx.new(move |cx| {
-                Table::new(
+                // `MyCellRenderer`: the name or the URL, its border cleared.
+                let text = |remotes: &RefCell<Vec<Remote>>, row: usize, column: usize| {
+                    remotes
+                        .borrow()
+                        .get(row)
+                        .map_or_else(String::new, |remote| if column == 0 { remote.name.clone() } else { remote.url.clone() })
+                };
+                let cell_remotes = remotes.clone();
+                let mut table = Table::new(
                     vec![TableColumn::new("Name", 0.), TableColumn::new("URL", 0.)],
-                    // `MyCellRenderer`: the name or the URL, its border cleared.
                     move |row, column, state, _, cx| {
-                        let remotes = remotes.borrow();
-                        let text = remotes
-                            .get(row)
-                            .map_or_else(String::new, |remote| if column == 0 { remote.name.clone() } else { remote.url.clone() });
-                        ColoredCell::new(Table::row_height(cx)).append(Fragment::new(text, state.foreground)).into_any_element()
+                        jolt_ui::tree::paint_element(
+                            ColoredCell::new(Table::row_height(cx))
+                                .append(Fragment::new(text(&cell_remotes, row, column), state.foreground)),
+                        )
                     },
                     cx,
-                )
+                );
+                table.set_cell_width(move |row, column, window, cx| {
+                    let foreground = jolt_ui::current_theme::table::foreground(cx.theme());
+                    ColoredCell::new(Table::row_height(cx))
+                        .append(Fragment::new(text(&remotes, row, column), foreground))
+                        .preferred_width(window, cx)
+                });
+                table
             })
         };
         cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| match event {

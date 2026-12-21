@@ -963,7 +963,10 @@ impl Workbench {
             title: "Git Remotes".into(),
             content: content.into(),
             content_size,
-            content_min_size: None,
+            // The decorator around the table's scroll pane, at their minimum.
+            content_min_size: Some(jolt_ui::toolbar_decorator::ToolbarDecorator::minimum_size(
+                jolt_ui::table::Table::scroll_pane_minimum_size(),
+            )),
             buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
             help: false,
             focus: Some(focus),

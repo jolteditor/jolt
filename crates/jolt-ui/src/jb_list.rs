@@ -34,10 +34,6 @@ pub const VISIBLE_ROW_COUNT: usize = 8;
 /// `.fixed.width`).
 const EMPTY_VISIBLE_ROWS: usize = 10;
 pub const EMPTY_WIDTH: f32 = 256.;
-/// `JScrollBar.getMinimumSize` along the bar: the least length a scroll bar takes.
-const SCROLL_BAR_MINIMUM_LENGTH: f32 = 5.;
-/// `ViewportLayout.minimumLayoutSize`: a viewport's least size.
-const VIEWPORT_MINIMUM: f32 = 4.;
 
 /// The keys of every list (`BasicListUI`'s input map: `selectPreviousRow`, `selectNextRow`).
 pub fn bind_keys(cx: &mut App) {
@@ -204,12 +200,9 @@ impl JbList {
         (widest + dx, dy + row * visible as f32 + extra)
     }
 
-    /// `ScrollPaneLayout.minimumLayoutSize` for the list's scroll pane with its one-pixel border:
-    /// the viewport's least size and a scroll bar's thickness each way, its least length along.
+    /// The list's scroll pane's minimum size, its border a pixel wide.
     pub fn scroll_pane_minimum_size() -> (f32, f32) {
-        let border = 2.;
-        let thickness = f32::from(crate::scrollbar::THICKNESS);
-        (border + VIEWPORT_MINIMUM + thickness, (border + VIEWPORT_MINIMUM).max(SCROLL_BAR_MINIMUM_LENGTH) + thickness)
+        crate::scrollbar::scroll_pane_minimum_size(1., false)
     }
 
     fn select_previous(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {

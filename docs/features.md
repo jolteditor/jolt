@@ -222,14 +222,19 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     it in the selection's colors; losing focus hides it.
   - A key press leaves the hover.
   - Trees that know their row widths (Project view, Commit view, the log's changes), the Git
-    log's table, and `JbList` (`ListExpandableItemsHandler`, the Unstash dialog's list).
+    log's table, `JbList` (`ListExpandableItemsHandler`, the Unstash dialog's list), and
+    `jolt_ui::table` (`TableExpandableItemsHandler`, the Git Remotes table), whose header shows
+    cut-off column names too (`TableHeaderExpandableItemsHandler`, the mouse only).
+  - A table's hovered row blends a translucent hover color over the table's background, as
+    `JBTable.prepareRenderer` does.
   - Its window losing the focus hides it and drops the key; each mouse move asks for the key again
     (`handleMouseEvent`), so the hint comes back.
   - The hint draws a copy of the cell's data, never reading the view (GPUI would run the view's
     delayed work in the hint's window).
 - **Checked:** Project view root (hover, Up and Down onto it), a long log subject (hover, click,
-  arrow keys, focus away, unfocused hover), the Unstash dialog's stash row, the hint's edges on
-  screen.
+  arrow keys, focus away, unfocused hover), the Unstash dialog's stash row, the Git Remotes
+  dialog's URL cell at 400 wide (hover, click) and its Name header at the dialog's least width,
+  the hint's edges on screen.
 - **Unchecked:** hiding when the window deactivates (the test window's activity is faked).
 - **Differs:**
   - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
@@ -237,7 +242,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     keeps the row's place.
 - **Missing:**
   - Lists other than `JbList` (the Unstash dialog's list has it).
-  - Jolt's other tables (Git Remotes, file nesting) and table headers.
+  - The file nesting table: its cells are always text fields (IntelliJ shows labels until a cell
+    is edited), and an editing cell shows no hint.
   - List popups, Search Everywhere, Find in Files results, the keymap list.
   - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).

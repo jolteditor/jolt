@@ -59,14 +59,20 @@ impl NestingDialog {
         let table = cx.new(|cx| {
             let mut table = Table::new(
                 vec![TableColumn::new("Parent File Suffix", PARENT_WIDTH), TableColumn::new("Child File Suffix", 0.)],
+                // Every cell is its editor, a text field (IntelliJ's show `DefaultTableCellRenderer`'s
+                // label until edited), so no cell shows the expanded item hint, as an editing cell
+                // doesn't (`TableExpandableItemsHandler.getCellRendererAndBounds`).
                 move |row, col, _, window, cx| {
                     let input = fields.borrow()[row][col].clone();
-                    div()
-                        .size_full()
-                        .px(px(CELL_INSET))
-                        .when(input.read(cx).is_focused(window), |d| d.bg(jolt_ui::current_theme::table::background(cx.theme())))
-                        .child(input)
-                        .into_any_element()
+                    let background = input.read(cx).is_focused(window).then(|| jolt_ui::current_theme::table::background(cx.theme()));
+                    std::rc::Rc::new(move |_, _| {
+                        div()
+                            .size_full()
+                            .px(px(CELL_INSET))
+                            .when_some(background, |d, background| d.bg(background))
+                            .child(input.clone())
+                            .into_any_element()
+                    })
                 },
                 cx,
             );
