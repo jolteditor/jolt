@@ -92,7 +92,13 @@ impl Button {
         self
     }
 
-    /// A square button with an icon (`FixedSizeButton`, as a browse button: `General.Ellipsis`).
+    /// A browse button (`FixedSizeButton`): its `General.Ellipsis` icon is painted as the text
+    /// "..." (`DarculaButtonUI.paintContents`).
+    pub fn browse(id: impl Into<ElementId>) -> Self {
+        Self { fixed_width: Some(HEIGHT), ..Self::new(id, "...") }
+    }
+
+    /// A square button with an icon (`FixedSizeButton`).
     pub fn icon(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
         Self { icon: Some(icon.into()), ..Self::new(id, "") }
     }

@@ -2385,7 +2385,7 @@ impl Workbench {
         }
         match id {
             "FindInPath" | "ReplaceInPath" => {
-                self.editors.update(cx, |ed, cx| ed.find_in(context.path.clone(), String::new(), id == "ReplaceInPath", window, cx))
+                self.editors.update(cx, |ed, cx| ed.find_in(Some(context.path.clone()), String::new(), id == "ReplaceInPath", window, cx))
             }
             "OpenInRightSplit" => self.editors.update(cx, |area, cx| {
                 area.open(context.path.clone(), window, cx);
@@ -4256,13 +4256,9 @@ impl Render for Workbench {
                 }
                 match action.id.as_ref() {
                     "FindInPath" | "ReplaceInPath" => {
-                        let root = if this.project_view.focus_handle(cx).contains_focused(window, cx) {
-                            this.project_view.read(cx).selected(cx).filter(|p| p.is_dir()).unwrap_or(&this.root)
-                        } else {
-                            &this.root
-                        }
-                        .to_owned();
-                        this.editors.update(cx, |ed, cx| ed.find_in(root, String::new(), action.id == "ReplaceInPath", window, cx));
+                        let focused = this.project_view.focus_handle(cx).contains_focused(window, cx);
+                        let context = focused.then(|| this.project_view.read(cx).selected(cx).map(std::path::Path::to_path_buf)).flatten();
+                        this.editors.update(cx, |ed, cx| ed.find_in(context, String::new(), action.id == "ReplaceInPath", window, cx));
                     }
                     // `SynchronizeAction`: saves every document, then refreshes the files.
                     "Synchronize" => {

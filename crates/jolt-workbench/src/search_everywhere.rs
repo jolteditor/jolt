@@ -814,6 +814,11 @@ pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
     {
         return String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
     }
+    folder_files(root)
+}
+
+/// Every file under `root` but those in hidden folders.
+pub(crate) fn folder_files(root: &std::path::Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

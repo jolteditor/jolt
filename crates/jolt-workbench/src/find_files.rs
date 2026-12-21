@@ -111,6 +111,34 @@ fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
     }
 }
 
+/// `FindHistory`'s list of the directories searched (`FindInProjectSettings.getRecentDirectories`).
+pub(crate) const RECENT_DIRECTORIES: usize = 2;
+
+/// Which files under a folder are searched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Files {
+    /// The project's.
+    Project,
+    /// The Directory scope's: what the project ignores too when it is a folder the project ignores.
+    Subdirectories,
+    /// The files right in the folder (`FindModel.isWithSubdirectories` off).
+    Directory,
+}
+
+impl Files {
+    fn list(self, root: &std::path::Path) -> Vec<PathBuf> {
+        if self == Self::Directory {
+            let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+            return entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())).map(|entry| entry.path()).collect();
+        }
+        let mut files = crate::search_everywhere::project_files(root);
+        if files.is_empty() && self == Self::Subdirectories {
+            files = crate::search_everywhere::folder_files(root);
+        }
+        files.into_iter().map(|path| root.join(path)).collect()
+    }
+}
+
 /// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
 /// order), then the scope's other files; the results ordered as
 /// `FindPopupResultsAutoloadHandler.rowComparator` inserts them: the first result's file first,
@@ -120,18 +148,19 @@ fn scan(
     buffers: &Buffers,
     open: &[PathBuf],
     search: &Search,
-    open_only: bool,
+    files: Files,
     mask: &str,
     limit: usize,
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
     let mut paths: Vec<PathBuf> = open.iter().filter(|path| path.starts_with(root)).cloned().collect();
-    if !open_only {
-        let mut scope: Vec<PathBuf> = crate::search_everywhere::project_files(root).into_iter().map(|p| root.join(p)).collect();
-        scope.sort_unstable();
-        paths.extend(scope);
+    if files == Files::Directory {
+        paths.retain(|path| path.parent() == Some(root));
     }
+    let mut scope = files.list(root);
+    scope.sort_unstable();
+    paths.extend(scope);
     let mut seen = std::collections::HashSet::new();
     paths.retain(|path| seen.insert(path.clone()));
     let masks: Vec<_> = mask
@@ -336,6 +365,10 @@ pub(super) struct FindFiles {
     module: Entity<jolt_ui::combo_box::ComboBox>,
     custom_scope: Entity<jolt_ui::combo_box::ComboBox>,
     scope: Scope,
+    /// `FindModel.isWithSubdirectories`, the Directory scope's Recursive toggle.
+    recursive: bool,
+    /// Whether the directory chooser's file chooser is open (`getCanClose`).
+    choosing: bool,
     /// The counts the info label shows, quoted by Replace All's question (`myUsagesCount`,
     /// `myFilesCount`).
     usages_count: String,
@@ -400,10 +433,21 @@ impl FindFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let directory_text = directory_root.as_ref().unwrap_or(&root).display().to_string();
-        // `ComboBox(200)`, editable, the recent directories its items.
+        // `ComboBox(200)`, editable: the model's directory, if any, then the recent ones, newest
+        // first, or an empty item (`initByModel`); the first is the one selected.
+        let mut directories = jolt_editor::FindHistory::recent(RECENT_DIRECTORIES, cx);
+        if let Some(directory) = &directory_root {
+            let directory = directory.display().to_string();
+            directories.retain(|recent| *recent != directory);
+            directories.insert(0, directory);
+        }
+        let directory_text = directories.first().cloned().unwrap_or_default();
+        if directories.is_empty() {
+            directories.push(String::new());
+        }
         let directory = cx.new(|cx| {
-            let mut combo = jolt_ui::combo_box::ComboBox::editable(vec![directory_text.clone().into()], &directory_text, cx);
+            let items = directories.into_iter().map(Into::into).collect();
+            let mut combo = jolt_ui::combo_box::ComboBox::editable(items, &directory_text, cx);
             combo.set_width(DIRECTORY_COMBO_WIDTH);
             combo
         });
@@ -472,6 +516,8 @@ impl FindFiles {
             module,
             custom_scope,
             scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
+            recursive: true,
+            choosing: false,
             usages_count: String::new(),
             files_count: String::new(),
             info: String::new(),
@@ -524,6 +570,13 @@ impl FindFiles {
         // `MySwitchStateToggleAction.setSelected`: no hint once the option has been used.
         self.suggest_regex &= !self.options.regex;
         cx.notify();
+        // `FindPopupDirectoryChooser.validate`, before the text's own validation.
+        let root = self.search_root(cx);
+        self.directory.update(cx, |combo, cx| combo.set_error(root.is_none(), cx));
+        let Some(root) = root else {
+            self.status = DIRECTORY_NOT_FOUND.into();
+            return;
+        };
         let query = self.field.read(cx).text().to_owned();
         let search = match Search::new(&query, self.options) {
             None => return,
@@ -534,20 +587,16 @@ impl FindFiles {
             Some(Ok(s)) => s,
         };
         self.status = "Searching…".into();
-        let Some(root) = self.search_root(cx) else {
-            self.status = "Choose a directory in this project".into();
-            return;
-        };
+        let files = self.searched_files();
         let buffers = self.buffers.clone();
         let open = self.open.clone();
-        let open_only = false;
         let mask = self.file_mask(cx);
         let cancel = self.cancel.clone();
         self.job = Some(cx.spawn(async move |this, cx| {
             // FindPopupPanel.myPreviewUpdater coalesces document changes for 50ms.
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let hits =
-                cx.background_spawn(async move { scan(&root, &buffers, &open, &search, open_only, &mask, MATCHES_LIMIT, &cancel) }).await;
+                cx.background_spawn(async move { scan(&root, &buffers, &open, &search, files, &mask, MATCHES_LIMIT, &cancel) }).await;
             this.update(cx, |this, cx| {
                 let files = hits.chunk_by(|a, b| a.path == b.path).count();
                 this.update_info_label(hits.len(), files, hits.len() == MATCHES_LIMIT);
@@ -580,14 +629,52 @@ impl FindFiles {
         );
     }
 
-    /// The folder the scope searches: the project's, or the Directory scope's when it is one of
-    /// the project's folders.
+    /// The folder the scope searches: the project's, or the Directory scope's, in the project or
+    /// not, if it is there (`FindInProjectUtil.getDirectory`).
     fn search_root(&self, cx: &App) -> Option<PathBuf> {
         if self.scope != Scope::Directory {
             return Some(self.root.clone());
         }
-        let path = self.root.join(self.directory.read(cx).selected_text(cx).as_ref());
-        path.canonicalize().ok().filter(|p| p.is_dir() && self.root.canonicalize().is_ok_and(|r| p.starts_with(r)))
+        let path = PathBuf::from(self.directory.read(cx).selected_text(cx).as_ref());
+        path.is_dir().then_some(path)
+    }
+
+    /// Which files under the scope's folder are searched.
+    fn searched_files(&self) -> Files {
+        match self.scope {
+            Scope::Directory if !self.recursive => Files::Directory,
+            Scope::Directory => Files::Subdirectories,
+            _ => Files::Project,
+        }
+    }
+
+    /// The Recursive toggle's action (`MyRecursiveDirectoryAction.setSelected`).
+    fn toggle_recursive(&mut self, cx: &mut Context<Self>) {
+        self.recursive = !self.recursive;
+        self.search(cx);
+    }
+
+    /// The directory chooser's browse button: a chooser of one folder, which the popup stays open
+    /// under; then the combo box takes the focus, and the folder if one was chosen.
+    fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing = true;
+        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+        let paths = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = paths.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
+            this.update_in(cx, |this, window, cx| {
+                this.choosing = false;
+                let Some(editor) = this.directory.read(cx).editor().cloned() else { return };
+                TextField::focus(&editor, window, cx);
+                if let Some(path) = chosen {
+                    // The field tells its change, which searches.
+                    editor.update(cx, |field, cx| field.set_text(&path.display().to_string(), cx));
+                    this.search(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The file mask, when its check box is on (`FindModel.getFileFilter`).
@@ -599,6 +686,10 @@ impl FindFiles {
         jolt_editor::FindHistory::remember(0, self.field.read(cx).text().to_owned(), cx);
         if self.replace {
             jolt_editor::FindHistory::remember(1, self.replacement.read(cx).text().to_owned(), cx);
+        }
+        // `FindManagerImpl`: the searched directory joins the recent ones.
+        if self.scope == Scope::Directory {
+            jolt_editor::FindHistory::remember(RECENT_DIRECTORIES, self.directory.read(cx).selected_text(cx).to_string(), cx);
         }
     }
     /// The results changed: the table's model with them.
@@ -621,7 +712,7 @@ impl FindFiles {
         if query.is_empty() && !self.mask_on {
             return vec![StatusLine::text("Type search query to find in files", cx)];
         }
-        if self.status != NOTHING_FOUND {
+        if self.status != NOTHING_FOUND && self.status != DIRECTORY_NOT_FOUND {
             return vec![StatusLine::text(self.status.clone(), cx)];
         }
         let full = |(text, shortcut): (String, String)| format!("{text} {shortcut}").trim().to_owned();
@@ -649,14 +740,20 @@ impl FindFiles {
             let (text, shortcut) = option_text("find.popup.filemask", cx);
             used.push((text.replace(':', ""), shortcut));
         }
-        if used.is_empty() {
-            return vec![StatusLine::text(NOTHING_FOUND, cx)];
-        }
-        let mut lines = vec![StatusLine::text(format!("{NOTHING_FOUND}."), cx), StatusLine::text(" ", cx)];
+        let not_recursive = self.scope == Scope::Directory && !self.recursive;
+        let dot = if used.is_empty() && !not_recursive { "" } else { "." };
+        let mut lines = vec![StatusLine::text(format!("{}{dot}", self.status), cx)];
         let link = |run: fn(&mut Self, &mut Context<Self>)| {
             let this = this.clone();
             move |_: &mut Window, cx: &mut App| _ = this.update(cx, run)
         };
+        if not_recursive {
+            lines.push(StatusLine::link(RECURSIVELY_HINT, link(Self::toggle_recursive), cx));
+        }
+        if used.is_empty() {
+            return lines;
+        }
+        lines.push(StatusLine::text(" ", cx));
         // `RESET_FILTERS`.
         let reset = format!(" {}", mac_shortcut_text(&[(false, true, true, false, "backspace")]));
         if could_be_regex {
@@ -986,13 +1083,13 @@ impl FindFiles {
         let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
         let Some(root) = self.search_root(cx) else { return };
         let replacement = self.replacement.read(cx).text().to_owned();
-        let (buffers, open, mask) = (self.buffers.clone(), self.open.clone(), self.file_mask(cx));
+        let (buffers, open, mask, files) = (self.buffers.clone(), self.open.clone(), self.file_mask(cx), self.searched_files());
         self.remember(cx);
         self.job = Some(cx.spawn(async move |this, cx| {
             let search = Arc::new(search);
             let found = search.clone();
             let hits = cx
-                .background_spawn(async move { scan(&root, &buffers, &open, &found, false, &mask, usize::MAX, &AtomicBool::new(false)) })
+                .background_spawn(async move { scan(&root, &buffers, &open, &found, files, &mask, usize::MAX, &AtomicBool::new(false)) })
                 .await;
             this.update(cx, |this, cx| cx.emit(FindEvent::Replace(this.changes(&hits, &search, &replacement), true))).ok();
         }));
@@ -1182,7 +1279,41 @@ impl FindFiles {
             self.search(cx);
             return true;
         }
+        // `MyRecursiveDirectoryAction`'s, registered on the panel: also with the card hidden.
+        if key == "y" && scope_mnemonic {
+            self.toggle_recursive(cx);
+            return true;
+        }
         false
+    }
+
+    /// `FindPopupDirectoryChooser`'s row: the combo box, which takes the room left, its browse
+    /// button and the toolbar with the Recursive toggle, in `width`.
+    fn directory_card(&self, width: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.directory.update(cx, |combo, _| combo.set_width(width - FIXED_SIZE_BUTTON - RECURSIVE_TOOLBAR));
+        let theme = cx.theme();
+        let selected = jolt_ui::current_theme::action_button::pressed_background(theme);
+        let shortcut = if cfg!(target_os = "macos") {
+            jolt_ui::popup_menu::mac_shortcut_text(&[(true, true, false, false, "y")])
+        } else {
+            "Alt+Y".to_owned()
+        };
+        let help = jolt_ui::help_tooltip::HelpTooltip::new(RECURSIVELY_HINT).shortcut(Some(shortcut.into()));
+        let recursive = ActionButton::new("find-recursive", "expui/general/showAsTree.svg")
+            .pushed(self.recursive, selected, gpui::transparent_black())
+            .help(help)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_recursive(cx)));
+        div()
+            .flex()
+            .items_center()
+            .child(self.directory.clone())
+            .child(
+                jolt_ui::button::Button::browse("find-directory-browse")
+                    .focusable(false)
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_directory(window, cx))),
+            )
+            .child(div().flex_none().p(px(TOOLBAR_INSETS)).child(recursive))
+            .into_any_element()
     }
 
     /// `resetAllFilters`: the file mask off and the search options cleared.
@@ -1216,6 +1347,10 @@ impl FindFiles {
     }
 }
 
+/// FindBundle `find.directory.not.found.error`.
+const DIRECTORY_NOT_FOUND: &str = "Directory is not found";
+/// FindBundle `find.recursively.hint`.
+const RECURSIVELY_HINT: &str = "Search recursively in subdirectories";
 /// FindBundle `message.nothingFound`.
 const NOTHING_FOUND: &str = "Nothing found";
 /// `ComboBox(200)`: the directory chooser's combo box's preferred width.
@@ -1251,6 +1386,13 @@ fn bottom_insets(cx: &App) -> gpui::Edges<gpui::Pixels> {
 }
 
 impl FindFiles {
+    /// The scope toolbar's width: its toggles'.
+    fn scope_toolbar_width(window: &Window, cx: &App) -> f32 {
+        let toggle = Self::scope_toggle(false, cx);
+        let width = |label: &str| jolt_ui::ActionButtonWithText::toggle_size(&label.replace('&', ""), &toggle, window, cx).0;
+        Scope::ALL.iter().map(|(_, label)| width(label)).sum()
+    }
+
     /// The scope toolbar's buttons (`createScopeToolbar`: `ActionButtonWithText` in the New UI,
     /// its margins and 4, 2, 4, 2 more, an empty right border of 4, `JBFont.medium()`, set after
     /// `updateUI`), the scope's empty icon taking no room.
@@ -1403,7 +1545,8 @@ const SEARCH_COLUMNS: f32 = 25.;
 /// its combo box, square), and the directory chooser's Recursive toolbar (a 26 by 24 button in
 /// the toolbar's 3 pixel insets).
 const FIXED_SIZE_BUTTON: f32 = jolt_ui::combo_box::HEIGHT;
-const RECURSIVE_TOOLBAR: f32 = 26. + 2. * 3.;
+const RECURSIVE_TOOLBAR: f32 = 26. + 2. * TOOLBAR_INSETS;
+const TOOLBAR_INSETS: f32 = 3.;
 /// `showUI`: the room for the header's hidden loading icon, and the popup's place from the
 /// frame's top (135 with the navigation bar, `UISettings.showNavigationBar`, on by default).
 const LOADING_ICON_ROOM: f32 = 24.;
@@ -1451,12 +1594,7 @@ impl FindFiles {
                 + 2. * wrap_x;
         let search_height = 2. * wrap_y + jolt_ui::search_text_area::SearchTextArea::height(frame, style);
         let scopes = scopes_insets(cx);
-        let toolbar: f32 = Scope::ALL
-            .iter()
-            .map(|(_, label)| {
-                jolt_ui::ActionButtonWithText::toggle_size(&label.replace('&', ""), &Self::scope_toggle(false, cx), window, cx).0
-            })
-            .sum();
+        let toolbar = Self::scope_toolbar_width(window, cx);
         let cards = (DIRECTORY_COMBO_WIDTH + FIXED_SIZE_BUTTON + RECURSIVE_TOOLBAR)
             .max(SCOPE_COMBO_WIDTH)
             .max(SCOPE_COMBO_WIDTH + FIXED_SIZE_BUTTON);
@@ -1530,7 +1668,7 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
                     this.update(cx, |this, cx| {
                         // A modal dialog over the popup (Replace All's question) isn't leaving it.
                         let modal = jolt_ui::dialog::modal_dialogs() > 0;
-                        if !this.pinned && !modal && cx.active_window().is_some_and(|active| active != own) {
+                        if !this.pinned && !this.choosing && !modal && cx.active_window().is_some_and(|active| active != own) {
                             cx.emit(FindEvent::Close);
                         }
                     })
@@ -1593,6 +1731,13 @@ impl Render for FindFiles {
             );
             jolt_ui::help_tooltip::HelpTooltip::new(replace_all_text()).install_on(button, "replace-all-tip", window, cx)
         });
+        let directory_card = (self.scope == Scope::Directory).then(|| {
+            // The panel, inside the root's border, less the scopes panel's other parts.
+            let insets = scopes_insets(cx);
+            let panel = f32::from(window.viewport_size().width) - 2.;
+            let width = panel - f32::from(insets.left + insets.right) - Self::scope_toolbar_width(window, cx) - SCOPES_GAP;
+            self.directory_card(width, cx)
+        });
         let theme = cx.theme();
         let bg = theme.color_or("Popup.background", 0x26282C);
         let (wrap_y, wrap_x) = TEXT_AREA_WRAPPER;
@@ -1615,7 +1760,7 @@ impl Render for FindFiles {
         let details = match self.scope {
             Scope::Project => None,
             Scope::Module => Some(div().w(px(300.)).child(self.module.clone()).into_any_element()),
-            Scope::Directory => Some(div().flex().child(div().flex_1().child(self.directory.clone())).into_any_element()),
+            Scope::Directory => directory_card,
             Scope::Custom => Some(div().w(px(300.)).child(self.custom_scope.clone()).into_any_element()),
         };
         let scopes = div()
@@ -1726,6 +1871,24 @@ mod tests {
         assert_eq!(after, &line[256..357]);
     }
     #[test]
+    fn a_directory_is_searched_with_or_without_its_subdirectories() {
+        let root = std::env::temp_dir().join(format!("jolt-find-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("inner")).unwrap();
+        for file in ["top.txt", "inner/deep.txt"] {
+            std::fs::write(root.join(file), "apple").unwrap();
+        }
+        let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
+        // An open file below the folder counts only when its subdirectories do.
+        let open = [root.join("inner/deep.txt")];
+        let found = |files| -> Vec<PathBuf> {
+            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", MATCHES_LIMIT, &AtomicBool::new(false));
+            hits.iter().map(|hit| hit.path.strip_prefix(&root).unwrap().to_path_buf()).collect()
+        };
+        assert_eq!(found(Files::Directory), [PathBuf::from("top.txt")]);
+        assert_eq!(found(Files::Subdirectories), [PathBuf::from("inner/deep.txt"), PathBuf::from("top.txt")]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
     fn usage_offsets_follow_open_documents_and_file_mask() {
         let root = std::path::Path::new("/sample");
         let buffers = Buffers::from([
@@ -1734,10 +1897,10 @@ mod tests {
         ]);
         let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
         let open: Vec<PathBuf> = buffers.keys().cloned().collect();
-        let hits = scan(root, &buffers, &open, &search, true, "*.txt", MATCHES_LIMIT, &AtomicBool::new(false));
+        let hits = scan(root, &buffers, &open, &search, Files::Directory, "*.txt", MATCHES_LIMIT, &AtomicBool::new(false));
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
         assert_eq!(hits[0].snippet, ["é ", "apple", ""]);
-        assert!(scan(root, &buffers, &open, &search, true, "", MATCHES_LIMIT, &AtomicBool::new(true)).is_empty());
+        assert!(scan(root, &buffers, &open, &search, Files::Directory, "", MATCHES_LIMIT, &AtomicBool::new(true)).is_empty());
     }
 }

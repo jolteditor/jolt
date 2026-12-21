@@ -553,7 +553,9 @@ impl Render for ComboBox {
 
         // The body: filled inside the ring (`DarculaNewUIUtil`), which is two pixels in the
         // focus color when focused.
-        let ring = if focused {
+        // An error's outline takes the ring's place, focused or not (`paintBorder`).
+        let outline = crate::form::outline_ring(self.error.then_some(crate::form::Outline::Error), focused, cx);
+        let ring = if let Some(outline) = outline {
             div()
                 .absolute()
                 .left(px(INSETS - 1.))
@@ -561,7 +563,7 @@ impl Render for ComboBox {
                 .w(px(width - 2. * INSETS + 2.))
                 .h(px(30.))
                 .border_2()
-                .border_color(colors.focus)
+                .border_color(outline)
         } else {
             div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width - 2. * INSETS)).h(px(28.)).border_1().border_color(colors.border)
         };

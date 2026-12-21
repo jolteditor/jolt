@@ -582,6 +582,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     meanwhile asks as for a tab, and a tab opened later has the change and its undo.
   - Once Replace has removed every row: Nothing found, and Select item to preview.
   - Nothing found names the options used, with links to clear them or to search with Regex.
+  - The Directory scope (`FindPopupDirectoryChooser`): the folder and the recent ones, newest
+    first; the "..." button's folder chooser; the Recursive toggle, its tooltip and ⌃⌥Y.
+  - The folder comes from where the popup is asked for (`FindInProjectUtil.setDirectoryName`): the
+    selected folder or file's folder, and an editor's file only adds its folder to the recent ones.
+  - A folder that isn't there: Directory is not found, and the combo box's error outline.
   - The bottom panel: Open results in new tab, the ⌘⏎ hint (`MacKeymapUtil.RETURN`) and Open in
     Find Window, centered by MigLayout's rounding.
 - **Checked:** against the reference at 649×558:
@@ -592,24 +597,31 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The replace state: both fields focused and not, their options selected, the buttons, Replace
     All's tooltip and its question, the rows after a Replace, the window's level.
   - The emptied results after Replace, with an option used.
+  - The Directory scope: its controls, a folder that isn't there, nothing found without
+    subdirectories and the link that turns them on.
+  - Not checked: the "..." button's native chooser (the display was locked).
   - Not yet on screen (the display was locked): alerts' window order and focus over the windows
     they block.
   - The shortcuts in Jolt only: the reference took no key events with the display locked.
 - **Differs:**
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
+  - The "..." button opens the system's folder chooser; IntelliJ forces its own.
+  - A usage's indent is always left out. IntelliJ shows it in files it has no lexer for.
 - **Missing:**
   - Multiple selection in the results (`MULTIPLE_INTERVAL_SELECTION`), the load-more row and the
     results' cap message.
   - The file column's unique paths for files of the same name (`UniqueVFilePathBuilder`).
   - The preview's replacement balloon in replace mode, and its boxed usage.
-  - The scope cards: the Directory chooser's browse button and Recursive toggle, the scope chooser
-    (only All Places, its browse button missing), the module combo box's searching by module.
+  - The scope chooser (only All Places, its browse button missing) and the module combo box's list
+    popup with its speed search.
+  - Recent directories and searches are shared by all projects and forgotten on quit.
+  - A combo box's list is drawn inside its window, so a wide one moves left to fit.
   - The File mask and Open results in new tab mnemonics; multiline text (the New Line button).
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - The window can't be moved or resized by its edges, and its size and place aren't remembered.
   - Open in Find Window, the filter button (search context) and Open results in new tab do nothing.
-  - Directory browser, custom scopes, mask exclusions, pinning across sessions.
+  - Custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).
 

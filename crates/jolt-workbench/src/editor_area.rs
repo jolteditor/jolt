@@ -1175,7 +1175,14 @@ impl EditorArea {
                     TabContent::Editor(ed) => ed.read(cx).selected_text().unwrap_or_default(),
                     _ => String::new(),
                 };
-                self.find_in(self.root.clone(), query, action.id == "ReplaceInPath", window, cx);
+                // `FindInProjectUtil.setDirectoryName`: with an editor, its file's folder only joins the
+                // recent directories.
+                let editor = matches!(tab.content, TabContent::Editor(_));
+                let path = tab.path.clone();
+                if editor && let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                    jolt_editor::FindHistory::remember(crate::find_files::RECENT_DIRECTORIES, parent.display().to_string(), cx);
+                }
+                self.find_in(None, query, action.id == "ReplaceInPath", window, cx);
             }
             "$SearchWeb" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
@@ -1916,7 +1923,9 @@ impl EditorArea {
         self.find_files.as_ref().map(|(_, handle)| *handle)
     }
 
-    pub(crate) fn find_in(&mut self, root: PathBuf, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the popup, searching in the folder of `context`, the file or folder it is asked for on
+    /// outside an editor (`FindInProjectUtil.setDirectoryName`), or in the project.
+    pub(crate) fn find_in(&mut self, context: Option<PathBuf>, query: String, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::find_files::{FindEvent, FindFiles};
 
         let open: Vec<_> = self
@@ -1927,7 +1936,7 @@ impl EditorArea {
                 _ => None,
             })
             .collect();
-        let directory = (root != self.root).then_some(root);
+        let directory = context.and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) });
         let documents = self.cached_documents(cx);
         let area = cx.weak_entity();
         let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, documents, area, query, replace, window, cx));

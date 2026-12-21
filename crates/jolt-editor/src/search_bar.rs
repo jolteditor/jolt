@@ -74,7 +74,7 @@ pub enum SearchBarEvent {
 }
 
 #[derive(Default)]
-pub struct FindHistory([Vec<String>; 2]);
+pub struct FindHistory([Vec<String>; 3]);
 impl Global for FindHistory {}
 impl FindHistory {
     pub fn remember(index: usize, text: String, cx: &mut App) {
@@ -85,6 +85,10 @@ impl FindHistory {
         items.retain(|s| s != &text);
         items.insert(0, text);
         items.truncate(300); // FindInProjectSettingsBase.MAX_RECENT_SIZE
+    }
+    /// The remembered texts at `index`, newest first.
+    pub fn recent(index: usize, cx: &App) -> Vec<String> {
+        cx.try_global::<Self>().map(|history| history.0[index].clone()).unwrap_or_default()
     }
     pub fn show<V: 'static>(
         owner: &mut V,
