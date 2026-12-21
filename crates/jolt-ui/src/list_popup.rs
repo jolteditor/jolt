@@ -273,6 +273,9 @@ pub struct ListStyle {
     /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
     /// texts, a digit choosing its item.
     pub numbering: bool,
+    /// The items' icons drawn smaller, centered in a slot (`SizedIcon`, as the Paths filter's
+    /// recent paths show their check), as (slot, icon) sizes.
+    pub sized_icons: Option<(f32, f32)>,
     /// A key context of the popup's own besides `ListPopup`, where its owner binds keymap actions
     /// it registers on the popup (`registerCustomShortcutSet` on its content).
     pub key_context: Option<&'static str>,
@@ -752,11 +755,12 @@ impl ListPopup {
         // An item with an icon only while selected keeps its room too (an `EmptyIcon`).
         let any =
             self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some() || item.selected_icon.is_some()));
+        let slot = self.style.sized_icons.map_or(ICON_SIZE, |(slot, _)| slot);
         if let Some(renderer) = self.style.colored_renderer {
-            let icon = if any || !renderer.icon_when_any { ICON_SIZE } else { 0. };
+            let icon = if any || !renderer.icon_when_any { slot } else { 0. };
             return icon + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
         }
-        if any { ICON_SIZE + ICON_GAP } else { 0. }
+        if any { slot + ICON_GAP } else { 0. }
     }
 
     /// Where the items' columns start from the renderer's left (`OptionListCellRenderer`): the
@@ -1045,6 +1049,7 @@ impl Render for ListPopup {
         let selected_foreground = theme.color_or("List.selectionForeground", 0xD1D3D9);
         let column_color = theme.color_or("Label.infoForeground", 0x73767C);
         let colored = self.style.colored_renderer.is_some();
+        let sized_icons = self.style.sized_icons;
         let separator_height = self.separator_height();
         let (separator_y, separator_x) =
             (self.style.separator_border.0 + SEPARATOR_INSET_Y, self.style.separator_border.1 + SEPARATOR_INSET_X);
@@ -1136,9 +1141,15 @@ impl Render for ListPopup {
                                 div()
                                     .id("list-popup-icon")
                                     .absolute()
-                                    .left(px(content_x))
-                                    .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
-                                    .child(icon(path).disabled(!item.enabled))
+                                    // A sized icon centers its icon in its slot, the slot
+                                    // centered in the row.
+                                    // (`SizedIcon.paintIcon`'s integer halves, toward zero.)
+                                    .left(px(content_x + sized_icons.map_or(0., |(slot, size)| ((slot - size) / 2.).trunc())))
+                                    .top(px(match sized_icons {
+                                        Some((slot, size)) => ((ROW_HEIGHT - slot) / 2.).floor() + ((slot - size) / 2.).trunc(),
+                                        None => ((ROW_HEIGHT - ICON_SIZE) / 2.).floor(),
+                                    }))
+                                    .child(icon(path).size(px(sized_icons.map_or(ICON_SIZE, |(_, size)| size))).disabled(!item.enabled))
                                     .when_some(self.on_icon_click.clone(), |icon, on_icon_click| {
                                         icon.on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();

@@ -94,12 +94,36 @@ pub(crate) struct Filters {
     /// The User filter's values: names, `ME` for the current user.
     pub user: Option<Vec<String>>,
     pub date: Option<DateFilter>,
+    /// The Paths filter's paths (`VcsLogStructureFilter`), relative to the root, a folder's
+    /// ending with a slash (`path2Text`).
+    pub paths: Option<Vec<String>>,
 }
 
 impl Filters {
     pub(crate) fn is_empty(&self) -> bool {
-        self.branch.is_none() && self.user.is_none() && self.date.is_none()
+        self.branch.is_none() && self.user.is_none() && self.date.is_none() && self.paths.is_none()
     }
+}
+
+/// `StructureFilterPopupComponent.FILTER_LABEL_LENGTH`.
+const FILTER_LABEL_LENGTH: usize = 30;
+
+/// A path without the slash that marks a folder (`FilePath.getPresentableUrl`).
+pub(crate) fn plain_path(path: &str) -> &str {
+    path.strip_suffix('/').unwrap_or(path)
+}
+
+/// `getTextFromFilePaths`: the first path by its presentable form, shortened to 30 characters
+/// (`StringUtil.shortenPathWithEllipsis`, three dots), and how many others there are.
+pub(crate) fn paths_text(paths: &[String]) -> String {
+    let Some(first) = paths.iter().min_by(|a, b| plain_path(a).cmp(plain_path(b))) else { return "No paths".to_owned() };
+    let text = jolt_ui::strings::shorten_text_with_symbol(first, FILTER_LABEL_LENGTH, (FILTER_LABEL_LENGTH as f32 * 0.7) as usize, "...");
+    if paths.len() == 1 { text } else { format!("{text} + {}", paths.len() - 1) }
+}
+
+/// `VcsLogStructureFilter.getDisplayText`: the files' names.
+fn paths_display_text(paths: &[String]) -> String {
+    paths.iter().map(|path| plain_path(path).rsplit('/').next().unwrap_or_default().to_owned()).collect::<Vec<_>>().join(", ")
 }
 
 /// The values last filtered by, newest first, by filter (`addRecentlyFilteredGroup`), kept for
@@ -397,6 +421,10 @@ pub(crate) fn presentation(filters: &Filters, text: Option<String>) -> String {
     if let Some(date) = &filters.date {
         parts.push((date.display_text_with_prefix(), date.display_text()));
     }
+    if let Some(paths) = &filters.paths {
+        let text = paths_display_text(paths);
+        parts.push((format!("for {text}"), text));
+    }
     if let Some(text) = text {
         parts.push((format!("containing {text}"), text));
     }
@@ -591,6 +619,15 @@ mod tests {
         let filter = DateFilter { after: Some(1000_000), before: None };
         assert!(!filter.matches(&commit("a", "a@a", 1000)));
         assert!(filter.matches(&commit("a", "a@a", 1001)));
+    }
+
+    #[test]
+    fn paths_read_as_the_first_and_a_count() {
+        assert_eq!(paths_text(&["src/".into()]), "src/");
+        assert_eq!(paths_text(&["src/main.rs".into(), "Cargo.toml".into()]), "Cargo.toml + 1");
+        assert_eq!(paths_text(&["a/very/long/path/to/some/deep/file.rs".into()]), "a/very.../to/some/deep/file.rs");
+        let filters = Filters { paths: Some(vec!["src/".into(), "Cargo.toml".into()]), ..Default::default() };
+        assert_eq!(presentation(&filters, None), "src, Cargo.toml");
     }
 
     #[test]

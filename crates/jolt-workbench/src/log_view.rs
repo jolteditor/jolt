@@ -337,6 +337,9 @@ pub struct GitLogView {
     filters: log_filters::Filters,
     recent_filters: log_filters::Recent,
     filter_popup: Option<jolt_ui::list_popup::PopupChain>,
+    /// The commits touching the Paths filter's paths, as Git found them for those paths; read
+    /// again for new paths and after the log is read again.
+    path_commits: Option<(Vec<String>, HashSet<String>)>,
     /// The columns' order (`COLUMN_ID_ORDER`) and the widths the user gave the dynamic ones
     /// (`COLUMN_ID_WIDTH`), for the session: IntelliJ keeps them with the project.
     columns: Vec<LogColumn>,
@@ -479,6 +482,7 @@ impl GitLogView {
             filters: Default::default(),
             recent_filters: Default::default(),
             filter_popup: None,
+            path_commits: None,
             columns: vec![LogColumn::Commit, LogColumn::Author, LogColumn::Date],
             column_widths: HashMap::new(),
             header_drag: Default::default(),
@@ -543,6 +547,7 @@ impl GitLogView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
         self.loading = true;
+        self.path_commits = None;
         let task = cx.background_spawn(async move {
             let commits = repository.log(1000)?;
             let refs = repository.refs()?;
@@ -789,6 +794,14 @@ impl GitLogView {
     /// `VcsLogGraphTable.updateDataPack`: the shown commits for the filters, `permanent_changed`
     /// when the log itself was read again.
     fn refilter(&mut self, permanent_changed: bool, cx: &mut Context<Self>) {
+        // The Paths filter asks Git (`VcsLogFiltererImpl.filterByDetails` through the log
+        // provider): the shown commits stay until it answers.
+        if let Some(paths) = self.filters.paths.clone()
+            && self.path_commits.as_ref().is_none_or(|(loaded, _)| *loaded != paths)
+        {
+            self.load_path_commits(paths, permanent_changed, cx);
+            return;
+        }
         let (commits, highlight) = crate::log_filter::filter(&self.all_commits, &self.applied_filter, self.regex, self.match_case);
         let commits = self.filter_by_others(commits);
         // `updateDataPack`: other filters measure the dynamic columns again.
@@ -868,8 +881,28 @@ impl GitLogView {
                 reachable.as_ref().is_none_or(|reachable| reachable.contains(&commit.hash))
                     && users.as_ref().is_none_or(|(values, resolver)| resolver.matches(values, commit))
                     && self.filters.date.is_none_or(|date| date.matches(commit))
+                    && (self.filters.paths.is_none()
+                        || self.path_commits.as_ref().is_some_and(|(_, commits)| commits.contains(&commit.hash)))
             })
             .collect()
+    }
+
+    /// Reads the commits touching `paths`, then filters again.
+    fn load_path_commits(&mut self, paths: Vec<String>, permanent_changed: bool, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else { return };
+        let plain: Vec<String> = paths.iter().map(|path| log_filters::plain_path(path).to_owned()).collect();
+        let task = cx.background_spawn(async move { repository.commits_touching(&plain) });
+        cx.spawn(async move |this, cx| {
+            let commits = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.filters.paths.as_ref() == Some(&paths) {
+                    this.path_commits = Some((paths, commits));
+                    this.refilter(permanent_changed, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Whether any filter is set (`VcsLogFilterCollection.isEmpty`, negated).
@@ -892,7 +925,7 @@ impl GitLogView {
             FilterKind::Branch => self.filters.branch.as_ref().map(|values| log_filters::values_text(&log_filters::branch_values(values))),
             FilterKind::User => self.filters.user.as_ref().map(|values| log_filters::values_text(&log_filters::localized_users(values))),
             FilterKind::Date => self.filters.date.map(|date| date.text()),
-            FilterKind::Paths => None,
+            FilterKind::Paths => self.filters.paths.as_ref().map(|paths| log_filters::paths_text(paths)),
         }
     }
 
@@ -902,7 +935,7 @@ impl GitLogView {
             FilterKind::Branch => self.filters.branch = None,
             FilterKind::User => self.filters.user = None,
             FilterKind::Date => self.filters.date = None,
-            FilterKind::Paths => return,
+            FilterKind::Paths => self.filters.paths = None,
         }
         self.apply_filters(cx);
     }
@@ -913,7 +946,8 @@ impl GitLogView {
         match kind {
             FilterKind::Branch => self.filters.branch = Some(values.clone()),
             FilterKind::User => self.filters.user = Some(values.clone()),
-            FilterKind::Date | FilterKind::Paths => return,
+            FilterKind::Paths => self.filters.paths = Some(values.clone()),
+            FilterKind::Date => return,
         }
         if add_to_recent {
             self.recent_filters.add(kind.name(), values);
@@ -928,12 +962,19 @@ impl GitLogView {
         let values = match kind {
             FilterKind::Branch => self.filters.branch.as_ref().map(|values| log_filters::branch_values(values)),
             FilterKind::User => self.filters.user.as_ref().map(|values| log_filters::localized_users(values)),
-            FilterKind::Date | FilterKind::Paths => return,
+            // `EditPathsAction`: the paths in order, one a line (`path2Text`).
+            FilterKind::Paths => self.filters.paths.clone().map(|mut paths| {
+                paths.sort_by(|a, b| log_filters::plain_path(a).cmp(log_filters::plain_path(b)));
+                paths
+            }),
+            FilterKind::Date => return,
         };
+        let separators: &'static [char] = if kind == FilterKind::Paths { &['\n'] } else { crate::multiline_popup::SEPARATORS };
+        let root = self.repository.as_ref().map(|repository| repository.root().to_owned());
         let view = cx.entity().downgrade();
         crate::multiline_popup::MultilinePopup::open(
             values.unwrap_or_default().join("\n"),
-            crate::multiline_popup::SEPARATORS,
+            separators,
             origin,
             window,
             move |values, cx| {
@@ -945,6 +986,9 @@ impl GitLogView {
                             .into_iter()
                             .map(|value| if value == log_filters::ME_TEXT { log_filters::ME.to_owned() } else { value })
                             .collect(),
+                        // `text2Path`: relative to the root, a folder when it ends with a slash or
+                        // is one.
+                        FilterKind::Paths => values.into_iter().map(|value| structure_path(&value, root.as_deref())).collect(),
                         _ => values,
                     };
                     if values.is_empty() {
@@ -972,8 +1016,7 @@ impl GitLogView {
         // `SelectMultipleValuesAction` (Branch, User), the Date's period dialog and the Paths'
         // `EditPathsAction`; the last two aren't ported.
         let select = ListItem::new("select", "Select\u{2026}");
-        let mut entries =
-            vec![ListEntry::Item(if matches!(kind, FilterKind::Branch | FilterKind::User) { select } else { select.unported() })];
+        let mut entries = vec![ListEntry::Item(if kind == FilterKind::Date { select.unported() } else { select })];
         steps.push(("select".into(), FilterChoice::Select));
         let min_width = match kind {
             FilterKind::Branch => {
@@ -1028,8 +1071,21 @@ impl GitLogView {
             }
             FilterKind::Paths => {
                 // `StructureFilterPopupComponent.createActionGroup`: Select, Select in Tree, then
-                // the recent paths.
+                // the recent paths (`SelectFromHistoryAction`), the current one checked.
                 entries.push(ListEntry::Item(ListItem::new("tree", "Select in Tree\u{2026}").unported()));
+                let recent = self.recent_filters.get(kind.name());
+                if !recent.is_empty() {
+                    entries.push(ListEntry::Header("Recent".into()));
+                }
+                for (index, paths) in recent.iter().enumerate() {
+                    let id = SharedString::from(format!("p{index}"));
+                    let mut item = ListItem::new(id.clone(), log_filters::paths_text(paths));
+                    if self.filters.paths.as_ref() == Some(paths) {
+                        item = item.icon("expui/actions/checked.svg");
+                    }
+                    entries.push(ListEntry::Item(item));
+                    steps.push((id, FilterChoice::Values(paths.clone(), true)));
+                }
                 0.
             }
         };
@@ -1042,7 +1098,11 @@ impl GitLogView {
             column_gap: 0.,
             icon_when_any: true,
         });
-        let style = ListStyle { min_width, key_context: Some(FILTER_POPUP_KEY_CONTEXT), colored_renderer, ..Default::default() };
+        // `SelectFromHistoryAction`: its check (`AllIcons.Actions.Checked`, 16 in the New UI) in a
+        // slot of `CHECKBOX_ICON_SIZE` (15).
+        let sized_icons = (kind == FilterKind::Paths).then_some((15., 16.));
+        let style =
+            ListStyle { min_width, key_context: Some(FILTER_POPUP_KEY_CONTEXT), colored_renderer, sized_icons, ..Default::default() };
         let view = cx.entity().downgrade();
         let reset_view = view.clone();
         let make_popup = {
@@ -1164,7 +1224,8 @@ impl GitLogView {
             Some(hashes) => hashes.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", "),
             None => log_filters::presentation(&self.filters, has_text.then(|| format!("'{text}'"))),
         };
-        format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_ellipsis(&presentation, 150, 20))
+        // `StringUtil.shortenTextWithEllipsis(presentation, 150, 20)`: three dots.
+        format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_symbol(&presentation, 150, 20, "..."))
     }
 
     /// `TextFilterField.applyFilter`: the field's text becomes the filter's, unless it's the same
@@ -2120,8 +2181,7 @@ impl GitLogView {
                             reset_view.update(cx, |this, cx| this.reset_filter(kind, cx)).ok();
                         })
                         .into_any_element();
-                // The Paths filter's popup isn't ported.
-                if kind == FilterKind::Paths { jolt_ui::unported::wrap(component, true) } else { component }
+                component
             });
         }
         let main_width = 2. * jolt_ui::action_toolbar::INSET_X + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;
@@ -3424,6 +3484,21 @@ fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
 }
 
 /// The filters' widths together (`FilterComponent`: insets, name, gap, arrow).
+/// `StructureFilterPopupComponent.text2Path` then `path2Text`: a typed path relative to `root`
+/// (an absolute one under it made relative), ending with a slash when it names a folder.
+fn structure_path(text: &str, root: Option<&Path>) -> String {
+    let folder = text.ends_with('/');
+    let plain = text.trim_end_matches('/');
+    let relative = match root {
+        Some(root) if Path::new(plain).is_absolute() => {
+            Path::new(plain).strip_prefix(root).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| plain.to_owned())
+        }
+        _ => plain.to_owned(),
+    };
+    let is_folder = folder || root.is_some_and(|root| root.join(&relative).is_dir());
+    if is_folder { format!("{relative}/") } else { relative }
+}
+
 /// What choosing an item of a filter's popup does.
 #[derive(Clone)]
 enum FilterChoice {

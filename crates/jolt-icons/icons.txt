@@ -191,3 +191,6 @@ platform/icons/src/expui/diff/gutterCheckBox@14x14.svg
 # The line status popup's commit field (PlatformVcsImplIcons.AmendInline and CommitInline)
 platform/vcs-impl/resources/icons/AmendInline.svg
 platform/vcs-impl/resources/icons/CommitInline.svg
+
+# The Paths filter's recent paths (`PlatformIcons.CHECK_ICON_SMALL`)
+platform/icons/src/expui/actions/checked.svg

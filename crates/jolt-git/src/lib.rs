@@ -849,6 +849,23 @@ impl Repository {
         }
     }
 
+    /// The commits of the log that touch `paths` (relative to the root), as the log's structure
+    /// filter asks Git for them (`GitLogProvider.getGitLogParameters`: every ref, then
+    /// `--full-history --simplify-merges --` and the paths).
+    pub fn commits_touching(&self, paths: &[String]) -> Result<std::collections::HashSet<String>> {
+        let mut command = self.git();
+        command.args(["log", "--format=%H", "HEAD", "--branches", "--remotes", "--tags", "--full-history", "--simplify-merges", "--"]);
+        command.args(paths);
+        let output = match self.run(&mut command) {
+            Ok(output) => output,
+            Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => {
+                return Ok(Default::default());
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
+    }
+
     /// `git log` with these arguments, read into commits.
     fn log_with(&self, arguments: &[&str]) -> Result<Vec<Commit>> {
         let mut command = self.git();
