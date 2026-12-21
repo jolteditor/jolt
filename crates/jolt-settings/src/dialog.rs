@@ -635,7 +635,8 @@ impl Render for SettingsDialog {
         for row in &rows {
             let weight = if row.depth == 1 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
             let font = gpui::Font { weight, ..bold.clone() };
-            let text = f32::from(java_string_width(&row.name, &font, ui_size, window));
+            // `SimpleColoredComponent.computeTextWidth`: the fragment's `TextLayout` width.
+            let text = jolt_ui::text_metrics::java_text_width(&row.name, &font, ui_size, window);
             let bar_shown = {
                 let range = self.tree_view.read(cx).scroll_range(cx).get();
                 range.content > range.viewport
@@ -866,7 +867,8 @@ impl SettingsDialog {
                         let tip = f32::from(bounds.origin.x) + tip;
                         let clip = gpui::Bounds::from_corners(point(px(tip - 2.), px(top)), point(px(tip + 2.), px(top + 23.)));
                         let path = [Segment::Move(tip - 9., top), Segment::Line(tip, top + 11.5), Segment::Line(tip - 9., top + 23.)];
-                        let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: true };
+                        let paint =
+                            Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: jolt_ui::java2d::StrokeControl::Default };
                         jolt_ui::java2d::paint_path(&path, paint, clip, window, cx);
                     }
                 },

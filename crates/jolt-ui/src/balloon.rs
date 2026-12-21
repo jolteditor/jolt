@@ -384,7 +384,8 @@ pub fn render(
     let (cx0, cy0, cw, ch) = placement.component_bounds(style);
     let local = Placement { x: style.shadow, y: style.shadow, target: (placement.target.0 - cx0, placement.target.1 - cy0), ..*placement };
     let segments = shape(style, &local);
-    let paint = Paint { fill: Some(style.fill), stroke: Some(Stroke::new(style.border, 1.)), normalize: true };
+    let paint =
+        Paint { fill: Some(style.fill), stroke: Some(Stroke::new(style.border, 1.)), normalize: crate::java2d::StrokeControl::Default };
     let scale = window.scale_factor();
     let shadow = (style.shadow > 0.)
         .then(|| {

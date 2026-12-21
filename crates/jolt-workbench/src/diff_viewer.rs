@@ -897,7 +897,7 @@ impl DividerPolygon {
         let shift = |segments: Vec<jolt_ui::java2d::Segment>| segments.into_iter().map(|s| translated(s, x, y)).collect::<Vec<_>>();
         paint_path(
             &shift(curve_path(0., width, start1, start2, end1 + 1., end2 + 1.)),
-            Paint { fill: Some(self.fill), stroke: None, normalize: false },
+            Paint { fill: Some(self.fill), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Pure },
             clip,
             window,
             cx,
@@ -905,7 +905,7 @@ impl DividerPolygon {
         // Strokes are normalized (`setupAAPainting`'s `VALUE_STROKE_NORMALIZE`); fills aren't.
         paint_path(
             &shift(curve(0., width, ((start1 + end1) / 2.).trunc(), ((start2 + end2) / 2.).trunc(), true)),
-            Paint { fill: None, stroke: Some(Stroke::new(self.fill, 1.)), normalize: true },
+            Paint { fill: None, stroke: Some(Stroke::new(self.fill, 1.)), normalize: jolt_ui::java2d::StrokeControl::Normalize },
             clip,
             window,
             cx,
@@ -920,7 +920,7 @@ impl DividerPolygon {
                 if high_slope || !thick {
                     paint_path(
                         &shift(curve(0., width, y1, y2, true)),
-                        Paint { fill: None, stroke: Some(Stroke::new(border, 1.)), normalize: true },
+                        Paint { fill: None, stroke: Some(Stroke::new(border, 1.)), normalize: jolt_ui::java2d::StrokeControl::Normalize },
                         clip,
                         window,
                         cx,
@@ -928,7 +928,7 @@ impl DividerPolygon {
                 } else {
                     paint_path(
                         &shift(curve_path(0., width, y1, y2, y1 + 1., y2 + 1.)),
-                        Paint { fill: Some(border), stroke: None, normalize: false },
+                        Paint { fill: Some(border), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Pure },
                         clip,
                         window,
                         cx,

@@ -111,6 +111,14 @@ pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &g
     px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
 }
 
+/// A `TextLayout`'s advance for UI text (`SimpleColoredComponent.computeTextWidth` sums these as
+/// floats and rounds the total up): the advances' sum, which isn't rounded when the UI uses
+/// fractional metrics (with integer ones each advance is whole already).
+pub fn java_text_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> f32 {
+    let id = window.text_system().resolve_font(font);
+    text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum()
+}
+
 /// A character's advance in a line of UI text: as `FontMetrics.charWidth` gives it with integer
 /// metrics, its glyph's advance rounded to whole pixels; with fractional ones, exact. The glyph is
 /// the font's, or for a character the font has no glyph for, the glyph of the font the platform

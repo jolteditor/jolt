@@ -2902,7 +2902,8 @@ impl Frame {
                 jolt_ui::java2d::quad((x + radius, y + height), (x, y + height), (x, y + height - radius)),
                 jolt_ui::java2d::Segment::Close,
             ];
-            let paint = jolt_ui::java2d::Paint { fill: Some(self.colors.caret), stroke: None, normalize: false };
+            let paint =
+                jolt_ui::java2d::Paint { fill: Some(self.colors.caret), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Pure };
             let caret_bounds = Bounds::new(point(px(x.floor() - 1.), px(y.floor() - 1.)), size(px(width.ceil() + 2.), px(height + 2.)));
             window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
                 jolt_ui::java2d::paint_path(&path, paint, caret_bounds, window, cx);

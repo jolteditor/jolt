@@ -512,7 +512,13 @@ pub(super) fn split_placeholder(theme: &Theme) -> Div {
                     ((x0 + size, y0 + size), (x0, y0 + size)),
                 ] {
                     let segments = [Segment::Move(from.0, from.1), Segment::Line(to.0, to.1)];
-                    paint_path(&segments, Paint { fill: None, stroke: Some(stroke), normalize: true }, bounds, window, cx);
+                    paint_path(
+                        &segments,
+                        Paint { fill: None, stroke: Some(stroke), normalize: jolt_ui::java2d::StrokeControl::Default },
+                        bounds,
+                        window,
+                        cx,
+                    );
                 }
             },
         )

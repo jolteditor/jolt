@@ -12,7 +12,6 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
 
-use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, icon};
 
 /// `myIpad`'s left inset (`JBInsets.create(1, 2)`).
@@ -74,7 +73,7 @@ impl Fragment {
 }
 
 /// Fragments side by side from the left of a relative element: each where the one before ends,
-/// by its width with integer metrics (`SimpleColoredComponent.doPaintText`). Empty fragments take
+/// by its `TextLayout` width (`SimpleColoredComponent.doPaintText`). Empty fragments take
 /// no room.
 pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx: &App) -> gpui::Div {
     let theme = cx.theme();
@@ -84,7 +83,7 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
         let font = gpui::Font { weight: fragment.weight, ..base.clone() };
         let size = fragment.size(theme.ui_font_size);
-        let width = f32::from(java_string_width(&fragment.text, &font, size, window));
+        let width = crate::text_metrics::java_text_width(&fragment.text, &font, size, window);
         // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
         // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
         let underline = fragment.underline.then(|| {
@@ -123,7 +122,7 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
         .iter()
         .map(|fragment| {
             let font = gpui::Font { weight: fragment.weight, ..base.clone() };
-            f32::from(java_string_width(&fragment.text, &font, fragment.size(theme.ui_font_size), window))
+            crate::text_metrics::java_text_width(&fragment.text, &font, fragment.size(theme.ui_font_size), window)
         })
         .sum()
 }
@@ -187,7 +186,8 @@ impl ColoredCell {
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        Self::text_x_after(self.ipad.0, self.icon.is_some()) + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + self.ipad.1
+        (Self::text_x_after(self.ipad.0, self.icon.is_some()) + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + self.ipad.1)
+            .ceil()
     }
 }
 

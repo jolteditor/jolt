@@ -296,7 +296,7 @@ impl Render for ToolWindowBalloon {
         let component_width = width + 2. * SHADOW_SIZE;
         let component_height = height + 2. * SHADOW_SIZE;
         let segments = shape(SHADOW_SIZE, SHADOW_SIZE, width, height, pointer);
-        let paint = Paint { fill: Some(fill), stroke: Some(Stroke::new(border, 1.)), normalize: true };
+        let paint = Paint { fill: Some(fill), stroke: Some(Stroke::new(border, 1.)), normalize: crate::java2d::StrokeControl::Default };
         let scale = window.scale_factor();
         let shadow = {
             let mut cached = shown.shadow.borrow_mut();

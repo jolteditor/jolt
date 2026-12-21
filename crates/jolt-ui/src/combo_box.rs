@@ -298,6 +298,16 @@ impl ComboBox {
     /// the insets (3 each side) and the arrow button (`Component.arrowAreaWidth` and the right
     /// inset); at least the minimum width (`ComboBox.minimumSize`, 49) with the left inset and the
     /// arrow button.
+    /// An item's text width as its renderer measures it: a `listCellRenderer` row's text is a
+    /// `SimpleColoredComponent`, as wide as its `TextLayout` rounded up; a label renderer's is a
+    /// `JLabel`, `FontMetrics.stringWidth`.
+    fn text_width(&self, text: &str, font: &gpui::Font, size: gpui::Pixels, window: &Window) -> f32 {
+        match self.renderer {
+            Renderer::ListCellRenderer => crate::text_metrics::java_text_width(text, font, size, window).ceil(),
+            Renderer::Simple | Renderer::Default => f32::from(java_string_width(text, font, size, window)),
+        }
+    }
+
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
         if self.width > 0. {
             return self.width;
@@ -310,7 +320,7 @@ impl ComboBox {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
-        let text = |text: &str| f32::from(java_string_width(text, &font, size, window));
+        let text = |text: &str| self.text_width(text, &font, size, window);
         let display = self
             .items
             .iter()
@@ -525,7 +535,7 @@ impl Render for ComboBox {
         let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
             let secondary = self.secondary.get(index).cloned().flatten()?;
             let item = self.items.get(index)?;
-            Some((secondary, x + f32::from(java_string_width(item, &font, size, window)) + LCR_GAP))
+            Some((secondary, x + self.text_width(item, &font, size, window) + LCR_GAP))
         };
         let text = |text: SharedString, x: f32, baseline: i32, color: Hsla| {
             div()
@@ -734,7 +744,7 @@ impl Render for ComboBox {
                 .items
                 .iter()
                 .enumerate()
-                .map(|(index, item)| icon_width(index) + f32::from(java_string_width(item, &font, size, window)))
+                .map(|(index, item)| icon_width(index) + self.text_width(item, &font, size, window))
                 .fold(0., f32::max);
             let popup_width = (width + 2. * POPUP_SHIFT).max(widest + 2. * POPUP_TEXT_X);
             let hovered = self.hovered.unwrap_or(self.selected);
@@ -806,7 +816,7 @@ fn flat_chevron(x: f32, button_width: f32, height: f32, enabled: bool, cx: &App)
     // `JBInsets.removeFrom(r, insets(1, 0, 1, 1))`, then centered, then the paint's 1 pixel down.
     let x_u = (((button_width - 1. - tw) / 2.).floor() - 1.).floor();
     let y_u = ((height - 2. - th) / 2.).floor() + 1. + 1.;
-    let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: true };
+    let paint = Paint { fill: None, stroke: Some(Stroke::new(color, 1.)), normalize: crate::java2d::StrokeControl::Normalize };
     gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {

@@ -73,9 +73,33 @@ impl Stroke {
 pub struct Paint {
     pub fill: Option<Hsla>,
     pub stroke: Option<Stroke>,
-    /// `RenderingHints.KEY_STROKE_CONTROL` is not `VALUE_STROKE_PURE`: the stroke's points snap to
-    /// the centers of their pixels.
-    pub normalize: bool,
+    /// `RenderingHints.KEY_STROKE_CONTROL`: whether the stroke's points snap to the centers of
+    /// their pixels.
+    pub normalize: StrokeControl,
+}
+
+/// `RenderingHints.KEY_STROKE_CONTROL` as a painter leaves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrokeControl {
+    /// `VALUE_STROKE_PURE`, or a shape that is only filled: never normalized.
+    Pure,
+    /// `VALUE_STROKE_DEFAULT`, the hint a painter that sets none has: normalized at 1x only (see
+    /// [`normalizes`]).
+    Default,
+    /// `VALUE_STROKE_NORMALIZE` set by the painter (`GraphicsUtil.setupAAPainting`): normalized at
+    /// every scale.
+    Normalize,
+}
+
+impl StrokeControl {
+    /// Whether strokes at `scale` device pixels a pixel are normalized.
+    pub fn applies(self, scale: f32) -> bool {
+        match self {
+            StrokeControl::Pure => false,
+            StrokeControl::Default => normalizes(scale),
+            StrokeControl::Normalize => true,
+        }
+    }
 }
 
 /// `Ellipse2D`'s path: from its right middle, four cubic quarters going down first, closed.
@@ -130,6 +154,15 @@ pub fn normalize(v: f32) -> f32 {
     v.floor() + 0.5
 }
 
+/// Whether strokes drawn with the default stroke hint at `scale` device pixels a pixel are
+/// normalized: at 1x only. On a Retina screen the reference build's strokes painted without a
+/// hint stay where their coordinates put them (a stroke 3 device pixels wide at a whole pixel
+/// covers half of each pixel beside its middle two), where at 1x, or with `VALUE_STROKE_NORMALIZE`
+/// set, they move to pixel centers.
+pub fn normalizes(scale: f32) -> bool {
+    scale == 1.
+}
+
 /// Paints `segments` with `paint`, clipped to `clip` (in window coordinates).
 pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let scale = window.scale_factor();
@@ -141,7 +174,7 @@ pub fn paint_path(segments: &[Segment], paint: Paint, clip: Bounds<Pixels>, wind
         return;
     }
     let fill = path_data(segments, scale, (left, top), false);
-    let stroke = path_data(segments, scale, (left, top), paint.normalize);
+    let stroke = path_data(segments, scale, (left, top), paint.normalize.applies(scale));
     let svg = svg_document(&fill, &stroke, width, height, paint, scale);
     let Some(image) = rasterize(svg, width, height, cx) else { return };
     let bounds =
@@ -237,7 +270,7 @@ pub fn render_path(segments: &[Segment], paint: Paint, width: f32, height: f32, 
         return None;
     }
     let fill = path_data(segments, scale, (0., 0.), false);
-    let stroke = path_data(segments, scale, (0., 0.), paint.normalize);
+    let stroke = path_data(segments, scale, (0., 0.), paint.normalize.applies(scale));
     rasterize(svg_document(&fill, &stroke, device_width, device_height, paint, scale), device_width, device_height, cx)
 }
 

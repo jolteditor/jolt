@@ -3860,12 +3860,13 @@ fn paint_tag(
         curve([13.6132, 7.23163, 13.5608, 7.38882, 13.4495, 7.5001]),
         Segment::Close,
     ];
-    let paint = Paint { fill: Some(background), stroke: Some(Stroke::new(color, s).round()), normalize: true };
+    let paint =
+        Paint { fill: Some(background), stroke: Some(Stroke::new(color, s).round()), normalize: jolt_ui::java2d::StrokeControl::Normalize };
     paint_path(&outline, paint, clip, window, cx);
     if dot {
         // `oval(offset, scale, 1, 10.5, 5.5)`.
         let (x, y) = at(10.5 - 1., 5.5 - 1.);
-        let paint = Paint { fill: Some(color), stroke: None, normalize: true };
+        let paint = Paint { fill: Some(color), stroke: None, normalize: jolt_ui::java2d::StrokeControl::Normalize };
         paint_path(&ellipse(x, y, 2. * s, 2. * s), paint, clip, window, cx);
     }
 }
@@ -3986,7 +3987,8 @@ fn paint_graph_row(
     // Java2D's stroke normalization (Marlin's `NormMode.ON_WITH_AA`, `NearestPixelCenter`): each
     // point of the path, across and down, moves to the center of its device pixel before the
     // path is dashed and stroked.
-    let normalize = |c: f32| jolt_ui::java2d::normalize(c * scale) / scale;
+    let normalizes = jolt_ui::java2d::normalizes(scale);
+    let normalize = |c: f32| if normalizes { jolt_ui::java2d::normalize(c * scale) / scale } else { c };
     let color = |id: i32| -> Hsla {
         let (r, g, b) = log_graph::color(id, saturation, brightness);
         gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
