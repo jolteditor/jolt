@@ -275,18 +275,25 @@ impl DatePicker {
     }
 }
 
+/// A raster icon as gpui draws it at `scale`: scaled up to the device pixels by repeating
+/// pixels, as Java2D scales an `ImageIcon` on a Retina screen (nearest neighbor, where gpui would
+/// interpolate), and in gpui's BGRA order.
+pub(crate) fn raster_image(pixels: &image::RgbaImage, scale: f32) -> Arc<RenderImage> {
+    let factor = (scale.round() as u32).max(1);
+    let mut scaled =
+        image::imageops::resize(pixels, pixels.width() * factor, pixels.height() * factor, image::imageops::FilterType::Nearest);
+    for pixel in scaled.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(scaled)]))
+}
+
 /// The picker's icon, and its disabled look through the theme's gray filter
-/// (`LookAndFeel.getDisabledIcon`), as images for gpui.
-fn picker_images(cx: &App) -> Option<(Arc<RenderImage>, Arc<RenderImage>)> {
+/// (`LookAndFeel.getDisabledIcon`), as images for gpui at `scale`.
+fn picker_images(scale: f32, cx: &App) -> Option<(Arc<RenderImage>, Arc<RenderImage>)> {
     let filter = crate::ActiveTheme::theme(cx).gray_filter();
     let decoded = image::load_from_memory_with_format(PICKER_ICON, image::ImageFormat::Png).ok()?.to_rgba8();
-    let to_render = |mut pixels: image::RgbaImage| {
-        // gpui's images are BGRA.
-        for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-    };
+    let to_render = |pixels: image::RgbaImage| raster_image(&pixels, scale);
     let mut gray = decoded.clone();
     for pixel in gray.pixels_mut() {
         let [r, g, b, a] = pixel.0;
@@ -299,7 +306,11 @@ fn picker_images(cx: &App) -> Option<(Arc<RenderImage>, Arc<RenderImage>)> {
 impl Render for DatePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (field_width, button_width) = Self::preferred_width(self.date.unwrap_or_default(), window, cx);
-        let images = window.use_keyed_state("date-picker-images", cx, |_, cx| picker_images(cx)).read(cx).clone();
+        let scale = window.scale_factor();
+        let images = window
+            .use_keyed_state(gpui::ElementId::Name(format!("date-picker-images-{scale}").into()), cx, |_, cx| picker_images(scale, cx))
+            .read(cx)
+            .clone();
         let image = images.map(|(enabled, disabled)| if self.enabled { enabled } else { disabled });
         let bounds = self.bounds.clone();
         div()

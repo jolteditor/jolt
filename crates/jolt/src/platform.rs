@@ -24,6 +24,8 @@ pub struct JoltPlatform {
 
 impl JoltPlatform {
     pub fn new(inner: Rc<dyn Platform>) -> Self {
+        // The UI's text metrics depend on the default screen, as IntelliJ sets them up at start.
+        jolt_ui::fonts::detect_ui_fractional_metrics();
         let text_system = Arc::new(jolt_ui::integer_metrics::IntegerMetricsTextSystem::new(inner.text_system()));
         Self { inner, text_system }
     }

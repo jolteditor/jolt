@@ -69,7 +69,8 @@ pub struct CalendarPane {
     /// The date was set to none (`explicitDateSetToNullFlag`).
     explicit_none: bool,
     focus: FocusHandle,
-    icons: Option<[Arc<RenderImage>; 4]>,
+    /// The navigation icons and the scale they were made for.
+    icons: Option<(f32, Option<[Arc<RenderImage>; 4]>)>,
     /// The year the month label was sized for (`setPreferredLabelSize` runs as the panel is made).
     label_year: i32,
 }
@@ -103,12 +104,14 @@ fn skip_before(base: NaiveDate) -> u32 {
     (first.weekday().num_days_from_monday() + 7 - FIRST_DAY.num_days_from_monday()) % 7
 }
 
-fn decode(png: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut pixels = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+fn decode(png: &[u8], scale: f32) -> Option<Arc<RenderImage>> {
+    let pixels = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+    Some(crate::date_picker::raster_image(&pixels, scale))
+}
+
+/// The navigation buttons' icons at `scale`.
+fn icons(scale: f32) -> Option<[Arc<RenderImage>; 4]> {
+    Some([decode(BACK_FAST, scale)?, decode(BACK, scale)?, decode(FORWARD, scale)?, decode(FORWARD_FAST, scale)?])
 }
 
 /// The sizes the pane lays out with, from its fonts.
@@ -189,14 +192,13 @@ fn grid_cells(available: f32, count: i32, gap: f32) -> (f32, f32) {
 impl CalendarPane {
     pub fn new(date: Option<NaiveDate>, cx: &mut Context<Self>) -> Self {
         let base = date.unwrap_or_else(|| chrono::Local::now().date_naive());
-        let icons = (|| Some([decode(BACK_FAST)?, decode(BACK)?, decode(FORWARD)?, decode(FORWARD_FAST)?]))();
         Self {
             date,
             base,
             focus_date: focus_for(date, base),
             explicit_none: date.is_none(),
             focus: cx.focus_handle(),
-            icons,
+            icons: None,
             label_year: base.year(),
         }
     }
@@ -353,7 +355,11 @@ impl Render for CalendarPane {
         let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..regular.clone() };
 
         // `ClassicCalendarPanel`: the label's cell takes the room the buttons leave.
-        let icons = self.icons.clone();
+        let scale = window.scale_factor();
+        if self.icons.as_ref().is_none_or(|(made, _)| *made != scale) {
+            self.icons = Some((scale, icons(scale)));
+        }
+        let icons = self.icons.clone().and_then(|(_, icons)| icons);
         let view = cx.entity().downgrade();
         let nav = |id: &'static str, index: usize, months: i32, small: bool| {
             let view = view.clone();

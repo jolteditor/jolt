@@ -1,5 +1,6 @@
 //! UI text laid out the way Java2D lays it out with integer font metrics (`FRACTIONALMETRICS_OFF`,
-//! which IntelliJ's UI uses): each glyph advances by its advance rounded to whole pixels, so
+//! which IntelliJ's UI uses on a default screen at 1x; on a Retina one it uses fractional ones,
+//! see `fonts::detect_ui_fractional_metrics`): each glyph advances by its advance rounded to whole pixels, so
 //! Inter's "9888 results" at 13 is 79 pixels wide where its exact advances sum to 77.6. gpui places
 //! glyphs at their exact advances, leaving long UI strings several pixels narrower than IntelliJ's.
 //!
@@ -32,6 +33,9 @@ enum Metrics {
     Integer,
     /// `FRACTIONALMETRICS_ON`: the exact advances.
     Fractional,
+    /// The UI's text with fractional metrics (a Retina default screen): the exact advances, the
+    /// line as wide as Swing lays it out, `FontMetrics.stringWidth`'s rounded sum.
+    UiFractional,
 }
 
 pub struct IntegerMetricsTextSystem {
@@ -57,11 +61,18 @@ impl IntegerMetricsTextSystem {
         units
     }
 
-    /// The glyph's parameters, unsmoothed (no dilation) for a font of image text.
+    /// The glyph's parameters as Java2D draws it: unsmoothed (no dilation) for a font of image
+    /// text; and UI text on a screen above 1x without dilation and on the whole device pixel its
+    /// position falls in (Java2D draws a glyph's image at its position's device pixel, where gpui
+    /// would shift it by a fraction of one).
     fn smoothing(&self, params: &RenderGlyphParams) -> RenderGlyphParams {
         let mut params = params.clone();
         if self.image_fonts.read().unwrap().contains(&params.font_id) {
             params.dilation = 0;
+        }
+        if params.scale_factor > 1. && self.ui_fonts.read().unwrap().contains_key(&params.font_id) {
+            params.dilation = 0;
+            params.subpixel_variant.x = 0;
         }
         params
     }
@@ -73,7 +84,7 @@ impl IntegerMetricsTextSystem {
         let advance = advance / self.units_per_em(font_id) * f32::from(font_size);
         match metrics {
             Metrics::Integer => (advance + 0.5).floor(),
-            Metrics::Fractional => advance,
+            Metrics::Fractional | Metrics::UiFractional => advance,
         }
     }
 }
@@ -98,7 +109,8 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
             self.image_fonts.write().unwrap().insert(id);
         }
         let metrics = if features == ui_font_features() {
-            Some(Metrics::Integer)
+            // The UI's metrics (`fonts::ui_fractional_metrics`).
+            Some(if crate::fonts::ui_fractional_metrics() { Metrics::UiFractional } else { Metrics::Integer })
         } else if features == fractional_ui_font_features() {
             Some(Metrics::Fractional)
         } else {
@@ -158,9 +170,14 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
         }
         let metrics_at =
             |index: usize| ui_ranges.iter().find(|&&(start, end, _)| (start..end).contains(&index)).map(|&(_, _, metrics)| metrics);
-        advance_layout(layout, |font_id, glyph_id, index| {
+        let all_ui_fractional = ui_ranges.iter().all(|&(_, _, metrics)| metrics == Metrics::UiFractional);
+        let mut layout = advance_layout(layout, |font_id, glyph_id, index| {
             metrics_at(index).map(|metrics| self.advance(font_id, glyph_id, font_size, metrics))
-        })
+        });
+        if all_ui_fractional && ui_ranges.iter().map(|&(start, end, _)| end - start).sum::<usize>() == text.len() {
+            layout.width = px((f32::from(layout.width) + 0.5).floor());
+        }
+        layout
     }
 
     fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {

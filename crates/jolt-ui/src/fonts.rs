@@ -140,6 +140,40 @@ pub fn load(cx: &App) {
     }
 }
 
+/// Whether UI text is laid out with fractional metrics: the IDE's `KEY_FRACTIONALMETRICS` UI
+/// default, set once at startup (see [`detect_ui_fractional_metrics`]).
+static UI_FRACTIONAL_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether UI text uses fractional metrics (see [`detect_ui_fractional_metrics`]).
+pub fn ui_fractional_metrics() -> bool {
+    UI_FRACTIONAL_METRICS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `AppUIUtil.getAdjustedFractionalMetricsValue`, as `LafManagerImpl` puts it in the UI defaults:
+/// on macOS, integer metrics when the default screen is at a scale of 1, else
+/// `UISettings.getPreferredFractionalMetricsValue` (on from Catalina); elsewhere the preferred
+/// value, which is off unless the runtime is given a subpixel resolution
+/// (`FontSubpixelResolution.ENABLED`). Decided before any text is laid out, as the look and
+/// feel is set up as the IDE starts.
+pub fn detect_ui_fractional_metrics() {
+    let scale = default_screen_scale();
+    UI_FRACTIONAL_METRICS.store(scale.is_some_and(|scale| scale != 1.), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The default screen's scale (`GraphicsEnvironment.getDefaultScreenDevice`, the main display on
+/// macOS: the first of `NSScreen.screens`).
+#[cfg(target_os = "macos")]
+fn default_screen_scale() -> Option<f64> {
+    let marker = objc2::MainThreadMarker::new()?;
+    let screens = objc2_app_kit::NSScreen::screens(marker);
+    screens.firstObject().map(|screen| screen.backingScaleFactor())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn default_screen_scale() -> Option<f64> {
+    None
+}
+
 /// The OpenType features of UI text. Java2D lays out text without any (no kerning, ligatures or
 /// contextual alternates) unless a font asks for them, and IntelliJ's UI fonts don't.
 pub fn ui_font_features() -> gpui::FontFeatures {

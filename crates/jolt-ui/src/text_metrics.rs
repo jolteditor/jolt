@@ -99,24 +99,29 @@ impl FontMetrics {
     }
 }
 
-/// `FontMetrics.stringWidth` with the integer text metrics IntelliJ's UI uses
-/// (`FRACTIONALMETRICS_OFF`): each glyph's advance rounded to whole pixels, then summed. Inter's
-/// "9888 results" at 13 is 8+8+8+8+4+5+8+7+8+3+5+7 = 79, where its exact advances sum to 77.6.
+/// `FontMetrics.stringWidth` with the metrics IntelliJ's UI uses. With integer metrics
+/// (`FRACTIONALMETRICS_OFF`, a default screen at 1x on macOS) each glyph's advance is rounded to
+/// whole pixels, then summed: Inter's "9888 results" at 13 is 8+8+8+8+4+5+8+7+8+3+5+7 = 79, where
+/// its exact advances sum to 77.6. With fractional ones (a Retina default screen,
+/// `fonts::ui_fractional_metrics`) the exact advances are summed and the sum rounded
+/// (`FontDesignMetrics.stringWidth`).
 pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
     let id = window.text_system().resolve_font(font);
-    px(text.chars().map(|ch| java_char_width(ch, id, font, size, window)).sum())
+    let width: f32 = text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum();
+    px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
 }
 
-/// A character's advance as `FontMetrics.charWidth` gives it with integer metrics: the font's
-/// glyph, or for a character the font has no glyph for, the glyph of the font the platform
-/// substitutes (Java asks CoreText on macOS: Inter has no glyph for the mnemonic marker
-/// U+001B, for which CoreText picks Hiragino Sans), rounded to whole pixels.
-fn java_char_width(ch: char, id: gpui::FontId, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> f32 {
+/// A character's advance in a line of UI text: as `FontMetrics.charWidth` gives it with integer
+/// metrics, its glyph's advance rounded to whole pixels; with fractional ones, exact. The glyph is
+/// the font's, or for a character the font has no glyph for, the glyph of the font the platform
+/// substitutes (Java asks CoreText on macOS: Inter has no glyph for the mnemonic marker U+001B,
+/// for which CoreText picks Hiragino Sans).
+fn java_char_advance(ch: char, id: gpui::FontId, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> f32 {
     let exact = match window.text_system().advance(id, size, ch) {
         Ok(advance) => f32::from(advance.width),
         Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
     };
-    (exact + 0.5).floor()
+    if crate::fonts::ui_fractional_metrics() { exact } else { (exact + 0.5).floor() }
 }
 
 #[cfg(target_os = "macos")]
@@ -217,8 +222,8 @@ mod fallback {
     }
 }
 
-/// `GlyphVector.getPixelBounds` with integer metrics: the text's ink, each glyph where the rounded
-/// advances before it end, rounded out to whole pixels; y down from the baseline. None for text
+/// `GlyphVector.getPixelBounds` with the UI's metrics: the text's ink, each glyph where the
+/// advances before it end (rounded ones with integer metrics), rounded out to whole pixels; y down from the baseline. None for text
 /// without ink.
 pub fn pixel_bounds(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Option<gpui::Bounds<f32>> {
     let text_system = window.text_system();
@@ -237,7 +242,7 @@ pub fn pixel_bounds(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::
             top = top.min(-(gy + f32::from(glyph.size.height)));
             bottom = bottom.max(-gy);
         }
-        x += java_char_width(ch, id, font, size, window);
+        x += java_char_advance(ch, id, font, size, window);
     }
     (left <= right).then(|| {
         let (left, top) = (left.floor(), top.floor());
