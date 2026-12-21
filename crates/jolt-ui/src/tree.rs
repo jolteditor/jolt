@@ -1627,6 +1627,8 @@ impl<T: TreeId> Tree<T> {
                         .size_full(),
                 )
             })
+            // The tree's hover is the mouse's (`TreeHoverListener`): a key press leaves it.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 // A popup's selection follows the mouse.
                 if *hovered && this.popup && this.selected.as_ref() != Some(&hover_id) {

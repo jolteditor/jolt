@@ -152,6 +152,7 @@ const MIN_TOOLBAR_WIDTH: f32 = 16. + 2. * jolt_ui::action_toolbar::INSET_X;
 /// A commit's reference label (`GitRefManager.groupForTable` in the default compact view, tag
 /// names hidden): the group's name, empty for tags, and the colors of its tags, one per type of
 /// reference, twice for a type with several (`SimpleRefGroup.getColors`).
+#[derive(Clone)]
 struct RefLabel {
     name: String,
     colors: Vec<RefColor>,
@@ -302,18 +303,26 @@ pub struct GitLogView {
     selecting: Option<bool>,
     /// The row under the pointer (`TableHoverListener`, `getHoveredRow`).
     hovered_row: Option<usize>,
-    /// The cell under the mouse (its row and view column), where it is in the window, and the
-    /// hint showing the rest of it when it is cut off (`TableExpandableItemsHandler`), with the
-    /// cell it expands and that cell's preferred width.
-    hovered_cell: Option<(usize, usize)>,
-    /// The hovered cell's bounds at its last paint, with the cell they belong to: until the newly
-    /// hovered cell paints, the bounds are the cell hovered before.
-    hovered_cell_bounds: std::rc::Rc<std::cell::Cell<Option<((usize, usize), gpui::Bounds<Pixels>)>>>,
+    /// The cell the expandable items handler shows the rest of when it is cut off
+    /// (`TableExpandableItemsHandler`'s `myKey`, its row and view column): the cell under the
+    /// mouse, or the selected cell when the selection changes. Then where it is in the window,
+    /// and the cell the hint expands with that cell's preferred width.
+    expandable_key: Option<(usize, usize)>,
+    /// The key cell's bounds at its last paint, with the cell they belong to: until a new key
+    /// cell paints, the bounds are the one before's.
+    expandable_key_bounds: std::rc::Rc<std::cell::Cell<Option<((usize, usize), gpui::Bounds<Pixels>)>>>,
     expandable: jolt_ui::expandable_items::ExpandableItems,
     expanded_cell: Option<(usize, usize, f32)>,
     /// The expandable items handler turned off (`setEnabled(false)`) by the labels' tooltip, until
     /// the next mouse move turns it back on (`MyMouseAdapter.mouseMoved`, `mouseExited`).
     expandable_disabled: bool,
+    /// The column selection's lead (`JTable.changeSelection` sets it to the clicked column), which
+    /// with one selected row makes the selected cell.
+    selected_column: Option<usize>,
+    /// The row selection changed since the handler last saw it (`ListSelectionListener`), and
+    /// whether the table was focused at the last render, for its focus listener.
+    selection_unseen: bool,
+    table_was_focused: bool,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
     table_scroll: UniformListScrollHandle,
@@ -580,11 +589,14 @@ impl GitLogView {
             shown: Vec::new(),
             selecting: None,
             hovered_row: None,
-            hovered_cell: None,
-            hovered_cell_bounds: Default::default(),
+            expandable_key: None,
+            expandable_key_bounds: Default::default(),
             expandable: Default::default(),
             expanded_cell: None,
             expandable_disabled: false,
+            selected_column: None,
+            selection_unseen: false,
+            table_was_focused: false,
             table_focus: cx.focus_handle(),
             table_scroll: table_scroll.clone(),
             table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx),
@@ -1559,6 +1571,7 @@ impl GitLogView {
     fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
         if self.selection != selection {
             self.selection = selection;
+            self.selection_unseen = true;
             cx.notify();
         }
         self.selection_changed(cx);
@@ -2557,6 +2570,13 @@ impl GitLogView {
             Some(jolt_ui::table_header::Change::Moved { from, to }) => {
                 let column = self.columns.remove(from);
                 self.columns.insert(to, column);
+                // `DefaultTableColumnModel.moveColumn`: the column selection moves with its column.
+                self.selected_column = self.selected_column.map(|lead| match lead {
+                    lead if lead == from => to,
+                    lead if from < lead && lead <= to => lead - 1,
+                    lead if to <= lead && lead < from => lead + 1,
+                    lead => lead,
+                });
             }
             None => {}
         }
@@ -2607,30 +2627,72 @@ impl GitLogView {
         let cell = (index, view);
         let next = if hovered {
             Some(cell)
-        } else if self.hovered_cell == Some(cell) {
+        } else if self.expandable_key == Some(cell) {
             None
         } else {
             return;
         };
-        if next == self.hovered_cell {
+        if next == self.expandable_key {
             return;
         }
-        self.hovered_cell = next;
-        self.hide_expanded(cx);
+        self.expandable_selection_change(next, true, window, cx);
+    }
+
+    /// `handleSelectionChange`: no key, or one the handler can't take (turned off, or the table
+    /// unfocused when only a focused table takes it), hides the hint; a new key hides the old
+    /// one's; then after `SHOW_DELAY` the key's hint shows, drawn afresh.
+    fn expandable_selection_change(
+        &mut self,
+        key: Option<(usize, usize)>,
+        process_if_unfocused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // `isHandleSelectionEnabled`.
+        let enabled = !self.expandable_disabled && (process_if_unfocused || self.table_focus.is_focused(window));
+        if key.is_none() || !enabled {
+            self.expandable_key = None;
+            self.hide_expanded(cx);
+            return;
+        }
+        if key != self.expandable_key {
+            self.hide_expanded(cx);
+        }
+        self.expandable_key = key;
         self.schedule_expanded(window, cx);
+    }
+
+    /// `TableExpandableItemsHandler`'s selection listener (`updateSelection`): the selected cell,
+    /// when one row and one column are selected, as the key, for a focused table only; and its
+    /// focus listener: losing focus hides the hint (`onFocusLost`), gaining it shows the key's
+    /// again (`updateCurrentSelection`).
+    fn expandable_track_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.table_focus.is_focused(window);
+        if focused != std::mem::replace(&mut self.table_was_focused, focused) {
+            if focused {
+                self.expandable_selection_change(self.expandable_key, true, window, cx);
+            } else {
+                self.expandable_key = None;
+                self.hide_expanded(cx);
+            }
+        }
+        if std::mem::take(&mut self.selection_unseen) {
+            let key = self.selection.single_row().zip(self.selected_column);
+            self.expandable_selection_change(key, false, window, cx);
+        }
     }
 
     /// `handleSelectionChange`'s `updateAlarm`: the hovered cell's hint after `SHOW_DELAY`, if the
     /// mouse is still over it then.
     fn schedule_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.hovered_cell;
+        let next = self.expandable_key;
         if next.is_none() {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(jolt_ui::expandable_items::SHOW_DELAY).await;
             this.update_in(cx, |this, window, cx| {
-                if this.hovered_cell == next {
+                if this.expandable_key == next {
                     this.show_expanded(window, cx);
                 }
             })
@@ -2931,19 +2993,19 @@ impl GitLogView {
     /// `doHandleSelectionChange`: the hint for the hovered cell when it is cut off, while the
     /// window is active (`noIntersections`) and no column is dragged or resized.
     fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((index, view)) = self.hovered_cell else { return };
+        let Some((index, view)) = self.expandable_key else { return };
         // `isHandleSelectionEnabled`: not while the labels' tooltip has turned the handler off.
         if self.expandable_disabled {
             return;
         }
         // `getCellRect`: the hovered cell's own bounds. Until it has painted, those recorded are
         // another cell's, so the hint waits for the next frame.
-        let bounds = match self.hovered_cell_bounds.get() {
+        let bounds = match self.expandable_key_bounds.get() {
             Some((cell, bounds)) if cell == (index, view) => bounds,
             _ => {
-                let next = self.hovered_cell;
+                let next = self.expandable_key;
                 cx.on_next_frame(window, move |this, window, cx| {
-                    if this.hovered_cell == next {
+                    if this.expandable_key == next {
                         this.show_expanded(window, cx);
                     }
                 });
@@ -2970,10 +3032,10 @@ impl GitLogView {
         }
         self.expanded_cell = Some((index, view, width));
         let background = self.row_background(index, window, cx);
-        let log = cx.entity().downgrade();
-        let painter: jolt_ui::expandable_items::ItemPainter = std::rc::Rc::new(move |window, cx| {
-            log.upgrade().map_or_else(|| div().into_any_element(), |log| log.read(cx).render_cell(index, view, Some(width), window, cx))
-        });
+        // The cell as it is now, drawn by the hint without reading the log.
+        let data = self.cell_data(index, view, window, cx);
+        let painter: jolt_ui::expandable_items::ItemPainter =
+            std::rc::Rc::new(move |window, cx| render_cell_data(&data, Some(width), window, cx));
         self.expandable.show(item, background, painter, window, cx);
         cx.notify();
     }
@@ -3012,6 +3074,63 @@ impl GitLogView {
     /// preferred width, `ExpandedItemRendererComponentWrapper`), the content keeps that width
     /// rather than the cell's, its labels after its text.
     fn render_cell(&self, index: usize, view: usize, expanded: Option<f32>, window: &Window, cx: &App) -> AnyElement {
+        render_cell_data(&self.cell_data(index, view, window, cx), expanded, window, cx)
+    }
+
+    /// What a cell's renderer draws, taken from the log: the hint draws a copy of it, so that its
+    /// window never reads the log (GPUI runs an entity's window updates in the window that last
+    /// drew it).
+    fn cell_data(&self, index: usize, view: usize, window: &Window, cx: &App) -> CellData {
+        let commit = self.commits[index].clone();
+        let graph = self.graph.get(index).cloned();
+        // `FromNodeIds.isSelected`: a node in the selection, an edge with both ends in it.
+        let graph_selected = graph.as_ref().map_or((false, Vec::new()), |graph| {
+            let selected = &self.graph_selection;
+            let edges = graph.edges.iter().map(|edge| selected.contains(&edge.nodes.0) && selected.contains(&edge.nodes.1)).collect();
+            (selected.contains(&index), edges)
+        });
+        let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.recommended_width));
+        CellData {
+            view,
+            count: self.columns.len(),
+            column: self.columns[view],
+            is_head: self.head.as_deref() == Some(commit.hash.as_str()),
+            row_background: self.row_background(index, window, cx),
+            is_me: self.highlights_author(&commit),
+            subject_matches: self
+                .highlight
+                .as_ref()
+                .map(|filter| filter.matching_ranges(&commit.subject))
+                .filter(|ranges| !ranges.is_empty()),
+            label: self.ref_label(&commit.hash),
+            graph,
+            graph_selected,
+            graph_width,
+            commit,
+        }
+    }
+}
+
+/// A cell's content, as `GitLogView::cell_data` takes it.
+#[derive(Clone)]
+struct CellData {
+    view: usize,
+    count: usize,
+    column: LogColumn,
+    commit: Commit,
+    graph: Option<GraphRow>,
+    graph_selected: (bool, Vec<bool>),
+    graph_width: f32,
+    is_head: bool,
+    row_background: Hsla,
+    is_me: bool,
+    subject_matches: Option<Vec<std::ops::Range<usize>>>,
+    label: Option<RefLabel>,
+}
+
+/// `GitLogView::render_cell` for a cell's data.
+fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &Window, cx: &App) -> AnyElement {
+    {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
@@ -3020,25 +3139,14 @@ impl GitLogView {
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
         let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
         let now = Local::now();
-        let columns = &self.columns;
-        let count = columns.len();
-        let commit = &self.commits[index];
-        let graph = self.graph.get(index).cloned();
-        // `FromNodeIds.isSelected`: a node in the selection, an edge with both ends in it.
-        let graph_selected = graph.as_ref().map_or((false, Vec::new()), |graph| {
-            let selected = &self.graph_selection;
-            let edges = graph.edges.iter().map(|edge| selected.contains(&edge.nodes.0) && selected.contains(&edge.nodes.1)).collect();
-            (selected.contains(&index), edges)
-        });
+        let (view, count, commit) = (data.view, data.count, &data.commit);
+        let graph = data.graph.clone();
+        let graph_selected = data.graph_selected.clone();
         // `SimpleGraphCellPainter.MARK_COLOR`: `JBColor.BLACK`, the label's foreground in dark themes.
         let mark = if theme.is_dark() { theme.color_or("Label.foreground", 0xBBBBBB) } else { gpui::black() };
-        let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.recommended_width));
-        let is_head = self.head.as_deref() == Some(commit.hash.as_str());
+        let (graph_width, is_head, row_background, is_me) = (data.graph_width, data.is_head, data.row_background, data.is_me);
         let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
-        let row_background = self.row_background(index, window, cx);
-        let is_me = self.highlights_author(commit);
-        let subject_matches =
-            self.highlight.as_ref().map(|filter| filter.matching_ranges(&commit.subject)).filter(|ranges| !ranges.is_empty());
+        let subject_matches = data.subject_matches.clone();
 
         let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
         let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
@@ -3060,7 +3168,7 @@ impl GitLogView {
             Some(width) => inner.w(px(width - left_pad - right_pad)),
             None => inner.right(px(right_pad)),
         };
-        match columns[view] {
+        match data.column {
             // `GraphCommitCellRenderer`: the graph, the subject after it, the labels at
             // the end.
             LogColumn::Commit => inner
@@ -3116,13 +3224,15 @@ impl GitLogView {
                         .child(commit.subject.clone())
                         .into_any_element(),
                 })
-                .children(self.ref_label(&commit.hash).map(|label| render_label(label, row_background, window, cx)))
+                .children(data.label.clone().map(|label| render_label(label, row_background, window, cx)))
                 .into_any_element(),
             LogColumn::Author => inner.child(text(author_presentation(commit).into(), is_me)).into_any_element(),
             LogColumn::Date => inner.child(text(pretty_date(commit.author_time, &now).into(), false)).into_any_element(),
         }
     }
+}
 
+impl GitLogView {
     fn render_rows(&self, range: std::ops::Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
@@ -3170,6 +3280,8 @@ impl GitLogView {
                 let mut row = div()
                     .id(("log-row", index))
                     .group(group.clone())
+                    // The table's hover is the mouse's (`TableHoverListener`): a key press leaves it.
+                    .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         // Leaving a row clears the hover only if no other row has taken it.
                         let row = hovered.then_some(index);
@@ -3203,10 +3315,13 @@ impl GitLogView {
                         .relative()
                         .h_full()
                         .overflow_hidden()
+                        // The expandable items handler follows the mouse alone: a key press leaves
+                        // the cell under it its key.
+                        .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                         .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.cell_hovered(index, view, *hovered, window, cx)))
                         // Where the hovered cell is, for its hint.
-                        .when(self.hovered_cell == Some((index, view)), |cell| {
-                            let bounds = self.hovered_cell_bounds.clone();
+                        .when(self.expandable_key == Some((index, view)), |cell| {
+                            let bounds = self.expandable_key_bounds.clone();
                             cell.child(
                                 canvas(move |area, _, _| bounds.set(Some(((index, view), area))), |_, _, _, _| {})
                                     .absolute()
@@ -3286,6 +3401,13 @@ impl GitLogView {
                         // shortcut key toggles its row, Shift extends from the anchor.
                         let toggle = event.modifiers.secondary(cx);
                         this.selecting = Some(toggle);
+                        // `changeSelection` also selects the pressed column.
+                        let (specs, _) = this.column_specs(window, cx);
+                        let origin = this.table_scroll.0.borrow().base_handle.bounds().origin;
+                        let column = jolt_ui::table_header::column_at(&specs, f32::from(event.position.x - origin.x));
+                        if std::mem::replace(&mut this.selected_column, column) != column {
+                            this.selection_unseen = true;
+                        }
                         this.change_selection(index, toggle, event.modifiers.shift, cx);
                     }),
                 )
@@ -3356,7 +3478,6 @@ impl GitLogView {
         } else {
             None
         };
-        let dragging = self.header_drag.gesture().is_some();
         // `VcsLogMainGraphTable.updateEmptyText`, in the table's `StatusText` above the center:
         // "Loading commits…" while the log loads (`MyProgressListener`); with no commits and no
         // filters, Commit Local Changes and its shortcut; with no commit matching the filters,
@@ -3496,8 +3617,10 @@ impl GitLogView {
                     .w(px(2. * jolt_ui::table_header::RESIZE_AREA))
                     .cursor(gpui::CursorStyle::ResizeLeftRight)
             }))
-            // While a column is dragged, the pointer is followed past the table too.
-            .when(dragging, |table| {
+            // A column's drag follows the pointer past the table too. Listened for whenever the
+            // table draws, not only once a frame has drawn with a drag under way: a quick click
+            // (a trackpad tap) releases before the next frame, and the drag would never end.
+            .map(|table| {
                 table.child(
                     gpui::canvas(
                         |_, _, _| {},
@@ -3762,6 +3885,7 @@ impl Render for GitLogView {
             let text = self.error.clone().unwrap_or_else(|| "No commits".into());
             return div().size_full().flex().items_center().justify_center().text_color(info).child(text).into_any_element();
         }
+        self.expandable_track_selection(window, cx);
         let strip = self.render_strip(cx);
         let branches = self.render_branches(cx);
         let filters = self.render_filters(window, cx);

@@ -316,6 +316,90 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
     let _ = (shadow, click_through, cx);
 }
 
+/// Makes a newly opened popup window unable to take focus (`MovablePopup`'s window, whose
+/// `setFocusableWindowState` stays false): a click on it leaves the owner the key window, so the
+/// owner keeps its active look and its focus. GPUI's windows can all become key: the window is
+/// marked, and its class answers `canBecomeKeyWindow` and `canBecomeMainWindow` with NO for a
+/// marked window, as it did before for the others.
+pub(crate) fn make_unfocusable(window: &Window) {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = Platform::view(window).and_then(|v| v.window()) {
+        unfocusable::mark(objc2::rc::Retained::as_ptr(&native) as *mut objc2::runtime::AnyObject);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod unfocusable {
+    use objc2::ffi;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::sel;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    type CanBecome = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+
+    /// The key of the mark, an associated object (the window itself, not retained), which goes
+    /// with the window.
+    static MARK: u8 = 0;
+    /// Each patched class's own implementation, by the class's and the selector's addresses.
+    static ORIGINAL: Mutex<Option<HashMap<(usize, usize), usize>>> = Mutex::new(None);
+
+    fn mark_key() -> *const std::ffi::c_void {
+        &MARK as *const u8 as *const std::ffi::c_void
+    }
+
+    unsafe extern "C-unwind" fn can_become(this: *mut AnyObject, sel: Sel) -> Bool {
+        // SAFETY: AppKit asks a live window, on the main thread.
+        unsafe {
+            if !ffi::objc_getAssociatedObject(this, mark_key()).is_null() {
+                return Bool::NO;
+            }
+            // The original of the nearest patched class (a subclass, such as one KVO makes,
+            // inherits the replacement).
+            let original = ORIGINAL.lock().ok().and_then(|originals| {
+                let originals = originals.as_ref()?;
+                let mut class = ffi::object_getClass(this);
+                while !class.is_null() {
+                    if let Some(&imp) = originals.get(&(class as usize, sel.name().as_ptr() as usize)) {
+                        return Some(imp);
+                    }
+                    class = ffi::class_getSuperclass(class);
+                }
+                None
+            });
+            match original {
+                Some(imp) => std::mem::transmute::<usize, CanBecome>(imp)(this, sel),
+                None => Bool::YES,
+            }
+        }
+    }
+
+    pub(super) fn mark(window: *mut AnyObject) {
+        // SAFETY: a live window, on the main thread; the replacement keeps the methods'
+        // signature (their type encoding is the originals').
+        unsafe {
+            ffi::objc_setAssociatedObject(window, mark_key(), window, ffi::OBJC_ASSOCIATION_ASSIGN);
+            let class = ffi::object_getClass(window) as *mut AnyClass;
+            let replacement: Imp = std::mem::transmute::<CanBecome, Imp>(can_become);
+            let Ok(mut originals) = ORIGINAL.lock() else { return };
+            let originals = originals.get_or_insert_with(HashMap::new);
+            for sel in [sel!(canBecomeKeyWindow), sel!(canBecomeMainWindow)] {
+                let key = (class as usize, sel.name().as_ptr() as usize);
+                if originals.contains_key(&key) {
+                    continue;
+                }
+                let method = ffi::class_getInstanceMethod(class, sel);
+                let Some(original) = ffi::method_getImplementation(method) else { continue };
+                // An inherited replacement already goes through the superclass's original.
+                if original as usize != replacement as usize {
+                    originals.insert(key, original as usize);
+                    ffi::class_replaceMethod(class, sel, replacement, ffi::method_getTypeEncoding(method));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 impl Platform {
     fn new(source: &Window, cx: &App) -> Option<Self> {

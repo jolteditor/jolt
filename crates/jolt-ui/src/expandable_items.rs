@@ -200,9 +200,21 @@ impl ExpandableItems {
     }
 
     /// `doHandleSelectionChange` and `calcToolTipDetails`: the hint for `item` in `owner`, drawn by
-    /// `painter` over `background`, or none when the item isn't cut off.
+    /// `painter` over `background`, or none when the item isn't cut off. The painter shouldn't
+    /// read the owner's entities: GPUI would then run their window updates in the hint's window.
     pub fn show(&mut self, item: ExpandedItem, background: Hsla, painter: ItemPainter, owner: &Window, cx: &mut App) {
+        // The hint showing for the same item is drawn afresh (`createPopupContent` makes a new
+        // image), with the background the item has now, such as once its row is selected.
         if self.shows(&item) {
+            if let Some(handle) = self.window.as_ref().and_then(|(slot, _)| slot.get()) {
+                handle
+                    .update(cx, |hint, _, cx| {
+                        hint.background = background;
+                        hint.painter = painter;
+                        cx.notify();
+                    })
+                    .ok();
+            }
             return;
         }
         self.hide(cx);
@@ -242,6 +254,8 @@ impl ExpandableItems {
             // leaves out the rim the window server draws around a shadowed window; the hint's
             // own border is painted in its content, open at the cell's side.
             crate::drag_image::make_popup(window, None, false, false, cx);
+            // `MovablePopup`'s window isn't focusable: a click on the hint leaves the owner active.
+            crate::drag_image::make_unfocusable(window);
             let arc = item.arc;
             cx.new(|_| Hint { painter, shift, item_size, background, arc, owner: owner_handle, origin_in_owner })
         });
