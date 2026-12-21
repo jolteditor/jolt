@@ -187,6 +187,7 @@ impl ProjectView {
             title: "File Nesting".into(),
             content: content.clone().into(),
             content_size: size(width.max(table.width), height + table.height + form_layout::COMPONENT_GAP),
+            content_min_size: None,
             content_border: true,
             help: true,
             do_not_ask: None,

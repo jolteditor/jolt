@@ -377,7 +377,8 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         })
     }
 
-    /// `handleMouseEvent`: the item under the mouse, if another, becomes the key.
+    /// `handleMouseEvent`, on each move over the owner: the item under the mouse, if another,
+    /// becomes the key.
     pub fn mouse_key<V: 'static>(
         &mut self,
         key: Option<K>,
@@ -427,8 +428,9 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         .detach();
     }
 
-    /// The owner's focus listener: losing the focus hides the hint (`onFocusLost`), gaining it
-    /// shows the key's again (`updateCurrentSelection`).
+    /// The owner's focus listener: losing the focus, or its window losing it, hides the hint
+    /// (`onFocusLost`, `MovablePopup.onAncestorFocusLost`), gaining it shows the key's again
+    /// (`updateCurrentSelection`). `focused` is the owner's focus in an active window.
     pub fn focus_changed<V: 'static>(
         &mut self,
         focused: bool,
@@ -468,7 +470,10 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
                 return;
             }
         };
+        // `MovablePopup`'s window focus listener: the owner's window inactive, the hint hides and
+        // the key goes (`onAncestorFocusLost`).
         if !window.is_window_active() {
+            this.hide_hint(cx);
             return;
         }
         let shown = details(view, &key, bounds, window, cx).filter(|details| details.item.is_cut_off());

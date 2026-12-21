@@ -1406,7 +1406,7 @@ impl<T: TreeId> Tree<T> {
     /// the lead row the key when it is the only one selected (`updateSelection`), for a focused
     /// tree only; and the focus's.
     fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.focus_handle.is_focused(window);
+        let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         let count = self.selected.iter().count() + self.also_selected.len();
         let seen = (self.selected.clone(), count, self.rows_generation);
@@ -1638,6 +1638,14 @@ impl<T: TreeId> Tree<T> {
             .children(self.expandable.bounds_recorder(&row.id))
             // The tree's hover is the mouse's (`TreeHoverListener`): a key press leaves it.
             .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            // `handleMouseEvent` on each move: a key the hint dropped comes back.
+            .on_mouse_move({
+                let id = hover_id.clone();
+                cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
+                    let focused = this.focus_handle.is_focused(window);
+                    this.expandable.mouse_key(Some(id.clone()), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+                })
+            })
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 // A popup's selection follows the mouse.
                 if *hovered && this.popup && this.selected.as_ref() != Some(&hover_id) {

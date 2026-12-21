@@ -245,6 +245,9 @@ pub struct DialogOptions {
     /// The content's preferred size (`getPreferredSize` of the north and center panels), which
     /// the dialog packs around.
     pub content_size: Size<f32>,
+    /// The content's minimum size (`getMinimumSize`), which sets the dialog's least size; none
+    /// keeps the dialog from shrinking below the size it opens at.
+    pub content_min_size: Option<Size<f32>>,
     pub buttons: Vec<DialogButton>,
     pub help: bool,
     /// Whether the content sits inside the content pane's insets (`createContentPaneBorder`), or
@@ -289,6 +292,13 @@ impl DialogWrapper {
         let width = (content_size.width + 2. * content_inset_x).max(south_width + 2. * INSET_X);
         let height = TITLE_BAR_HEIGHT + content_inset_y + content_size.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
         let window_size = size(px(width.ceil()), px(height.ceil()));
+        // The dialog's least size: its content pane's minimum (`BorderLayout.minimumLayoutSize`),
+        // the content's minimum or the south panel's, whichever is wider.
+        let min_size = options.content_min_size.map_or(window_size, |min| {
+            let width = (min.width + 2. * content_inset_x).max(south_width + 2. * INSET_X);
+            let height = TITLE_BAR_HEIGHT + content_inset_y + min.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
+            size(px(width.ceil()), px(height.ceil()))
+        });
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
         // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
         let parent_bounds = parent.bounds();
@@ -307,7 +317,7 @@ impl DialogWrapper {
                 // The system places the window buttons, as it does in a dialog's title bar row.
                 traffic_light_position: None,
             }),
-            window_min_size: Some(window_size),
+            window_min_size: Some(min_size),
             is_minimizable: false,
             ..Default::default()
         };

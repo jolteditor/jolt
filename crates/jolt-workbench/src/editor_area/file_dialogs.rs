@@ -135,6 +135,7 @@ pub(super) fn ask_reload_from_disk(
         title: "File Cache Conflict".into(),
         content: cx.new(|_| content).into(),
         content_size,
+        content_min_size: None,
         buttons,
         // `setHelpId("reference.dialogs.fileCacheConflict")`.
         help: true,
@@ -176,6 +177,7 @@ fn show_difference(title: &str, disk: String, editor: &Entity<jolt_editor::Edito
         title: title.to_owned().into(),
         content: diff.into(),
         content_size,
+        content_min_size: None,
         buttons,
         help: false,
         focus: None,
@@ -279,6 +281,7 @@ pub(super) fn show_save_failures(errors: Vec<String>, window: &mut Window, on_re
         title: "Cannot Save Files".into(),
         content: cx.new(|_| content).into(),
         content_size,
+        content_min_size: None,
         // `myOKAction.putValue(DEFAULT_ACTION, null)`: no default button.
         buttons: order.iter().map(|&(text, _)| DialogButton::new(text)).collect(),
         help: false,

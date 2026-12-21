@@ -204,6 +204,7 @@ pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut 
         title: title.to_owned().into(),
         content: cx.new(|_| content).into(),
         content_size,
+        content_min_size: None,
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
         help: true,
         focus: None,

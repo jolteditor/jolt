@@ -2630,7 +2630,7 @@ impl GitLogView {
     /// when one row and one column are selected, as the key, for a focused table only; and its
     /// focus listener.
     fn expandable_track_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.table_focus.is_focused(window);
+        let focused = self.table_focus.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         if std::mem::take(&mut self.selection_unseen) {
             let key = self.selection.single_row().zip(self.selected_column);
@@ -3484,7 +3484,6 @@ impl GitLogView {
                 // `MyMouseAdapter.mouseMoved`: each move turns the expandable items handler back on;
                 // the cell's hint comes back once the mouse moves off the labels, the handler having
                 // forgotten the cell when it went off (`hideHint`).
-                let was_disabled = !this.expandable.is_enabled();
                 this.expandable.set_enabled(true, cx);
                 if event.pressed_button.is_none() && this.label_tooltip.painted().is_some() {
                     this.label_tooltip.owner_mouse_moved(event.position, |this: &mut Self| &mut this.label_tooltip, window, cx);
@@ -3496,7 +3495,8 @@ impl GitLogView {
                 {
                     this.graph_mouse_move(event.position, window, cx);
                 }
-                if was_disabled && this.expandable.is_enabled() {
+                // `handleMouseEvent` on each move: a key the hint dropped comes back.
+                if this.expandable.is_enabled() {
                     let focused = this.table_focus.is_focused(window);
                     let hovered = this.hovered_cell;
                     this.expandable.mouse_key(hovered, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);

@@ -245,6 +245,7 @@ pub fn choose(window: &mut Window, cx: &mut App) {
         title: "Choose Content to Paste".into(),
         content: chooser.clone().into(),
         content_size: size(500., 500.),
+        content_min_size: None,
         buttons: vec![DialogButton::new("Cancel"), DialogButton::new("Paste as Plain Text"), DialogButton::default("Paste")],
         focus: Some(chooser.read(cx).focus.clone()),
         help: true,

@@ -221,15 +221,22 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Follows the selection: arrow keys bring it to a cut-off row of a focused view; a click redraws
     it in the selection's colors; losing focus hides it.
   - A key press leaves the hover.
-  - Trees that know their row widths (Project view, Commit view, the log's changes) and the Git
-    log's table.
+  - Trees that know their row widths (Project view, Commit view, the log's changes), the Git
+    log's table, and `JbList` (`ListExpandableItemsHandler`, the Unstash dialog's list).
+  - Its window losing the focus hides it and drops the key; each mouse move asks for the key again
+    (`handleMouseEvent`), so the hint comes back.
   - The hint draws a copy of the cell's data, never reading the view (GPUI would run the view's
     delayed work in the hint's window).
 - **Checked:** Project view root (hover, Up and Down onto it), a long log subject (hover, click,
-  arrow keys, focus away, unfocused hover), the hint's edges on screen.
-- **Differs:** one corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
+  arrow keys, focus away, unfocused hover), the Unstash dialog's stash row, the hint's edges on
+  screen.
+- **Unchecked:** hiding when the window deactivates (the test window's activity is faked).
+- **Differs:**
+  - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
+  - IntelliJ draws an HTML label's text in the hint a device pixel lower than in its row; Jolt
+    keeps the row's place.
 - **Missing:**
-  - Lists (`ListExpandableItemsHandler`).
+  - Lists other than `JbList` (the Unstash dialog's list has it).
   - Jolt's other tables (Git Remotes, file nesting) and table headers.
   - List popups, Search Everywhere, Find in Files results, the keymap list.
   - Trees without row widths.
@@ -911,19 +918,23 @@ Apache 2.0.
 
 #### Stash
 
-- **Works:** Stash and the Unstash dialog: apply, pop, reinstate the index, unstash as a branch,
-  drop, clear.
+- **Works:**
+  - Stash and the Unstash dialog: apply, pop, reinstate the index, unstash as a branch, drop,
+    clear.
+  - The dialog: content border, help button, resizing down to its content's minimum (588×329 with
+    one stash), the list sized as `JBViewport` sizes it, rows as wide as their HTML label.
+  - A cut-off stash row shows whole in a hint (see Expanded item hints).
+- **Checked:** with the Stashes tab turned off in the reference: the dialog's size and layout, and
+  the row's hint at 650 wide (focused, after focus moved away, hovered unfocused).
+- **Differs:** the stash row's text is drawn up to a device pixel apart (an HTML label's float
+  layout); its bold `tt` braces are taller.
 - **Missing:**
   - Unstash opens the dialog; IntelliJ opens the Commit tool window's Stashes tab
     (`git.enable.stash.toolwindow`, on by default) and shows the dialog only with it off. No Stash
     tab.
   - View opens a diff window, not IntelliJ's Paths Affected dialog.
   - Unstash conflicts stay unresolved (no merge tool).
-  - The dialog doesn't lay out again when resized (content clipped at its preferred width).
-  - Its list lacks `JBList`'s New UI insets (4 above and below) and is taller than the reference's
-    (one row there).
-  - A stash row measures about 8 px narrower than the reference's HTML label (its bold `tt` is
-    Swing's Monospaced, drawn in Jolt's editor font).
+  - The help button does nothing.
 
 #### Cherry-pick
 

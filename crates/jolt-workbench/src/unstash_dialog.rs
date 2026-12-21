@@ -37,8 +37,6 @@ const POP: &str = "Pop stash";
 const REINSTATE: &str = "Reinstate index";
 /// The branch field's preferred width from the form (`new Dimension(150, -1)`).
 const FIELD_PREFERRED_WIDTH: i32 = 150;
-/// `JList.getPreferredScrollableViewportSize` with no rows: 256 wide.
-const EMPTY_LIST_WIDTH: f32 = 256.;
 
 /// What the dialog asks the workbench to do for one of its buttons.
 pub(crate) enum UnstashRequest {
@@ -77,15 +75,19 @@ impl UnstashDialog {
         let this = cx.weak_entity();
         let list = cx.new(|cx| {
             let row_height = Self::row_height(cx);
-            JbList::new(
+            let width_this = this.clone();
+            let mut list = JbList::new(
                 0,
                 row_height,
-                move |row, selected, focused, _, cx| {
-                    this.upgrade()
-                        .map_or_else(|| div().into_any_element(), |dialog| dialog.read(cx).render_stash(row, selected, focused, cx))
+                move |row, selected, _, _, cx| {
+                    this.upgrade().map_or_else(jolt_ui::tree::paint_nothing, |dialog| dialog.read(cx).render_stash(row, selected, cx))
                 },
                 cx,
-            )
+            );
+            list.set_cell_width(move |row, window, cx| {
+                width_this.upgrade().map_or(0., |dialog| dialog.read(cx).stash_width(row, window, cx))
+            });
+            list
         });
         cx.subscribe(&list, |_, _, _: &ListSelectionChanged, cx| cx.notify()).detach();
         let branch = cx.new(TextField::new);
@@ -215,42 +217,52 @@ impl UnstashDialog {
     }
 
     /// `StashInfo.text`: `<b><tt>stash</tt></b>: <i>branch</i>: message`.
-    fn render_stash(&self, row: usize, selected: bool, focused: bool, cx: &App) -> gpui::AnyElement {
-        let Some(stash) = self.stashes.get(row) else { return div().into_any_element() };
+    fn render_stash(&self, row: usize, selected: bool, cx: &App) -> jolt_ui::tree::CellPainter {
+        let Some(stash) = self.stashes.get(row).cloned() else { return jolt_ui::tree::paint_nothing() };
         let theme = cx.theme();
         let color =
-            if selected { jolt_ui::jb_list::selection_foreground(theme, focused) } else { theme.color_or("List.foreground", 0xDFE1E5) };
-        div()
-            .px(gpui::px(CELL_BORDER))
-            .flex()
-            .whitespace_nowrap()
-            .text_color(color)
-            .child(div().font_family(jolt_ui::fonts::EDITOR_FONT_FAMILY).font_weight(FontWeight::BOLD).child(stash.stash.clone()))
-            .child(": ")
-            .children(stash.branch.clone().map(|branch| div().italic().child(branch)))
-            .children(stash.branch.is_some().then_some(": "))
-            .child(stash.message.clone())
-            .into_any_element()
+            // `DefaultListCellRenderer`: the list's selection foreground, focused or not.
+            if selected { jolt_ui::jb_list::list_selection_foreground(theme) } else { theme.color_or("List.foreground", 0xDFE1E5) };
+        // Read here; the painter draws from these alone, as the hint does too.
+        std::rc::Rc::new(move |_, _| {
+            let stash = stash.clone();
+            div()
+                .px(gpui::px(CELL_BORDER))
+                .flex()
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(div().font_family(jolt_ui::fonts::EDITOR_FONT_FAMILY).font_weight(FontWeight::BOLD).child(stash.stash.clone()))
+                .child(": ")
+                .children(stash.branch.clone().map(|branch| div().italic().child(branch)))
+                .children(stash.branch.is_some().then_some(": "))
+                .child(stash.message.clone())
+                .into_any_element()
+        })
     }
 
-    /// The list's preferred size in its scroll pane: `getPreferredScrollableViewportSize` and the
-    /// one-pixel border.
+    /// A stash row's preferred width: the renderer's label (`StashInfo.text`, HTML: the stash in
+    /// bold `tt`, the branch in italics) as drawn, and its border.
+    fn stash_width(&self, row: usize, window: &Window, cx: &App) -> f32 {
+        let Some(s) = self.stashes.get(row) else { return 0. };
+        let theme = cx.theme();
+        let size = theme.ui_font_size;
+        let ui = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let tt = gpui::Font { family: jolt_ui::fonts::EDITOR_FONT_FAMILY.into(), weight: FontWeight::BOLD, ..ui.clone() };
+        let italic = gpui::Font { style: gpui::FontStyle::Italic, ..ui.clone() };
+        let width = |text: &str, font: &gpui::Font| jolt_ui::text_metrics::java_text_width(text, font, size, window);
+        let mut total = width(&s.stash, &tt) + width(": ", &ui) + width(&s.message, &ui);
+        if let Some(branch) = &s.branch {
+            total += width(branch, &italic) + width(": ", &ui);
+        }
+        // `BasicHTML.Renderer`: the view's float span, truncated (`(int) getPreferredSpan`).
+        total.trunc() + 2. * CELL_BORDER
+    }
+
+    /// The list's preferred size in its scroll pane: the viewport's
+    /// (`JBViewport.getPreferredScrollableViewportSize`) and the one-pixel border.
     fn list_size(&self, window: &Window, cx: &App) -> jolt_ui::Size {
-        let width = if self.stashes.is_empty() {
-            EMPTY_LIST_WIDTH
-        } else {
-            self.stashes
-                .iter()
-                .map(|s| {
-                    let text = match &s.branch {
-                        Some(branch) => format!("{}: {branch}: {}", s.stash, s.message),
-                        None => format!("{}: {}", s.stash, s.message),
-                    };
-                    label_size(&text, window, cx).width as f32 + 2. * CELL_BORDER
-                })
-                .fold(0., f32::max)
-        };
-        let height = self.list.read(cx).preferred_viewport_height();
+        let widest = (0..self.stashes.len()).map(|row| self.stash_width(row, window, cx)).fold(0., f32::max);
+        let (width, height) = self.list.read(cx).preferred_viewport_size(widest, cx);
         jolt_ui::Size::new(width as i32 + 2, height as i32 + 2)
     }
 
@@ -263,6 +275,9 @@ impl UnstashDialog {
         let check = |text: &str| jolt_ui::Size::new(CheckBox::width(text, window, cx) as i32, CheckBox::height(1, cx) as i32);
         let field = jolt_ui::Size::new(49, field_height);
         let list = self.list_size(window, cx);
+        // The scroll pane's minimum (`ScrollPaneLayout.minimumLayoutSize`).
+        let (min_width, min_height) = JbList::scroll_pane_minimum_size();
+        let list_minimum = jolt_ui::Size::new(min_width as i32, min_height as i32);
         let shrink_grow = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_CAN_GROW;
         let shrink_want = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_WANT_GROW;
         let buttons = GridPanel {
@@ -308,7 +323,7 @@ impl UnstashDialog {
                 field,
                 field,
             ),
-            Item::new(C::new(2, 1, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_want, shrink_want), list, list),
+            Item::new(C::new(2, 1, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_want, shrink_want), list_minimum, list),
             Item::grid(C::new(3, 1, 1, 2, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_grow, shrink_grow), checks),
         ];
         (GridLayoutManager::with_margin_and_gaps(5, 3, Insets::all(0), -1, -1), items)
@@ -320,16 +335,32 @@ impl UnstashDialog {
         size(preferred.width as f32, preferred.height as f32)
     }
 
-    fn layout(&self, window: &Window, cx: &App) -> Layout {
+    /// The content's minimum size (`minimumLayoutSize`), which the dialog can't shrink below.
+    pub fn minimum_size(&self, window: &Window, cx: &App) -> Size<f32> {
         let (layout, items) = self.grid(window, cx);
-        let preferred = layout.preferred_size(&items, Insets::all(0));
-        layout.layout(&items, Insets::all(0), preferred)
+        let minimum = layout.minimum_size(&items, Insets::all(0));
+        size(minimum.width as f32, minimum.height as f32)
+    }
+
+    /// The grid laid out in the content's bounds, `area` (`layoutContainer`).
+    fn layout(&self, area: Size<f32>, window: &Window, cx: &App) -> Layout {
+        let (layout, items) = self.grid(window, cx);
+        layout.layout(&items, Insets::all(0), jolt_ui::Size::new(area.width as i32, area.height as i32))
     }
 }
 
 impl Render for UnstashDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = self.layout(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Laid out in the bounds the dialog gives the content, which grow and shrink with it.
+        jolt_ui::size_aware(
+            cx.processor(|this, area: gpui::Size<gpui::Pixels>, window, cx| this.render_at(area.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl UnstashDialog {
+    fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let layout = self.layout(area, window, cx);
         let b = |index: usize| bounds(&layout, index);
         let has_stashes = self.has_stashes();
         let selected = self.selected_stash(cx);

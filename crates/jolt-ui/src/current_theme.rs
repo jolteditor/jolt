@@ -505,6 +505,16 @@ pub mod list {
     pub fn background(t: &Theme) -> Hsla {
         t.color_or("List.background", 0x2B2D30)
     }
+
+    /// `List.border`: a list's insets, which `BasicListUI` installs.
+    pub fn insets(t: &Theme) -> Edges<Pixels> {
+        let border = match t.defaults().get("List.border") {
+            Some(jolt_theme::Value::Border(jolt_theme::Border::Empty(insets))) => Some(*insets),
+            Some(jolt_theme::Value::Insets(insets)) => Some(*insets),
+            _ => None,
+        };
+        edges(border.unwrap_or(Insets::all(0)))
+    }
 }
 
 pub mod tree {

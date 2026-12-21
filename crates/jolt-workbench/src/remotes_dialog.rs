@@ -348,6 +348,7 @@ fn define_remote(
         title: "Define Remote".into(),
         content: content.into(),
         content_size,
+        content_min_size: None,
         // `setLoading`: OK waits for the URL check.
         buttons: vec![
             DialogButton::new("Cancel"),

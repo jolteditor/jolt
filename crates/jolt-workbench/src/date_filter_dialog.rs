@@ -160,6 +160,7 @@ pub(crate) fn show(
         title: "Select Period".into(),
         content: content.into(),
         content_size,
+        content_min_size: None,
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
         help: false,
         content_border: true,

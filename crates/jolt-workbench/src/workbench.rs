@@ -963,6 +963,7 @@ impl Workbench {
             title: "Git Remotes".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
             help: false,
             focus: Some(focus),
@@ -989,6 +990,7 @@ impl Workbench {
             title: "Reset Head".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             // `validateFields` sets its error and enables Reset again at once: Reset stays enabled.
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Reset")],
             help: true,
@@ -1044,6 +1046,7 @@ impl Workbench {
             title: "Tag".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Create Tag")
@@ -1104,6 +1107,7 @@ impl Workbench {
             title: "Checkout".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: false,
             focus: Some(focus),
@@ -1151,6 +1155,7 @@ impl Workbench {
             title: format!("Rename Branch {branch}").into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Rename").enabled_when(move |cx| {
@@ -1211,6 +1216,7 @@ impl Workbench {
             title,
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 // `DialogWrapper.updateErrorInfo`: Create waits for an error to be fixed.
@@ -1416,6 +1422,7 @@ impl Workbench {
             title: "Stash".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Create Stash")],
             help: true,
             focus: Some(focus),
@@ -1511,6 +1518,7 @@ impl Workbench {
             title: format!("Push Commits to {name}").into(),
             content: content.clone().into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), push],
             help: true,
             focus: Some(focus),
@@ -1561,6 +1569,7 @@ impl Workbench {
             title: "Update Project".into(),
             content: content.clone().into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
             focus: None,
@@ -1611,6 +1620,7 @@ impl Workbench {
             title: current.map_or_else(|| "Pull".into(), |branch| format!("Pull to {branch}").into()),
             content: content.clone().into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Pull")],
             help: true,
             focus: Some(focus),
@@ -1656,6 +1666,7 @@ impl Workbench {
             title: current.map_or_else(|| "Merge Changes".into(), |branch| format!("Merge into {branch}").into()),
             content: content.clone().into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Merge")],
             help: true,
             focus: Some(focus),
@@ -1698,6 +1709,7 @@ impl Workbench {
             title: "Rebase".into(),
             content: content.clone().into(),
             content_size,
+            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 // `updateOkActionEnabled`.
@@ -2498,6 +2510,7 @@ impl Workbench {
             title: "Delete".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
             focus: None,
@@ -2542,6 +2555,7 @@ impl Workbench {
             title: "Rename".into(),
             content: content.into(),
             content_size,
+            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::new("Preview").enabled_when(|_| false).unported(),
@@ -2650,6 +2664,7 @@ impl Workbench {
             title: "Rollback Changes".into(),
             content: content.into(),
             content_size: crate::rollback_dialog::RollbackDialog::preferred_size(),
+            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Close"),
                 jolt_ui::dialog::DialogButton::default("Rollback")
@@ -2764,6 +2779,7 @@ impl Workbench {
         .detach();
         let focus = content.read(cx).focus(cx);
         let size = content.read(cx).preferred_size(window, cx);
+        let min_size = content.read(cx).minimum_size(window, cx);
         let text = content.downgrade();
         let enabled = content.downgrade();
         let error = content.downgrade();
@@ -2771,7 +2787,8 @@ impl Workbench {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: false,
+            // `DialogWrapper`'s default content pane border, which `GitUnstashDialog` keeps.
+            content_border: true,
             south_additional: None,
             do_not_ask: None,
             left_buttons: Vec::new(),
@@ -2780,6 +2797,7 @@ impl Workbench {
             title: "Unstash Changes".into(),
             content: content.into(),
             content_size: size,
+            content_min_size: Some(min_size),
             buttons: vec![
                 // `CommonBundle.getCloseButtonText`.
                 jolt_ui::dialog::DialogButton::new("Close"),
@@ -2787,7 +2805,8 @@ impl Workbench {
                     .label_when(move |cx| text.upgrade().map_or_else(|| "Apply Stash".into(), |content| content.read(cx).ok_text(cx)))
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).can_apply(cx))),
             ],
-            help: false,
+            // `getHelpId`: `reference.VersionControl.Git.Unstash`.
+            help: true,
             focus: Some(focus),
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|content| content.read(cx).error(cx)))),
             before_close: None,

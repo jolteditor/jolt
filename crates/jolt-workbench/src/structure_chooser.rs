@@ -398,6 +398,7 @@ pub(crate) fn show(
         title: "Select Paths to Filter by".into(),
         content: content.into(),
         content_size: StructureChooser::preferred_size(),
+        content_min_size: None,
         buttons: vec![
             jolt_ui::dialog::DialogButton::new("Cancel"),
             jolt_ui::dialog::DialogButton::default("OK")
