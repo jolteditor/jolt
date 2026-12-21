@@ -311,6 +311,9 @@ pub struct GitLogView {
     hovered_cell_bounds: std::rc::Rc<std::cell::Cell<Option<((usize, usize), gpui::Bounds<Pixels>)>>>,
     expandable: jolt_ui::expandable_items::ExpandableItems,
     expanded_cell: Option<(usize, usize, f32)>,
+    /// The expandable items handler turned off (`setEnabled(false)`) by the labels' tooltip, until
+    /// the next mouse move turns it back on (`MyMouseAdapter.mouseMoved`, `mouseExited`).
+    expandable_disabled: bool,
     /// The commits table's focus, which colors its selection as focused.
     table_focus: FocusHandle,
     table_scroll: UniformListScrollHandle,
@@ -581,6 +584,7 @@ impl GitLogView {
             hovered_cell_bounds: Default::default(),
             expandable: Default::default(),
             expanded_cell: None,
+            expandable_disabled: false,
             table_focus: cx.focus_handle(),
             table_scroll: table_scroll.clone(),
             table_scrollbar: jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx),
@@ -2613,18 +2617,26 @@ impl GitLogView {
         }
         self.hovered_cell = next;
         self.hide_expanded(cx);
-        if next.is_some() {
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(jolt_ui::expandable_items::SHOW_DELAY).await;
-                this.update_in(cx, |this, window, cx| {
-                    if this.hovered_cell == next {
-                        this.show_expanded(window, cx);
-                    }
-                })
-                .ok();
-            })
-            .detach();
+        self.schedule_expanded(window, cx);
+    }
+
+    /// `handleSelectionChange`'s `updateAlarm`: the hovered cell's hint after `SHOW_DELAY`, if the
+    /// mouse is still over it then.
+    fn schedule_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.hovered_cell;
+        if next.is_none() {
+            return;
         }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(jolt_ui::expandable_items::SHOW_DELAY).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.hovered_cell == next {
+                    this.show_expanded(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// `GraphCommitCellRenderer.getTooltip`'s test for right-aligned labels: the point (in the
@@ -2849,6 +2861,10 @@ impl GitLogView {
         if self.graph_element_at(row, x, y, window).is_none() {
             if self.expanded_cell.is_none() && self.on_labels(row, x, window, cx) {
                 let size = self.refs_tooltip_size(row, window, cx);
+                // `showTooltip`: the expandable items handler goes off, its hint with it, so the
+                // cell doesn't expand under the labels while their tooltip shows.
+                self.expandable_disabled = true;
+                self.hide_expanded(cx);
                 self.label_tooltip.show(row as u64, position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
             } else {
                 self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
@@ -2916,6 +2932,10 @@ impl GitLogView {
     /// window is active (`noIntersections`) and no column is dragged or resized.
     fn show_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, view)) = self.hovered_cell else { return };
+        // `isHandleSelectionEnabled`: not while the labels' tooltip has turned the handler off.
+        if self.expandable_disabled {
+            return;
+        }
         // `getCellRect`: the hovered cell's own bounds. Until it has painted, those recorded are
         // another cell's, so the hint waits for the next frame.
         let bounds = match self.hovered_cell_bounds.get() {
@@ -3381,6 +3401,8 @@ impl GitLogView {
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !*hovered {
                     this.label_tooltip.hide_now(false, |this: &mut Self| &mut this.label_tooltip, window, cx);
+                    // `mouseExited`: the expandable items handler goes back on.
+                    this.expandable_disabled = false;
                 }
             }))
             // `IdeTooltipManager`'s `MOUSE_PRESSED` (and `MOUSE_DRAGGED`): a press hides the tooltip.
@@ -3436,6 +3458,10 @@ impl GitLogView {
             // `MyMouseAdapter.mouseMoved`, with no button down, after `IdeTooltipManager` has seen
             // the move.
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                // `MyMouseAdapter.mouseMoved`: each move turns the expandable items handler back on;
+                // the cell's hint comes back once the mouse moves off the labels, the handler having
+                // forgotten the cell when it went off (`hideHint`).
+                let was_disabled = std::mem::take(&mut this.expandable_disabled);
                 if event.pressed_button.is_none() && this.label_tooltip.painted().is_some() {
                     this.label_tooltip.owner_mouse_moved(event.position, |this: &mut Self| &mut this.label_tooltip, window, cx);
                 }
@@ -3445,6 +3471,9 @@ impl GitLogView {
                     && this.header_drag.moving().is_none()
                 {
                     this.graph_mouse_move(event.position, window, cx);
+                }
+                if was_disabled && !this.expandable_disabled {
+                    this.schedule_expanded(window, cx);
                 }
             }))
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
