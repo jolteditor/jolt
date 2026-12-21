@@ -9,6 +9,7 @@ pub mod alert_dialog;
 pub mod animator;
 pub mod balloon;
 pub mod button;
+pub mod calendar_pane;
 pub mod checkbox;
 pub mod clipboard;
 pub mod color_util;

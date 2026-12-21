@@ -40,6 +40,8 @@ pub struct Button {
     image: Option<std::sync::Arc<gpui::RenderImage>>,
     /// A width the button grows to, as a preferred size set on it.
     min_width: f32,
+    /// A width set on the button (`setPreferredSize`), smaller than its least too.
+    fixed_width: Option<f32>,
     default: bool,
     enabled: bool,
     /// Colors set on the button (`JButton.backgroundColor`, `JButton.borderColor` and
@@ -67,6 +69,7 @@ impl Button {
             icon: None,
             image: None,
             min_width: 0.,
+            fixed_width: None,
             default: false,
             enabled: true,
             custom: None,
@@ -103,6 +106,12 @@ impl Button {
     /// The dialog's default button (`DEFAULT_ACTION`), filled.
     pub fn default_button(mut self, default: bool) -> Self {
         self.default = default;
+        self
+    }
+
+    /// Exactly `width` wide (`setPreferredSize`), as microba's square month buttons are.
+    pub fn fixed_width(mut self, width: f32) -> Self {
+        self.fixed_width = Some(width);
         self
     }
 
@@ -173,7 +182,11 @@ fn colors(theme: &Theme, default: bool, enabled: bool) -> Colors {
 impl Button {
     fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = take_focus(&self.id, self.focus.clone(), self.focusable && self.enabled, window, cx);
-        let width = if self.icon.is_some() { HEIGHT } else { Self::width(&self.label, window, cx).max(self.min_width) };
+        let width = match self.fixed_width {
+            Some(width) => width,
+            None if self.icon.is_some() => HEIGHT,
+            None => Self::width(&self.label, window, cx).max(self.min_width),
+        };
         let theme = cx.theme();
         let colors = match self.custom {
             Some(custom) if self.enabled => custom,

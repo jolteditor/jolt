@@ -102,6 +102,16 @@ be rediscovered.
 - **Fork:** keep the tooltip while the mouse stays over the labels, test the labels where they are
   painted, and update a moved balloon's content.
 
+### The date picker's "none" fails the dialog
+
+- **IntelliJ:** microba's calendar has a "none" button that empties the date picker, and
+  `DateFilterComponent.getAfter` (and `getBefore`) then calls `getTime()` on the null date, so OK
+  in the Date filter's Select Period dialog throws with a box checked and its date set to none.
+- **Jolt:** `jolt_ui::calendar_pane` keeps the none button; `date_filter_dialog::DateFilterContent::dates`
+  treats an empty picker as unchecked, which leaves the filter as it was, as the exception does.
+- **Fork:** hide the none button there (`setShowNoneButton(false)`), or validate the dialog
+  (`validateInput` exists but `DialogBuilder` never calls it).
+
 ### Column widths measured before the highlighters run
 
 - **IntelliJ:** `VcsLogGraphTable.getColumnWidthFromData` sizes the author and date columns once, as
