@@ -5,9 +5,11 @@
 
 //! The text an empty component shows over itself (`StatusText`, a tree's or list's empty text):
 //! a `SimpleColoredComponent` in the grayed attributes, centered horizontally and a third of the
-//! way down (`showAboveCenter`), or halfway down.
+//! way down (`showAboveCenter`), or halfway down; with a secondary line below it, such as a link.
 
-use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, SharedString, Size, Styled, Window, div, px};
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Size, Styled, Window, div, prelude::*, px};
 
 use crate::colored_text::{IPAD_LEFT, TEXT_BORDER};
 use crate::current_theme::window as window_theme;
@@ -28,28 +30,84 @@ pub fn bounds(owner: Size<f32>, text_width: f32, font_height: i32, above_center:
     (x, y, width, height)
 }
 
+/// The gap below each line but the last (`DEFAULT_Y_GAP`).
+const Y_GAP: i32 = 2;
+
+/// What a line does when clicked (`appendSecondaryText`'s listener).
+pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A line of the status text: its text, its color (the grayed `DEFAULT_ATTRIBUTES`, or
+/// `LINK_PLAIN_ATTRIBUTES`' link color), and what a click does.
+pub struct StatusLine {
+    pub text: SharedString,
+    pub color: Hsla,
+    pub on_click: Option<ClickHandler>,
+}
+
+impl StatusLine {
+    /// A line in the grayed attributes (`StatusText.DEFAULT_ATTRIBUTES`).
+    pub fn text(text: impl Into<SharedString>, cx: &App) -> Self {
+        Self { text: text.into(), color: window_theme::info_foreground(cx.theme()), on_click: None }
+    }
+
+    /// A link line (`SimpleTextAttributes.LINK_PLAIN_ATTRIBUTES`, `JBUI.CurrentTheme.Link`).
+    pub fn link(text: impl Into<SharedString>, on_click: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> Self {
+        let color = cx.theme().color_or("Link.activeForeground", 0x548AF7);
+        Self { text: text.into(), color, on_click: Some(Rc::new(on_click)) }
+    }
+}
+
 /// The status text in an owner of `owner` size, as an absolutely placed element.
 pub fn status_text(text: SharedString, owner: Size<f32>, above_center: bool, window: &Window, cx: &App) -> AnyElement {
+    status_lines(vec![StatusLine::text(text, cx)], owner, above_center, window, cx)
+}
+
+/// The status text's lines in an owner of `owner` size, one below the other `Y_GAP` apart and each
+/// centered in the column (`updateBounds` with `myCenterAlignText`), the column placed as
+/// [`bounds`] places it.
+pub fn status_lines(lines: Vec<StatusLine>, owner: Size<f32>, above_center: bool, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-    let text_width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
-    let (x, y, _, height) = bounds(owner, text_width, metrics.height, above_center);
-    let baseline = metrics.colored_component_baseline(height);
+    let widths: Vec<f32> = lines.iter().map(|line| f32::from(java_string_width(&line.text, &font, theme.ui_font_size, window))).collect();
+    // Each line's `SimpleColoredComponent` size, then the column's.
+    let line_width = |text_width: f32| (IPAD_LEFT as i32 * 2 + BORDER * 2) + text_width.ceil() as i32;
+    let line_height = IPAD_Y * 2 + BORDER * 2 + metrics.height;
+    let column_width = widths.iter().map(|&width| line_width(width)).max().unwrap_or(0);
+    let column_height = line_height * lines.len() as i32 + Y_GAP * lines.len().saturating_sub(1) as i32;
+    let x = (owner.width as i32 - column_width) / 2;
+    let y = (owner.height as i32 - column_height) / if above_center { 3 } else { 2 };
+    let baseline = metrics.colored_component_baseline(line_height);
     div()
         .absolute()
         .left(px(x as f32))
         .top(px(y as f32))
-        .child(
+        .children(lines.into_iter().zip(widths).enumerate().map(|(index, (line, width))| {
+            let own = line_width(width);
+            let top = (line_height + Y_GAP) * index as i32;
             div()
+                .id(("status-line", index))
                 .absolute()
-                .left(px(IPAD_LEFT + TEXT_BORDER))
-                .top(metrics.top_for_baseline(baseline))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .text_color(window_theme::info_foreground(theme))
-                .child(text),
-        )
+                .left(px(((column_width - own) / 2) as f32))
+                .top(px(top as f32))
+                .w(px(own as f32))
+                .h(px(line_height as f32))
+                .when_some(line.on_click, |d, on_click| {
+                    // `StatusText`'s mouse listener: a link under the pointer shows the hand and
+                    // runs on a click.
+                    d.cursor_pointer().on_click(move |_, window, cx| on_click(window, cx))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(IPAD_LEFT + TEXT_BORDER))
+                        .top(metrics.top_for_baseline(baseline))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .text_color(line.color)
+                        .child(line.text),
+                )
+        }))
         .into_any_element()
 }
 

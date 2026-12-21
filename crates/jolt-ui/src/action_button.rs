@@ -55,6 +55,8 @@ pub struct ActionButton {
     hover_background: Option<Hsla>,
     pressed_background: Option<Hsla>,
     selected: Option<(Hsla, Hsla)>,
+    /// A selected button's backgrounds while hovered and pressed, where its look has them.
+    selected_states: Option<(Hsla, Hsla)>,
     pushed: Option<(Hsla, Hsla)>,
     disabled: bool,
     stroke: Option<Hsla>,
@@ -94,6 +96,7 @@ impl ActionButton {
             hover_background: None,
             pressed_background: None,
             selected: None,
+            selected_states: None,
             pushed: None,
             disabled: false,
             stroke: None,
@@ -149,6 +152,14 @@ impl ActionButton {
     /// Shows the button as selected: a `background` fill with the icon stroked in `foreground`.
     pub fn selected(mut self, selected: bool, background: Hsla, foreground: Hsla) -> Self {
         self.selected = selected.then_some((background, foreground));
+        self
+    }
+
+    /// A selected button's backgrounds while hovered and while pressed (`FieldInplaceActionButtonLook`
+    /// in the New UI: a rollover paints `getStateBackground`'s `SearchOption.selectedHoveredBackground`
+    /// or `selectedPressedBackground`).
+    pub fn selected_states(mut self, hovered: Hsla, pressed: Hsla) -> Self {
+        self.selected_states = Some((hovered, pressed));
         self
     }
 
@@ -255,6 +266,10 @@ impl ActionButton {
         match (self.selected, self.pushed) {
             (Some((background, foreground)), _) => {
                 look = look.bg(background);
+                if let Some((hovered, pressed)) = self.selected_states {
+                    look =
+                        look.group_hover(group.clone(), move |style| style.bg(hovered)).group_active(group, move |style| style.bg(pressed));
+                }
                 icon = icon.stroke(foreground);
             }
             (None, Some((background, border))) => {

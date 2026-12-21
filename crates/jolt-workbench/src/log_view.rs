@@ -198,6 +198,8 @@ pub enum LogRequest {
         selected: bool,
         position: gpui::Point<Pixels>,
     },
+    /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
+    DisplayNameChanged,
 }
 
 impl gpui::EventEmitter<LogRequest> for GitLogView {}
@@ -288,6 +290,10 @@ pub struct GitLogView {
     /// (`VcsLogGraphTable.myInitializedColumns`), and the UI font they were measured in. The log
     /// reloading leaves them; only changed filters measure again, as would a new font here.
     measured_columns: std::cell::RefCell<Option<MeasuredColumns>>,
+    /// The measured columns to measure again from the shown rows, as the filters changed
+    /// (`updateDataPack` clearing `myInitializedColumns`), and the filters they were measured for.
+    stale_columns: std::cell::RefCell<HashSet<LogColumn>>,
+    measured_filters: Option<(String, bool, bool)>,
     /// The columns' order (`COLUMN_ID_ORDER`) and the widths the user gave the dynamic ones
     /// (`COLUMN_ID_WIDTH`), for the session: IntelliJ keeps them with the project.
     columns: Vec<LogColumn>,
@@ -423,6 +429,8 @@ impl GitLogView {
             branch_no_hits: false,
             changes_tree,
             measured_columns: Default::default(),
+            stale_columns: Default::default(),
+            measured_filters: None,
             columns: vec![LogColumn::Commit, LogColumn::Author, LogColumn::Date],
             column_widths: HashMap::new(),
             header_drag: Default::default(),
@@ -505,7 +513,7 @@ impl GitLogView {
                         this.single_user = this.me_is_everyone(&me);
                         this.me = me;
                         let _ = this.rebuild_branches(cx);
-                        this.apply_filters(cx);
+                        this.refilter(true, cx);
                         this.error = None;
                     }
                     Err(error) => this.error = Some(error.to_string().into()),
@@ -635,36 +643,10 @@ impl GitLogView {
         refs
     }
 
-    fn build_graph(&mut self) {
-        let rows: HashMap<&str, usize> = self.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
-        // A filtered log joins each shown commit to the nearest shown commits its parents lead to
-        // through hidden ones (`PermanentGraph.createVisibleGraph` with the matching commits).
-        let all: HashMap<&str, &Commit> = self.all_commits.iter().map(|commit| (commit.hash.as_str(), commit)).collect();
-        let parents: Vec<Vec<usize>> = self
-            .commits
-            .iter()
-            .map(|commit| {
-                let mut found = Vec::new();
-                let mut seen: HashSet<&str> = HashSet::new();
-                let mut stack: Vec<&str> = commit.parents.iter().rev().map(String::as_str).collect();
-                while let Some(hash) = stack.pop() {
-                    if !seen.insert(hash) {
-                        continue;
-                    }
-                    if let Some(&row) = rows.get(hash) {
-                        if !found.contains(&row) {
-                            found.push(row);
-                        }
-                    } else if let Some(hidden) = all.get(hash) {
-                        stack.extend(hidden.parents.iter().rev().map(String::as_str));
-                    }
-                }
-                found
-            })
-            .collect();
-        // Each head's best reference (`RefsModel.getRefForHeadCommit`: the first of its references,
-        // `HEAD` among them, by `getBranchLayoutComparator`), which colors its branch, and the
-        // heads in that order (`HeadCommitsComparator`).
+    /// The graph's heads in order of importance (`HeadCommitsComparator`), and each head's best
+    /// reference (`RefsModel.getRefForHeadCommit`: the first of its references, `HEAD` among them,
+    /// by `getBranchLayoutComparator`), which colors its branch; `rows` gives each commit's row.
+    fn graph_heads(&self, rows: &HashMap<&str, usize>) -> (Vec<usize>, HashMap<usize, String>) {
         let head_row = self.head.as_deref().and_then(|hash| rows.get(hash).copied());
         let mut best: HashMap<usize, commit_details::LabelKey> = HashMap::new();
         let keys = self
@@ -687,8 +669,46 @@ impl GitLogView {
         }
         let mut heads: Vec<usize> = best.keys().copied().collect();
         heads.sort_by(|a, b| commit_details::layout_cmp(&best[a], &best[b]));
-        let head_refs: HashMap<usize, String> = best.iter().map(|(row, key)| (*row, key.name.clone())).collect();
-        self.graph = log_graph::layout(&parents, &heads, |row| head_refs.get(&row).cloned());
+        let head_refs = best.into_iter().map(|(row, key)| (row, key.name)).collect();
+        (heads, head_refs)
+    }
+
+    fn build_graph(&mut self) {
+        let rows: HashMap<&str, usize> = self.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+        // The whole graph's layout and colors (`PermanentGraphInfo`), which the shown rows keep
+        // (`PermanentGraphImpl.createVisibleGraph`).
+        let all_rows: HashMap<&str, usize> = self.all_commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
+        let all_parents: Vec<Vec<usize>> = self
+            .all_commits
+            .iter()
+            .map(|commit| commit.parents.iter().filter_map(|parent| all_rows.get(parent.as_str()).copied()).collect())
+            .collect();
+        let (heads, head_refs) = self.graph_heads(&all_rows);
+        let (layout, colors) = log_graph::layout_indexes(&all_parents, &heads, |row| head_refs.get(&row).cloned());
+        let shown: Vec<usize> = self.commits.iter().map(|commit| all_rows.get(commit.hash.as_str()).copied().unwrap_or(0)).collect();
+        // A filtered log keeps the edges between shown commits, and joins them through hidden ones
+        // with dotted edges (`FilteredController`'s `CollapsedGraph` and `DottedFilterEdgesGenerator`).
+        let mut visible = vec![false; self.all_commits.len()];
+        for &row in &shown {
+            visible[row] = true;
+        }
+        let shown_row: HashMap<usize, usize> = shown.iter().enumerate().map(|(row, &all)| (all, row)).collect();
+        let mut parents: Vec<Vec<usize>> =
+            shown.iter().map(|&all| all_parents[all].iter().filter_map(|parent| shown_row.get(parent).copied()).collect()).collect();
+        // IntelliJ keeps a dotted edge beside a shown one between the same commits (the
+        // `CollapsedGraph` gives both); here the shown one stands alone.
+        let mut dotted = HashSet::new();
+        for (up, down) in log_graph::dotted_edges(&all_parents, &visible) {
+            if let (Some(&up), Some(&down)) = (shown_row.get(&up), shown_row.get(&down))
+                && !parents[up].contains(&down)
+            {
+                parents[up].push(down);
+                dotted.insert((up, down));
+            }
+        }
+        let layout: Vec<i32> = shown.iter().map(|&row| layout.get(row).copied().unwrap_or(0)).collect();
+        let colors: Vec<i32> = shown.iter().map(|&row| colors.get(row).copied().unwrap_or(log_graph::DEFAULT_COLOR)).collect();
+        self.graph = log_graph::rows(&parents, &layout, &colors, &dotted);
         self.recommended_width = log_graph::recommended_width(&self.graph);
         // The commits HEAD reaches, through hidden ones too.
         self.on_current_branch.clear();
@@ -701,8 +721,8 @@ impl GitLogView {
             if let Some(&row) = rows.get(hash) {
                 self.on_current_branch.insert(row);
             }
-            if let Some(commit) = all.get(hash) {
-                stack.extend(commit.parents.iter().map(String::as_str));
+            if let Some(&row) = all_rows.get(hash) {
+                stack.extend(self.all_commits[row].parents.iter().map(String::as_str));
             }
         }
     }
@@ -711,12 +731,53 @@ impl GitLogView {
     /// regular expression and match case options); the selection follows its commits while the
     /// filter keeps them.
     fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        self.refilter(false, cx);
+    }
+
+    /// `VcsLogGraphTable.updateDataPack`: the shown commits for the filters, `permanent_changed`
+    /// when the log itself was read again.
+    fn refilter(&mut self, permanent_changed: bool, cx: &mut Context<Self>) {
         let (commits, highlight) = crate::log_filter::filter(&self.all_commits, &self.applied_filter, self.regex, self.match_case);
+        // `updateDataPack`: other filters measure the dynamic columns again.
+        let filters = (!self.applied_filter.trim().is_empty()).then(|| (self.applied_filter.clone(), self.regex, self.match_case));
+        if filters != self.measured_filters {
+            self.measured_filters = filters;
+            self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Date]);
+        }
+        let snapshot = self.scroll_snapshot();
         let old = std::mem::replace(&mut self.commits, commits);
         self.highlight = highlight;
         self.build_graph();
         self.carry_selection(&old, cx);
+        self.restore_scroll(snapshot, permanent_changed);
+        cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
+    }
+
+    /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no text filter, its field
+    /// emptied (`addSetFilterListener`).
+    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.text_filter.update(cx, |field, cx| field.set_text("", cx));
+        self.applied_filter.clear();
+        self.apply_filters(cx);
+    }
+
+    /// The log's tab name (`VcsLogTabsUtil.generateDisplayName`): VcsLogBundle `vcs.log.tab.name`,
+    /// then the filters' presentation after a colon (`ContentUtilEx.getFullName`), shortened to 150
+    /// characters. The text filter shows quoted (`VcsLogTextFilter.getDisplayText`); when its text
+    /// is hashes, the hash filter's short hashes show instead (`getPresentation`).
+    pub(crate) fn display_name(&self) -> String {
+        const TAB_NAME: &str = "Log";
+        let text = &self.applied_filter;
+        if text.trim().is_empty() {
+            return TAB_NAME.to_owned();
+        }
+        let presentation = match crate::log_filter::hashes(text) {
+            // `VcsLogHashFilterImpl.getDisplayText`: `VcsLogUtil.getShortHash` of each.
+            Some(hashes) => hashes.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", "),
+            None => format!("'{text}'"),
+        };
+        format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_ellipsis(&presentation, 150, 20))
     }
 
     /// `TextFilterField.applyFilter`: the field's text becomes the filter's, unless it's the same
@@ -728,6 +789,32 @@ impl GitLogView {
             self.applied_filter = text;
             self.apply_filters(cx);
         }
+    }
+
+    /// `SelectionSnapshot`'s scrolling: whether the table is at its top, and the commit to keep in
+    /// place (the first selected row in view, else the first row in view) with its distance from
+    /// the view's top.
+    fn scroll_snapshot(&self) -> (bool, Option<(String, f32)>) {
+        let viewport = self.table_viewport();
+        let Some((first, last)) = viewport.visible_rows().filter(|_| viewport.height > 0.) else { return (false, None) };
+        let row = self.selection.rows().find(|row| (first..=last).contains(row)).unwrap_or(first);
+        let target = self.commits.get(row).map(|commit| (commit.hash.clone(), row as f32 * ROW_HEIGHT - viewport.offset));
+        (first == 0, target)
+    }
+
+    /// `SelectionSnapshot.restore` with scrolling: to the top when the log was read again while
+    /// at its top, else the kept commit back at its distance from the view's top
+    /// (`scrollRectToVisible` of a view's height from there), if it is still shown.
+    fn restore_scroll(&self, (on_top, target): (bool, Option<(String, f32)>), permanent_changed: bool) {
+        if on_top && permanent_changed {
+            self.set_table_offset(0.);
+            return;
+        }
+        let Some((hash, gap)) = target else { return };
+        let Some(row) = self.commits.iter().position(|commit| commit.hash == hash) else { return };
+        let viewport = self.table_viewport();
+        let bottom = (self.commits.len() as f32 * ROW_HEIGHT - viewport.height).max(0.);
+        self.set_table_offset((row as f32 * ROW_HEIGHT - gap).max(0.).min(bottom));
     }
 
     /// The selection carried from `old` into the shown commits: each selected row, the anchor and
@@ -1582,13 +1669,17 @@ impl GitLogView {
                     })
                     .extension(div().flex().children(TEXT_FILTER_OPTIONS.iter().enumerate().map(|(index, (id, icon_path, action))| {
                         let on = if index == 0 { self.regex } else { self.match_case };
-                        // The options' selected look, as the find bar's (`SearchOption.selectedBackground`).
+                        // The options' selected look, as the find bar's (`SearchOption.selectedBackground`,
+                        // and its hovered and pressed backgrounds).
                         let selected_background = cx.theme().color_or("SearchOption.selectedBackground", 0x2E4D89);
+                        let selected_hovered = cx.theme().color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
+                        let selected_pressed = cx.theme().color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
                         let selected_foreground = cx.theme().color_or("Label.foreground", 0xDFE1E5);
                         div().w(px(jolt_ui::action_toolbar::BUTTON_WIDTH)).flex().justify_center().child(
                             ActionButton::new(*id, *icon_path)
                                 .action(*action, None)
                                 .selected(on, selected_background, selected_foreground)
+                                .selected_states(selected_hovered, selected_pressed)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if index == 0 {
                                         this.regex = !this.regex;
@@ -1736,13 +1827,16 @@ impl GitLogView {
         let mut dynamic = |column: LogColumn| {
             match self.column_widths.get(&column).copied().filter(|&width| width > 0. && width <= table_width) {
                 Some(width) => width,
-                None => match widths.get(&column) {
+                // With no rows, a column keeps its width (`getColumnWidthFromData`'s
+                // `getRowCount() <= 0`).
+                None => match widths.get(&column).filter(|_| !self.stale_columns.borrow().contains(&column) || self.commits.is_empty()) {
                     Some(&width) => width,
                     None => {
                         let width = self.column_width_from_data(column, &now, window, cx);
                         // Measured once rows have loaded (`myInitializedColumns`).
                         if !self.commits.is_empty() {
                             widths.insert(column, width);
+                            self.stale_columns.borrow_mut().remove(&column);
                         }
                         width
                     }
@@ -2156,6 +2250,24 @@ impl GitLogView {
             None
         };
         let dragging = self.header_drag.gesture().is_some();
+        // `VcsLogMainGraphTable.updateEmptyText`: no commit matching the filters shows
+        // `VcsLogFilterUiEx.setCustomEmptyText`'s text, with Reset Filters below it
+        // (`appendResetFiltersActionToEmptyText`), in the table's `StatusText` above the center.
+        let empty = (self.commits.is_empty() && !self.applied_filter.trim().is_empty()).then(|| {
+            let owner = gpui::size(table_width, self.table_viewport().height);
+            let weak = cx.entity().downgrade();
+            let lines = vec![
+                jolt_ui::status_text::StatusLine::text("No commits matching filters", cx),
+                jolt_ui::status_text::StatusLine::link(
+                    "Reset filters",
+                    move |_, cx| {
+                        weak.update(cx, |this, cx| this.clear_filters(cx)).ok();
+                    },
+                    cx,
+                ),
+            ];
+            jolt_ui::status_text::status_lines(lines, owner, true, window, cx)
+        });
         let view = cx.entity();
         // The table's keys (`TABLE_KEY_CONTEXT`'s keymap actions, then `ScrollingUtil`'s, then
         // the table's own), each context around the one before.
@@ -2201,6 +2313,7 @@ impl GitLogView {
             .size_full()
             .when_some(cursor, |table, cursor| table.cursor(cursor))
             .child(table)
+            .children(empty)
             .children(zones.into_iter().enumerate().map(|(i, edge)| {
                 div()
                     .id(("log-column-edge", i))
@@ -2692,6 +2805,25 @@ impl GraphMetrics {
     }
 }
 
+/// The stretches of a dotted line `length` long that Java2D strokes (`getDashedStroke` with
+/// `getDashLength` for an edge `edge_length` long): the dash array of the dash and a space of half
+/// the row's height less 2, from half a dash in (the dash phase).
+fn dashes(length: f32, edge_length: f32) -> Vec<(f32, f32)> {
+    let space = ROW_HEIGHT / 2. - 2.;
+    let count = (edge_length / ROW_HEIGHT).floor().max(1.);
+    let dash = edge_length / count - space;
+    let mut stretches = Vec::new();
+    let mut start = -dash / 2.;
+    while start < length && dash > 0. {
+        let (a, b) = (start.max(0.), (start + dash).min(length));
+        if b > a {
+            stretches.push((a, b));
+        }
+        start += dash + space;
+    }
+    stretches
+}
+
 /// `SimpleGraphCellPainter`: the row's edge halves, then its node; the HEAD commit's node is
 /// `HeadNodePainter`'s circle, ring of the row's background and dot.
 fn paint_graph_row(
@@ -2725,9 +2857,27 @@ fn paint_graph_row(
             (x(edge.to), if edge.down { center + ROW_HEIGHT } else { center - ROW_HEIGHT })
         };
         let mut path = gpui::PathBuilder::stroke(px(m.line));
-        // Across only: the rows' clips meet at whole pixels, where Java2D's round caps join them.
-        path.move_to(point(px(x1 + nudge), px(y1)));
-        path.line_to(point(px(x2 + nudge), px(y2)));
+        if edge.dotted {
+            // `getDashedStroke`: dashes with round caps, starting half a dash in, sized by
+            // `getDashLength` so that a whole number of them spans the edge (a vertical half
+            // counts the row's height).
+            path = path.with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+                line_width: m.line,
+                line_cap: gpui::LineCap::Round,
+                line_join: gpui::LineJoin::Round,
+                ..Default::default()
+            }));
+            let length = (x2 - x1).hypot(y2 - y1);
+            for (a, b) in dashes(length, if edge.from == edge.to { ROW_HEIGHT } else { length }) {
+                let at = |t: f32| point(px(x1 + nudge + (x2 - x1) * t / length), px(y1 + (y2 - y1) * t / length));
+                path.move_to(at(a));
+                path.line_to(at(b));
+            }
+        } else {
+            // Across only: the rows' clips meet at whole pixels, where Java2D's round caps join them.
+            path.move_to(point(px(x1 + nudge), px(y1)));
+            path.line_to(point(px(x2 + nudge), px(y2)));
+        }
         if let Ok(path) = path.build() {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color(edge.color)));
         }

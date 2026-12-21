@@ -498,6 +498,8 @@ impl Render for FindFiles {
         let border = theme.color_or("Separator.separatorColor", 0x33353B);
         let muted = theme.color_or("Component.infoForeground", 0x868A91);
         let selected = theme.color_or("SearchOption.selectedBackground", 0x43454A);
+        let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
+        let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
         let fg = theme.color_or("Label.foreground", 0xD1D3D9);
         let (panel, _) = jolt_ui::popup_menu::popup_frame(bg, cx);
         // FindPopupPanel starts with the preferred footer width plus the hidden
@@ -555,8 +557,11 @@ impl Render for FindFiles {
         {
             let help = jolt_ui::search_text_area::option_tooltip(key, cx);
             field = field.extra(
-                SearchTextArea::button(ActionButton::new(("find-option", i), icon)).help(help).selected(active, selected, fg).on_click(
-                    cx.listener(move |this, _, window, cx| {
+                SearchTextArea::button(ActionButton::new(("find-option", i), icon))
+                    .help(help)
+                    .selected(active, selected, fg)
+                    .selected_states(selected_hovered, selected_pressed)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let option = match i {
                             0 => &mut this.options.case_sensitive,
                             1 => &mut this.options.whole_words,
@@ -565,8 +570,7 @@ impl Render for FindFiles {
                         *option = !*option;
                         TextField::focus(&this.field, window, cx);
                         this.search(cx);
-                    }),
-                ),
+                    })),
             );
         }
         let mask_toggle = cx.listener(|this, on: &bool, window, cx| {

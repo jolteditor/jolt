@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/permanent/GraphLayoutBuilder.kt
 // - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/print/GraphElementComparatorByLayoutIndex.java
+// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/collapsing/DottedFilterEdgesGenerator.kt
 // - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/print/PrintElementGeneratorImpl.kt
 // - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/facade/PrintElementPresentationManagerImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/graph/GraphColorManagerImpl.kt
@@ -29,6 +30,8 @@ pub struct EdgeHalf {
     pub to: usize,
     pub down: bool,
     pub color: i32,
+    /// An edge through hidden commits (`GraphEdgeType.DOTTED`), painted dashed.
+    pub dotted: bool,
 }
 
 /// `PrintElementGeneratorImpl.SAMPLE_SIZE` and `K`: the rows the recommended width looks at, and
@@ -72,7 +75,92 @@ enum Element {
 /// Lays out the graph of `parents` (the rows of each row's parents, rows newest first) from
 /// `heads`, ordered by importance, and gives each element's color id from `head_ref`, the name
 /// of the first reference of a head row.
+#[cfg(test)]
 pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> Vec<Row> {
+    let (layout, colors) = layout_indexes(parents, heads, head_ref);
+    rows(parents, &layout, &colors, &std::collections::HashSet::new())
+}
+
+/// `DottedFilterEdgesGenerator.update` over the whole graph of `parents` with the nodes `visible`
+/// shows: a walk down, then one up, through the rows, each hidden node keeping the nearest shown
+/// node above it (then below it), and a shown node that reaches through hidden ones another than
+/// its own neighbours lead to taking a dotted edge to it. The edges as (upper, lower) nodes.
+pub fn dotted_edges(parents: &[Vec<usize>], visible: &[bool]) -> Vec<(usize, usize)> {
+    let count = parents.len();
+    let mut children = vec![Vec::new(); count];
+    for (row, row_parents) in parents.iter().enumerate() {
+        for &parent in row_parents {
+            children[parent].push(row);
+        }
+    }
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut add = |a: usize, b: i64| {
+        let b = b as usize;
+        let edge = (a.min(b), a.max(b));
+        if !edges.contains(&edge) {
+            edges.push(edge);
+        }
+    };
+    // `ShiftNumber`'s numbers, 0 at first.
+    let mut numbers = vec![0i64; count];
+    // `downWalk`.
+    for current in 0..count {
+        let mut nearly_up = i64::from(i32::MIN);
+        if visible[current] {
+            let mut max_adjacent = i64::from(i32::MIN);
+            for &up in &children[current] {
+                if visible[up] {
+                    max_adjacent = max_adjacent.max(numbers[up]);
+                } else {
+                    nearly_up = nearly_up.max(numbers[up]);
+                }
+            }
+            if nearly_up == max_adjacent || nearly_up == i64::from(i32::MIN) {
+                numbers[current] = max_adjacent;
+            } else {
+                add(current, nearly_up);
+                numbers[current] = nearly_up;
+            }
+        } else {
+            for &up in &children[current] {
+                nearly_up = nearly_up.max(if visible[up] { up as i64 } else { numbers[up] });
+            }
+            numbers[current] = nearly_up;
+        }
+    }
+    // `cleanup`, then `upWalk`.
+    numbers.fill(i64::from(i32::MAX));
+    for current in (0..count).rev() {
+        let mut nearly_down = i64::from(i32::MAX);
+        if visible[current] {
+            let mut min_adjacent = i64::from(i32::MAX);
+            for &down in &parents[current] {
+                if visible[down] {
+                    min_adjacent = min_adjacent.min(numbers[down]);
+                } else {
+                    nearly_down = nearly_down.min(numbers[down]);
+                }
+            }
+            if nearly_down == min_adjacent || nearly_down == i64::from(i32::MAX) {
+                numbers[current] = min_adjacent;
+            } else {
+                add(current, nearly_down);
+                numbers[current] = nearly_down;
+            }
+        } else {
+            for &down in &parents[current] {
+                nearly_down = nearly_down.min(if visible[down] { down as i64 } else { numbers[down] });
+            }
+            numbers[current] = nearly_down;
+        }
+    }
+    edges
+}
+
+/// Each node's layout index (`GraphLayoutImpl`) and color id (`GraphColorGetterByHead`) in the
+/// graph of `parents`, laid out from `heads` as [`layout`] does. A filtered log's rows take
+/// those of the whole graph (`PermanentGraphInfo`'s layout).
+pub fn layout_indexes(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> (Vec<i32>, Vec<i32>) {
     let count = parents.len();
     let mut children = vec![Vec::new(); count];
     for (row, row_parents) in parents.iter().enumerate() {
@@ -125,11 +213,28 @@ pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) 
         let head = important_heads.iter().rev().find(|&&head| layout[head] <= index).copied().unwrap_or(node);
         if layout[head] == index { head_colors.get(&head).copied().unwrap_or(DEFAULT_COLOR) } else { index }
     };
+    let colors = (0..count).map(node_color).collect();
+    (layout, colors)
+}
+
+/// The rows of a graph of `parents` whose nodes have the layout indexes `layout` and the color
+/// ids `colors` (`PrintElementGeneratorImpl` with `GraphElementComparatorByLayoutIndex` and
+/// `PrintElementPresentationManagerImpl`): those of its own layout, or of the whole graph's for a
+/// filtered log.
+pub fn rows(parents: &[Vec<usize>], layout: &[i32], colors: &[i32], dotted: &std::collections::HashSet<(usize, usize)>) -> Vec<Row> {
+    let count = parents.len();
+    let mut children = vec![Vec::new(); count];
+    for (row, row_parents) in parents.iter().enumerate() {
+        for &parent in row_parents {
+            children[parent].push(row);
+        }
+    }
+    let node_color = |node: usize| colors[node];
     let edge_color = |up: usize, down: usize| if layout[up] >= layout[down] { node_color(up) } else { node_color(down) };
 
     // The elements of each row in layout order (`PrintElementGeneratorImpl`): the node and the
     // edges passing through.
-    let compare = |a: &Element, b: &Element| compare_elements(a, b, &layout);
+    let compare = |a: &Element, b: &Element| compare_elements(a, b, layout);
     let mut elements: Vec<Vec<Element>> = vec![Vec::new(); count];
     for (up, row_parents) in parents.iter().enumerate() {
         for &down in row_parents {
@@ -153,16 +258,19 @@ pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) 
             let node = position(row, Element::Node(row));
             let mut edges = Vec::new();
             for &child in &children[row] {
-                edges.push(EdgeHalf { from: node, to: end_position(row - 1, (child, row)), down: false, color: edge_color(child, row) });
+                let (to, color, dotted) = (end_position(row - 1, (child, row)), edge_color(child, row), dotted.contains(&(child, row)));
+                edges.push(EdgeHalf { from: node, to, down: false, color, dotted });
             }
             for &parent in &parents[row] {
-                edges.push(EdgeHalf { from: node, to: end_position(row + 1, (row, parent)), down: true, color: edge_color(row, parent) });
+                let (to, color, dotted) = (end_position(row + 1, (row, parent)), edge_color(row, parent), dotted.contains(&(row, parent)));
+                edges.push(EdgeHalf { from: node, to, down: true, color, dotted });
             }
             for (index, element) in elements[row].iter().enumerate() {
                 if let Element::Edge(up, down) = *element {
                     let color = edge_color(up, down);
-                    edges.push(EdgeHalf { from: index, to: end_position(row - 1, (up, down)), down: false, color });
-                    edges.push(EdgeHalf { from: index, to: end_position(row + 1, (up, down)), down: true, color });
+                    let dotted = dotted.contains(&(up, down));
+                    edges.push(EdgeHalf { from: index, to: end_position(row - 1, (up, down)), down: false, color, dotted });
+                    edges.push(EdgeHalf { from: index, to: end_position(row + 1, (up, down)), down: true, color, dotted });
                 }
             }
             Row { node, node_color: node_color(row), edges }
@@ -293,5 +401,18 @@ mod tests {
         // Fragment 2: rgb(100, 80, 150) at saturation 0.4, brightness 0.65.
         let (r, g, b) = color(2, 0.4, 0.65);
         assert!(r > g && b > r, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn hidden_commits_join_shown_ones_with_one_dotted_edge() {
+        // 0 - 1 - 2 - 3 with 1 and 2 hidden: one dotted edge from 0 to 3.
+        let parents = vec![vec![1], vec![2], vec![3], vec![]];
+        assert_eq!(dotted_edges(&parents, &[true, false, false, true]), vec![(0, 3)]);
+        // Nothing hidden: none.
+        assert!(dotted_edges(&parents, &[true; 4]).is_empty());
+        // A shown neighbour leads there too (0 - 1 - 2 with 0 - 2, 1 hidden): the walk compares
+        // numbers, not nodes, so it adds the dotted edge beside the shown one.
+        let parents = vec![vec![1, 2], vec![2], vec![]];
+        assert_eq!(dotted_edges(&parents, &[true, false, true]), vec![(0, 2)]);
     }
 }

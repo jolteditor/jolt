@@ -277,6 +277,13 @@ impl Viewport {
         self.row_at(self.offset + self.height - 1.).map_or(self.rows as isize - 1, |row| row as isize)
     }
 
+    /// `ScrollingUtil.getVisibleRows`: the first and last rows the view shows, in part or whole;
+    /// none without rows.
+    pub fn visible_rows(&self) -> Option<(usize, usize)> {
+        let (first, last) = (self.leading_row(), self.trailing_row());
+        (first >= 0 && last >= first).then_some((first as usize, last as usize))
+    }
+
     /// `ScrollingUtil.getVisibleRowCount`: the rows the view shows, in part or whole.
     pub fn visible_row_count(&self) -> isize {
         self.trailing_row() - self.leading_row() + 1

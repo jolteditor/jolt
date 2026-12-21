@@ -5,6 +5,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/TextFieldWithPopupHandlerUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java (getDefaultMargins)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextBorder.java (getBorderInsets)
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/DarculaNewUIUtil.kt (paintComponentBorder)
 
 //! `SearchFieldWithExtension`: a search field (`SearchTextField`, its search icon, with the history
 //! arrow when it keeps a history, and its placeholder) and an extension at its right end, such as
@@ -128,7 +129,9 @@ impl SearchFieldWithExtension {
 }
 
 impl RenderOnce for SearchFieldWithExtension {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // `SearchFieldWithExtension.hasFocus`: the text field's focus.
+        let focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).is_focused(window));
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let border = theme.color_or("Component.borderColor", 0x40434A);
@@ -184,45 +187,70 @@ impl RenderOnce for SearchFieldWithExtension {
             None => Vec::new(),
         };
         let defaults = own.is_none();
-        div().size_full().p(px(BORDER_INSET)).child(
-            div()
-                .size_full()
-                .flex()
-                .rounded(radius)
-                .border_1()
-                .border_color(border)
-                .when_some(background, |d, background| d.bg(background))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .when(defaults, |field| {
-                            field.children(holder.and_then(|holder| field_extensions::render_holder("search-icon", &search, holder)))
-                        })
-                        .children(editor)
-                        .when(defaults, |field| field.children(clear_holder))
-                        .children(own_holders)
-                        .when(text.is_empty(), |field| {
-                            field.child(
-                                div()
-                                    .absolute()
-                                    // The empty text (`TextComponentEmptyText`, a `StatusText`) as
-                                    // `TextField::set_empty_text` lays it out: a pixel into the text
-                                    // area, and inside the margin less the colored component's ipad, a
-                                    // pixel lower.
-                                    .left(px(layout.text_left + 1.))
-                                    .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(field_height as i32 - 2)))
-                                    .line_height(metrics.line_height())
-                                    .whitespace_nowrap()
-                                    .text_color(info)
-                                    .child(self.placeholder),
-                            )
-                        }),
-                )
-                .child(div().flex_none().h_full().flex().items_center().children(self.extension)),
-        )
+        // `DarculaSearchFieldWithExtensionBorder`: focused, `paintComponentBorder`'s focus ring (`BW`
+        // wide, `Component.focusColor`) over the box's outline, inside the border insets.
+        let arc = theme.int("Component.arc", 8) as f32;
+        let focus_color = theme.color_or("Component.focusColor", 0x3871E1);
+        let ring = focused.then(|| {
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let (x, y) = (f32::from(bounds.origin.x) + BORDER_INSET, f32::from(bounds.origin.y) + BORDER_INSET);
+                    let (w, h) = (f32::from(bounds.size.width) - 2. * BORDER_INSET, f32::from(bounds.size.height) - 2. * BORDER_INSET);
+                    let ring = crate::darcula::component_border(x, y, w, h, true, crate::darcula::BW, arc);
+                    crate::java2d::fill_even_odd(&ring, focus_color, bounds, window, cx);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
+        div()
+            .relative()
+            .size_full()
+            .p(px(BORDER_INSET))
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(if focused { gpui::transparent_black() } else { border })
+                    .when_some(background, |d, background| d.bg(background))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .when(defaults, |field| {
+                                field.children(holder.and_then(|holder| field_extensions::render_holder("search-icon", &search, holder)))
+                            })
+                            .children(editor)
+                            .when(defaults, |field| field.children(clear_holder))
+                            .children(own_holders)
+                            .when(text.is_empty(), |field| {
+                                field.child(
+                                    div()
+                                        .absolute()
+                                        // The empty text (`TextComponentEmptyText`, a `StatusText`) as
+                                        // `TextField::set_empty_text` lays it out: a pixel into the text
+                                        // area, and inside the margin less the colored component's ipad, a
+                                        // pixel lower.
+                                        .left(px(layout.text_left + 1.))
+                                        .top(metrics.top_for_baseline(1 + metrics.colored_component_baseline(field_height as i32 - 2)))
+                                        .line_height(metrics.line_height())
+                                        .whitespace_nowrap()
+                                        .text_color(info)
+                                        .child(self.placeholder),
+                                )
+                            }),
+                    )
+                    .child(div().flex_none().h_full().flex().items_center().children(self.extension)),
+            )
+            // Painted after the fill inside it (`fillInsideComponentBorder`).
+            .children(ring)
     }
 }

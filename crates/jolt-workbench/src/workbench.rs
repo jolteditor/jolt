@@ -289,6 +289,8 @@ impl Workbench {
         });
         let log_requests = cx.subscribe_in(&log_view, window, |this, _, request: &crate::log_view::LogRequest, window, cx| match request {
             crate::log_view::LogRequest::ContextMenu(position) => this.show_log_menu(*position, window, cx),
+            // `ContentMainUiHolder`: the tab takes the log's new name.
+            crate::log_view::LogRequest::DisplayNameChanged => cx.notify(),
             crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
                 let refs = crate::branches_popup::RefsState::read(&repository);
@@ -3577,7 +3579,9 @@ impl Workbench {
                                             this.tool_options(id, ToolMenu::Tab, event.position, window, cx)
                                         }),
                                     )
-                                    .child(ContentTab::new("vcs-tab-log", "Log").selected(true).active(active)),
+                                    .child(
+                                        ContentTab::new("vcs-tab-log", self.log_view.read(cx).display_name()).selected(true).active(active),
+                                    ),
                             )
                             .child(
                                 div()
