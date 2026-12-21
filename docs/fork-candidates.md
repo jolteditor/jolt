@@ -88,6 +88,83 @@ be rediscovered.
 - **Fork:** paint shapes with one rasteriser and no normalisation emulation, and snap fills and
   strokes the same way where crispness matters.
 
+## DPI and scaling
+
+Jolt draws at each window's scale, but to match IntelliJ it reproduces how Java2D and Swing behave
+at 1x and on a Retina (2x) screen, which differ in several ways. A fork could make rendering one
+DPI-independent design: lay out in exact units, snap to device pixels in one place, and look as
+crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the screen allows.
+
+### Text metrics chosen once, from the main screen
+
+- **IntelliJ:** `AppUIUtil.adjustFractionalMetrics` gives the UI integer metrics when the default
+  screen is at 1x on macOS and fractional ones otherwise, decided as the look and feel is set up.
+  A window on another screen keeps the main screen's metrics, and moving the main screen's scale
+  changes nothing until the theme changes. The same text is wider at 1x than at 2x.
+- **Jolt:** `fonts::detect_ui_fractional_metrics` at start, used by `integer_metrics` and
+  `text_metrics::java_string_width`; not decided again on a theme change.
+- **Fork:** lay text out with exact advances at every scale, so a window's layout doesn't depend on
+  which screen is the main one, and only rasterize per window.
+
+### Labels and colored text round their widths differently
+
+- **IntelliJ:** with fractional metrics a `JLabel` is `FontMetrics.stringWidth` wide (the advances'
+  sum rounded), while `SimpleColoredComponent` sums `TextLayout` widths as floats and rounds the total
+  up (`computeTextWidth`). The same text in a label and in a tree cell can differ by a pixel, which
+  moves the Settings tree's width and the combos' widths on a Retina screen.
+- **Jolt:** `text_metrics::java_string_width` and `java_text_width`, used where each Swing class
+  measures.
+- **Fork:** one text measure for every component.
+
+### Stroke normalization depends on the hint and the scale
+
+- **IntelliJ:** strokes painted with `VALUE_STROKE_NORMALIZE` (`GraphicsUtil.setupAAPainting`: label
+  tags, diff dividers, combo arrows) move to device pixel centers at every scale; strokes painted
+  without a hint (the log graph, balloons, breadcrumb separators) move at 1x only. At 2x the log
+  graph's 3-device-pixel lines and the balloon outline sit on whole pixels and come out half-covered
+  at their edges, and the same kind of line looks crisp in one place and soft in another.
+- **Jolt:** `java2d::StrokeControl` (`Pure`, `Default`, `Normalize`) and `java2d::normalizes`.
+- **Fork:** snap every stroke so that its edges fall on device pixels (by its width in device
+  pixels), at every scale.
+
+### Sizes aligned to odd device pixels
+
+- **IntelliJ:** the log graph's sizes go through `PaintUtil.alignToInt` with `ODD` (line width,
+  circle diameter), so a 1.5 pixel line is 1 device pixel at 1x and 3 at 2x, and node circles are
+  odd-sized and placed off center by half a pixel (`selectedCircleRadius`). Many borders are a
+  logical pixel, which is 2 device pixels at 2x.
+- **Jolt:** `log_view::GraphMetrics` and the Darcula borders keep these sizes.
+- **Fork:** pick sizes per scale for a consistent look (hairlines of one device pixel, circles
+  centered on their line).
+
+### Glyphs drawn differently at 1x and 2x
+
+- **IntelliJ:** on a Retina screen Java2D draws glyphs on whole device pixels (no subpixel
+  positioning unless the runtime is given a subpixel resolution) and without the font smoothing
+  (stem dilation) it applies at 1x, so text is thinner at 2x. CoreText renders the editor's glyphs
+  with crisp, pixel-aligned stems there.
+- **Jolt:** `integer_metrics::smoothing` turns dilation off and forces gpui's subpixel variant to 0
+  above 1x. Stems still differ from CoreText's by a fraction of a device pixel: gpui's text
+  rasterizer chooses its own CoreText settings, which Jolt can't reach without a gpui fork.
+- **Fork:** take control of glyph rasterization (gpui's text system), keep subpixel positioning for
+  even spacing, and offer the smoothing as a setting rather than a side effect of the scale.
+
+### Raster icons scaled up by repeating pixels
+
+- **IntelliJ:** a few bundled icons are 16 pixel PNGs (microba's date picker and calendar buttons),
+  which Java2D scales up nearest-neighbor at 2x: blocky on a Retina screen.
+- **Jolt:** `date_picker::raster_image` does the same.
+- **Fork:** draw them as SVG icons (or ship 2x artwork).
+
+### Fractional scales untested
+
+- **IntelliJ:** at fractional scales (125%, 150%, 175% on Windows and Linux) it rounds many sizes
+  through `JBUIScale` and `PaintUtil`, leaving layouts and lines on half pixels.
+- **Jolt:** follows the same code where ported, but has only been compared with the reference at 1x
+  and 2x.
+- **Fork:** verify and design for fractional scales: snap layout edges to device pixels, keep
+  1-device-pixel hairlines, and scale icons from vectors.
+
 ## Git log
 
 ### The labels' tooltip flickers as the mouse moves

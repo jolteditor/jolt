@@ -62,15 +62,15 @@ impl IntegerMetricsTextSystem {
     }
 
     /// The glyph's parameters as Java2D draws it: unsmoothed (no dilation) for a font of image
-    /// text; and UI text on a screen above 1x without dilation and on the whole device pixel its
-    /// position falls in (Java2D draws a glyph's image at its position's device pixel, where gpui
-    /// would shift it by a fraction of one).
+    /// text; and any text (the UI's, the editor's) on a screen above 1x without dilation and on the
+    /// whole device pixel its position falls in (Java2D draws a glyph's image at its position's
+    /// device pixel, where gpui would shift it by a fraction of one).
     fn smoothing(&self, params: &RenderGlyphParams) -> RenderGlyphParams {
         let mut params = params.clone();
         if self.image_fonts.read().unwrap().contains(&params.font_id) {
             params.dilation = 0;
         }
-        if params.scale_factor > 1. && self.ui_fonts.read().unwrap().contains_key(&params.font_id) {
+        if params.scale_factor > 1. {
             params.dilation = 0;
             params.subpixel_variant.x = 0;
         }
