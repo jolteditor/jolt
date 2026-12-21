@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, Styled, Window, div, px, size,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Render, Styled, Window, div, px, size,
 };
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
@@ -177,7 +177,7 @@ impl StructureChooser {
             let view = view.clone();
             let renderer = move |row: &TreeRow<PathBuf>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).cell(row, state, view.downgrade(), window, cx),
-                None => div().into_any_element(),
+                None => jolt_ui::tree::paint_nothing(),
             };
             let mut tree = Tree::new(layout, renderer, cx);
             tree.set_multiple_selection(true);
@@ -217,7 +217,14 @@ impl StructureChooser {
     /// `MyCheckboxTreeCellRenderer`: the check box (checked unless clear, enabled when clear or
     /// selected), then the file's icon and name (`VirtualFileListCellRenderer`, the file status
     /// ignored).
-    fn cell(&self, row: &TreeRow<PathBuf>, state: CellState, view: gpui::WeakEntity<Self>, _window: &mut Window, cx: &App) -> AnyElement {
+    fn cell(
+        &self,
+        row: &TreeRow<PathBuf>,
+        state: CellState,
+        view: gpui::WeakEntity<Self>,
+        _window: &mut Window,
+        cx: &App,
+    ) -> jolt_ui::tree::CellPainter {
         let node_state = self.selection.borrow().state(&row.id);
         let checked = node_state != NodeState::Clear;
         let enabled = matches!(node_state, NodeState::Clear | NodeState::Selected);
@@ -240,50 +247,54 @@ impl StructureChooser {
         } else {
             jolt_ui::current_theme::list::background(theme)
         };
-        let path = row.id.clone();
-        div()
-            .relative()
-            .size_full()
-            .child(
-                // `ClickListener`: a release within the check box's bounds (at the row's top left),
-                // less than `EPS` from its press, toggles it, enabled or not; the press still
-                // selects the row. The second click of a double click doesn't: `FileSystemTreeImpl`'s
-                // `DoubleClickListener`, installed first, consumes it (`performEnterAction`).
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(px(CHECKBOX_WIDTH))
-                    .h(px(state.row_height))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(((state.row_height - jolt_ui::checkbox::ICON_SIZE) / 2.).floor()))
-                            .child(icon(checkbox_icon).size(px(jolt_ui::checkbox::ICON_SIZE))),
-                    )
-                    .on_mouse_down(MouseButton::Left, {
-                        let press = self.press.clone();
-                        move |event, _, _| press.set(Some(event.position))
-                    })
-                    .on_mouse_up(MouseButton::Left, {
-                        let press = self.press.clone();
-                        move |event, _, cx| {
-                            let near = press.take().is_some_and(|at| {
-                                (at.x - event.position.x).abs() < px(CLICK_EPS) && (at.y - event.position.y).abs() < px(CLICK_EPS)
-                            });
-                            if near && event.click_count != 2 {
-                                view.update(cx, |this, cx| this.toggle(&path, cx)).ok();
+        let (path, press, row_height) = (row.id.clone(), self.press.clone(), state.row_height);
+        // Read from the chooser here; the painter draws from these alone, as the hint does too.
+        std::rc::Rc::new(move |_, _| {
+            let (path, view, cell) = (path.clone(), view.clone(), cell.clone());
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    // `ClickListener`: a release within the check box's bounds (at the row's top left),
+                    // less than `EPS` from its press, toggles it, enabled or not; the press still
+                    // selects the row. The second click of a double click doesn't: `FileSystemTreeImpl`'s
+                    // `DoubleClickListener`, installed first, consumes it (`performEnterAction`).
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(CHECKBOX_WIDTH))
+                        .h(px(row_height))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(((row_height - jolt_ui::checkbox::ICON_SIZE) / 2.).floor()))
+                                .child(icon(checkbox_icon.clone()).size(px(jolt_ui::checkbox::ICON_SIZE))),
+                        )
+                        .on_mouse_down(MouseButton::Left, {
+                            let press = press.clone();
+                            move |event, _, _| press.set(Some(event.position))
+                        })
+                        .on_mouse_up(MouseButton::Left, {
+                            let press = press.clone();
+                            move |event, _, cx| {
+                                let near = press.take().is_some_and(|at| {
+                                    (at.x - event.position.x).abs() < px(CLICK_EPS) && (at.y - event.position.y).abs() < px(CLICK_EPS)
+                                });
+                                if near && event.click_count != 2 {
+                                    view.update(cx, |this, cx| this.toggle(&path, cx)).ok();
+                                }
                             }
-                        }
-                    }),
-            )
-            // `VirtualFileListCellRenderer` paints its own background, the list's selection (the
-            // focused one only for the lead row of a focused tree) or the list's background, and
-            // fills the renderer, which the tree stretches to its visible width; so a selected row
-            // ends square at the tree's right edge.
-            .child(div().absolute().top_0().bottom_0().left(px(CHECKBOX_WIDTH)).right_0().bg(background).child(cell))
-            .into_any_element()
+                        }),
+                )
+                // `VirtualFileListCellRenderer` paints its own background, the list's selection (the
+                // focused one only for the lead row of a focused tree) or the list's background, and
+                // fills the renderer, which the tree stretches to its visible width; so a selected row
+                // ends square at the tree's right edge.
+                .child(div().absolute().top_0().bottom_0().left(px(CHECKBOX_WIDTH)).right_0().bg(background).child(cell))
+                .into_any_element()
+        })
     }
 
     /// The label under the tree: empty, or when no more paths can be checked, why

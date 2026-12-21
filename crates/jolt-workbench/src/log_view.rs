@@ -425,7 +425,7 @@ impl GitLogView {
         let branches_tree = cx.new(|cx| {
             let view = view.clone();
             let renderer = move |row: &TreeRow<String>, state: CellState, _: &mut Window, cx: &mut App| {
-                let Some(view) = view.upgrade() else { return div().into_any_element() };
+                let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
                 let foreground = tree::foreground(cx.theme());
                 let cell = ColoredCell::new(state.row_height);
                 let view = view.read(cx);
@@ -435,9 +435,9 @@ impl GitLogView {
                     crate::branches_popup::highlighted(text, &ranges, foreground)
                 };
                 match view.branch_cells.get(&row.id) {
-                    Some((Some(path), label)) => cell.icon(*path).append_all(text(label)).into_any_element(),
-                    Some((None, label)) => cell.append_all(text(label)).into_any_element(),
-                    None => div().into_any_element(),
+                    Some((Some(path), label)) => jolt_ui::tree::paint_element(cell.icon(*path).append_all(text(label))),
+                    Some((None, label)) => jolt_ui::tree::paint_element(cell.append_all(text(label))),
+                    None => jolt_ui::tree::paint_nothing(),
                 }
             };
             // `TreeHoverListener` and `SmartExpander`, as `BranchesTreeComponent` installs them.
@@ -452,14 +452,14 @@ impl GitLogView {
             let width_view = view.clone();
             let view = view.clone();
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| {
-                let Some(view) = view.upgrade() else { return div().into_any_element() };
+                let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
                 let view = view.read(cx);
                 let Some(node) = view.selected_changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
-                    return div().into_any_element();
+                    return jolt_ui::tree::paint_nothing();
                 };
                 let cell = stage_tree::node_cell(node, commit_file_icon, state.row_height, cx.theme());
                 // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
-                jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()).into_any_element()
+                jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()))
             };
             let mut tree = Tree::new(changes_layout, renderer, cx);
             // `ChangesTree`'s speed search, by the nodes' texts (a change by its file name).

@@ -160,7 +160,7 @@ impl SettingsDialog {
                 row_height: ROW_HEIGHT,
                 ..TreeLayout::from_theme(cx)
             };
-            Tree::new(layout, |_, _, _, _| div().into_any_element(), cx).style(TreeStyle::Wide).always_focused(true)
+            Tree::new(layout, |_, _, _, _| jolt_ui::tree::paint_nothing(), cx).style(TreeStyle::Wide).always_focused(true)
         });
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
         let page_horizontal_scrollbar = scrollbar::for_handle_horizontal(&page_scroll, cx);
@@ -188,8 +188,13 @@ impl SettingsDialog {
         };
         // The tree's renderer reads the dialog; its selection selects pages.
         let dialog_handle = cx.weak_entity();
-        tree_view
-            .update(cx, |tree, cx| tree.set_renderer(move |row, state, window, cx| render_row(&dialog_handle, row, state, window, cx), cx));
+        tree_view.update(cx, |tree, cx| {
+            tree.set_renderer(
+                // The wide style shows no hint: the row's draw takes the element.
+                move |row, state, window, cx| jolt_ui::tree::paint_once(render_row(&dialog_handle, row, state, window, cx)),
+                cx,
+            )
+        });
         cx.subscribe(&tree_view, |this, _, event: &TreeEvent<&'static str>, cx| match event {
             TreeEvent::SelectionChanged(Some(id)) => this.select(id, cx),
             TreeEvent::ExpansionChanged(_) => cx.notify(),

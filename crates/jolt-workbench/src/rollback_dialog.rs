@@ -81,7 +81,7 @@ impl RollbackDialog {
         let tree = cx.new(|cx| {
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).cell(&row.id, state, view.downgrade(), cx),
-                None => div().into_any_element(),
+                None => jolt_ui::tree::paint_nothing(),
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);
             tree.set_search_text(move |id: &NodeId| search_texts.borrow().get(id).cloned().unwrap_or_default());
@@ -175,15 +175,18 @@ impl RollbackDialog {
         cx.notify();
     }
 
-    fn cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> gpui::AnyElement {
-        let Some(node) = stage_tree::find(&self.nodes, id) else { return div().into_any_element() };
+    fn cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> jolt_ui::tree::CellPainter {
+        let Some(node) = stage_tree::find(&self.nodes, id) else { return jolt_ui::tree::paint_nothing() };
         let root = self.repository.root().to_path_buf();
         let cell = stage_tree::node_cell(node, |path| crate::project_view::file_icon_for(&root.join(path)), state.row_height, cx.theme());
         // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
         let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
-        let id = id.clone();
-        inclusion_cell(self.inclusion(&id), cell, state.row_height, move |cx| {
-            view.update(cx, |this, cx| this.toggle(&id, cx)).ok();
+        let (id, included, row_height) = (id.clone(), self.inclusion(id), state.row_height);
+        std::rc::Rc::new(move |_, _| {
+            let (view, id) = (view.clone(), id.clone());
+            inclusion_cell(included, cell.clone(), row_height, move |cx| {
+                view.update(cx, |this, cx| this.toggle(&id, cx)).ok();
+            })
         })
     }
 }

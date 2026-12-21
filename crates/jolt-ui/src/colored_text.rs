@@ -130,7 +130,7 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
 
 /// A `SimpleColoredComponent` filling its parent: an optional icon and the fragments, laid out for
 /// a component of `height` (a tree's or list's row).
-#[derive(IntoElement)]
+#[derive(IntoElement, Clone)]
 pub struct ColoredCell {
     icon: Option<SharedString>,
     fragments: Vec<Fragment>,

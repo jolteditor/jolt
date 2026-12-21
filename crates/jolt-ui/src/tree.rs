@@ -236,9 +236,32 @@ pub struct CellState {
     pub row_height: f32,
 }
 
-/// Draws a row's cell: the element fills the renderer's bounds, from its offset to the row's right
-/// end (the whole row in the wide style).
-pub type Renderer<T> = dyn Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> AnyElement;
+/// A row's cell: the renderer reads what the cell shows and returns the painter that draws it, the
+/// element filling the renderer's bounds, from its offset to the row's right end (the whole row in
+/// the wide style). The painter must draw from what the renderer read, never reading an entity:
+/// the expanded item hint paints it in a window of its own, and GPUI runs an entity's window
+/// updates in the window that last drew it.
+pub type Renderer<T> = dyn Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> CellPainter;
+
+/// Draws a row's cell, as the renderer returns it.
+pub type CellPainter = crate::expandable_items::ItemPainter;
+
+/// A painter drawing `element` (an element of data, such as a `ColoredCell`), each time a copy.
+pub fn paint_element<E: IntoElement + Clone + 'static>(element: E) -> CellPainter {
+    Rc::new(move |_, _| element.clone().into_any_element())
+}
+
+/// A painter drawing `element` once, for a tree that shows no hint (the wide style): the row's
+/// draw takes it, and a second paint draws nothing.
+pub fn paint_once(element: AnyElement) -> CellPainter {
+    let element = std::cell::RefCell::new(Some(element));
+    Rc::new(move |_, _| element.borrow_mut().take().unwrap_or_else(|| gpui::div().into_any_element()))
+}
+
+/// A painter drawing nothing.
+pub fn paint_nothing() -> CellPainter {
+    Rc::new(|_, _| gpui::div().into_any_element())
+}
 
 pub enum TreeEvent<T> {
     SelectionChanged(Option<T>),
@@ -377,7 +400,7 @@ impl<T: TreeId> Focusable for Tree<T> {
 impl<T: TreeId> Tree<T> {
     pub fn new(
         layout: TreeLayout,
-        renderer: impl Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> AnyElement + 'static,
+        renderer: impl Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> CellPainter + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
         let scroll_handle = UniformListScrollHandle::new();
@@ -511,7 +534,7 @@ impl<T: TreeId> Tree<T> {
     /// Replaces the renderer, as an owner does once it can hand the renderer itself.
     pub fn set_renderer(
         &mut self,
-        renderer: impl Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> AnyElement + 'static,
+        renderer: impl Fn(&TreeRow<T>, CellState, &mut Window, &mut App) -> CellPainter + 'static,
         cx: &mut Context<Self>,
     ) {
         self.renderer = Rc::new(renderer);
@@ -1450,8 +1473,8 @@ impl<T: TreeId> Tree<T> {
             hovered: true,
             row_height: layout.row_height,
         };
-        let renderer = self.renderer.clone();
-        let painter: crate::expandable_items::ItemPainter = Rc::new(move |window, cx| renderer(&row, state.clone(), window, cx));
+        // The renderer reads the cell here, in the tree's window; the hint only paints it.
+        let painter = (self.renderer.clone())(&row, state, window, cx);
         self.expandable.show(item, background, painter, window, cx);
     }
 
@@ -1522,7 +1545,7 @@ impl<T: TreeId> Tree<T> {
             _ => None,
         };
         let renderer = self.renderer.clone();
-        let cell = renderer(&row, state, window, cx);
+        let cell = renderer(&row, state, window, cx)(window, cx);
         let theme = cx.theme();
         let radius = tree::selection_radius(theme);
         let hover_id = row.id.clone();

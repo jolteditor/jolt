@@ -37,6 +37,7 @@ use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment, fragments};
 use jolt_ui::current_theme::{action_button, tree, window as window_theme};
 use jolt_ui::icons::general;
+use jolt_ui::tree::CellPainter;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
@@ -215,7 +216,7 @@ impl CommitView {
             let view = view.clone();
             let renderer = move |row: &TreeRow<Node>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).change_cell(&row.id, state, view.downgrade(), cx),
-                None => div().into_any_element(),
+                None => jolt_ui::tree::paint_nothing(),
             };
             let mut tree = Tree::new(changes_layout, renderer, cx);
             tree.set_cell_width(move |row, window, cx| {
@@ -250,7 +251,7 @@ impl CommitView {
             let view = view.clone();
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).stage_cell(&row.id, state, view.downgrade(), window, cx),
-                None => div().into_any_element(),
+                None => jolt_ui::tree::paint_nothing(),
             };
             let mut tree = Tree::new(stage_layout, renderer, cx).smart_expander(true);
             tree.set_cell_width(move |row, window, cx| {
@@ -808,8 +809,8 @@ impl CommitView {
         stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), 0., cx.theme()).preferred_width(window, cx)
     }
 
-    fn stage_cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, window: &Window, cx: &App) -> AnyElement {
-        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return div().into_any_element() };
+    fn stage_cell(&self, id: &NodeId, state: CellState, view: gpui::WeakEntity<Self>, window: &Window, cx: &App) -> CellPainter {
+        let Some(node) = stage_tree::find(&self.stage.nodes, id) else { return jolt_ui::tree::paint_nothing() };
         let theme = cx.theme();
         let cell = stage_tree::node_cell(node, |path| file_icon_for(&self.absolute(path)), state.row_height, theme);
         // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
@@ -823,39 +824,43 @@ impl CommitView {
         let hover_background = action_button::hover_background(theme);
         let paths: Vec<PathBuf> = node.all_files().into_iter().map(|file| file.path.clone()).collect();
         let _ = window;
-        div()
-            .relative()
-            .size_full()
-            .child(cell)
-            .children(operation.map(|operation| {
-                // `HoverChangesTree.getComponentWidth`: the icon's cell at the tree's right end.
-                div()
-                    .id(("stage-hover-button", state.index))
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(HOVER_ICON_WIDTH))
-                    .bg(button_background)
-                    .child(
-                        div()
-                            .id(("stage-hover-icon", state.index))
-                            .absolute()
-                            .left_0()
-                            .top(px(((state.row_height - 16.) / 2.).floor()))
-                            .size(px(16.))
-                            .rounded(px(4.))
-                            .hover(move |style| style.bg(hover_background))
-                            .child(icon(operation.icon())),
-                    )
-                    // The button takes the press, so the row keeps its selection.
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                        let paths = paths.clone();
-                        view.update(cx, |this, cx| this.perform(operation, paths, cx)).ok();
-                    })
-            }))
-            .into_any_element()
+        let (index, row_height) = (state.index, state.row_height);
+        std::rc::Rc::new(move |_, _| {
+            let (cell, paths, view) = (cell.clone(), paths.clone(), view.clone());
+            div()
+                .relative()
+                .size_full()
+                .child(cell)
+                .children(operation.map(|operation| {
+                    // `HoverChangesTree.getComponentWidth`: the icon's cell at the tree's right end.
+                    div()
+                        .id(("stage-hover-button", index))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(HOVER_ICON_WIDTH))
+                        .bg(button_background)
+                        .child(
+                            div()
+                                .id(("stage-hover-icon", index))
+                                .absolute()
+                                .left_0()
+                                .top(px(((row_height - 16.) / 2.).floor()))
+                                .size(px(16.))
+                                .rounded(px(4.))
+                                .hover(move |style| style.bg(hover_background))
+                                .child(icon(operation.icon())),
+                        )
+                        // The button takes the press, so the row keeps its selection.
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
+                            let paths = paths.clone();
+                            view.update(cx, |this, cx| this.perform(operation, paths, cx)).ok();
+                        })
+                }))
+                .into_any_element()
+        })
     }
 
     /// The changes view's toolbar (`ChangesViewToolbar`).
@@ -932,16 +937,19 @@ impl CommitView {
     /// A cell of the changes tree (`ChangesTreeCellRenderer`): the inclusion check box, then the
     /// node as `ChangesBrowserNodeRenderer` draws it: a group's name and its count, a file's name
     /// in its status color and the folder it is in.
-    fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> AnyElement {
+    fn change_cell(&self, node: &Node, state: CellState, view: gpui::WeakEntity<Self>, cx: &App) -> CellPainter {
         let cell = self.change_text_cell(node, state.row_height, cx);
         // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
         let cell = jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
         if !self.shows_inclusion(node) {
-            return cell.into_any_element();
+            return jolt_ui::tree::paint_element(cell);
         }
-        let check_node = node.clone();
-        crate::changes_ui::inclusion_cell(self.inclusion(node), cell, state.row_height, move |cx| {
-            view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
+        let (included, node, row_height) = (self.inclusion(node), node.clone(), state.row_height);
+        std::rc::Rc::new(move |_, _| {
+            let (view, check_node) = (view.clone(), node.clone());
+            crate::changes_ui::inclusion_cell(included, cell.clone(), row_height, move |cx| {
+                view.update(cx, |this, cx| this.toggle_inclusion(&check_node, cx)).ok();
+            })
         })
     }
 

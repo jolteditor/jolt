@@ -231,8 +231,9 @@ impl PushDialog {
             let renderer = {
                 let view = view.clone();
                 move |row: &TreeRow<PushNode>, state: CellState, window: &mut Window, cx: &mut App| {
-                    let Some(view) = view.upgrade() else { return div().into_any_element() };
-                    view.read(cx).render_row(row, state, window, cx)
+                    let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
+                    // The wide style shows no hint: the row's draw takes the element.
+                    jolt_ui::tree::paint_once(view.read(cx).render_row(row, state, window, cx))
                 }
             };
             let mut tree = Tree::new(layout, renderer, cx).style(TreeStyle::Wide);
@@ -259,14 +260,14 @@ impl PushDialog {
             let renderer = {
                 let view = view.clone();
                 move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| {
-                    let Some(view) = view.upgrade() else { return div().into_any_element() };
+                    let Some(view) = view.upgrade() else { return jolt_ui::tree::paint_nothing() };
                     let view = view.read(cx);
                     let Some(node) = view.changes.as_deref().and_then(|nodes| stage_tree::find(nodes, &row.id)) else {
-                        return div().into_any_element();
+                        return jolt_ui::tree::paint_nothing();
                     };
                     let cell = stage_tree::node_cell(node, crate::log_view::commit_file_icon, state.row_height, cx.theme());
                     // `ChangesBrowserNodeRenderer`: the speed search's matches in all the text.
-                    jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()).into_any_element()
+                    jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()))
                 }
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);

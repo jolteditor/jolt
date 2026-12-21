@@ -776,8 +776,11 @@ impl BranchesPopup {
         };
         let renderer = {
             let shared = shared.clone();
-            move |row: &TreeRow<Node>, state: CellState, window: &mut Window, cx: &mut App| {
-                render_row(&shared.borrow(), row, state, window, cx)
+            // The row is drawn from the popup's shared state, which isn't an entity, so the hint
+            // can draw it too.
+            move |row: &TreeRow<Node>, state: CellState, _: &mut Window, _: &mut App| -> jolt_ui::tree::CellPainter {
+                let (shared, row) = (shared.clone(), row.clone());
+                Rc::new(move |window, cx| render_row(&shared.borrow(), &row, state.clone(), window, cx))
             }
         };
         let tree = cx.new(|cx| {

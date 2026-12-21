@@ -84,7 +84,7 @@ impl ProjectView {
                 // `ColoredTreeCellRenderer`: the speed search's matches marked in the name, the main
                 // text (the location and details are appended as other text).
                 let cell = project_cell(row, &root, &location, state.row_height, &rows.borrow(), cx);
-                jolt_ui::speed_search::highlight(cell, 1, state.speed_search.as_deref()).into_any_element()
+                jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, 1, state.speed_search.as_deref()))
             }
         };
         let layout = TreeLayout::from_theme(cx);
