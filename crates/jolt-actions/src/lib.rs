@@ -4,20 +4,24 @@
 //! Actions are registered as data. Running them, and groups that compute their children at
 //! runtime, come later.
 
+mod action_tree;
 mod bundle;
 mod group;
 mod keymap;
 mod menu;
 mod properties;
 mod registry;
+mod restrictions;
 
 use rust_embed::RustEmbed;
 
+pub use action_tree::{Group, Node};
 pub use bundle::Bundles;
 pub use group::{Anchor, Child, GroupChildren};
-pub use keymap::{KeyStroke, Keymap, ResolvedKeymap, Shortcut};
+pub use keymap::{KeyStroke, Keymap, ResolvedKeymap, Shortcut, java_hash};
 pub use menu::{MenuEntry, strip_mnemonic};
 pub use registry::{ActionDef, ActionKind, ActionRegistry, KeymapOperation};
+pub use restrictions::ShortcutRestrictions;
 
 pub const DEFAULT_KEYMAP: &str = "$default";
 /// The keymap IntelliJ uses by default on macOS.
@@ -34,11 +38,19 @@ struct Upstream;
 const CORE_DESCRIPTORS: &[&str] =
     &["platform/platform-impl/resources/idea/PlatformActions.xml", "platform/platform-impl/resources/idea/LangActions.xml"];
 
+/// The plugin each bundled descriptor belongs to, by scripts/plugin-descriptors.py; the others are
+/// the platform's own.
+const PLUGINS: &str = "plugins.txt";
+
+#[derive(Clone)]
 pub struct ActionSystem {
-    pub registry: ActionRegistry,
+    pub registry: std::rc::Rc<ActionRegistry>,
+    /// The keymap's shortcuts by the actions it lists itself or inherits.
+    pub own: ResolvedKeymap,
+    /// The same with those of the actions that use another's shortcuts.
     pub keymap: ResolvedKeymap,
     /// The message bundles the descriptors' texts came from, for texts actions set in code.
-    pub bundles: Bundles,
+    pub bundles: std::rc::Rc<Bundles>,
 }
 
 impl ActionSystem {
@@ -65,21 +77,59 @@ impl ActionSystem {
             (CORE_DESCRIPTORS.iter().position(|core| core == path).unwrap_or(CORE_DESCRIPTORS.len()), path.clone())
         });
 
+        let plugins = Upstream::get(PLUGINS).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();
         let mut registry = ActionRegistry::default();
         for (path, xml) in &descriptors {
-            if let Err(error) = registry.load_descriptor(xml, &bundles) {
+            let plugin = plugins.lines().filter_map(|line| line.split_once('\t')).find(|(of, _)| of == path).map(|(_, name)| name);
+            if let Err(error) = registry.load_descriptor(xml, plugin, &bundles) {
                 log::warn!("cannot read action descriptor {path}: {error}");
             }
         }
         registry.apply_placements();
 
         apply_keymap_operations(&mut keymaps, &registry.keymap_operations);
-        let mut keymap = ResolvedKeymap::resolve(keymap_name, &keymaps).unwrap_or_else(|| {
+        let own = ResolvedKeymap::resolve(keymap_name, &keymaps).unwrap_or_else(|| {
             log::warn!("no keymap {keymap_name}");
             ResolvedKeymap::default()
         });
-        keymap.bind(&registry.shortcut_bindings);
-        Self { registry, keymap, bundles }
+        let keymap = own.bound(&registry.shortcut_bindings);
+        Self { registry: registry.into(), own, keymap, bundles: bundles.into() }
+    }
+
+    /// Gives actions shortcuts of their own in place of the keymap's (a keymap edited by the user).
+    pub fn set_shortcuts<'a>(&mut self, shortcuts: impl IntoIterator<Item = (&'a String, &'a Vec<Shortcut>)>) {
+        for (id, shortcuts) in shortcuts {
+            self.own.replace_shortcuts(id, shortcuts.clone());
+        }
+        self.keymap = self.own.bound(&self.registry.shortcut_bindings);
+    }
+
+    /// `Keymap.getConflicts`: the other actions that a shortcut would clash with if `action_id` had
+    /// it, and which of theirs do. A shortcut of one stroke clashes with any that starts with it.
+    pub fn conflicts(&self, action_id: &str, shortcut: &Shortcut) -> Vec<(String, Vec<Shortcut>)> {
+        let mut ids: Vec<&str> = self.keymap.action_ids().filter(|id| self.is_conflict_action(action_id, id)).collect();
+        ids.sort_unstable();
+        let mut conflicts: Vec<(String, Vec<Shortcut>)> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let clashing = |other: &&Shortcut| {
+                    other.first == shortcut.first
+                        && (shortcut.second.is_none() || other.second.is_none() || other.second == shortcut.second)
+                };
+                let own: Vec<_> = self.keymap.shortcuts(id).iter().filter(clashing).cloned().collect();
+                (!own.is_empty()).then(|| (id.to_owned(), own))
+            })
+            .collect();
+        keymap::sort_as_hash_map(&mut conflicts, |(id, _)| id);
+        conflicts
+    }
+
+    /// `KeymapPanel.isShortcutConflictAction`: not the action itself, the action an editor action
+    /// stands for, or one that uses its shortcuts.
+    fn is_conflict_action(&self, action_id: &str, other: &str) -> bool {
+        other != action_id
+            && !action_id.strip_prefix("Editor").is_some_and(|name| other.strip_prefix('$') == Some(name))
+            && !self.registry.shortcut_bindings.iter().any(|(id, source)| id == other && source == action_id)
     }
 }
 

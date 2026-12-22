@@ -30,6 +30,8 @@ pub enum ActionKind {
 #[derive(Clone, Debug)]
 pub struct ActionDef {
     pub id: String,
+    /// The name of the plugin that declares it; none for the platform's own.
+    pub plugin: Option<String>,
     /// The implementing class in IntelliJ. Groups with a custom class compute children at
     /// runtime, which Jolt cannot do yet.
     pub class: Option<String>,
@@ -46,6 +48,11 @@ pub struct ActionDef {
 impl ActionDef {
     pub fn is_group(&self) -> bool {
         matches!(self.kind, ActionKind::Group { .. })
+    }
+
+    /// Whether it is a group declared without an id.
+    pub fn is_anonymous(&self) -> bool {
+        self.id.starts_with(ANONYMOUS_PREFIX)
     }
 
     /// The text at `place` (`AnAction.applyTextOverride`): its override there, else its text.
@@ -70,6 +77,9 @@ struct Placement {
     anchor: Anchor,
 }
 
+/// The ids given to groups declared without one.
+const ANONYMOUS_PREFIX: &str = "<anonymous-group-";
+
 const DEFAULT_BUNDLE: &str = "messages.ActionsBundle";
 
 /// Group classes that behave like a plain `DefaultActionGroup` for building menus.
@@ -90,6 +100,8 @@ pub struct ActionRegistry {
     /// the action and the one whose shortcuts it uses.
     pub shortcut_bindings: Vec<(String, String)>,
     anonymous_groups: usize,
+    /// The plugin of the descriptor being read.
+    plugin: Option<String>,
 }
 
 impl ActionRegistry {
@@ -110,8 +122,10 @@ impl ActionRegistry {
         self.actions.is_empty()
     }
 
-    /// Reads the `<actions>` sections of one module descriptor (`registerPluginActions`).
-    pub fn load_descriptor(&mut self, xml: &str, bundles: &Bundles) -> Result<(), roxmltree::Error> {
+    /// Reads the `<actions>` sections of one module descriptor (`registerPluginActions`), of the
+    /// plugin named `plugin` unless it is the platform's.
+    pub fn load_descriptor(&mut self, xml: &str, plugin: Option<&str>, bundles: &Bundles) -> Result<(), roxmltree::Error> {
+        self.plugin = plugin.map(str::to_owned);
         let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
         let document = roxmltree::Document::parse_with_options(xml, options)?;
         let root = document.root_element();
@@ -187,6 +201,7 @@ impl ActionRegistry {
             .or_else(|| class.as_deref().map(|c| c.rsplit('.').next().unwrap_or(c).to_owned()))?;
         let def = ActionDef {
             id: id.clone(),
+            plugin: self.plugin.clone(),
             class,
             kind: ActionKind::Action,
             text: context.text("action", &id, element.attribute("text")),
@@ -219,12 +234,13 @@ impl ActionRegistry {
             Some(id) => id.to_owned(),
             None => {
                 self.anonymous_groups += 1;
-                format!("<anonymous-group-{}>", self.anonymous_groups)
+                format!("{ANONYMOUS_PREFIX}{}>", self.anonymous_groups)
             }
         };
         let popup = element.attribute("popup") == Some("true");
         let def = ActionDef {
             id: id.clone(),
+            plugin: self.plugin.clone(),
             class: class.filter(|c| !DEFAULT_GROUP_CLASSES.contains(&c.as_str())),
             kind: ActionKind::Group { children: GroupChildren::default(), popup },
             text: context.text("group", &id, element.attribute("text")),

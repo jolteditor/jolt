@@ -23,6 +23,9 @@ const ICON_INSET: f32 = 1.;
 /// ...and a focusable extension's room for its focus border (`DarculaUIUtil.LW` on each side).
 const FOCUS_BORDER: f32 = 1.;
 
+/// `AllIcons.Actions.CloseHovered`.
+const CLOSE_HOVERED: &str = "expui/general/closeSmallHovered.svg";
+
 /// `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`.
 const TOGGLE_SIZE: f32 = 22.;
 
@@ -47,6 +50,8 @@ pub struct Extension {
     pub toggle: Option<Toggle>,
     /// A view drawn as its icon, in place of `icon`: an animated one.
     pub view: Option<gpui::AnyView>,
+    /// `getTooltip`, over the icon.
+    pub tooltip: Option<crate::help_tooltip::HelpTooltip>,
 }
 
 /// A toggle in the field, with its tooltip.
@@ -81,6 +86,7 @@ impl Extension {
             unported: false,
             toggle: None,
             view: None,
+            tooltip: None,
         }
     }
 
@@ -89,7 +95,7 @@ impl Extension {
     pub fn clear(has_text: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Self {
             icon: has_text.then(|| "expui/general/closeSmall.svg".into()),
-            hovered_icon: has_text.then(|| "expui/general/closeSmallHovered.svg".into()),
+            hovered_icon: has_text.then(|| CLOSE_HOVERED.into()),
             before_text: false,
             focusable: false,
             gap: 2.,
@@ -99,6 +105,7 @@ impl Extension {
             unported: false,
             toggle: None,
             view: None,
+            tooltip: None,
         }
     }
 
@@ -118,7 +125,17 @@ impl Extension {
             unported: false,
             toggle: None,
             view: None,
+            tooltip: None,
         }
+    }
+
+    /// An icon after the text that runs `on_click` (`Extension.create(icon, hoverIcon, tooltip, action)`).
+    pub fn action(
+        icon: impl Into<SharedString>,
+        tooltip: crate::help_tooltip::HelpTooltip,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { focusable: false, on_click: Some(Rc::new(on_click)), tooltip: Some(tooltip), ..Self::button(icon) }
     }
 
     /// A toggle action after the text, as an action button.
@@ -147,6 +164,7 @@ impl Extension {
             unported: false,
             toggle: None,
             view: None,
+            tooltip: None,
         }
     }
 
@@ -301,27 +319,58 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
     let hovered = extension.hovered_icon.clone().unwrap_or_else(|| icon.clone());
     let id: gpui::ElementId = id.into();
     let group = SharedString::from(format!("field-extension-{id}"));
+    let tip = gpui::ElementId::from(SharedString::from(format!("{id}-tip")));
     let on_click = extension.on_click.clone();
-    Some(
-        div()
-            .id(id)
-            .group(group.clone())
+    // The history popup's icon counts too, though it isn't ported.
+    let clickable = on_click.is_some() || extension.unported;
+    // `paintHoverEffect`: the New UI's background under a clickable icon, but the clear one's.
+    let highlight = clickable && hovered.as_ref() != CLOSE_HOVERED;
+    let (icon_x, icon_y) = (holder.icon_x - holder.x, holder.icon_y - holder.y);
+    let place = move || div().absolute().left(px(icon_x)).top(px(icon_y)).size(px(ICON_SIZE));
+    let element = div()
+        .id(id)
+        .group(group.clone())
+        .absolute()
+        .left(px(holder.x))
+        .top(px(holder.y))
+        .w(px(holder.size))
+        .h(px(holder.height))
+        .when(highlight, |d| d.child(HoverBackground { group: group.clone() }))
+        .child(place().group_hover(group.clone(), |s| s.invisible()).child(crate::icon(icon)))
+        .child(place().invisible().group_hover(group, |s| s.visible()).child(crate::icon(hovered)))
+        // `TextFieldWithPopupHandlerUI.updateHoverAndCursor`: the hand over an icon with an action.
+        .when(clickable, |d| d.cursor(gpui::CursorStyle::PointingHand))
+        .when_some(on_click, |d, on_click| {
+            d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
+        .when(extension.unported && crate::unported::enabled(), |d| d.child(crate::unported::overlay()));
+    Some(match extension.tooltip.clone() {
+        Some(tooltip) => tooltip.wrap(element, tip).into_any_element(),
+        None => element.into_any_element(),
+    })
+}
+
+/// The background a hovered icon's holder gets (`ActionButton.hoverBackground`,
+/// `DarculaUIUtil.BUTTON_ARC`).
+#[derive(gpui::IntoElement)]
+struct HoverBackground {
+    group: SharedString,
+}
+
+impl gpui::RenderOnce for HoverBackground {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        use crate::ActiveTheme as _;
+        use gpui::{InteractiveElement as _, Styled as _};
+        let theme = cx.theme();
+        gpui::div()
             .absolute()
-            .left(px(holder.icon_x))
-            .top(px(holder.icon_y))
-            .size(px(ICON_SIZE))
-            .child(div().absolute().group_hover(group.clone(), |s| s.invisible()).child(crate::icon(icon)))
-            .child(div().absolute().invisible().group_hover(group, |s| s.visible()).child(crate::icon(hovered)))
-            // `TextFieldWithPopupHandlerUI.handleMouse`: the hand over an icon with an action (the
-            // history popup's included, though it isn't ported).
-            .when(on_click.is_some() || extension.unported, |d| d.cursor(gpui::CursorStyle::PointingHand))
-            .when_some(on_click, |d, on_click| {
-                d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, window, cx| on_click(window, cx))
-            })
-            .when(extension.unported && crate::unported::enabled(), |d| d.child(crate::unported::overlay()))
-            .into_any_element(),
-    )
+            .size_full()
+            .rounded(px(theme.int("Button.arc", 8) as f32 / 2.))
+            .invisible()
+            .bg(theme.color_or("ActionButton.hoverBackground", 0x3D3F44))
+            .group_hover(self.group, |style| style.visible())
+    }
 }
 
 #[cfg(test)]

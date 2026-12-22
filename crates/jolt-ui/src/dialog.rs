@@ -166,6 +166,17 @@ type EnabledCheck = dyn Fn(&App) -> bool;
 pub type ErrorCheck = dyn Fn(&App) -> Option<SharedString>;
 /// The content's preferred size, read as the dialog renders (`pack` after the content changes).
 pub type PackCheck = dyn Fn(&App) -> Size<f32>;
+
+/// How a dialog's window follows its content's size as that changes.
+#[derive(Clone)]
+pub enum Follow {
+    /// To the content's preferred size (`pack` after each change).
+    Preferred(std::rc::Rc<PackCheck>),
+    /// Only up to the content's minimum size, as every dialog's root pane has it
+    /// (`DialogRootPane.validate`, `Window.setMinimumSize`): it grows to it and never shrinks back.
+    Minimum(std::rc::Rc<PackCheck>),
+}
+
 /// Whether the dialog may close with a result, asked before it does (`doOKAction` keeping the
 /// dialog open); it gets the dialog's window.
 pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
@@ -259,11 +270,15 @@ pub struct DialogWrapper {
     /// The content's preferred height as the dialog last packed to it, and how to read it again.
     content_height: f32,
     content_width: f32,
-    pack: Option<std::rc::Rc<PackCheck>>,
+    pack: Option<Follow>,
+    /// The content's minimum size the window was last given.
+    min_content: Option<Size<f32>>,
     /// The open options popup of an option button: the button's index.
     options_popup: crate::popup_menu::ContextMenu,
     error: Option<std::rc::Rc<ErrorCheck>>,
     before_close: Option<std::rc::Rc<CloseCheck>>,
+    /// The south panel's width with its insets, the least the dialog's can be.
+    min_width: Pixels,
     /// The window's size without an error, and whether it has grown to show one.
     size: Size<Pixels>,
     error_shown: bool,
@@ -298,9 +313,8 @@ pub struct DialogOptions {
     pub do_not_ask: Option<DoNotAsk>,
     /// The buttons at the south panel's left (`createLeftSideActions`).
     pub left_buttons: Vec<DialogButton>,
-    /// The content's preferred height as it changes, which the dialog packs to; none keeps the
-    /// size it opened at.
-    pub pack: Option<std::rc::Rc<PackCheck>>,
+    /// The content's size as it changes, which the dialog follows; none keeps the size it opened at.
+    pub pack: Option<Follow>,
     /// The component that has the focus when the dialog opens (`getPreferredFocusedComponent`).
     pub focus: Option<FocusHandle>,
     /// The error to show above the buttons, if any; the dialog grows to show it.
@@ -329,17 +343,10 @@ impl DialogWrapper {
         // `pack`: the content pane's preferred size, under the title bar. Without the content
         // pane's border the south panel keeps the same insets of its own (`VcsPushDialog`'s
         // `createSouthPanel`, `JBUI.Borders.empty(8, 12)`).
-        let (content_inset_x, content_inset_y) = if options.content_border { (INSET_X, INSET_Y) } else { (0., 0.) };
-        let width = (content_size.width + 2. * content_inset_x).max(south_width + 2. * INSET_X);
-        let height = TITLE_BAR_HEIGHT + content_inset_y + content_size.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
-        let window_size = size(px(width.ceil()), px(height.ceil()));
+        let window_size = window_size_for(content_size, options.content_border, south_width);
         // The dialog's least size: its content pane's minimum (`BorderLayout.minimumLayoutSize`),
         // the content's minimum or the south panel's, whichever is wider.
-        let min_size = options.content_min_size.map_or(window_size, |min| {
-            let width = (min.width + 2. * content_inset_x).max(south_width + 2. * INSET_X);
-            let height = TITLE_BAR_HEIGHT + content_inset_y + min.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
-            size(px(width.ceil()), px(height.ceil()))
-        });
+        let min_size = options.content_min_size.map_or(window_size, |min| window_size_for(min, options.content_border, south_width));
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
         // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
         let parent_bounds = parent.bounds();
@@ -395,9 +402,11 @@ impl DialogWrapper {
                 content_height: content_size.height,
                 content_width: content_size.width,
                 pack,
+                min_content: options.content_min_size,
                 options_popup: Default::default(),
                 error,
                 before_close,
+                min_width: px(south_width + 2. * INSET_X),
                 size: window_size,
                 error_shown: false,
                 on_close: Some(on_close),
@@ -557,6 +566,38 @@ pub fn show_native_title(window: &Window) {
     let _ = window;
 }
 
+/// A dialog window's size around content of a size, no narrower than its south panel.
+fn window_size_for(content: Size<f32>, border: bool, south_width: f32) -> Size<Pixels> {
+    let (inset_x, inset_y) = if border { (INSET_X, INSET_Y) } else { (0., 0.) };
+    let width = (content.width + 2. * inset_x).max(south_width + 2. * INSET_X);
+    let height = TITLE_BAR_HEIGHT + inset_y + content.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
+    size(px(width.ceil()), px(height.ceil()))
+}
+
+/// Changes the least size the user can give an open window. gpui sets it only as a window opens, so
+/// off macOS the window keeps the one it opened with.
+fn set_min_size(window: &Window, min: Size<Pixels>) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+        let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+        let min = objc2_foundation::NSSize::new(f32::from(min.width).into(), f32::from(min.height).into());
+        // SAFETY: the handle's view is the window's live content view, on the main thread.
+        unsafe {
+            let native: *mut AnyObject = msg_send![view, window];
+            if let Some(native) = native.as_ref() {
+                let _: () = msg_send![native, setContentMinSize: min];
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, min);
+}
+
 impl Render for DialogWrapper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.error.as_ref().and_then(|error| error(cx));
@@ -567,7 +608,7 @@ impl Render for DialogWrapper {
         let error_height = ERROR_TOP + metrics.height as f32 + ERROR_BOTTOM;
         // The dialog grows by the error's height while it shows one (`ErrorText`'s listener).
         // `pack`: the window follows the content's preferred size.
-        if let Some(pack) = self.pack.clone() {
+        if let Some(Follow::Preferred(pack)) = self.pack.clone() {
             let wanted = pack(cx);
             if wanted.height != self.content_height || wanted.width != self.content_width {
                 self.size.height += px(wanted.height - self.content_height);
@@ -577,6 +618,22 @@ impl Render for DialogWrapper {
                 let grown = if self.error_shown { px(error_height) } else { px(0.) };
                 let size = size(self.size.width, self.size.height + grown);
                 window.defer(cx, move |window, _| window.resize(size));
+            }
+        }
+        if let Some(Follow::Minimum(minimum)) = self.pack.clone() {
+            let min = minimum(cx);
+            if self.min_content != Some(min) {
+                self.min_content = Some(min);
+                let south_width = f32::from(self.min_width) - 2. * INSET_X;
+                let min = window_size_for(min, self.content_border, south_width);
+                let size = window.viewport_size().max(&min);
+                self.size = size;
+                window.defer(cx, move |window, _| {
+                    set_min_size(window, min);
+                    if window.viewport_size() != size {
+                        window.resize(size);
+                    }
+                });
             }
         }
         if error.is_some() != self.error_shown {

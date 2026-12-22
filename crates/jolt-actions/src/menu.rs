@@ -104,24 +104,23 @@ fn tidy_separators(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
     result
 }
 
-/// Removes the mnemonic marker from a text: `_` before the mnemonic letter, `__` for a literal `_`.
+/// Removes the mnemonic marker from a text (`BundleBase.replaceMnemonicAmpersand`, then
+/// `TextWithMnemonic.parse`): `_` or `&` before the mnemonic letter; `__`, `&&` or, in a message,
+/// `\&` for the sign itself.
 pub fn strip_mnemonic(text: &str) -> String {
+    let text = text.replace("\\&", "&");
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars();
     let mut marked = false;
     while let Some(c) = chars.next() {
-        if c == '_' {
-            if chars.peek() == Some(&'_') {
-                chars.next();
-                out.push('_');
-                continue;
-            }
-            if !marked {
-                marked = true;
-                continue;
-            }
+        if marked || !matches!(c, '_' | '&') {
+            out.push(c);
+            continue;
         }
-        out.push(c);
+        // The sign after a marker is the text's own; any other character is the mnemonic.
+        let Some(next) = chars.next() else { break };
+        marked = !matches!(next, '_' | '&');
+        out.push(next);
     }
     out
 }
@@ -135,5 +134,7 @@ mod tests {
         assert_eq!(strip_mnemonic("_File"), "File");
         assert_eq!(strip_mnemonic("Save _All"), "Save All");
         assert_eq!(strip_mnemonic("snake__case"), "snake_case");
+        assert_eq!(strip_mnemonic("Commit and &Push"), "Commit and Push");
+        assert_eq!(strip_mnemonic(r"Diff \&\& Merge"), "Diff & Merge");
     }
 }

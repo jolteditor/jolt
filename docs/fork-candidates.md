@@ -1066,3 +1066,25 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   narrower than 254, Invert wraps to a second row that is cut off.
 - **Jolt:** `FilterPopup` in `crates/jolt-workbench/src/search_everywhere/filter.rs`.
 - **Fork:** let the popup take the focus, and make the row as tall as its buttons need.
+
+### The Keyboard Shortcut dialog's menu doesn't highlight its items
+
+- **IntelliJ:** `ShortcutTextField.showPopup` adds plain actions to a `JBPopupMenu`, so the items get the
+  look and feel's own UI (`AquaMenuItemUI`) instead of IntelliJ's: lower rows, another indent and no
+  highlight under the mouse.
+- **Jolt:** `ItemLook::Swing` in `crates/jolt-ui/src/popup_menu.rs`.
+- **Fork:** give it the look of every other menu.
+
+### Conflicting shortcuts are listed in no useful order
+
+- **IntelliJ:** `KeymapImpl.getConflicts` collects them in a `HashMap`, so the dialog lists them by hash.
+- **Jolt:** `ActionSystem::conflicts` and `sort_as_hash_map` in `crates/jolt-actions/src`. The order can
+  still differ where IntelliJ has more actions, as its table is then larger.
+- **Fork:** list them by name, or the ones that work in the same place first.
+
+### The Keyboard Shortcut dialog never shrinks back
+
+- **IntelliJ:** a dialog grows to its new minimum size (`DialogRootPane.validate`) when the conflicts
+  appear, and keeps it, with an empty space, when they go. Only the ones it opens with widen it.
+- **Jolt:** `Follow::Minimum` in `crates/jolt-ui/src/dialog.rs`.
+- **Fork:** follow the preferred size, or always keep room for the conflicts.

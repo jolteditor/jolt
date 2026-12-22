@@ -1,0 +1,28 @@
+platform/bookmarks/resources/intellij.platform.bookmarks.xml	Bookmarks
+platform/dvcs-impl/resources/intellij.platform.vcs.dvcs.impl.xml	Version Control
+platform/execution.dashboard/debugger/resources/intellij.platform.execution.dashboard.debugger.xml	Services View
+platform/execution.dashboard/resources/intellij.platform.execution.dashboard.xml	Services View
+platform/execution.serviceView/frontend/resources/intellij.platform.execution.serviceView.frontend.xml	Services View
+platform/execution.serviceView/resources/intellij.platform.execution.serviceView.xml	Services View
+platform/navbar/frontend/resources/intellij.platform.navbar.frontend.xml	Navigation Bar
+platform/problemsView/frontend/resources/intellij.platform.problemView.frontend.xml	Problems View
+platform/problemsView/ui/resources/intellij.platform.problemView.ui.xml	Problems View
+platform/recentFiles/frontend/resources/intellij.platform.recentFiles.frontend.xml	Recent Files
+platform/remote-servers/clouds/resources/intellij.platform.clouds.xml	Services View
+platform/scratch/resources/intellij.platform.scratch.xml	Scratch Files
+platform/smRunner/resources/intellij.platform.smRunner.xml	Test Runner
+platform/smart-update/resources/META-INF/plugin.xml	Smart Update
+platform/structuralsearch/resources/intellij.platform.structuralSearch.xml	Structural Search
+platform/structure-view-impl/resources/intellij.platform.structureView.xml	Structure View
+platform/testRunner/resources/intellij.platform.testRunner.xml	Test Runner
+platform/todo/frontend/resources/intellij.platform.todo.frontend.xml	TODO Comments
+platform/todo/resources/intellij.platform.todo.xml	TODO Comments
+platform/tracing-ide/resources/META-INF/plugin.xml	JPS Build Tracing
+platform/vcs-impl/lang/actions/resources/intellij.platform.vcs.impl.lang.actions.xml	Version Control
+platform/vcs-impl/lang/resources/intellij.platform.vcs.impl.lang.xml	Version Control
+platform/vcs-impl/resources/META-INF/VcsActions.xml	Version Control
+platform/vcs-log/impl/resources/intellij.platform.vcs.log.impl.xml	Version Control
+plugins/git4idea/backend/resources/intellij.vcs.git.backend.xml	Git
+plugins/git4idea/frontend/resources/intellij.vcs.git.frontend.xml	Git
+plugins/git4idea/localHistory/resources/intellij.vcs.git.localHistory.xml	Git
+plugins/git4idea/shared/resources/intellij.vcs.git.shared.xml	Git

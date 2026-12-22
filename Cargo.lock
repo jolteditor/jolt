@@ -2928,6 +2928,7 @@ dependencies = [
  "chrono",
  "futures",
  "gpui",
+ "jolt-actions",
  "jolt-diff",
  "jolt-editor",
  "jolt-git",

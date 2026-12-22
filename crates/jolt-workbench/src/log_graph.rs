@@ -15,6 +15,7 @@
 //! (`GraphLayoutBuilder`), the order of the nodes and edges in each row by those indexes, and
 //! their colors by the head of their fragment.
 
+use jolt_actions::java_hash;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -564,11 +565,6 @@ fn compare_elements(a: &Element, b: &Element, layout: &[i32]) -> Ordering {
 
 /// `DefaultColorGenerator.DEFAULT_COLOR`: a head with no reference, painted black.
 pub const DEFAULT_COLOR: i32 = 0;
-
-/// `String.hashCode`.
-pub fn java_hash(text: &str) -> i32 {
-    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(unit as i32))
-}
 
 /// `DefaultColorGenerator.calcColor`: a color from the id's hue at the given saturation and
 /// brightness, as RGB.

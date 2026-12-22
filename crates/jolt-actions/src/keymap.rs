@@ -45,12 +45,55 @@ impl KeyStroke {
         None
     }
 
+    /// The stroke of a key typed with these modifiers, as a keymap names it: gpui gives a digit or
+    /// sign typed with Shift as the character it makes (`{`), a keymap as the key with Shift
+    /// (`shift OPEN_BRACKET`). None for a modifier alone.
+    pub fn typed(ctrl: bool, alt: bool, shift: bool, meta: bool, key: &str) -> Option<Self> {
+        if matches!(key, "" | "shift" | "control" | "alt" | "platform" | "function") {
+            return None;
+        }
+        let unshifted = SHIFTED.iter().find(|(_, shifted)| *shifted == key).map(|(key, _)| *key);
+        Some(KeyStroke { ctrl, alt, shift: shift || unshifted.is_some(), meta, key: unshifted.unwrap_or(key).to_owned() })
+    }
+
+    /// The other way gpui may report this stroke: a digit or sign with Shift as the character it
+    /// makes on a US keyboard.
+    pub fn shifted(&self) -> Option<Self> {
+        let (_, shifted) = SHIFTED.iter().find(|(key, _)| self.shift && *key == self.key)?;
+        Some(KeyStroke { shift: false, key: (*shifted).to_owned(), ..self.clone() })
+    }
+
     /// Port of `MacOSDefaultKeymap.mapModifiers`: a shortcut a macOS keymap inherits from a
     /// non-macOS parent uses Command where the parent uses Control, and the other way round.
     pub fn swap_control_and_meta(&self) -> Self {
         KeyStroke { ctrl: self.meta, meta: self.ctrl, ..self.clone() }
     }
 }
+
+/// The digits and signs of a US keyboard, and what each makes with Shift.
+const SHIFTED: [(&str, &str); 21] = [
+    ("`", "~"),
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    ("\\", "|"),
+    (";", ":"),
+    ("'", "\""),
+    (",", "<"),
+    (".", ">"),
+    ("/", "?"),
+];
 
 /// gpui keystroke syntax: `cmd-shift-o`.
 impl fmt::Display for KeyStroke {
@@ -148,6 +191,18 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
+    /// The shortcut in gpui's syntax, then the other ways gpui may report its strokes.
+    pub fn typed_forms(&self) -> Vec<String> {
+        let forms = |stroke: &KeyStroke| [Some(stroke.to_string()), stroke.shifted().map(|stroke| stroke.to_string())];
+        let first = forms(&self.first).into_iter().flatten();
+        match &self.second {
+            None => first.collect(),
+            Some(second) => {
+                first.flat_map(|first| forms(second).into_iter().flatten().map(move |second| format!("{first} {second}"))).collect()
+            }
+        }
+    }
+
     pub fn parse(first: &str, second: Option<&str>) -> Option<Self> {
         let first = KeyStroke::parse(first)?;
         let second = match second {
@@ -259,17 +314,49 @@ impl ResolvedKeymap {
         self.shortcuts.iter().filter(|(_, list)| !list.is_empty()).map(|(id, _)| id.as_str())
     }
 
-    /// Gives each bound action its source's shortcuts where it has none of its own
-    /// (`KeymapImpl.getOwnOrBoundShortcuts`).
-    pub fn bind(&mut self, bindings: &[(String, String)]) {
-        for (action, source) in bindings {
-            if self.shortcuts.get(action).is_none_or(Vec::is_empty)
-                && let Some(shortcuts) = self.shortcuts.get(source).cloned()
-            {
-                self.shortcuts.insert(action.clone(), shortcuts);
+    /// Whether the keymap or one it inherits from lists the action, with shortcuts or without.
+    pub fn lists(&self, action_id: &str) -> bool {
+        self.shortcuts.contains_key(action_id)
+    }
+
+    /// The keymap with each bound action given its source's shortcuts where it lists none of its
+    /// own (`KeymapImpl.getOwnOrBoundShortcuts`).
+    pub fn bound(&self, bindings: &[(String, String)]) -> Self {
+        let mut bound = self.clone();
+        for (action, _) in bindings {
+            // A source may use another's shortcuts itself.
+            let mut source = action.as_str();
+            for _ in 0..bindings.len() {
+                if self.lists(source) {
+                    break;
+                }
+                let Some((_, next)) = bindings.iter().find(|(id, _)| id == source) else { break };
+                source = next;
+            }
+            if let Some(shortcuts) = self.shortcuts.get(source) {
+                bound.shortcuts.insert(action.clone(), shortcuts.clone());
             }
         }
+        bound
     }
+}
+
+/// `String.hashCode`.
+pub fn java_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(unit as i32))
+}
+
+/// Puts items in the order a `java.util.HashMap` they were added to one by one lists them: by
+/// their key's place in its table, which doubles from 16 once three quarters full.
+pub(crate) fn sort_as_hash_map<T>(items: &mut [T], key: impl Fn(&T) -> &str) {
+    let mut capacity = 16;
+    while items.len() * 4 > capacity * 3 {
+        capacity *= 2;
+    }
+    items.sort_by_key(|item| {
+        let hash = java_hash(key(item)) as u32;
+        (hash ^ (hash >> 16)) as usize & (capacity - 1)
+    });
 }
 
 #[cfg(test)]
@@ -296,6 +383,16 @@ mod tests {
         assert_eq!(KeyStroke::parse("control NUMPAD5").unwrap().to_string(), "ctrl-numpad5");
         assert_eq!(KeyStroke::parse("control ADD").unwrap().to_string(), "ctrl-numpad_add");
         assert_eq!(KeyStroke::parse("alt down").unwrap().to_string(), "alt-down");
+    }
+
+    #[test]
+    fn typed_strokes_name_the_key() {
+        let typed = KeyStroke::typed(false, false, false, true, "{").unwrap();
+        assert_eq!(typed, KeyStroke::parse("meta shift OPEN_BRACKET").unwrap());
+        assert_eq!(typed.shifted().unwrap().to_string(), "cmd-{");
+        assert_eq!(Shortcut { first: typed, second: None }.typed_forms(), ["shift-cmd-[", "cmd-{"]);
+        assert_eq!(KeyStroke::typed(false, false, true, false, "a").unwrap(), KeyStroke::parse("shift A").unwrap());
+        assert_eq!(KeyStroke::typed(false, false, true, false, "shift"), None);
     }
 
     #[test]

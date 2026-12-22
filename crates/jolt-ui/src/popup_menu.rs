@@ -55,6 +55,35 @@ const SELECTION_ARC: f32 = 8.;
 /// between parts (`defaultTextIconGap`).
 const GUTTER: f32 = 18.;
 const GAP: f32 = 4.;
+/// How a menu's items look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ItemLook {
+    /// Actions' items (`ActionMenuItem` with `BegMenuItemUI`).
+    #[default]
+    Action,
+    /// Plain Swing items (`JPopupMenu.add(Action)`), which keep the look and feel's UI
+    /// (`AquaMenuItemUI` on macOS) under IntelliJ's border: as tall as their text, room for a check
+    /// mark before it and for an arrow after it, and no highlight on the armed item.
+    Swing,
+}
+
+/// A Swing item's room for a check mark before its text and for an arrow after it.
+const SWING_CHECK_AREA: f32 = 16.;
+const SWING_ARROW_AREA: f32 = 21.;
+
+impl ItemLook {
+    fn height(self, cx: &App) -> f32 {
+        match self {
+            Self::Action => ITEM_HEIGHT,
+            Self::Swing => {
+                let theme = cx.theme();
+                let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+                metrics.height as f32 + 2. * ITEM_INSET_Y
+            }
+        }
+    }
+}
+
 /// `PopupMenuSeparator`: its height, the line's place and width, and its distance to the edges.
 const SEPARATOR_HEIGHT: f32 = 9.;
 const SEPARATOR_STRIPE_INDENT: f32 = 4.;
@@ -408,6 +437,7 @@ pub struct PopupMenu {
     pending_submenu: Option<gpui::Task<()>>,
     /// The open levels' windows, in order.
     windows: Vec<LevelWindow>,
+    look: ItemLook,
 }
 
 impl EventEmitter<PopupMenuEvent> for PopupMenu {}
@@ -425,7 +455,7 @@ impl PopupMenu {
             }
         })
         .detach();
-        Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, windows: Vec::new() }
+        Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, windows: Vec::new(), look: ItemLook::default() }
     }
 
     /// The mouse left the menus: the deepest level's item is disarmed unless it opened a
@@ -573,8 +603,9 @@ impl PopupMenu {
         let painter = crate::fonts::painter_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let (gutter, width) = item_widths(entries, window, cx);
-        let baseline = metrics.label_baseline(ITEM_INSET_Y as i32, (ITEM_HEIGHT - 2. * ITEM_INSET_Y) as i32);
+        let item_height = self.look.height(cx);
+        let (gutter, width) = item_widths(entries, self.look, window, cx);
+        let baseline = metrics.label_baseline(ITEM_INSET_Y as i32, (item_height - 2. * ITEM_INSET_Y) as i32);
         let armed = self.armed.get(level).copied().flatten();
         let mut rows = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
@@ -597,7 +628,7 @@ impl PopupMenu {
                         .into_any_element(),
                 ),
                 MenuEntry::Item(item) => {
-                    let selected = armed == Some(index) && item.enabled;
+                    let selected = armed == Some(index) && item.enabled && self.look == ItemLook::Action;
                     let foreground = if !item.enabled {
                         colors.disabled
                     } else if selected {
@@ -612,7 +643,10 @@ impl PopupMenu {
                         MenuIcon::Checked => Some((checkmark(theme, item.enabled, selected).into(), false)),
                         MenuIcon::Path(path) => Some((path.clone(), !item.enabled)),
                     };
-                    let text_x = ITEM_INSET_X + gutter + GAP;
+                    let text_x = match self.look {
+                        ItemLook::Action => ITEM_INSET_X + gutter + GAP,
+                        ItemLook::Swing => ITEM_INSET_X + SWING_CHECK_AREA,
+                    };
                     let text = |text: SharedString, x: f32, color: Hsla| {
                         div()
                             .absolute()
@@ -627,7 +661,7 @@ impl PopupMenu {
                         .id(("popup-menu-item", level * 1000 + index))
                         .relative()
                         .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
-                        .h(px(ITEM_HEIGHT))
+                        .h(px(item_height))
                         .w(px(width))
                         .when(selected, |row| {
                             // `IdeaMenuUI.paintRoundSelection`.
@@ -743,19 +777,20 @@ impl PopupMenu {
         // `adjustPopupLocationToFitScreen`: the invoker's screen less its insets.
         let screen = window.display(cx).map_or(window.bounds(), |display| display.visible_bounds()).map(f32::from);
         let mut places = Vec::new();
+        let item_height = self.look.height(cx);
         // Where the next level opens: the armed item's bounds.
         let mut invoker: Option<gpui::Bounds<f32>> = None;
         for level in 0..self.armed.len() {
             let Some(entries) = self.level_entries(level).filter(|entries| !entries.is_empty()) else { break };
-            let size = level_size(entries, window, cx);
+            let size = level_size(entries, self.look, window, cx);
             let at = match invoker {
                 None => popup_origin(point(origin.x + f32::from(self.position.x), origin.y + f32::from(self.position.y)), size, screen),
                 Some(item) => submenu_origin(item, size, screen),
             };
             places.push(LevelPlace { path: self.armed[..level].to_vec(), bounds: gpui::Bounds::new(at.map(px), size.map(px)) });
             invoker = self.armed[level].map(|index| gpui::Bounds {
-                origin: point(at.x + POPUP_INSET_X, at.y + POPUP_INSET_Y + rows_height(&entries[..index])),
-                size: gpui::size(size.width - 2. * POPUP_INSET_X, ITEM_HEIGHT),
+                origin: point(at.x + POPUP_INSET_X, at.y + POPUP_INSET_Y + rows_height(&entries[..index], item_height)),
+                size: gpui::size(size.width - 2. * POPUP_INSET_X, item_height),
             });
         }
         places
@@ -826,7 +861,7 @@ impl Render for PopupMenu {
 
 /// A gutter's width, where the menu has one (`IdeaPopupMenuUI.hideEmptyIcon`: it shows when an item
 /// of the menu has an icon), and the items' width.
-fn item_widths(entries: &[MenuEntry], window: &Window, cx: &App) -> (f32, f32) {
+fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App) -> (f32, f32) {
     let theme = cx.theme();
     // BegMenuItemUI.getPreferredSize measures with the component's integer metrics.
     let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -836,7 +871,10 @@ fn item_widths(entries: &[MenuEntry], window: &Window, cx: &App) -> (f32, f32) {
     let width = entries
         .iter()
         .filter_map(|entry| match entry {
-            MenuEntry::Item(item) => Some(item_width(item, gutter, &text_width)),
+            MenuEntry::Item(item) => Some(match look {
+                ItemLook::Action => item_width(item, gutter, &text_width),
+                ItemLook::Swing => 2. * ITEM_INSET_X + SWING_CHECK_AREA + text_width(&item.text) + SWING_ARROW_AREA,
+            }),
             MenuEntry::Separator => None,
         })
         .fold(0., f32::max);
@@ -844,14 +882,14 @@ fn item_widths(entries: &[MenuEntry], window: &Window, cx: &App) -> (f32, f32) {
 }
 
 /// A level's window's size.
-fn level_size(entries: &[MenuEntry], window: &Window, cx: &App) -> gpui::Size<f32> {
-    let (_, width) = item_widths(entries, window, cx);
-    gpui::size(width + 2. * POPUP_INSET_X, rows_height(entries) + 2. * POPUP_INSET_Y)
+fn level_size(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App) -> gpui::Size<f32> {
+    let (_, width) = item_widths(entries, look, window, cx);
+    gpui::size(width + 2. * POPUP_INSET_X, rows_height(entries, look.height(cx)) + 2. * POPUP_INSET_Y)
 }
 
 /// The height of a run of entries.
-fn rows_height(entries: &[MenuEntry]) -> f32 {
-    entries.iter().map(|entry| if matches!(entry, MenuEntry::Separator) { SEPARATOR_HEIGHT } else { ITEM_HEIGHT }).sum()
+fn rows_height(entries: &[MenuEntry], item_height: f32) -> f32 {
+    entries.iter().map(|entry| if matches!(entry, MenuEntry::Separator) { SEPARATOR_HEIGHT } else { item_height }).sum()
 }
 
 /// A menu shown at a point (`JPopupMenu.show`): moved inside the screen
@@ -984,10 +1022,25 @@ impl ContextMenu {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        Self::show_with_look(view, menu, entries, ItemLook::Action, position, on_choose, window, cx);
+    }
+
+    /// [`Self::show`] with items of another look.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_with_look<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        entries: Vec<MenuEntry>,
+        look: ItemLook,
+        position: Point<Pixels>,
+        on_choose: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         if entries.is_empty() {
             return;
         }
-        let popup = cx.new(|cx| PopupMenu::new(entries, position, cx));
+        let popup = cx.new(|cx| PopupMenu { look, ..PopupMenu::new(entries, position, cx) });
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let chosen = match event {
                 PopupMenuEvent::Chosen(id) => Some(id.clone()),

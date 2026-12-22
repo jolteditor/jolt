@@ -143,6 +143,8 @@ platform/vcs-impl/resources/icons/new/stash.svg
 
 # Text field extensions (ExtendableTextField): TextFieldWithBrowseButton's browse button
 platform/icons/src/expui/inline/browse.svg
+# ShortcutTextField's button for the keys that can't be typed (AllIcons.General.InlineAdd)
+platform/icons/src/expui/inline/inlineAdd.svg
 
 # Popup menus (BegMenuItemUI): toggled items' checkmarks (LafIconLookup)
 platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/darcula/checkmark.svg

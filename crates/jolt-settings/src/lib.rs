@@ -6,12 +6,15 @@
 pub mod default_exclusions;
 mod dialog;
 mod form;
+mod keyboard_shortcut_dialog;
+pub mod keymap;
 mod pages;
 mod patterns_panel;
-pub use pages::keymap::Overrides;
+pub use keymap::{Keymaps, Overrides};
 pub mod recent_projects;
 pub mod registry;
 mod search;
+mod shortcut_text_field;
 mod spotlight;
 mod storage;
 mod text;

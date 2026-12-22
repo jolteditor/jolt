@@ -217,6 +217,8 @@ pub(crate) enum Choice {
     Select(PathBuf),
     /// Runs an action.
     Perform(SharedString),
+    /// Asks for a keyboard shortcut for an action.
+    AssignShortcut(SharedString),
     /// Find in Files for this text.
     FindInFiles(String),
     /// The results in the Find tool window.
@@ -761,6 +763,16 @@ impl SearchEverywhere {
         }
     }
 
+    /// `SeAssignShortcutAction`, for the selected action: its dialog, which is modal, closes the popup.
+    fn assign_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.table.read(cx).selection().rows().next();
+        let row = row.and_then(|row| self.results.borrow().rows.get(row).cloned());
+        if let Some(Row::Action(action)) = row {
+            self.close(window, cx);
+            self.choose(Choice::AssignShortcut(action.id), cx);
+        }
+    }
+
     fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query(cx);
         self.close(window, cx);
@@ -902,6 +914,9 @@ impl SearchEverywhere {
         let previous = (self.selected + count - 1) % count;
         match stroke.key.as_str() {
             // `StackingPopupDispatcher`: the popup shown last closes.
+            _ if self.info.as_ref().is_some_and(|info| info.action) && matches("ShowIntentionActions", cx) => {
+                self.assign_shortcut(window, cx);
+            }
             "escape" if plain && self.close_filter(cx) => {}
             "escape" if plain => self.close(window, cx),
             "tab" if plain => self.select_tab(next, cx),
@@ -1393,8 +1408,7 @@ impl SearchEverywhere {
             let shortcut = info.action.then(|| ActionShortcuts::text("ShowIntentionActions", cx)).flatten();
             let link = if info.action {
                 let link = jolt_ui::link_label::LinkLabel::new("se-assign", message("messages.LangBundle", "label.assign.shortcut", cx));
-                // The dialog that assigns one (`KeymapPanel.addKeyboardShortcut`) can't be shown alone yet.
-                jolt_ui::unported::wrap(link, true).into_any_element()
+                link.on_click(cx.listener(|this, _, window, cx| this.assign_shortcut(window, cx))).into_any_element()
             } else {
                 let text = message("messages.LangBundle", "search.everywhere.advertiser.class.on.in.split", cx);
                 jolt_ui::link_label::LinkLabel::new("se-split", text)

@@ -4,8 +4,9 @@
 // - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/KeymapPanelUi.java
 
 use crate::form::{COMPONENT_GAP, DEFAULT_GAP, SMALL_ROW_GAP};
-use gpui::{App, AppContext as _, Context, Entity, Global, Render, SharedString, Subscription, Window, div, prelude::*, px, uniform_list};
-use jolt_actions::{ActionSystem, KeyStroke, MAC_KEYMAP, ResolvedKeymap, Shortcut, strip_mnemonic};
+use crate::keymap::{Keymaps, Overrides};
+use gpui::{App, AppContext as _, Context, Entity, Render, SharedString, Window, div, prelude::*, px, uniform_list};
+use jolt_actions::{ActionSystem, MAC_KEYMAP, strip_mnemonic};
 use jolt_ui::{
     ActiveTheme,
     button::Button,
@@ -13,38 +14,20 @@ use jolt_ui::{
     text_field::{TextField, TextFieldEvent},
     tree::TreeLayout,
 };
-use std::collections::BTreeMap;
+use std::rc::Rc;
 
-type Stroke = (bool, bool, bool, bool, String);
-#[derive(Default, Clone, PartialEq)]
-pub struct Overrides(pub BTreeMap<String, Option<Stroke>>);
-impl Global for Overrides {}
-impl Overrides {
-    pub fn apply_to(&self, map: &mut ResolvedKeymap) {
-        for (id, key) in &self.0 {
-            let keys = key
-                .iter()
-                .map(|(ctrl, alt, shift, meta, key)| Shortcut {
-                    first: KeyStroke { ctrl: *ctrl, alt: *alt, shift: *shift, meta: *meta, key: key.clone() },
-                    second: None,
-                })
-                .collect();
-            map.replace_shortcuts(id, keys);
-        }
-    }
-}
 pub struct KeymapPage {
-    base: ResolvedKeymap,
+    bundled: Rc<ActionSystem>,
     names: Vec<(String, String)>,
     selected: Option<String>,
     edits: Overrides,
     filter: Entity<TextField>,
-    recording: Option<Subscription>,
     status: SharedString,
 }
 impl KeymapPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        let bundled = cx.try_global::<Keymaps>().map(|keymaps| keymaps.bundled.clone());
+        let system = bundled.unwrap_or_else(|| ActionSystem::load_bundled(MAC_KEYMAP).into());
         let mut ids: Vec<_> = system.keymap.action_ids().chain(jolt_editor::ACTIONS.iter().copied()).collect();
         ids.extend([
             "RecentLocations",
@@ -76,17 +59,15 @@ impl KeymapPage {
         cx.subscribe(&filter, |this, _, _: &TextFieldEvent, cx| {
             this.selected = None;
             this.status = "".into();
-            this.recording = None;
             cx.notify();
         })
         .detach();
         Self {
-            base: system.keymap,
+            bundled: system,
             names,
             selected: None,
             edits: cx.try_global::<Overrides>().cloned().unwrap_or_default(),
             filter,
-            recording: None,
             status: "".into(),
         }
     }
@@ -94,51 +75,26 @@ impl KeymapPage {
         self.edits != cx.try_global::<Overrides>().cloned().unwrap_or_default()
     }
     pub fn apply(&mut self, cx: &mut Context<Self>) {
-        self.recording = None;
         cx.set_global(self.edits.clone());
         cx.notify();
     }
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.edits = cx.try_global::<Overrides>().cloned().unwrap_or_default();
         self.status = "".into();
-        self.recording = None;
         cx.notify();
     }
-    fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The Add Keyboard Shortcut dialog, for the selected action.
+    fn add_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
-        let target = window.window_handle();
-        let owner = cx.weak_entity();
-        self.status = "Press a shortcut or Escape to cancel".into();
-        self.recording = Some(cx.intercept_keystrokes(move |event, window, cx| {
-            if target != window.window_handle() {
-                return;
-            }
-            let _ = owner.update(cx, |this, cx| {
-                cx.stop_propagation();
-                let key = &event.keystroke;
-                let m = key.modifiers;
-                this.recording = None;
-                this.status = "".into();
-                if key.key != "escape" {
-                    let stroke = KeyStroke { ctrl: m.control, alt: m.alt, shift: m.shift, meta: m.platform, key: key.key.clone() };
-                    let mut map = this.base.clone();
-                    this.edits.apply_to(&mut map);
-                    let conflict =
-                        this.names.iter().find(|(_, other)| other != &id && map.shortcuts(other).iter().any(|s| s.first == stroke));
-                    if !m.control && !m.platform && !m.alt && !key.key.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) {
-                        this.status = "Use Command, Control, Option or a function key".into();
-                    } else if let Some((label, _)) = conflict {
-                        this.status = format!("Already assigned to {label}").into();
-                    } else if matches!(stroke.to_string().as_str(), "cmd-q" | "cmd-h" | "alt-cmd-h") {
-                        this.status = "Reserved application shortcut".into();
-                    } else {
-                        this.edits.0.insert(id.clone(), Some((m.control, m.alt, m.shift, m.platform, key.key.clone())));
-                    }
-                }
+        let this = cx.weak_entity();
+        let apply = move |edits: Overrides, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.edits = edits;
                 cx.notify();
-            });
-        }));
-        cx.notify();
+            })
+            .ok();
+        };
+        crate::keymap::add_keyboard_shortcut(&id, self.edits.clone(), self.bundled.clone(), window, apply, cx);
     }
 }
 impl Render for KeymapPage {
@@ -147,8 +103,7 @@ impl Render for KeymapPage {
         let border = theme.color_or("Component.borderColor", 0x393B40);
         let selected = theme.color_or("Tree.selectionBackground", 0x2E436E);
         let row_height = TreeLayout::from_theme(cx).row_height;
-        let mut map = self.base.clone();
-        self.edits.apply_to(&mut map);
+        let map = self.edits.applied_to(&self.bundled).keymap;
         let query = self.filter.read(cx).text().to_lowercase();
         let rows: Vec<_> = self
             .names
@@ -191,11 +146,10 @@ impl Render for KeymapPage {
                             .child(div().flex_1().min_w_0().overflow_hidden().child(name))
                             .child(label)
                             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                                this.recording = None;
                                 this.selected = Some(id.clone());
                                 this.status = id.clone().into();
                                 if ev.click_count() == 2 {
-                                    this.capture(window, cx);
+                                    this.add_shortcut(window, cx);
                                 }
                                 cx.notify();
                             }))
@@ -226,35 +180,22 @@ impl Render for KeymapPage {
                     .flex()
                     .gap(px(COMPONENT_GAP))
                     .child(
-                        Button::new("change-key", "Set Shortcut")
+                        Button::new("change-key", "Add Keyboard Shortcut")
                             .enabled(available)
-                            .on_click(cx.listener(|this, _, window, cx| this.capture(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.add_shortcut(window, cx))),
                     )
                     .child(Button::new("clear-key", "Remove Shortcut").enabled(available).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(id) = &this.selected {
-                            this.recording = None;
-                            this.edits.0.insert(id.clone(), None);
+                            this.edits.set(id, Vec::new(), &this.bundled);
                             cx.notify();
                         }
                     })))
                     .child(Button::new("reset-key", "Reset Shortcut").enabled(edited).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(id) = &this.selected {
-                            this.recording = None;
                             this.edits.0.remove(id);
                             cx.notify();
                         }
                     }))),
             )
     }
-}
-#[test]
-fn overrides_replace_or_clear_inherited_keys() {
-    let mut map = ResolvedKeymap::default();
-    let mut options = Overrides::default();
-    options.0.insert("SaveAll".into(), Some((false, false, true, true, "s".into())));
-    options.apply_to(&mut map);
-    assert_eq!(map.shortcuts("SaveAll")[0].to_string(), "shift-cmd-s");
-    options.0.insert("SaveAll".into(), None);
-    options.apply_to(&mut map);
-    assert!(map.shortcuts("SaveAll").is_empty());
 }

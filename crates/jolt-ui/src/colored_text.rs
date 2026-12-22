@@ -39,6 +39,8 @@ pub struct Fragment {
     pub search_match: bool,
     /// `STYLE_STRIKEOUT`.
     pub strikeout: bool,
+    /// `STYLE_ITALIC`.
+    pub italic: bool,
 }
 
 impl Fragment {
@@ -51,6 +53,7 @@ impl Fragment {
             smaller: false,
             search_match: false,
             strikeout: false,
+            italic: false,
         }
     }
 
@@ -63,6 +66,7 @@ impl Fragment {
             smaller: false,
             search_match: false,
             strikeout: false,
+            italic: false,
         }
     }
 
@@ -90,6 +94,16 @@ impl Fragment {
         self
     }
 
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
+        self
+    }
+
+    fn font(&self, base: &gpui::Font) -> gpui::Font {
+        let style = if self.italic { gpui::FontStyle::Italic } else { base.style };
+        gpui::Font { weight: self.weight, style, ..base.clone() }
+    }
+
     pub fn weight(mut self, weight: FontWeight) -> Self {
         self.weight = weight;
         self
@@ -105,7 +119,7 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
     let mut x = 0.;
     let mut row = div().relative().h_full();
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
-        let font = gpui::Font { weight: fragment.weight, ..base.clone() };
+        let font = fragment.font(&base);
         let size = fragment.size(theme.ui_font_size);
         let width = crate::text_metrics::java_text_width(&fragment.text, &font, size, window);
         // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
@@ -135,6 +149,7 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
                     .left(px(x))
                     .whitespace_nowrap()
                     .font_weight(fragment.weight)
+                    .when(fragment.italic, |d| d.italic())
                     .text_color(fragment.color)
                     .child(fragment.text),
             )
@@ -152,7 +167,7 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
     texts
         .iter()
         .map(|fragment| {
-            let font = gpui::Font { weight: fragment.weight, ..base.clone() };
+            let font = fragment.font(&base);
             crate::text_metrics::java_text_width(&fragment.text, &font, fragment.size(theme.ui_font_size), window)
         })
         .sum()

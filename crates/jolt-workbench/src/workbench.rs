@@ -795,6 +795,7 @@ impl Workbench {
                 self.show_tool_window("Project", window, cx);
                 self.project_view.update(cx, |view, cx| view.select(&folder, cx));
             }
+            Choice::AssignShortcut(id) => jolt_settings::keymap::assign_shortcut(&id, window, cx),
             Choice::Perform(id) => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
             Choice::FindInFiles(query) => self.editors.update(cx, |editors, cx| editors.find_text(query, window, cx)),
             Choice::ShowUsages(request) => {
@@ -1689,7 +1690,9 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(std::rc::Rc::new(move |cx| gpui::size(content_size.width, packed.read(cx).preferred_height()))),
+            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
+                gpui::size(content_size.width, packed.read(cx).preferred_height())
+            }))),
             // `GitPullDialog.updateTitle`: the local branch it pulls to.
             title: current.map_or_else(|| "Pull".into(), |branch| format!("Pull to {branch}").into()),
             content: content.clone().into(),
@@ -1735,7 +1738,9 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(std::rc::Rc::new(move |cx| gpui::size(content_size.width, packed.read(cx).preferred_height(cx)))),
+            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
+                gpui::size(content_size.width, packed.read(cx).preferred_height(cx))
+            }))),
             // `updateDialogTitle`.
             title: current.map_or_else(|| "Merge Changes".into(), |branch| format!("Merge into {branch}").into()),
             content: content.clone().into(),
@@ -1779,7 +1784,7 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(std::rc::Rc::new(move |cx| packed.read(cx).preferred_size())),
+            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| packed.read(cx).preferred_size()))),
             title: "Rebase".into(),
             content: content.clone().into(),
             content_size,

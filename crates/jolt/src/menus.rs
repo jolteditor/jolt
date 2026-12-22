@@ -61,7 +61,7 @@ const IMPLEMENTED: &[&str] = &[
     "ChangeSplitOrientation",
 ];
 
-struct Actions(ActionSystem);
+struct Actions(std::rc::Rc<ActionSystem>);
 
 impl Global for Actions {}
 
@@ -74,6 +74,8 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &UseIslandsLight, cx| set_theme(ISLANDS_LIGHT_ID, cx));
     cx.on_action(|action: &PerformAction, cx| perform(&action.id, cx));
 
+    let bundled = std::rc::Rc::new(ActionSystem::load_bundled(MAC_KEYMAP));
+    cx.set_global(jolt_settings::Keymaps { active: bundled.clone(), bundled });
     let base: Vec<_> = cx.key_bindings().borrow().bindings().cloned().collect();
     cx.observe_global::<jolt_settings::Overrides>(move |cx| {
         cx.clear_key_bindings();
@@ -84,10 +86,34 @@ pub fn init(cx: &mut App) {
     install(cx);
 }
 
+/// Whether a shortcut starts with a modifier or a function key.
+fn has_modifier(shortcut: &jolt_actions::Shortcut) -> bool {
+    let first = &shortcut.first;
+    first.ctrl || first.alt || first.meta || first.key.starts_with('f') && first.key.len() > 1
+}
+
+/// Binds a shortcut to an action, each way gpui may report its keys. The menu shows the first.
+fn bind(
+    bindings: &mut Vec<KeyBinding>,
+    shortcut: &jolt_actions::Shortcut,
+    action: &PerformAction,
+    context: Option<std::rc::Rc<gpui::KeyBindingContextPredicate>>,
+    cx: &App,
+) {
+    for keys in shortcut.typed_forms() {
+        match KeyBinding::load(&keys, Box::new(action.clone()), context.clone(), false, None, cx) {
+            Ok(binding) => bindings.push(binding),
+            Err(error) => log::debug!("cannot bind {keys} to {}: {error}", action.id),
+        }
+    }
+}
+
 fn install(cx: &mut App) {
-    let mut system = ActionSystem::load_bundled(MAC_KEYMAP);
     let overrides = cx.try_global::<jolt_settings::Overrides>().cloned().unwrap_or_default();
-    overrides.apply_to(&mut system.keymap);
+    let bundled = cx.global::<jolt_settings::Keymaps>().bundled.clone();
+    let system = std::rc::Rc::new(overrides.applied_to(&bundled));
+    let bundled_keymap = bundled.keymap.clone();
+    cx.set_global(jolt_settings::Keymaps { active: system.clone(), bundled });
     // Bind the shortcuts of the actions in the menu so the menu shows them. Only shortcuts with a
     // modifier or a function key: plain keys belong to whatever has focus.
     let mut ids = HashSet::new();
@@ -102,13 +128,9 @@ fn install(cx: &mut App) {
         vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None)];
     for id in ids {
         for shortcut in system.keymap.shortcuts(&id) {
-            let first = &shortcut.first;
-            if first.ctrl || first.alt || first.meta || first.key.starts_with('f') && first.key.len() > 1 {
-                let action = Box::new(PerformAction { id: id.clone().into() });
-                match KeyBinding::load(&shortcut.to_string(), action, None, false, None, cx) {
-                    Ok(binding) => bindings.push(binding),
-                    Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
-                }
+            if has_modifier(shortcut) {
+                let action = PerformAction { id: id.clone().into() };
+                bind(&mut bindings, shortcut, &action, None, cx);
             }
         }
     }
@@ -117,11 +139,19 @@ fn install(cx: &mut App) {
     let editor_context = Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("Editor").expect("a valid context predicate")));
     for id in jolt_editor::ACTIONS {
         for shortcut in system.keymap.shortcuts(id) {
-            let action = Box::new(PerformAction { id: (*id).into() });
-            match KeyBinding::load(&shortcut.to_string(), action, editor_context.clone(), false, None, cx) {
-                Ok(binding) => bindings.push(binding),
-                Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
+            let action = PerformAction { id: (*id).into() };
+            bind(&mut bindings, shortcut, &action, editor_context.clone(), cx);
+        }
+    }
+    // The shortcuts the user added go before the others with the same keys, the editor's too.
+    for (id, shortcuts) in &overrides.0 {
+        let added = shortcuts.iter().filter(|shortcut| !bundled_keymap.shortcuts(id).contains(shortcut));
+        for shortcut in added {
+            let action = PerformAction { id: id.clone().into() };
+            if has_modifier(shortcut) && !jolt_editor::ACTIONS.contains(&id.as_str()) {
+                bind(&mut bindings, shortcut, &action, None, cx);
             }
+            bind(&mut bindings, shortcut, &action, editor_context.clone(), cx);
         }
     }
     // Plain keys of the Project view's actions on its selection (`DeleteAction`'s Delete and
@@ -135,11 +165,8 @@ fn install(cx: &mut App) {
             if first.ctrl || first.alt || first.meta {
                 continue;
             }
-            let action = Box::new(PerformAction { id: id.into() });
-            match KeyBinding::load(&shortcut.to_string(), action, project_context.clone(), false, None, cx) {
-                Ok(binding) => bindings.push(binding),
-                Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
-            }
+            let action = PerformAction { id: id.into() };
+            bind(&mut bindings, shortcut, &action, project_context.clone(), cx);
         }
     }
     // Keymap actions a component registers on itself (`registerCustomShortcutSet`), plain keys
@@ -165,20 +192,15 @@ fn install(cx: &mut App) {
                 {
                     continue;
                 }
-                let action = Box::new(PerformAction { id: id.into() });
-                match KeyBinding::load(&shortcut.to_string(), action, predicate.clone(), false, None, cx) {
-                    Ok(binding) => bindings.push(binding),
-                    Err(error) => log::debug!("cannot bind {shortcut} to {id}: {error}"),
-                }
+                let action = PerformAction { id: id.into() };
+                bind(&mut bindings, shortcut, &action, predicate.clone(), cx);
             }
         }
     }
     cx.bind_keys(bindings);
 
     // Popup menus build their entries from the same registry and keymap.
-    let mut popup_system = ActionSystem::load_bundled(MAC_KEYMAP);
-    overrides.apply_to(&mut popup_system.keymap);
-    let groups = std::rc::Rc::new(popup_system);
+    let groups = system.clone();
     let keymap = groups.clone();
     let keymap_system = groups.clone();
     let popup_texts = groups.clone();
@@ -190,7 +212,13 @@ fn install(cx: &mut App) {
     // Each one-stroke shortcut of an action in gpui's keystroke syntax, for a component's own
     // shortcuts (`registerCustomShortcutSet`).
     cx.set_global(jolt_ui::popup_menu::ActionKeystrokes(std::rc::Rc::new(move |id| {
-        strokes.keymap.shortcuts(id).iter().filter(|shortcut| shortcut.second.is_none()).map(|shortcut| shortcut.to_string()).collect()
+        strokes
+            .keymap
+            .shortcuts(id)
+            .iter()
+            .filter(|shortcut| shortcut.second.is_none())
+            .flat_map(|shortcut| shortcut.typed_forms())
+            .collect()
     })));
     let (texts, messages) = (popup_texts.clone(), popup_texts);
     cx.set_global(jolt_ui::popup_menu::ActionTexts {

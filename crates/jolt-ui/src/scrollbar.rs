@@ -915,6 +915,37 @@ pub fn vertical_pane(content: impl IntoElement, handle: &ScrollHandle, scrollbar
         .child(overlay(scrollbar, Axis::Vertical, false))
 }
 
+/// `GradientViewport.paintGradient` for a view as wide as its viewport: over the top and the bottom
+/// `inset` pixels, where there is more to scroll to, the background fading in towards the edge. Goes
+/// over a pane's content, under its bar; scrolled by `handle`.
+pub fn gradient_edges(handle: &ScrollHandle, inset: f32, background: gpui::Hsla) -> impl IntoElement {
+    let handle = handle.clone();
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (offset, max) = (handle.offset().y, handle.max_offset().y);
+            let strip = |top: Pixels| Bounds::new(point(bounds.left(), top), gpui::size(bounds.size.width, px(inset)));
+            let fade = |angle: f32| {
+                gpui::linear_gradient(
+                    angle,
+                    gpui::linear_color_stop(background, 0.),
+                    gpui::linear_color_stop(gpui::Hsla { a: 0., ..background }, 1.),
+                )
+            };
+            if offset < px(0.) {
+                window.paint_quad(gpui::fill(strip(bounds.top()), fade(180.)));
+            }
+            if -offset < max {
+                window.paint_quad(gpui::fill(strip(bounds.bottom() - px(inset)), fade(0.)));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// Lays `scrollbar` over the right edge (vertical) or bottom edge (horizontal) of a relatively
 /// positioned parent, as `JBScrollPane.Layout` places overlay scroll bars. A horizontal bar leaves
 /// room for a vertical one when both show.

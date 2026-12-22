@@ -555,17 +555,21 @@ impl State {
                         })
                         .detach();
                 }
-                // nativekey CODE [shift] [TEXT]: a key pressed and released as the system sends it (an
+                // nativekey CODE [MODIFIERS] [TEXT]: a key pressed and released as the system sends it (an
                 // `NSEvent` of the virtual key CODE typing TEXT), through the window's first
                 // responder and the input context, which `key` and `type` go around. Without a TEXT
-                // it is a modifier going down, with `shift`, or up.
+                // it is a modifier going down, with `shift`, or up. MODIFIERS are names joined by `+`
+                // (`cmd+shift`); with `cmd` the application gets the key, menu shortcuts first.
+                // TEXT has `\r`, `\e` and `\t` for Enter, Escape and Tab.
                 #[cfg(target_os = "macos")]
                 "nativekey" => {
                     let code = number(0).ok_or("expected a key code")? as u16;
-                    let shift = args.get(1) == Some(&"shift");
-                    let text = args.get(if shift { 2 } else { 1 }).map(|text| (*text).to_owned());
+                    let modifiers = args.get(1).and_then(|names| fake_key::modifier_flags(names));
+                    let text = args.get(if modifiers.is_some() { 2 } else { 1 });
+                    let text = text.map(|text| text.replace("\\r", "\r").replace("\\e", "\u{1b}").replace("\\t", "\t"));
+                    let modifiers = modifiers.unwrap_or(0);
                     let native = fake_key::native_window(window).ok_or("no native window")?;
-                    cx.foreground_executor().spawn(async move { fake_key::press(native, code, shift, text.as_deref()) }).detach();
+                    cx.foreground_executor().spawn(async move { fake_key::press(native, code, modifiers, text.as_deref()) }).detach();
                     return Ok("ok".into());
                 }
                 #[cfg(target_os = "macos")]
@@ -656,13 +660,30 @@ mod fake_key {
         }
     }
 
-    /// Sends the window a key's events (`NSWindow.sendEvent:`).
-    pub(super) fn press(window: usize, code: u16, shift: bool, text: Option<&str>) {
+    const COMMAND: usize = 1 << 20;
+
+    /// `NSEventModifierFlags` of names joined by `+`; none if one isn't a modifier's.
+    pub(super) fn modifier_flags(names: &str) -> Option<usize> {
+        names.split('+').try_fold(0, |flags, name| {
+            Some(
+                flags
+                    | match name {
+                        "shift" => 1 << 17,
+                        "ctrl" => 1 << 18,
+                        "alt" => 1 << 19,
+                        "cmd" => COMMAND,
+                        _ => return None,
+                    },
+            )
+        })
+    }
+
+    /// Sends the window a key's events (`NSWindow.sendEvent:`), or the application one with Command.
+    pub(super) fn press(window: usize, code: u16, modifiers: usize, text: Option<&str>) {
         use objc2_foundation::{NSPoint, NSString};
         const KEY_DOWN: usize = 10;
         const KEY_UP: usize = 11;
         const FLAGS_CHANGED: usize = 12;
-        const SHIFT: usize = 1 << 17;
         let window = window as *mut AnyObject;
         let kinds: &[usize] = if text.is_some() { &[KEY_DOWN, KEY_UP] } else { &[FLAGS_CHANGED] };
         let characters = NSString::from_str(text.unwrap_or_default());
@@ -676,7 +697,7 @@ mod fake_key {
                     class,
                     keyEventWithType: kind,
                     location: NSPoint::new(0., 0.),
-                    modifierFlags: if shift { SHIFT } else { 0 },
+                    modifierFlags: modifiers,
                     timestamp: 0f64,
                     windowNumber: number,
                     context: std::ptr::null_mut::<AnyObject>(),
@@ -685,7 +706,9 @@ mod fake_key {
                     isARepeat: false,
                     keyCode: code
                 ];
-                let _: () = msg_send![window, sendEvent: event];
+                let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
+                let target = if modifiers & COMMAND != 0 { app } else { window };
+                let _: () = msg_send![target, sendEvent: event];
             }
         }
     }

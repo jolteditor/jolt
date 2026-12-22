@@ -256,6 +256,8 @@ pub struct TextField {
     baseline: Option<i32>,
     /// A disabled field shows its text in the inactive color (`TextField.inactiveForeground`).
     enabled: bool,
+    /// The caret never shows (a `DefaultCaret` that isn't visible).
+    caret_hidden: bool,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -300,6 +302,7 @@ impl TextField {
             align_right: false,
             empty_text: false,
             baseline: None,
+            caret_hidden: false,
         }
     }
 
@@ -388,6 +391,17 @@ impl TextField {
         self.anchor = Some(start.min(self.len()));
         self.caret = end.min(self.len());
         cx.notify();
+    }
+
+    /// Never shows the caret, as a field that isn't typed into.
+    pub fn hide_caret(&mut self) {
+        self.caret_hidden = true;
+    }
+
+    /// Replaces the text with the caret before it, nothing selected (`setText`, `setCaretPosition(0)`).
+    pub fn show_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_text(text, cx);
+        self.move_to(0, false, cx);
     }
 
     /// Puts the caret after the text, nothing selected.
@@ -862,6 +876,7 @@ impl Render for TextField {
             self.blink_epoch += 1;
         }
         let caret_visible = self.caret_visible;
+        let caret_hidden = self.caret_hidden;
         let marked = self.marked.map(|(start, end)| (self.byte(start), self.byte(end)));
         // The keymap's editor actions ("Editor") come before the field's input map ("TextField"),
         // as `IdeKeyEventDispatcher` takes a key for an enabled action first.
@@ -1038,7 +1053,7 @@ impl Render for TextField {
                                     shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                                 }
                             }
-                            if focused && caret_visible {
+                            if focused && caret_visible && !caret_hidden {
                                 // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
                                 // as the font (`FontMetrics.getHeight`), a pixel wide.
                                 window.paint_quad(fill(

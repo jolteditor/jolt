@@ -127,8 +127,9 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Some actions that work by shortcut show disabled in the menu (Rename, Annotate).
   - No menu button on Linux and Windows.
   - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
-  - The Keymap page is a simple list: no keymap chooser, one shortcut per action, no search by
-    shortcut.
+  - The Keymap page is a simple list: no keymap chooser, no action tree, removing a shortcut removes
+    all of an action's, no search by shortcut.
+  - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**
   - Jolt knows languages the reference treats as plain text (`.rs`), so Refactor This, Rename,
     Reformat Code, Optimize Imports, Safe Delete on folders and the breadcrumbs' place differ
@@ -639,12 +640,15 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Preview (`PreviewAction`, off at first and remembered): the selected result under the others on
     All, Files and Text. A text result's matches are highlighted, a file is one highlight centered
     on its end, an action has no preview. The divider's place is kept.
+  - Assign Shortcut (the link or ⌥⏎): the Keyboard Shortcut dialog, saved at once and working
+    without a restart. One stroke or two, the keys that can't be typed from the plus icon's menu, the
+    actions that have the shortcut already, and removing or keeping it on them.
   - With the preview on, a click only selects and a double click opens.
   - The preview only shows the text (`setRendererMode`): no caret, no keys but the popup's; the
     mouse selects and scrolls.
 - **Missing:**
   - Classes and Symbols (through LSP) return nothing.
-  - Assign Shortcut, Filter on Classes and Symbols, and Open in Find Window on Files and All (marked).
+  - Filter on Classes and Symbols, and Open in Find Window on Files and All (marked).
   - Open in Find Window on Text should list the results in a tab "Matches for 'x' in [Text]"; it runs
     Find in Files' search instead.
   - Folders without any file in them aren't found.
@@ -653,6 +657,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     highlighting of the brace at its caret, which no editor has.
   - A file is previewed whole; where IntelliJ has a structure view for the language, it highlights
     the file's first declaration instead.
+  - Assign Shortcut: pressing a modifier twice as a shortcut, the help button, the Tool Windows group
+    in the actions' paths, names that actions set in code (`ToggleBookmark1`), and warning about
+    macOS's own shortcuts (IntelliJ's link doesn't either, its Keymap page does).
+  - An open popup menu leaves the focus ring on the field behind it; Swing takes the focus away while
+    one shows. All of Jolt's menus do this.
   - Toggle actions: no switch in their row, and they close the popup.
   - Settings options, intentions, action groups and recent actions; action texts that change with
     the state.
@@ -662,14 +671,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Checked** (against the reference build): the header, field, rows, info row and empty texts on
   the All, Files, Actions and Text tabs, dark; the scope list and its place. The preview on Files
   and Text, dark, and with its divider at the top, light; its button hovered. The Filter popup, dark
-  and light: rows, selection, hover, buttons, its place, its smallest size, and what closes it.
+  and light: rows, selection, hover, buttons, its place, its smallest size, what closes it, and its
+  shadow on screen (dark). The Keyboard Shortcut dialog, dark and light: empty, set, two strokes,
+  conflicts, resized, at its smallest; its menu on screen (dark), its tooltip's size and place, and the
+  warning.
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search
     ends. Jolt has no index, so listing a folder of millions of files takes seconds.
   - The file icons, as elsewhere.
-- **Not checked:** the Filter popup's shadow on screen, dragging the popup by its header with a real
-  mouse, the light theme and the
+- **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
   history list against the reference, tooltips' texts and places.
 
 #### Go to Line

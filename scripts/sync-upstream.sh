@@ -80,8 +80,8 @@ for path in $descriptors; do
   copy "$path" "$actions_dst/$path"
 done
 # UIBundle, IdeBundle, ExecutionBundle, CodeStyleBundle, DvcsBundle, FindBundle, ApplicationBundle,
-# DiffBundle and ProjectConceptBundle hold texts the UI's code sets (tooltips, widget names) beside the descriptors' own bundles.
-bundles="ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle DvcsBundle FindBundle ApplicationBundle DiffBundle ProjectConceptBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
+# DiffBundle, KeyMapBundle and ProjectConceptBundle hold texts the UI's code sets (tooltips, widget names) beside the descriptors' own bundles.
+bundles="ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle DvcsBundle FindBundle ApplicationBundle DiffBundle KeyMapBundle ProjectConceptBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
   | grep -o 'resource-bundle="messages\.[A-Za-z0-9_]*"' | sed 's/.*messages\.\(.*\)"/\1/' | sort -u)"
 bundles="$(tr ' ' '\n' <<< "$bundles" | sort -u | tr '\n' ' ')"
 all_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- $action_roots)"
@@ -92,6 +92,8 @@ done
 for keymap in '$default.xml' 'Mac OS X 10.5+.xml'; do
   copy "platform/platform-resources/src/keymaps/$keymap" "$actions_dst/platform/platform-resources/src/keymaps/$keymap"
 done
+# The plugin each descriptor belongs to, which the keymap groups its actions by.
+python3 "$root/scripts/plugin-descriptors.py" "$upstream" "$actions_dst" > "$actions_dst/plugins.txt"
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
 # The icons the action descriptors name (AllIcons and the modules' own icon classes), which popup
