@@ -957,7 +957,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP |
 | [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
 | Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
-| Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP |
+| Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP: `jolt-lsp` talks to servers and collects their diagnostics, but the app doesn't use it yet (see [Language server client](#language-server-client)) |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
 | Reformat Code | Formatting a file or selection | Todo | LSP formatting |
@@ -1138,6 +1138,25 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Not checked:** hints of cut-off rows, the popups' and the keymap row's light looks and the
   descriptions' tooltips against the reference; the
   scroll position right after filtering; Linux and Windows.
+
+## Language server client
+
+`jolt-lsp`, ported from `platform/lsp-impl`. The app doesn't use it yet.
+
+- **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
+  follow edits, requests with cancellation, progress, messages for the user.
+- **Missing:**
+  - In the app: asking whether the project is trusted, starting servers, showing errors.
+  - Pulled diagnostics (`textDocument/diagnostic`); published ones only.
+  - Capabilities registered later (`client/registerCapability`), watched files, and edits by the
+    server (`workspace/applyEdit`). Jolt doesn't announce them, so servers don't rely on them.
+  - Settings a server asks for (`workspace/configuration`): always answered with none.
+  - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
+  - Restarting a crashed server, sockets instead of standard streams, the server log view.
+- **Differs:** Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
+- **Checked:** against rust-analyzer 1.100.1, on a small project and on Jolt itself
+  (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`).
+- **Not checked:** running on Windows and Linux; other servers.
 
 ## Git (`plugins/git4idea`)
 

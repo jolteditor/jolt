@@ -53,6 +53,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-git` | Git repositories: finds them, reads `HEAD`, and runs the `git` executable for status and commits, as git4idea does | `git4idea`: `GitChangesCollector.java`, `GitIndexStatusUtil.kt`, `GitRepositoryReader.kt`, `GitRepositoryCommitter.kt` |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
 | `jolt-syntax` | Syntax trees and highlighting: tree-sitter grammars, their rules and the color scheme keys for them. No gpui dependency | None: replaces IntelliJ's lexers, PSI and TextMate support (the keys are `DefaultLanguageHighlighterColors`') |
+| `jolt-lsp` | The Language Server Protocol client: starts a server, syncs the open files' text, collects diagnostics. No gpui dependency, nothing about any one language | `platform/lsp`, `platform/lsp-impl` |
 | `jolt-plugins` | Runs the WebAssembly plugins in `plugins/` (see Plugins below). No gpui dependency | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
@@ -83,7 +84,7 @@ Added when their milestone starts:
   language features stay off and the file is not sent to language servers (`jolt-editor` already
   marks such documents). The editor keeps to a rope with no per-line strings for the whole file,
   and lays out and shapes only visible lines (very long lines only where visible).
-- `jolt-lsp`: language intelligence through the Language Server Protocol. Jolt does not port IntelliJ's
+- The features on top of `jolt-lsp`: language intelligence through the Language Server Protocol. Jolt does not port IntelliJ's
   language support (its PSI, indexes and language plugins); language servers provide completion, diagnostics, navigation, folding, code actions and refactorings.
   IntelliJ's UI for these is still the model: LSP results feed the same editor color scheme keys
   (`DEFAULT_KEYWORD`, `DEFAULT_STRING` and so on), gutter areas, popups and action IDs.

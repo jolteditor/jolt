@@ -1,0 +1,930 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lsp-impl/src/impl/LspClientImpl.kt
+// - platform/lsp-impl/src/impl/LspRequestExecutorBase.kt
+// - platform/lsp-impl/src/impl/LspServerNotificationsHandlerImpl.kt
+// - platform/lsp-impl/src/impl/connector/Lsp4jServerConnector.kt
+// - platform/lsp-impl/src/impl/documentSync/LspDocumentSyncManager.kt
+// - platform/lsp/src/api/LspClientCapabilities.kt
+
+//! One running server.
+
+use std::collections::HashMap;
+use std::io::{BufRead as _, BufReader};
+use std::marker::PhantomData;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::task::{Context, Poll};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use futures::channel::oneshot;
+use lsp_types::notification::{self, Notification};
+use lsp_types::request::{self, Request};
+use lsp_types::*;
+use ropey::Rope;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::documents::{Highlighting, OpenDocument};
+use crate::process::{Connection, ServerCommand, terminate};
+use crate::{path_to_uri, transport, uri_to_path};
+
+/// The registry's `lsp.server.connect.timeout`.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(100);
+/// `gracefulShutdownAndExit`.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// `LspClientImpl.MAX_ERROR_OUTPUT_SIZE`.
+const MAX_ERROR_OUTPUT: usize = 1024 * 1024;
+/// JSON-RPC's `MethodNotFound`.
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// `LspServerState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Initializing,
+    Running,
+    ShutdownNormally,
+    ShutdownUnexpectedly,
+}
+
+impl State {
+    pub fn is_stopped(self) -> bool {
+        matches!(self, State::ShutdownNormally | State::ShutdownUnexpectedly)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// The server's name for the user.
+    pub name: String,
+    pub command: ServerCommand,
+    /// The folders it serves.
+    pub roots: Vec<PathBuf>,
+    pub initialization_options: Option<Value>,
+}
+
+/// Work a server reports, such as indexing (`WorkDoneProgress`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Progress {
+    pub title: String,
+    pub details: Option<String>,
+    /// From 0 to 1; none if unknown.
+    pub fraction: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// Once it is [`State::Running`], open the files to sync.
+    StateChanged(State),
+    /// An open file's diagnostics have changed.
+    Diagnostics(PathBuf),
+    /// The progress with this token has changed, or ended.
+    Progress(String, Option<Progress>),
+    /// A message for the user (`window/showMessage`).
+    Message(MessageType, String),
+}
+
+/// Told what happens, on one of the client's threads.
+pub type Handler = Box<dyn Fn(Event) + Send + Sync>;
+
+/// Why a request has no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The server isn't running, or stopped before it answered.
+    NotRunning,
+    Server {
+        code: i64,
+        message: String,
+    },
+    /// The result isn't what the protocol says.
+    Invalid(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::NotRunning => write!(f, "the server is not running"),
+            Failure::Server { code, message } => write!(f, "the server answered with an error: {message} ({code})"),
+            Failure::Invalid(error) => write!(f, "the server's answer is not valid: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+type Callback = Box<dyn FnOnce(Result<Value, Failure>) + Send>;
+
+struct Inner {
+    config: ServerConfig,
+    handler: Handler,
+    shared: Mutex<Shared>,
+}
+
+struct Shared {
+    state: State,
+    /// To the thread that writes to the server, so that a server that doesn't read can't block
+    /// the caller. Without it nothing can be sent.
+    outgoing: Option<mpsc::Sender<Value>>,
+    process: Option<std::process::Child>,
+    next_id: i64,
+    pending: HashMap<i64, Callback>,
+    capabilities: ServerCapabilities,
+    documents: HashMap<PathBuf, OpenDocument>,
+    progress: HashMap<String, Progress>,
+    error_output: String,
+}
+
+/// A server and the connection to it (`LspClientImpl`). Clones are for the same server. It runs
+/// until [`Client::stop`].
+#[derive(Clone)]
+pub struct Client(Arc<Inner>);
+
+impl Client {
+    /// Starts the server in the background. It runs the project's code, more or less, so only for
+    /// a project the user trusts.
+    pub fn start(config: ServerConfig, handler: Handler) -> Self {
+        let command = config.command.clone();
+        Self::connect(config, handler, move || command.connect())
+    }
+
+    fn connect(config: ServerConfig, handler: Handler, connect: impl FnOnce() -> std::io::Result<Connection> + Send + 'static) -> Self {
+        let shared = Shared {
+            state: State::Initializing,
+            outgoing: None,
+            process: None,
+            next_id: 0,
+            pending: HashMap::new(),
+            capabilities: ServerCapabilities::default(),
+            documents: HashMap::new(),
+            progress: HashMap::new(),
+            error_output: String::new(),
+        };
+        let client = Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }));
+        let this = client.clone();
+        thread::spawn(move || this.run(connect));
+        client
+    }
+
+    pub fn config(&self) -> &ServerConfig {
+        &self.0.config
+    }
+
+    pub fn state(&self) -> State {
+        self.lock().state
+    }
+
+    /// What the server can do; nothing before it runs.
+    pub fn capabilities(&self) -> ServerCapabilities {
+        self.lock().capabilities.clone()
+    }
+
+    /// The end of what the server wrote to its error stream, and why it stopped.
+    pub fn error_output(&self) -> String {
+        self.lock().error_output.clone()
+    }
+
+    /// The work the server is busy with.
+    pub fn progress(&self) -> Vec<Progress> {
+        self.lock().progress.values().cloned().collect()
+    }
+
+    /// Sends a request. Dropping the response before it arrives cancels it.
+    pub fn request<R: Request>(&self, params: R::Params) -> Response<R> {
+        let (sender, receiver) = oneshot::channel();
+        let callback: Callback = Box::new(move |result| drop(sender.send(result)));
+        let mut shared = self.lock();
+        let id = match shared.state {
+            State::Running => shared.request(R::METHOD, to_value(params), callback),
+            _ => None,
+        };
+        Response { id, receiver, client: Arc::downgrade(&self.0), result: PhantomData }
+    }
+
+    pub fn notify<N: Notification>(&self, params: N::Params) {
+        let shared = self.lock();
+        if shared.state == State::Running {
+            shared.notify::<N>(params);
+        }
+    }
+
+    /// Opens a file in the server (`didOpen`). Does nothing before the server runs: open the files
+    /// again then.
+    pub fn open(&self, path: &Path, language_id: &str, text: &Rope) {
+        let Some(uri) = uri_of(path) else { return };
+        let mut shared = self.lock();
+        if shared.state != State::Running || shared.documents.contains_key(path) {
+            return;
+        }
+        let document = OpenDocument::new(text.clone());
+        let item = TextDocumentItem::new(uri, language_id.to_string(), document.version, text.to_string());
+        shared.documents.insert(path.to_path_buf(), document);
+        shared.notify::<notification::DidOpenTextDocument>(DidOpenTextDocumentParams { text_document: item });
+    }
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.lock().documents.contains_key(path)
+    }
+
+    /// Replaces the characters `range` of an open file with `text` (`didChange`). Call it for every
+    /// change, in order.
+    pub fn change(&self, path: &Path, range: Range<usize>, text: &str) {
+        let Some(uri) = uri_of(path) else { return };
+        let mut shared = self.lock();
+        let kind = shared.sync_kind();
+        let Some(document) = shared.documents.get_mut(path) else { return };
+        let mut change = document.change(range, text);
+        if kind == TextDocumentSyncKind::FULL {
+            change = TextDocumentContentChangeEvent { range: None, range_length: None, text: document.text.to_string() };
+        }
+        let text_document = VersionedTextDocumentIdentifier::new(uri, document.version);
+        if kind != TextDocumentSyncKind::NONE {
+            let params = DidChangeTextDocumentParams { text_document, content_changes: vec![change] };
+            shared.notify::<notification::DidChangeTextDocument>(params);
+        }
+    }
+
+    /// Tells the server that an open file was saved (`didSave`), if it asked for that.
+    pub fn save(&self, path: &Path) {
+        let Some(uri) = uri_of(path) else { return };
+        let shared = self.lock();
+        let (Some(include_text), Some(document)) = (shared.save_includes_text(), shared.documents.get(path)) else { return };
+        let text = include_text.then(|| document.text.to_string());
+        let params = DidSaveTextDocumentParams { text_document: TextDocumentIdentifier::new(uri), text };
+        shared.notify::<notification::DidSaveTextDocument>(params);
+    }
+
+    pub fn close(&self, path: &Path) {
+        let Some(uri) = uri_of(path) else { return };
+        let mut shared = self.lock();
+        if shared.documents.remove(path).is_some() {
+            let params = DidCloseTextDocumentParams { text_document: TextDocumentIdentifier::new(uri) };
+            shared.notify::<notification::DidCloseTextDocument>(params);
+        }
+    }
+
+    /// An open file's diagnostics, at offsets in its current text.
+    pub fn diagnostics(&self, path: &Path) -> Vec<Highlighting<Diagnostic>> {
+        self.lock().documents.get(path).map(|document| document.diagnostics.clone()).unwrap_or_default()
+    }
+
+    /// Stops the server in the background: asks it to, and kills it if it doesn't.
+    pub fn stop(&self) {
+        let running = self.state() == State::Running;
+        if !self.set_stopped(State::ShutdownNormally) {
+            return;
+        }
+        let this = self.clone();
+        thread::spawn(move || {
+            if running {
+                let (sender, receiver) = mpsc::channel();
+                let answered = Box::new(move |_| {
+                    let _ = sender.send(());
+                });
+                let sent = this.lock().request(request::Shutdown::METHOD, Value::Null, answered);
+                if sent.is_some() && receiver.recv_timeout(SHUTDOWN_TIMEOUT).is_err() {
+                    log::warn!("{this}: no answer to `shutdown`");
+                }
+                this.lock().notify::<notification::Exit>(());
+            }
+            this.disconnect();
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.0.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn emit(&self, event: Event) {
+        (self.0.handler)(event);
+    }
+
+    /// Connects, then reads messages until the connection ends.
+    fn run(self, connect: impl FnOnce() -> std::io::Result<Connection>) {
+        let start = Instant::now();
+        let Connection { mut input, output, errors, process } = match connect() {
+            Ok(connection) => connection,
+            Err(error) => return self.fail(&format!("The server did not start: {error}")),
+        };
+        let (outgoing, messages) = mpsc::channel::<Value>();
+        thread::spawn(move || {
+            for message in messages {
+                if transport::write(&mut input, &message).is_err() {
+                    // The reader finds out that the server is gone.
+                    break;
+                }
+            }
+        });
+        let stopped = {
+            let mut shared = self.lock();
+            shared.outgoing = Some(outgoing);
+            shared.process = process;
+            shared.state.is_stopped()
+        };
+        if stopped {
+            return self.disconnect();
+        }
+
+        let this = self.clone();
+        thread::spawn(move || {
+            let mut errors = BufReader::new(errors);
+            let mut line = Vec::new();
+            while errors.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
+                let text = String::from_utf8_lossy(&line);
+                log::info!("{this}: {}", text.trim_end());
+                this.lock().append_error_output(&text);
+                line.clear();
+            }
+        });
+
+        let this = self.clone();
+        thread::spawn(move || {
+            let mut output = BufReader::new(output);
+            let error = loop {
+                match transport::read(&mut output) {
+                    Ok(Some(message)) => this.received(message),
+                    Ok(None) => break "The server closed the connection".to_string(),
+                    Err(error) => break format!("The connection to the server failed: {error}"),
+                }
+            };
+            this.fail(&error);
+        });
+
+        let (sender, receiver) = mpsc::channel();
+        let this = self.clone();
+        // On the reader's thread, so that the server's next messages find it running.
+        let initialized = Box::new(move |result: Result<Value, Failure>| {
+            let result = result.and_then(from_value::<InitializeResult>);
+            drop(sender.send(result.map(|result| this.initialized(result, start.elapsed()))));
+        });
+        self.lock().request(request::Initialize::METHOD, to_value(self.initialize_params()), initialized);
+        match receiver.recv_timeout(CONNECT_TIMEOUT) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => self.fail(&format!("The server failed to initialize: {error}")),
+            Err(_) => self.fail("The server did not initialize in time"),
+        }
+    }
+
+    fn initialized(&self, result: InitializeResult, elapsed: Duration) {
+        {
+            let mut shared = self.lock();
+            if shared.state != State::Initializing {
+                return;
+            }
+            shared.state = State::Running;
+            shared.capabilities = result.capabilities;
+            shared.notify::<notification::Initialized>(InitializedParams {});
+        }
+        let version = result.server_info.map(|info| format!("{} {}", info.name, info.version.unwrap_or_default()));
+        log::info!("{self}: initialized in {elapsed:.3?} ({})", version.unwrap_or_default().trim_end());
+        self.emit(Event::StateChanged(State::Running));
+    }
+
+    fn initialize_params(&self) -> InitializeParams {
+        #[allow(deprecated)]
+        InitializeParams {
+            process_id: Some(std::process::id()),
+            // Some old servers know only this one.
+            root_uri: self.0.config.roots.first().filter(|_| self.0.config.roots.len() == 1).and_then(|root| uri_of(root)),
+            initialization_options: self.0.config.initialization_options.clone(),
+            capabilities: client_capabilities(),
+            workspace_folders: Some(self.workspace_folders()),
+            client_info: Some(ClientInfo { name: "Jolt".into(), version: Some(env!("CARGO_PKG_VERSION").into()) }),
+            ..InitializeParams::default()
+        }
+    }
+
+    fn workspace_folders(&self) -> Vec<WorkspaceFolder> {
+        let folder = |root: &PathBuf| {
+            let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned();
+            Some(WorkspaceFolder { uri: uri_of(root)?, name })
+        };
+        self.0.config.roots.iter().filter_map(folder).collect()
+    }
+
+    /// Ends in `ShutdownUnexpectedly`, unless it has stopped already.
+    fn fail(&self, error: &str) {
+        if self.set_stopped(State::ShutdownUnexpectedly) {
+            log::warn!("{self}: {error}");
+            self.lock().append_error_output(error);
+            self.disconnect();
+        } else {
+            // It was being stopped, and won't answer `shutdown` any more.
+            let pending = std::mem::take(&mut self.lock().pending);
+            pending.into_values().for_each(|callback| callback(Err(Failure::NotRunning)));
+        }
+    }
+
+    /// Whether this stopped it (`ensureServerStopped`).
+    fn set_stopped(&self, state: State) -> bool {
+        let (pending, progress) = {
+            let mut shared = self.lock();
+            if shared.state.is_stopped() {
+                return false;
+            }
+            shared.state = state;
+            shared.documents.clear();
+            (std::mem::take(&mut shared.pending), std::mem::take(&mut shared.progress))
+        };
+        pending.into_values().for_each(|callback| callback(Err(Failure::NotRunning)));
+        progress.into_keys().for_each(|token| self.emit(Event::Progress(token, None)));
+        self.emit(Event::StateChanged(state));
+        true
+    }
+
+    fn disconnect(&self) {
+        let process = {
+            let mut shared = self.lock();
+            // Ends the writer, which closes the server's input.
+            shared.outgoing = None;
+            shared.process.take()
+        };
+        if let Some(process) = process {
+            terminate(process);
+        }
+    }
+
+    fn received(&self, mut message: Value) {
+        let id = message.get("id").cloned();
+        let method = message.get("method").and_then(Value::as_str).map(str::to_string);
+        let params = message.get_mut("params").map(Value::take).unwrap_or_default();
+        match (method, id) {
+            (Some(method), Some(id)) => {
+                let answer = match self.answer(&method, params) {
+                    Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                    None => {
+                        let error = json!({"code": METHOD_NOT_FOUND, "message": format!("Jolt does not support {method}")});
+                        json!({"jsonrpc": "2.0", "id": id, "error": error})
+                    }
+                };
+                self.lock().send(answer);
+            }
+            (Some(method), None) => self.notified(&method, params),
+            (None, id) => {
+                let callback = id.as_ref().and_then(Value::as_i64).and_then(|id| self.lock().pending.remove(&id));
+                // A canceled request has none.
+                let Some(callback) = callback else { return };
+                callback(match message.get("error").filter(|error| !error.is_null()) {
+                    Some(error) => Err(Failure::Server {
+                        code: error.get("code").and_then(Value::as_i64).unwrap_or_default(),
+                        message: error.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    }),
+                    None => Ok(message.get_mut("result").map(Value::take).unwrap_or_default()),
+                });
+            }
+        }
+    }
+
+    /// The result of a request from the server; none for one that isn't supported.
+    fn answer(&self, method: &str, params: Value) -> Option<Value> {
+        match method {
+            request::WorkspaceConfiguration::METHOD => {
+                let params: ConfigurationParams = from_value(params).ok()?;
+                Some(vec![Value::Null; params.items.len()].into())
+            }
+            request::WorkspaceFoldersRequest::METHOD => Some(to_value(self.workspace_folders())),
+            request::WorkDoneProgressCreate::METHOD => Some(Value::Null),
+            request::ShowMessageRequest::METHOD => {
+                let params: ShowMessageRequestParams = from_value(params).ok()?;
+                self.emit(Event::Message(params.typ, params.message));
+                Some(Value::Null)
+            }
+            _ => None,
+        }
+    }
+
+    fn notified(&self, method: &str, params: Value) {
+        match method {
+            notification::PublishDiagnostics::METHOD => self.parsed(params, |params: PublishDiagnosticsParams| {
+                let Some(path) = uri_to_path(&params.uri) else { return };
+                let mut shared = self.lock();
+                let document = shared.documents.get_mut(&path);
+                let taken = document.is_some_and(|document| document.diagnostics_received(params.version, params.diagnostics));
+                drop(shared);
+                if taken {
+                    self.emit(Event::Diagnostics(path));
+                }
+            }),
+            notification::Progress::METHOD => self.parsed(params, |params: ProgressParams| self.progressed(params)),
+            notification::ShowMessage::METHOD => {
+                self.parsed(params, |params: ShowMessageParams| self.emit(Event::Message(params.typ, params.message)))
+            }
+            notification::LogMessage::METHOD => {
+                self.parsed(params, |params: LogMessageParams| log::info!("{self}: {:?}: {}", params.typ, params.message))
+            }
+            // The protocol lets both sides ignore what starts with `$/`.
+            _ => log::debug!("{self}: ignored {method}"),
+        }
+    }
+
+    fn parsed<T: DeserializeOwned>(&self, params: Value, handle: impl FnOnce(T)) {
+        match from_value(params) {
+            Ok(params) => handle(params),
+            Err(error) => log::warn!("{self}: {error}"),
+        }
+    }
+
+    /// `notifyProgress`.
+    fn progressed(&self, params: ProgressParams) {
+        let token = match params.token {
+            NumberOrString::Number(token) => token.to_string(),
+            NumberOrString::String(token) => token,
+        };
+        let ProgressParamsValue::WorkDone(value) = params.value;
+        let fraction = |percentage: Option<u32>| percentage.map(|percentage| (f64::from(percentage) / 100.).clamp(0., 1.));
+        let mut shared = self.lock();
+        if shared.state.is_stopped() {
+            return;
+        }
+        let progress = match value {
+            WorkDoneProgress::Begin(begin) => {
+                Some(Progress { title: begin.title, details: begin.message, fraction: fraction(begin.percentage) })
+            }
+            WorkDoneProgress::Report(report) => {
+                let Some(current) = shared.progress.get(&token) else { return };
+                Some(Progress {
+                    title: current.title.clone(),
+                    details: report.message.or_else(|| current.details.clone()),
+                    fraction: fraction(report.percentage).or(current.fraction),
+                })
+            }
+            WorkDoneProgress::End(_) => None,
+        };
+        match &progress {
+            Some(progress) => drop(shared.progress.insert(token.clone(), progress.clone())),
+            None => drop(shared.progress.remove(&token)),
+        }
+        drop(shared);
+        self.emit(Event::Progress(token, progress));
+    }
+}
+
+impl std::fmt::Display for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LSP server {}", self.0.config.name)
+    }
+}
+
+impl Shared {
+    fn send(&self, message: Value) -> bool {
+        self.outgoing.as_ref().is_some_and(|outgoing| outgoing.send(message).is_ok())
+    }
+
+    /// The request's ID, if it was sent; else the callback has been told.
+    fn request(&mut self, method: &str, params: Value, callback: Callback) -> Option<i64> {
+        let id = self.next_id;
+        self.next_id += 1;
+        if !self.send(message(json!({"jsonrpc": "2.0", "id": id, "method": method}), params)) {
+            callback(Err(Failure::NotRunning));
+            return None;
+        }
+        self.pending.insert(id, callback);
+        Some(id)
+    }
+
+    fn notify<N: Notification>(&self, params: N::Params) {
+        self.send(message(json!({"jsonrpc": "2.0", "method": N::METHOD}), to_value(params)));
+    }
+
+    /// `textDocumentSyncKind`.
+    fn sync_kind(&self) -> TextDocumentSyncKind {
+        match &self.capabilities.text_document_sync {
+            Some(TextDocumentSyncCapability::Kind(kind)) => *kind,
+            Some(TextDocumentSyncCapability::Options(options)) => options.change.unwrap_or(TextDocumentSyncKind::NONE),
+            None => TextDocumentSyncKind::NONE,
+        }
+    }
+
+    /// `getDidSaveOptions`: whether `didSave` has the text; none if the server doesn't want it.
+    fn save_includes_text(&self) -> Option<bool> {
+        let options = match self.capabilities.text_document_sync.as_ref()? {
+            TextDocumentSyncCapability::Options(options) => options,
+            // The protocol doesn't say; VS Code sends it.
+            TextDocumentSyncCapability::Kind(kind) => return (*kind != TextDocumentSyncKind::NONE).then_some(false),
+        };
+        match options.save.as_ref()? {
+            TextDocumentSyncSaveOptions::Supported(supported) => supported.then_some(false),
+            TextDocumentSyncSaveOptions::SaveOptions(options) => Some(options.include_text.unwrap_or(false)),
+        }
+    }
+
+    /// `appendServerErrorOutput`: keeps the end.
+    fn append_error_output(&mut self, text: &str) {
+        self.error_output.push_str(text);
+        let extra = self.error_output.len().saturating_sub(MAX_ERROR_OUTPUT);
+        if extra > 0 {
+            let cut = self.error_output.ceil_char_boundary(extra);
+            self.error_output.drain(..cut);
+        }
+    }
+}
+
+/// A request's result, once it arrives.
+#[must_use = "dropping the response cancels the request"]
+pub struct Response<R: Request> {
+    id: Option<i64>,
+    receiver: oneshot::Receiver<Result<Value, Failure>>,
+    client: Weak<Inner>,
+    result: PhantomData<fn() -> R>,
+}
+
+impl<R: Request> Future for Response<R> {
+    type Output = Result<R::Result, Failure>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.receiver).poll(cx).map(|result| result.unwrap_or(Err(Failure::NotRunning)).and_then(from_value))
+    }
+}
+
+impl<R: Request> Drop for Response<R> {
+    fn drop(&mut self) {
+        let (Some(id), Some(inner)) = (self.id, self.client.upgrade()) else { return };
+        let client = Client(inner);
+        let mut shared = client.lock();
+        let canceled = shared.pending.remove(&id);
+        if canceled.is_some() {
+            shared.notify::<notification::Cancel>(CancelParams { id: NumberOrString::Number(id as i32) });
+        }
+    }
+}
+
+fn message(mut message: Value, params: Value) -> Value {
+    // JSON-RPC allows no `null` parameters.
+    if !params.is_null() {
+        message["params"] = params;
+    }
+    message
+}
+
+fn uri_of(path: &Path) -> Option<Uri> {
+    path_to_uri(path).inspect_err(|error| log::warn!("{error:#}")).ok()
+}
+
+fn to_value(value: impl serde::Serialize) -> Value {
+    serde_json::to_value(value).expect("LSP's types have string keys")
+}
+
+fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Failure> {
+    serde_json::from_value(value).map_err(|error| Failure::Invalid(error.to_string()))
+}
+
+/// `createClientCapabilities`, for what Jolt has so far: servers act on what they read here.
+fn client_capabilities() -> ClientCapabilities {
+    ClientCapabilities {
+        workspace: Some(WorkspaceClientCapabilities {
+            configuration: Some(true),
+            workspace_folders: Some(true),
+            ..WorkspaceClientCapabilities::default()
+        }),
+        text_document: Some(TextDocumentClientCapabilities {
+            synchronization: Some(TextDocumentSyncClientCapabilities {
+                dynamic_registration: Some(false),
+                will_save: Some(false),
+                will_save_wait_until: Some(false),
+                did_save: Some(true),
+            }),
+            publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
+                related_information: Some(true),
+                tag_support: Some(TagSupport { value_set: vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED] }),
+                version_support: Some(true),
+                code_description_support: Some(true),
+                data_support: Some(true),
+            }),
+            ..TextDocumentClientCapabilities::default()
+        }),
+        window: Some(WindowClientCapabilities { work_done_progress: Some(true), ..WindowClientCapabilities::default() }),
+        general: Some(GeneralClientCapabilities {
+            position_encodings: Some(vec![PositionEncodingKind::UTF16]),
+            ..GeneralClientCapabilities::default()
+        }),
+        ..ClientCapabilities::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::executor::block_on;
+    use std::io::{PipeReader, PipeWriter, empty, pipe};
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// The server's end of a connection.
+    struct Server {
+        input: BufReader<PipeReader>,
+        output: PipeWriter,
+        events: mpsc::Receiver<Event>,
+    }
+
+    impl Server {
+        fn read(&mut self) -> Value {
+            transport::read(&mut self.input).unwrap().unwrap()
+        }
+
+        fn write(&mut self, message: Value) {
+            transport::write(&mut self.output, &message).unwrap();
+        }
+
+        fn event(&self) -> Event {
+            self.events.recv_timeout(WAIT).unwrap()
+        }
+
+        fn initialize(&mut self, capabilities: Value) {
+            let initialize = self.read();
+            assert_eq!(initialize["method"], "initialize");
+            assert_eq!(initialize["params"]["rootUri"], "file:///project");
+            self.write(json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {"capabilities": capabilities}}));
+            assert_eq!(self.read()["method"], "initialized");
+            assert_eq!(self.event(), Event::StateChanged(State::Running));
+        }
+    }
+
+    fn start() -> (Client, Server) {
+        let (server_input, client_output) = pipe().unwrap();
+        let (client_input, server_output) = pipe().unwrap();
+        let (sender, events) = mpsc::channel();
+        let command = ServerCommand { program: "server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
+        let config = ServerConfig { name: "test".into(), command, roots: vec!["/project".into()], initialization_options: None };
+        let connection =
+            Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
+        let client = Client::connect(config, Box::new(move |event| drop(sender.send(event))), move || Ok(connection));
+        (client, Server { input: BufReader::new(server_input), output: server_output, events })
+    }
+
+    fn started(sync: Value) -> (Client, Server) {
+        let (client, mut server) = start();
+        server.initialize(json!({"textDocumentSync": sync}));
+        (client, server)
+    }
+
+    #[test]
+    fn documents_sync_incrementally() {
+        let (client, mut server) = started(json!({"change": 2, "save": true}));
+        let path = Path::new("/project/a b.rs");
+        client.open(path, "rust", &Rope::from_str("fn a() {}\n"));
+        let open = server.read();
+        assert_eq!(open["method"], "textDocument/didOpen");
+        let document = json!({"uri": "file:///project/a%20b.rs", "languageId": "rust", "version": 0, "text": "fn a() {}\n"});
+        assert_eq!(open["params"]["textDocument"], document);
+
+        client.change(path, 3..4, "bc");
+        let change = server.read();
+        assert_eq!(change["params"]["textDocument"]["version"], 1);
+        let range = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 4}});
+        assert_eq!(change["params"]["contentChanges"], json!([{"range": range, "text": "bc"}]));
+
+        client.save(path);
+        assert_eq!(server.read()["params"], json!({"textDocument": {"uri": "file:///project/a%20b.rs"}}));
+        client.close(path);
+        assert_eq!(server.read()["method"], "textDocument/didClose");
+        assert!(!client.is_open(path));
+    }
+
+    #[test]
+    fn documents_sync_in_full() {
+        let (client, mut server) = started(json!(1));
+        let path = Path::new("/project/a");
+        client.open(path, "", &Rope::from_str("ab"));
+        server.read();
+        client.change(path, 1..1, "x");
+        assert_eq!(server.read()["params"]["contentChanges"], json!([{"text": "axb"}]));
+        client.save(path);
+        assert_eq!(server.read()["method"], "textDocument/didSave");
+        client.close(path);
+        assert_eq!(server.read()["method"], "textDocument/didClose");
+    }
+
+    #[test]
+    fn diagnostics_follow_the_text() {
+        let (client, mut server) = started(json!(2));
+        let path = Path::new("/project/a");
+        client.open(path, "", &Rope::from_str("ab cd"));
+        server.read();
+        let publish = |version: i32| {
+            let range = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 5}});
+            let params = json!({"uri": "file:///project/a", "version": version, "diagnostics": [{"range": range, "message": "m"}]});
+            json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
+        };
+        server.write(publish(0));
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        client.change(path, 0..0, "x");
+        let diagnostics = client.diagnostics(path);
+        assert_eq!((diagnostics[0].range.clone(), diagnostics[0].info.message.as_str()), (4..6, "m"));
+        // For the text before the change: the second one is the next event.
+        server.write(publish(0));
+        server.write(publish(1));
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        assert_eq!(client.diagnostics(path)[0].range, 3..5);
+        assert!(server.events.try_recv().is_err());
+    }
+
+    #[test]
+    fn requests() {
+        let (client, mut server) = started(json!(2));
+        let first = client.request::<request::Shutdown>(());
+        let second = client.request::<request::Shutdown>(());
+        let (first_id, second_id) = (server.read()["id"].clone(), server.read()["id"].clone());
+        server.write(json!({"jsonrpc": "2.0", "id": second_id, "error": {"code": 7, "message": "no"}}));
+        server.write(json!({"jsonrpc": "2.0", "id": first_id, "result": null}));
+        assert_eq!(block_on(first), Ok(()));
+        assert_eq!(block_on(second), Err(Failure::Server { code: 7, message: "no".into() }));
+
+        drop(client.request::<request::Shutdown>(()));
+        let id = server.read()["id"].clone();
+        let cancel = server.read();
+        assert_eq!((&cancel["method"], &cancel["params"]["id"]), (&json!("$/cancelRequest"), &id));
+    }
+
+    #[test]
+    fn the_servers_requests() {
+        let (_client, mut server) = started(json!(2));
+        server.write(json!({"jsonrpc": "2.0", "id": "x", "method": "workspace/configuration", "params": {"items": [{}, {}]}}));
+        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": "x", "result": [null, null]}));
+        server.write(json!({"jsonrpc": "2.0", "id": 1, "method": "no/such"}));
+        assert_eq!(server.read()["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn progress() {
+        let (client, mut server) = started(json!(2));
+        let mut report = |value: Value| {
+            server.write(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": value}}));
+            server.event()
+        };
+        let progress = |details: &str| Some(Progress { title: "Indexing".into(), details: Some(details.into()), fraction: Some(0.5) });
+        let begin = json!({"kind": "begin", "title": "Indexing", "message": "a", "percentage": 50});
+        assert_eq!(report(begin), Event::Progress("1".into(), progress("a")));
+        assert_eq!(report(json!({"kind": "report", "message": "b"})), Event::Progress("1".into(), progress("b")));
+        assert_eq!(client.progress().len(), 1);
+        assert_eq!(report(json!({"kind": "end"})), Event::Progress("1".into(), None));
+        assert!(client.progress().is_empty());
+    }
+
+    #[test]
+    fn stopping_asks_the_server() {
+        let (client, mut server) = started(json!(2));
+        let response = client.request::<request::Shutdown>(());
+        server.read();
+        client.stop();
+        assert_eq!(server.event(), Event::StateChanged(State::ShutdownNormally));
+        assert_eq!(block_on(response), Err(Failure::NotRunning));
+        let shutdown = server.read();
+        assert_eq!(shutdown["method"], "shutdown");
+        server.write(json!({"jsonrpc": "2.0", "id": shutdown["id"], "result": null}));
+        assert_eq!(server.read()["method"], "exit");
+        assert_eq!(transport::read(&mut server.input).unwrap(), None);
+        drop(server.output);
+        assert!(server.events.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(client.state(), State::ShutdownNormally);
+    }
+
+    #[test]
+    fn a_server_that_goes_away_while_stopping() {
+        let (client, mut server) = started(json!({"change": 2}));
+        let path = Path::new("/project/a");
+        client.open(path, "", &Rope::new());
+        server.read();
+        // It didn't ask for `didSave`: `shutdown` is the next message.
+        client.save(path);
+        let start = Instant::now();
+        client.stop();
+        assert_eq!(server.read()["method"], "shutdown");
+        drop(server.output);
+        while client.lock().outgoing.is_some() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() < SHUTDOWN_TIMEOUT / 2);
+    }
+
+    #[test]
+    fn a_server_that_goes_away() {
+        let (client, server) = started(json!(2));
+        drop(server.output);
+        assert_eq!(server.events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
+        assert_eq!(block_on(client.request::<request::Shutdown>(())), Err(Failure::NotRunning));
+        client.open(Path::new("/project/a"), "", &Rope::new());
+        assert!(!client.is_open(Path::new("/project/a")));
+    }
+
+    #[test]
+    fn a_server_that_fails_to_initialize() {
+        let (client, mut server) = start();
+        let id = server.read()["id"].clone();
+        server.write(json!({"jsonrpc": "2.0", "id": id, "error": {"code": 1, "message": "broken"}}));
+        assert_eq!(server.event(), Event::StateChanged(State::ShutdownUnexpectedly));
+        while !client.error_output().contains("broken") {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_program_that_does_not_exist() {
+        let (sender, events) = mpsc::channel();
+        let command = ServerCommand { program: "/no/such/server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
+        let config = ServerConfig { name: "test".into(), command, roots: Vec::new(), initialization_options: None };
+        let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
+        assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
+    }
+}

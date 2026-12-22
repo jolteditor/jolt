@@ -1,0 +1,20 @@
+//! A Language Server Protocol client, for any server. It starts a server, keeps the open files'
+//! text in sync with it and collects its diagnostics. What only one language needs comes from its
+//! plugin (`jolt-plugins`), never from here.
+//!
+//! It has no gpui dependency and does its reading and writing on threads of its own, so all of
+//! [`Client`] can be called from the UI thread.
+
+mod client;
+mod documents;
+mod position;
+mod process;
+mod transport;
+mod uri;
+
+pub use client::{Client, Event, Failure, Handler, Progress, Response, ServerConfig, State};
+pub use documents::Highlighting;
+pub use lsp_types as types;
+pub use position::{to_offset, to_position, to_range};
+pub use process::ServerCommand;
+pub use uri::{path_to_uri, uri_to_path};

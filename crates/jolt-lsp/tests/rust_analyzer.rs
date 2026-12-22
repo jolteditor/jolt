@@ -1,0 +1,59 @@
+//! Against the real rust-analyzer, which must be on the `PATH`:
+//! `cargo test -p jolt-lsp --test rust_analyzer -- --ignored --nocapture`
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use jolt_lsp::{Client, Event, ServerCommand, ServerConfig, State};
+use ropey::Rope;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+#[test]
+#[ignore = "needs rust-analyzer"]
+fn errors_come_and_go() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("analyzed project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"analyzed\"\nedition = \"2024\"\n[workspace]\n").unwrap();
+    let path = root.join("src/main.rs");
+    let source = "fn main() {\n    let name = \"é𝄞\"; let count: u32 = name;\n}\n";
+    fs::write(&path, source).unwrap();
+
+    let start = Instant::now();
+    let (sender, events) = mpsc::channel();
+    let command = ServerCommand { program: "rust-analyzer".into(), args: Vec::new(), env: Vec::new(), folder: root.clone() };
+    let config = ServerConfig { name: "rust-analyzer".into(), command, roots: vec![root], initialization_options: None };
+    let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
+    let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {
+        while let Ok(event) = events.recv_timeout(WAIT) {
+            println!("{:.2?} {event:?}", start.elapsed());
+            if let Event::Diagnostics(path) = &event {
+                client.diagnostics(path).iter().for_each(|diagnostic| println!("  {:?} {:?}", diagnostic.range, diagnostic.info.message));
+            }
+            if done(&event) {
+                return;
+            }
+        }
+        panic!("waited too long for {what}: {}", client.error_output());
+    };
+
+    wait_for("the start", &|event| *event == Event::StateChanged(State::Running));
+    client.open(&path, "rust", &Rope::from_str(source));
+    let mismatch = || client.diagnostics(&path).into_iter().find(|diagnostic| diagnostic.info.message.contains("expected `u32`"));
+    wait_for("the error", &|_| mismatch().is_some());
+    let range = mismatch().unwrap().range;
+    let text: Vec<char> = source.chars().collect();
+    assert_eq!(text[range.clone()].iter().collect::<String>(), "name");
+
+    // This error is from `cargo check`, which reads the file and runs again once it is saved.
+    client.change(&path, range.clone(), "7");
+    let bytes = |offset| source.char_indices().nth(offset).unwrap().0;
+    fs::write(&path, [&source[..bytes(range.start)], "7", &source[bytes(range.end)..]].concat()).unwrap();
+    client.save(&path);
+    wait_for("the error to go", &|event| matches!(event, Event::Diagnostics(_)) && mismatch().is_none());
+
+    client.stop();
+    wait_for("the stop", &|event| *event == Event::StateChanged(State::ShutdownNormally));
+}
