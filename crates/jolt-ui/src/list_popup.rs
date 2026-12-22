@@ -1033,7 +1033,8 @@ impl ListPopup {
                             + self.icon_room(item)
                             + self.mnemonic_room(window, cx)
                             + text
-                            + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
+                            // `customizeComponent`: the label's text is five spaces, then the shortcut.
+                            + item.shortcut.as_ref().map_or(0., |shortcut| width_of(&format!("     {shortcut}"), &font))
                             + next_step_width(item)
                             + right_border
                             + SELECTION_INSET

@@ -216,8 +216,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Hides at once on a move where the owner has no tooltip, 300 ms after a move away unless heading
     toward it, at once when the mouse leaves the owner, and on a press.
   - Used by the Git log's labels.
-- **Missing:** side positions as fallbacks, `setToolTipText` tooltips through it, hints (`isHint`),
-  and the tool window balloon still has its own copy of the shape.
+  - Editor hints (`jolt_ui::editor_hint`): shown at once, hidden by a key, scrolling, a press outside
+    or 300 ms after the mouse moves away.
+- **Missing:** side positions as fallbacks, `setToolTipText` tooltips through it, warning and error
+  hints, and the tool window balloon still has its own copy of the shape.
 
 #### Got It tooltips
 
@@ -443,14 +445,19 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The empty search field names the options in use, or the selection.
   - Matches mark the error stripe; excluded ones are struck through.
   - An emptied search goes back to where it started.
+  - More popup: Add Selection for Next Occurrence (⌃G), Unselect Occurrence (⌃⇧G), Select All
+    Occurrences (⌃⌘G, ⌥Enter), Scroll to Results During Typing.
+  - Past the last match a hint says so, and the next step goes on from the other end.
 - **Checked:** the balloon's size and place, the disabled buttons, the filter popup, the frames of
-  matches in a selection, the strikeout and the stripe marks (Islands Dark). Replace in a selection,
-  Include and Replace Error in Jolt only.
+  matches in a selection, the strikeout and the stripe marks (Islands Dark). The More popup and the
+  hint above and below, by the windows' contents only (the screen was locked). Replace in a selection,
+  Include, Replace Error and the More popup's actions in Jolt only.
 - **Missing:**
-  - The new line and More buttons do nothing; Find with several lines selected keeps the last text.
-  - The filter button doesn't stay highlighted while its popup is open.
+  - The new line button and More's Open Results in Find Window do nothing; Find with several lines selected keeps the last text.
+  - The filter and More buttons don't stay highlighted while their popups are open.
+  - Scroll to Results During Typing isn't saved between sessions.
   - Undoing a Replace All forgets the exclusions between its matches.
-  - Find All, Select All Occurrences, Find Word at Caret.
+  - Find All, Find Word at Caret.
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
 
 #### Folding

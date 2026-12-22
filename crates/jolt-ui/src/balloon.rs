@@ -41,6 +41,10 @@ pub struct BalloonStyle {
     pub container_insets: f32,
     /// How far past the target the pointer's tip goes (`myCalloutShift`).
     pub callout_shift: f32,
+    /// Whether the pointer is near the balloon's left end rather than at its middle (`myPointerShiftedToStart`).
+    pub pointer_to_start: bool,
+    /// How far the target moves for a balloon that goes to the other side of it (`myPositionChangeYShift`).
+    pub position_change_shift: f32,
 }
 
 /// `BalloonImpl`'s pointer for a top or bottom edge (`TOPBOTTOM_POINTER_WIDTH`,
@@ -70,6 +74,8 @@ impl BalloonStyle {
             shadow: SHADOW_SIZE,
             container_insets: CONTAINER_INSETS,
             callout_shift: 4.,
+            pointer_to_start: false,
+            position_change_shift: 0.,
         }
     }
 
@@ -142,6 +148,9 @@ fn move_to_fit(rect: &mut (f32, f32, f32, f32), container: (f32, f32), padding: 
     *rect = (x + padding, y + padding, w - 2. * padding, h - 2. * padding);
 }
 
+/// `getUpdatedBounds`: how far from the balloon's left the target is for `myPointerShiftedToStart`.
+const START_OFFSET: i32 = 20;
+
 /// `getUpdatedBounds`: a balloon with a pointer centered on the target past it
 /// (`getLocation`), one without centered on the target, then moved with its shadow to fit the
 /// pane; the bounds without the shadow.
@@ -157,9 +166,11 @@ fn updated_bounds(
     // `StartupUiUtil.getCenterPoint` of an empty rectangle: Java's division of the negative width.
     let center_x = target.0 + ((-(w as i32)) / 2) as f32;
     let (x, y) = if pointer {
+        let to_start = style.pointer_to_start && (w as i32) / 2 > START_OFFSET;
+        let x = if to_start { target.0 - START_OFFSET as f32 } else { center_x };
         match position {
-            Position::Below => (center_x, target.1),
-            Position::Above => (center_x, target.1 - h),
+            Position::Below => (x, target.1),
+            Position::Above => (x, target.1 - h),
         }
     } else {
         (target.0 - ((w as i32) / 2) as f32, target.1 - ((h as i32) / 2) as f32)
@@ -223,10 +234,11 @@ pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefe
             && rect.1 + rect.3 <= pane_rect.1 + pane_rect.3;
         if !fits {
             let other = if position == Position::Below { Position::Above } else { Position::Below };
-            let other_target = shifted(other, point, style.callout_shift);
-            if area(relative(other, other_target)) > area(rect) {
+            if area(relative(other, target)) > area(rect) {
                 position = other;
-                target = other_target;
+                // `getChangeShift`.
+                let change = if other == Position::Below { style.position_change_shift } else { -style.position_change_shift };
+                target = shifted(other, point, style.callout_shift.max(0.) + change);
             }
         }
     }

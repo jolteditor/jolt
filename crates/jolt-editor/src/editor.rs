@@ -3,7 +3,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (getComponentImage)
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SelectWordHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/UnSelectWordHandler.java
-// - platform/lang-impl/src/com/intellij/find/FindUtil.java (configureFindModel)
+// - platform/lang-impl/src/com/intellij/find/FindUtil.java (configureFindModel, processNotFound, selectSearchResultsInEditor)
 // - platform/lang-impl/src/com/intellij/find/EditorSearchSession.java (the selection to restore)
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/SearchResults.java
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/SelectionManager.java
@@ -13,7 +13,6 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/PositionPanel.kt
 // - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (guessBestPopupLocation)
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintManagerImpl.java
-// - platform/platform-impl/src/com/intellij/codeInsight/hint/HintUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/CaretData.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/indentGuide/IndentGuideRenderer.java
@@ -57,6 +56,9 @@ use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
+use jolt_ui::balloon::Position as HintPosition;
+use jolt_ui::editor_hint::EditorHint;
+
 use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::settings::EditorSettings;
@@ -253,7 +255,8 @@ pub struct Editor {
     layout: projection::Layout,
     secondary: Vec<Span>,
     column_mode: bool,
-    hint: Option<(SharedString, gpui::Anchor)>,
+    /// The hint showing, the character offset it is for, and what hides it on a key.
+    hint: Option<(EditorHint, usize, gpui::Subscription)>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -279,6 +282,8 @@ pub struct Editor {
     search: Option<SearchState>,
     /// Whether the find bar searches the selection only (`!FindModel.isGlobal`).
     search_in_selection: bool,
+    /// The last step found no match further on (`SearchResults.myNotFoundState`).
+    search_not_found: bool,
     /// The matches and the excluded ones the error stripe shows.
     search_marks: Option<(Vec<CharRange>, Vec<CharRange>)>,
     /// Matches excluded from replacing (`SearchResults.exclude`), kept until the bar closes: range markers, so they
@@ -338,6 +343,9 @@ pub struct Editor {
     parsing: Option<gpui::Task<()>>,
     highlights: highlighting::Cache,
 }
+
+/// `editor.max.caret.count`.
+const MAX_CARET_COUNT: usize = 1000;
 
 /// `HighlightManagerImpl.OCCURRENCE_LAYER`: just under the selection's.
 const OCCURRENCE_LAYER: i32 = 5999;
@@ -881,6 +889,7 @@ impl Editor {
             redo: Vec::new(),
             search: None,
             search_in_selection: false,
+            search_not_found: false,
             search_marks: None,
             excluded: Vec::new(),
             search_start: Default::default(),
@@ -1251,6 +1260,8 @@ impl Editor {
     /// first search when the bar opens leaves the selection alone. Returns the match count, or an
     /// error for a bad regex.
     pub fn set_search(&mut self, query: &str, options: SearchOptions, select: bool, cx: &mut Context<Self>) -> Result<usize, String> {
+        self.hint = None;
+        self.search_not_found = false;
         let Some(search) = Search::new(query, options) else {
             self.search = None;
             cx.notify();
@@ -1454,11 +1465,13 @@ impl Editor {
     /// Closes the find bar: its highlights go, the selection stays, and the editor has focus.
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = self.search_bar.take() else { return };
+        self.hint = None;
         bar.update(cx, |bar, cx| bar.remember(cx));
         self._search_bar_events = None;
         let height = bar.read(cx).height();
         self.search = None;
         self.search_in_selection = false;
+        self.search_not_found = false;
         self.excluded.clear();
         self.set_replace_text(None, cx);
         window.focus(&self.focus_handle, cx);
@@ -1497,23 +1510,128 @@ impl Editor {
     }
 
     /// Moves to the next or previous match (`SearchResults.nextOccurrence`/`prevOccurrence`): the
-    /// first starting at or after the caret, or the last ending before it, wrapping around.
+    /// first starting at or after the caret, or the last ending before it. Past the last a hint says so, and the next
+    /// step goes on from the other end.
     pub fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.search_move(forward, false, cx);
+    }
+
+    /// `AddOccurrenceAction`: the next match gets a caret and a selection of its own.
+    pub(crate) fn add_next_match(&mut self, cx: &mut Context<Self>) {
+        self.search_move(true, true, cx);
+    }
+
+    fn search_move(&mut self, forward: bool, keep: bool, cx: &mut Context<Self>) {
+        self.hint = None;
+        let from_the_end = std::mem::take(&mut self.search_not_found);
         let caret = self.char_index(self.caret);
         let Some(state) = self.search.as_mut() else { return };
-        if state.matches.is_empty() {
-            return;
-        }
-        // In the selection the caret doesn't move: on from the current match (`nextOccurrence`, `prevOccurrence`).
+        // In the selection the caret doesn't move: on from the current match.
         let current = state.area.as_ref().and(state.current).and_then(|index| state.matches.get(index).copied());
         let caret = current.map_or(caret, |(start, end)| if forward { end } else { start + 1 });
-        let last = state.matches.len() - 1;
-        state.current = Some(if forward {
-            state.matches.iter().position(|&(start, _)| start >= caret).unwrap_or(0)
+        let next = if forward {
+            state.matches.iter().position(|&(start, _)| start >= caret)
         } else {
-            state.matches.iter().rposition(|&(_, end)| end < caret).unwrap_or(last)
+            state.matches.iter().rposition(|&(_, end)| end < caret)
+        };
+        let next = next.or_else(|| {
+            let end = if forward { 0 } else { state.matches.len().checked_sub(1)? };
+            (from_the_end && end < state.matches.len()).then_some(end)
         });
-        self.select_current_match(cx);
+        let Some(next) = next else { return self.search_ended(forward, cx) };
+        // `moveCursorTo`: the carets stay only while the current match has one.
+        let selected = state.current.and_then(|index| state.matches.get(index)).map(|range| range.1);
+        state.current = Some(next);
+        let (start, end) = state.matches[next];
+        let keep = keep
+            && selected.is_some_and(|end| {
+                let end = self.position_of(end);
+                self.caret == end || self.secondary.iter().any(|span| span.1 == end)
+            });
+        if keep {
+            self.save_search_start();
+            self.promote((self.position_of(start), self.position_of(end)), cx);
+            self.search_selected = Some((self.anchor, self.caret));
+            self.scroll_caret_to_center(cx);
+            self.update_replacement_preview(cx);
+        } else {
+            self.select_current_match(cx);
+        }
+    }
+
+    /// `SearchResults.setNotFoundState`, `FindUtil.processNotFound`: no match further on.
+    fn search_ended(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(state) = &self.search else { return };
+        self.search_not_found = true;
+        let message = |key: &str, args: &[&str], cx: &App| {
+            jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, args, cx).unwrap_or_default()
+        };
+        let mut text = message("find.search.string.not.found.message", &[state.search.query()], cx);
+        let mut position = HintPosition::Below;
+        if !self.search_in_selection && !state.matches.is_empty() {
+            let (side, action) = if forward { ("top", "FindNext") } else { ("bottom", "FindPrevious") };
+            text = match jolt_ui::popup_menu::ActionShortcuts::text(action, cx) {
+                Some(shortcut) => message(&format!("find.search.again.from.{side}.hotkey.message"), &[&text, &shortcut], cx),
+                None => message(&format!("find.search.again.from.{side}.action.message"), &[&text], cx),
+            };
+            if !forward {
+                position = HintPosition::Above;
+            }
+        }
+        let offset = state.current.and_then(|index| state.matches.get(index)).map_or(self.caret_offset(), |range| range.1);
+        self.scroll_to_caret(cx);
+        self.show_hint(EditorHint::new(text, position), offset, cx);
+    }
+
+    /// `RemoveOccurrenceAction`: the last caret added goes, or the only one drops its selection.
+    pub(crate) fn remove_match(&mut self, cx: &mut Context<Self>) {
+        self.hint = None;
+        self.save_search_start();
+        let current = if self.secondary.is_empty() {
+            let start = self.selection().map_or(self.caret, |(start, _)| start);
+            self.anchor = None;
+            self.move_caret(start, cx);
+            None
+        } else {
+            self.pop_caret(cx);
+            let matches = self.search.as_ref().map(|state| state.matches.clone()).unwrap_or_default();
+            self.cursor_for(&matches)
+        };
+        self.search_selected = Some((self.anchor, self.caret));
+        if let Some(state) = self.search.as_mut() {
+            state.current = current;
+        }
+        self.update_replacement_preview(cx);
+        cx.notify();
+    }
+
+    /// `EditorSearchSession.selectAllOccurrences`: a caret and a selection for every match, the view going to the
+    /// first from the caret on when `reveal`.
+    pub(crate) fn select_all_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        self.hint = None;
+        let spans: Vec<Span> = self
+            .search
+            .iter()
+            .flat_map(|state| &state.matches)
+            .map(|&(start, end)| (self.position_of(start), self.position_of(end)))
+            .collect();
+        if spans.len() > MAX_CARET_COUNT {
+            let count = MAX_CARET_COUNT.to_string();
+            let text = jolt_ui::popup_menu::ActionTexts::message("messages.EditorBundle", "editor.max.carets.hint", &[&count], cx);
+            return self.information_hint(text.unwrap_or_default(), cx);
+        }
+        let before = self.caret;
+        let Some((&(start, end), others)) = spans.split_last() else { return };
+        self.column_mode = false;
+        self.secondary = others.to_vec();
+        self.anchor = Some(start);
+        self.caret = end;
+        self.preferred_column = None;
+        if reveal && let Some(&(_, next)) = spans.iter().find(|span| span.1 >= before) {
+            self.scroll_to_center(next, cx);
+        }
+        self.restart_blink(cx);
+        cx.notify();
     }
 
     fn select_current_match(&mut self, cx: &mut Context<Self>) {
@@ -1669,16 +1787,28 @@ impl Editor {
             let (from, to) = (char_byte(&replaced, start - base), char_byte(&replaced, end - base));
             replaced.replace_range(from..to, text);
         }
-        let after = self.replace_match(first, last, &replaced, cx);
+        self.replace_match(first, last, &replaced, cx);
         self.excluded = excluded;
-        self.refresh_search(after, cx);
+        self.find_again();
+        let matches = self.search.as_ref().map(|state| state.matches.clone()).unwrap_or_default();
+        let current = self.cursor_for(&matches);
+        if let Some(state) = self.search.as_mut() {
+            state.current = current;
+        }
+        self.update_replacement_preview(cx);
+        cx.notify();
         result
     }
 
     fn refresh_search(&mut self, from: usize, cx: &mut Context<Self>) {
         self.find_again();
         let Some(state) = self.search.as_mut() else { return };
-        state.current = first_from(&state.matches, from);
+        // `updateCursor` just after a replacement: the next match, and none after the last.
+        self.search_not_found = false;
+        state.current = state.matches.iter().position(|&(start, _)| start >= from);
+        if state.current.is_none() {
+            self.search_ended(true, cx);
+        }
         self.select_current_match(cx);
     }
 
@@ -1779,9 +1909,49 @@ impl Editor {
         bounds.origin + point(x, y)
     }
 
+    /// `HintManager.showInformationHint`: above the caret.
     pub fn information_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.hint = Some((text.into(), gpui::Anchor::BottomLeft));
+        self.scroll_to_caret(cx);
+        self.show_hint(EditorHint::new(text, HintPosition::Above), self.caret_offset(), cx);
+    }
+
+    /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
+    pub(crate) fn show_hint(&mut self, hint: EditorHint, offset: usize, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |_, _, cx| {
+            this.update(cx, |this, cx| this.hide_hint(cx)).ok();
+        });
+        self.hint = Some((hint, offset, keys));
         cx.notify();
+    }
+
+    fn hide_hint(&mut self, cx: &mut Context<Self>) {
+        if self.hint.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (hint, offset, _) = self.hint.as_ref()?;
+        let hint = hint.clone();
+        let metrics = self.metrics(cx);
+        let view = self.projection(cx);
+        let position = self.position_of((*offset).min(self.document.len_chars()));
+        let position = view.as_ref().map_or(position, |p| p.visual(position));
+        let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
+        // `visualPositionToXY`, in whole pixels.
+        let x = (crate::line_actions::visual_column(&line) as f32 * metrics.space_width).trunc();
+        let y = (position.line as i32 * metrics.line_height) as f32;
+        let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, metrics.line_height as f32);
+        let this = cx.weak_entity();
+        Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
+            let origin = bounds.origin + point(gutter, px(0.)) - scroll;
+            let line = (f32::from(origin.x) + x, f32::from(origin.y) + y);
+            let hide = move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.hide_hint(cx)).ok();
+            };
+            hint.render(line, line_height, hide, window, cx)
+        }))
     }
 
     /// The selected range, start before end, if anything is selected.
@@ -2746,33 +2916,7 @@ impl Render for Editor {
         // `TrafficLightRenderer.getStatus` once analysis finished.
         let status_icon =
             if self.inspected { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
-        // HintManagerImpl.showInformationHint, HintUtil.createHintBorder.
-        let hint = self.hint.clone().map(|(message, anchor)| {
-            let theme = cx.theme();
-            let mut at = self.popup_position(cx);
-            if matches!(anchor, gpui::Anchor::BottomLeft) {
-                at.y -= self.metrics(cx).line_height_px();
-            }
-            // `HintUtil.getInformationHint`: the scheme's `INFORMATION_HINT` behind the text, inside
-            // `getHintBorderColor`, the scheme's `HINT_BORDER`.
-            let border =
-                theme.scheme_color("HINT_BORDER").unwrap_or_else(|| gpui::rgb(if theme.is_dark() { 0x5A5D63 } else { 0xC9CCD6 }).into());
-            let background = theme
-                .scheme_color("INFORMATION_HINT")
-                .unwrap_or_else(|| gpui::rgb(if theme.is_dark() { 0x4B4D4D } else { 0xF7F7F7 }).into());
-            gpui::deferred(
-                gpui::anchored().position(at).anchor(anchor).position_mode(gpui::AnchoredPositionMode::Window).child(
-                    div()
-                        .bg(background)
-                        .border_1()
-                        .border_color(border)
-                        .p(px(2.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
-                        .child(message),
-                ),
-            )
-        });
+        let hint = self.render_hint(cx);
         let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
@@ -2781,15 +2925,10 @@ impl Render for Editor {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .children(hint)
+            .children(hint.map(|hint| div().absolute().size_full().child(hint)))
             .children(self.replacement_balloon(cx).map(|balloon| div().absolute().size_full().child(balloon)))
             .on_scroll(cx.listener(Self::on_scroll))
             .key_context("Editor")
-            .on_key_down(cx.listener(|this, _, _, cx| {
-                if this.hint.take().is_some() {
-                    cx.notify()
-                }
-            }))
             .on_action(cx.listener(Self::perform))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))

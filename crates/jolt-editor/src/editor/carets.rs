@@ -22,7 +22,7 @@ impl Editor {
         self.ranges().into_iter().map(|(a, b)| self.document.text(self.char_index(a), self.char_index(b))).collect::<Vec<_>>().join("\n")
     }
 
-    fn promote(&mut self, span: Span, cx: &mut Context<Self>) {
+    pub(super) fn promote(&mut self, span: Span, cx: &mut Context<Self>) {
         self.column_mode = false;
         if self.caret == span.1 && self.anchor.unwrap_or(self.caret) == span.0 {
             return;
@@ -44,7 +44,7 @@ impl Editor {
         }
     }
 
-    fn pop_caret(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pop_caret(&mut self, cx: &mut Context<Self>) {
         if let Some((a, b)) = self.secondary.pop() {
             self.anchor = (a != b).then_some(a);
             self.move_caret(b, cx);
@@ -85,8 +85,9 @@ impl Editor {
             if first == matches.len() {
                 self.wrap_occurrence = true;
                 // SelectOccurrencesActionHandler.showHint requests HintManager.UNDER.
-                self.hint = Some(("Not found, try again to search from top".into(), gpui::Anchor::TopLeft));
-                cx.notify();
+                let hint =
+                    jolt_ui::editor_hint::EditorHint::new("Not found, try again to search from top", jolt_ui::balloon::Position::Below);
+                self.show_hint(hint, end, cx);
                 return;
             }
             matches = vec![matches[first]];

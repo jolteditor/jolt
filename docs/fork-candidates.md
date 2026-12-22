@@ -931,3 +931,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   centers the larger icon: the filter icon moves a pixel left and down when a filter is on.
 - **Jolt** does the same (`jolt_ui::icon`'s `Badge::combined_bounds`).
 - **Fork:** keep the icon in place and let the dot reach past it.
+
+### A hint moved to the other side of its line shifts the wrong way
+
+- **IntelliJ:** `BalloonImpl.Above.getChangeShift` answers minus the line height for a balloon that was
+  to go below, and `getShiftedPoint` subtracts it, so the pointer ends a line further down instead of
+  up. `Below` mirrors it correctly.
+- **Jolt:** `balloon::place` (`position_change_shift`).
+- **Fork:** move the target to the line's other edge.

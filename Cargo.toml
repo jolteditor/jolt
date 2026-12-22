@@ -33,3 +33,11 @@ ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lin
 rust-embed = "8"
 serde_json = { version = "1", features = ["preserve_order"] }
 trash = "5"
+
+# Unoptimized, writing one of the debug port's captures takes seconds.
+[profile.dev.package]
+image = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+simd-adler32 = { opt-level = 3 }
+crc32fast = { opt-level = 3 }

@@ -21,7 +21,7 @@ use crate::balloon::{self, BalloonStyle, Placement, Position};
 const INITIAL_DELAY: Duration = Duration::from_millis(1200);
 const INITIAL_RESHOW_DELAY: Duration = Duration::from_millis(500);
 const RESHOW_DELAY: Duration = Duration::from_millis(500);
-const AUTO_DISMISS_DEAD_ZONE: Duration = Duration::from_millis(300);
+pub(crate) const AUTO_DISMISS_DEAD_ZONE: Duration = Duration::from_millis(300);
 const ANIMATION_CYCLE: Duration = Duration::from_millis(150);
 /// `Animator`'s frames over a cycle.
 const FADE_FRAMES: u32 = 8;
@@ -241,13 +241,13 @@ impl IdeTooltips {
     }
 }
 
-fn contains((x, y, w, h): (f32, f32, f32, f32), (px, py): (f32, f32)) -> bool {
+pub(crate) fn contains((x, y, w, h): (f32, f32, f32, f32), (px, py): (f32, f32)) -> bool {
     px >= x && px < x + w && py >= y && py < y + h
 }
 
 /// `ScreenUtil.isMovementTowards`: whether the move from `previous` to `location` heads into
 /// `bounds`.
-fn is_movement_towards(previous: Option<(f32, f32)>, location: (f32, f32), bounds: (f32, f32, f32, f32)) -> bool {
+pub(crate) fn is_movement_towards(previous: Option<(f32, f32)>, location: (f32, f32), bounds: (f32, f32, f32, f32)) -> bool {
     let Some(previous) = previous.filter(|previous| *previous != location) else { return true };
     if contains(bounds, location) {
         return true;

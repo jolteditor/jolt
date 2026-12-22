@@ -82,6 +82,7 @@ pub struct SearchOptions {
 
 /// A compiled search.
 pub struct Search {
+    query: String,
     regex: Regex,
     options: SearchOptions,
 }
@@ -99,7 +100,7 @@ impl Search {
                 .case_insensitive(!options.case_sensitive)
                 .multi_line(true)
                 .build()
-                .map(|regex| Self { regex, options })
+                .map(|regex| Self { query: query.to_owned(), regex, options })
                 .map_err(|error| error.to_string()),
         )
     }
@@ -212,6 +213,10 @@ impl Search {
             }
         }
         matches
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
     }
 
     pub fn options(&self) -> SearchOptions {

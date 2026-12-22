@@ -5,7 +5,10 @@
 // - platform/lang-impl/src/com/intellij/find/SearchReplaceComponent.java
 // - platform/lang-impl/src/com/intellij/find/SearchTextArea.java
 // - platform/lang-impl/src/com/intellij/find/FindReplaceActionButton.kt
+// - platform/lang-impl/src/com/intellij/find/FindAllAction.java
+// - platform/lang-impl/src/com/intellij/find/editorHeaderActions/OccurrenceAction.java
 // - platform/lang-impl/src/com/intellij/find/editorHeaderActions/StatusTextAction.java
+// - platform/lang-impl/src/com/intellij/find/editorHeaderActions/ToggleScrollToResultsDuringTypingAction.kt
 // - platform/lang-impl/src/com/intellij/find/editorHeaderActions/ShowFilterPopupGroup.java
 // - platform/lang-impl/src/com/intellij/find/editorHeaderActions/ToggleFindInSelectionAction.java
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt
@@ -64,10 +67,18 @@ const MIN_TEXT: f32 = 150.;
 
 /// The find settings shared by all editors (`FindManager.getFindInFileModel`): the last search
 /// and its options.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FindSettings {
     pub text: String,
     pub options: SearchOptions,
+    /// `isScrollToResultsDuringTyping`: whether a search selects its match.
+    pub scroll_to_results: bool,
+}
+
+impl Default for FindSettings {
+    fn default() -> Self {
+        Self { text: String::new(), options: Default::default(), scroll_to_results: true }
+    }
 }
 
 impl Global for FindSettings {}
@@ -146,6 +157,7 @@ pub struct SearchBar {
     just_cleared: bool,
     /// Where the filter button was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    more_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -186,6 +198,7 @@ impl SearchBar {
             clear_hovered: [false; 2],
             just_cleared: false,
             filter_button: Default::default(),
+            more_button: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -292,6 +305,7 @@ impl SearchBar {
     pub fn run_search(&mut self, select: bool, cx: &mut Context<Self>) {
         let text = self.search.read(cx).text().to_owned();
         let options = self.options;
+        let select = select && scroll_to_results(cx);
         let result = self.editor.update(cx, |editor, cx| editor.set_search(&text, options, select, cx));
         // `nothingToSearchFor`.
         self.just_cleared &= text.is_empty();
@@ -302,7 +316,9 @@ impl SearchBar {
             Ok(Err(error)) => Some(error),
             _ => None,
         };
-        cx.set_global(FindSettings { text, options });
+        let settings = cx.default_global::<FindSettings>();
+        settings.text = text;
+        settings.options = options;
         cx.notify();
     }
 
@@ -310,6 +326,68 @@ impl SearchBar {
         let value = option(&mut self.options);
         *value = !*value;
         self.run_search(true, cx);
+    }
+
+    /// `EditorSearchSession.createMoreGroup`.
+    fn show_more_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = |bundle: &str, key: &str, cx: &App| ActionTexts::message(bundle, key, &[], cx).unwrap_or_default();
+        let has_matches = self.has_matches(cx);
+        let action = |id: &'static str, cx: &App| {
+            let mut item = ListItem::new(id, ActionTexts::text(id, None, cx).unwrap_or_default());
+            item.shortcut = ActionShortcuts::text(id, cx);
+            item
+        };
+        // `FindAllAction`, with Find Usages' shortcut: the Find tool window isn't ported.
+        let mut find_all = ListItem::new("FindAll", text("messages.IdeBundle", "show.in.find.window.button.name.newui", cx))
+            .icon("expui/general/openInToolWindow.svg");
+        find_all.shortcut = ActionShortcuts::text("FindUsages", cx);
+        let find_all = if has_matches { find_all.unported() } else { find_all.enabled(false) };
+        let mut entries = vec![
+            ListEntry::Item(find_all),
+            ListEntry::Header(text("messages.ApplicationBundle", "editorsearch.more.multiple.cursors", cx)),
+        ];
+        // `OccurrenceAction.update`: the first two not in the replace mode, nor on in a selection.
+        if !self.replace_mode {
+            let on = has_matches && !self.in_selection(cx);
+            entries.push(ListEntry::Item(action(ADD_MATCH, cx).icon("expui/general/add.svg").enabled(on)));
+            entries.push(ListEntry::Item(action(REMOVE_MATCH, cx).icon("expui/general/remove.svg").enabled(on)));
+        }
+        entries.push(ListEntry::Item(action(SELECT_ALL_MATCHES, cx).enabled(has_matches)));
+        entries.push(ListEntry::Separator);
+        let scroll = action(SCROLL_TO_RESULTS, cx);
+        entries.push(ListEntry::Item(if scroll_to_results(cx) { scroll.checked() } else { scroll }));
+        let button = self.more_button.get();
+        let position = gpui::point(button.left() + px(2.), button.bottom());
+        let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| this.more_action(&id, cx);
+        jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
+    }
+
+    fn has_matches(&self, cx: &App) -> bool {
+        self.editor.upgrade().and_then(|editor| editor.read(cx).search_position()).is_some_and(|(_, count)| count > 0)
+    }
+
+    /// The more popup's actions, which their shortcuts run too while the bar has the focus.
+    fn more_action(&mut self, id: &str, cx: &mut Context<Self>) {
+        let on = self.has_matches(cx) && !self.replace_mode && !self.in_selection(cx);
+        match id {
+            ADD_MATCH if on => {
+                self.editor.update(cx, |editor, cx| editor.add_next_match(cx)).ok();
+            }
+            REMOVE_MATCH if on => {
+                self.editor.update(cx, |editor, cx| editor.remove_match(cx)).ok();
+            }
+            SELECT_ALL_MATCHES if self.has_matches(cx) => {
+                let reveal = !scroll_to_results(cx);
+                self.editor.update(cx, |editor, cx| editor.select_all_matches(reveal, cx)).ok();
+                cx.emit(SearchBarEvent::Close);
+            }
+            SCROLL_TO_RESULTS => {
+                let settings = cx.default_global::<FindSettings>();
+                settings.scroll_to_results = !settings.scroll_to_results;
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// `ShowFilterPopupGroup`: the search contexts, under their caption.
@@ -397,6 +475,9 @@ impl SearchBar {
             SHOW_FILTER_POPUP => self.show_filter_popup(window, cx),
             // In the replace mode Replace's shortcut is Search In Selection's.
             "Replace" if self.replace_mode => self.toggle_in_selection(cx),
+            id @ (ADD_MATCH | REMOVE_MATCH | SELECT_ALL_MATCHES) => self.more_action(id, cx),
+            // `CommonShortcuts.ALT_ENTER`.
+            "ShowIntentionActions" => self.more_action(SELECT_ALL_MATCHES, cx),
             "Find" => self.set_mode(false, window, cx),
             "Replace" => self.set_mode(true, window, cx),
             "EditorTab" if self.replace_mode => {
@@ -463,11 +544,19 @@ impl SearchBar {
     }
 }
 
+fn scroll_to_results(cx: &App) -> bool {
+    cx.try_global::<FindSettings>().is_none_or(|settings| settings.scroll_to_results)
+}
+
 /// The bar's key context, and its fields' in it, whose own keys (Next Word's ⌃⌥F) come after the bar's.
 pub const KEY_CONTEXT: &str = "SearchReplace";
 pub const FIELD_KEY_CONTEXT: &str = "SearchReplace > Editor";
 /// The keymap actions whose shortcuts its toolbar registers on it.
-pub const ACTIONS: [&str; 2] = [SHOW_FILTER_POPUP, IN_SELECTION];
+pub const ACTIONS: [&str; 6] = [SHOW_FILTER_POPUP, IN_SELECTION, ADD_MATCH, REMOVE_MATCH, SELECT_ALL_MATCHES, "ShowIntentionActions"];
+const ADD_MATCH: &str = "SelectNextOccurrence";
+const REMOVE_MATCH: &str = "UnselectPreviousOccurrence";
+const SELECT_ALL_MATCHES: &str = "SelectAllOccurrences";
+const SCROLL_TO_RESULTS: &str = "ToggleScrollToResultsDuringTypingAction";
 const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
 /// `ToggleFindInSelectionAction`'s id.
 const IN_SELECTION: &str = "ToggleFindInSelection";
@@ -805,14 +894,16 @@ impl Render for SearchBar {
             // `ShowFilterPopupGroup.enableLiveIndicator`.
             let badge = (id == "filter" && (self.options.context != SearchContext::Any || self.in_selection(cx))).then_some(colors.live);
             let mut button = help.install_on(toolbar_button(id, x, 5., path, enabled, badge, &colors), id, window, cx);
-            if id == "filter" {
-                let bounds = self.filter_button.clone();
+            if forward.is_none() {
+                let filter = id == "filter";
+                let bounds = if filter { self.filter_button.clone() } else { self.more_button.clone() };
                 button = button
-                    .on_click(cx.listener(|this, _, window, cx| this.show_filter_popup(window, cx)))
+                    .on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if filter { this.show_filter_popup(window, cx) } else { this.show_more_popup(window, cx) }
+                        },
+                    ))
                     .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
-            } else if forward.is_none() {
-                // The more popup (`EditorSearchSession`'s) isn't ported.
-                button = jolt_ui::unported::Unported::unported(button);
             }
             if let Some(forward) = forward
                 && enabled

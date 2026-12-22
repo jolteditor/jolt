@@ -31,6 +31,7 @@ pub mod grid_layout_manager;
 pub mod gui_form;
 pub mod help_tooltip;
 pub use help_tooltip::with_help;
+pub mod editor_hint;
 mod icon;
 pub mod ide_tooltip;
 pub mod input_popup;
