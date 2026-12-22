@@ -215,6 +215,8 @@ pub enum EditorEvent {
     /// A mouse button went down in the editor (`EditorMouseListener.mousePressed`), before
     /// anything it does.
     MousePressed,
+    /// The find bar's search, for the Find tool window (`FindUtil.findAllAndShow`).
+    FindAll(String, crate::search::SearchOptions),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -715,6 +717,10 @@ impl Editor {
     }
 
     /// What the editor is for, a file's editor unless told otherwise.
+    pub fn kind(&self) -> EditorKind {
+        self.kind
+    }
+
     pub fn set_kind(&mut self, kind: EditorKind, cx: &mut Context<Self>) {
         self.kind = kind;
         self.update_stripe_marks(cx);
@@ -1487,6 +1493,7 @@ impl Editor {
         let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, settings.options, project, cx));
         self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
             SearchBarEvent::Close => this.close_search(window, cx),
+            SearchBarEvent::FindAll(text, options) => cx.emit(EditorEvent::FindAll(text.clone(), *options)),
         }));
         let height = bar.read(cx).shown_height();
         bar.update(cx, |bar, cx| bar.focus_search(window, cx));

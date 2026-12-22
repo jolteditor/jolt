@@ -77,9 +77,15 @@ impl Item {
         let theme = cx.theme();
         let (width, height) = if vertical { (BUTTON_HEIGHT, BUTTON_WIDTH) } else { (BUTTON_WIDTH, BUTTON_HEIGHT) };
         match self {
-            Item::Button(button) => {
-                div().flex_none().w(px(width)).h(px(height)).flex().items_center().justify_center().child(*button).into_any_element()
-            }
+            Item::Button(button) => div()
+                .flex_none()
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(if vertical { button.vertical() } else { *button })
+                .into_any_element(),
             Item::Custom(width, render) => div().flex_none().w(px(width)).child(render(window, cx)).into_any_element(),
             Item::Separator if vertical => {
                 // `MySeparator.paintComponent` across a vertical toolbar: from the gap to the

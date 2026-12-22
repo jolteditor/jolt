@@ -210,6 +210,7 @@ impl UsageView {
         self.searching = true;
         cx.notify();
         let (request, cancel, buffers) = (self.request.clone(), self.cancel.clone(), self.buffers(cx));
+        let asks = request.asks;
         let open = self.area.upgrade().map(|area| area.read(cx).open_text_files(cx)).unwrap_or_default();
         // The search waits while its results are not taken, as while the user is asked about them.
         let (sender, found) = async_channel::bounded::<Vec<Usage>>(64);
@@ -221,7 +222,7 @@ impl UsageView {
                     }
                 });
             });
-            let (mut count, mut asked) = (0, false);
+            let (mut count, mut asked) = (0, !asks);
             while let Ok(mut usages) = found.recv().await {
                 while let Ok(more) = found.try_recv() {
                     usages.extend(more);
@@ -841,14 +842,11 @@ impl UsageView {
             .separator()
             .button(
                 ActionButton::new("usages-settings", "expui/general/settings.svg")
+                    // `ActionButton.updateToolTipText`: no description, not being a
+                    // `TooltipDescriptionProvider`.
                     .help(
                         HelpTooltip::new(message("action.text.usage.view.settings", &[], cx))
-                            .shortcut(ActionShortcuts::text(settings_action, cx))
-                            .description(message(
-                                "action.ShowSettings.show.settings.for.description",
-                                &[&self.request.target_text(cx)],
-                                cx,
-                            )),
+                            .shortcut(ActionShortcuts::text(settings_action, cx)),
                     )
                     .on_click(action(settings_action)),
             )

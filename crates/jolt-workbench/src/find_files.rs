@@ -1469,6 +1469,7 @@ impl FindFiles {
             replace: self.replace,
             search: Search::new(self.field.read(cx).text(), self.options).and_then(Result::ok).map(Arc::new),
             mask: self.file_mask(cx),
+            asks: true,
         }));
     }
 

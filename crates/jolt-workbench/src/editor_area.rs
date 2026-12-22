@@ -695,6 +695,13 @@ impl EditorArea {
                     }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
+                    EditorEvent::FindAll(text, options) => {
+                        let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
+                        let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));
+                        let Some(path) = tab.map(|tab| tab.path.clone()) else { return };
+                        let request = crate::find_files::FindRequest::in_file(path, this.root.clone(), text.clone(), *options, cx);
+                        cx.emit(EditorAreaEvent::ShowUsages(request));
+                    }
                     EditorEvent::LineStatusPopup { range, anchor, width } => {
                         let (range, anchor, width) = (*range, *anchor, *width);
                         let Some(path) = this

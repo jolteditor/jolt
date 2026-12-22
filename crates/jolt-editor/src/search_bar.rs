@@ -84,8 +84,13 @@ impl Default for FindSettings {
 
 impl Global for FindSettings {}
 
+/// `FindAllAction`, which has no id of its own.
+const FIND_ALL: &str = "FindAll";
+
 pub enum SearchBarEvent {
     Close,
+    /// `FindAllAction`: the text and its options, for the Find tool window.
+    FindAll(String, SearchOptions),
 }
 
 /// A project's recent searches, replacements and directories searched, each newest first
@@ -508,11 +513,11 @@ impl SearchBar {
             item.shortcut = ActionShortcuts::text(id, cx);
             item
         };
-        // `FindAllAction`, with Find Usages' shortcut: the Find tool window isn't ported.
-        let mut find_all = ListItem::new("FindAll", text("messages.IdeBundle", "show.in.find.window.button.name.newui", cx))
+        // `FindAllAction`, with Find Usages' shortcut, in a file's editor.
+        let mut find_all = ListItem::new(FIND_ALL, text("messages.IdeBundle", "show.in.find.window.button.name.newui", cx))
             .icon("expui/general/openInToolWindow.svg");
         find_all.shortcut = ActionShortcuts::text("FindUsages", cx);
-        let find_all = if has_matches { find_all.unported() } else { find_all.enabled(false) };
+        let find_all = find_all.enabled(has_matches && self.is_file_editor(cx));
         let mut entries = vec![
             ListEntry::Item(find_all),
             ListEntry::Header(text("messages.ApplicationBundle", "editorsearch.more.multiple.cursors", cx)),
@@ -537,6 +542,11 @@ impl SearchBar {
         self.editor.upgrade().and_then(|editor| editor.read(cx).search_position()).is_some_and(|(_, count)| count > 0)
     }
 
+    /// Whether the editor shows a file (`EditorContextManager.getPsiFileForEditor`), not a comparison.
+    fn is_file_editor(&self, cx: &App) -> bool {
+        self.editor.upgrade().is_some_and(|editor| editor.read(cx).kind() == crate::EditorKind::MainEditor)
+    }
+
     /// The more popup's actions, which their shortcuts run too while the bar has the focus.
     fn more_action(&mut self, id: &str, cx: &mut Context<Self>) {
         let on = self.has_matches(cx) && !self.replace_mode && !self.in_selection(cx);
@@ -551,6 +561,9 @@ impl SearchBar {
                 let reveal = !scroll_to_results(cx);
                 self.editor.update(cx, |editor, cx| editor.select_all_matches(reveal, cx)).ok();
                 cx.emit(SearchBarEvent::Close);
+            }
+            FIND_ALL if self.has_matches(cx) && self.is_file_editor(cx) => {
+                cx.emit(SearchBarEvent::FindAll(self.search.read(cx).text().to_owned(), self.options));
             }
             SCROLL_TO_RESULTS => {
                 let settings = cx.default_global::<FindSettings>();
@@ -676,6 +689,7 @@ impl SearchBar {
             // In the replace mode Replace's shortcut is Search In Selection's.
             "Replace" if self.replace_mode => self.toggle_in_selection(cx),
             id @ (ADD_MATCH | REMOVE_MATCH | SELECT_ALL_MATCHES) => self.more_action(id, cx),
+            "FindUsages" => self.more_action(FIND_ALL, cx),
             // `CommonShortcuts.ALT_ENTER`.
             "ShowIntentionActions" => self.more_action(SELECT_ALL_MATCHES, cx),
             "Find" => self.set_mode(false, window, cx),

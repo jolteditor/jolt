@@ -1069,7 +1069,7 @@ impl ContextMenu {
             _subscription: subscription,
         };
         menu(view).open = Some(open);
-        // `AbstractPopup.show` fits the window on the screen (`ScreenUtil.moveToFit`).
+        // `PopupWindow` fits it on the screen.
         let size = popup.read(cx).size_for_window(window, cx).map(px);
         let mut bounds = gpui::Bounds::new(window.bounds().origin + position, size);
         if let Some(display) = window.display(cx) {
@@ -1077,7 +1077,6 @@ impl ContextMenu {
             if let Some(bottom) = style.above.filter(|_| bounds.bottom() > screen.bottom()) {
                 bounds.origin.y = window.bounds().origin.y + px(bottom) - bounds.size.height;
             }
-            crate::help_tooltip::move_to_fit(&mut bounds, screen);
         }
         // Left without a choice, it closes as Escape closes it.
         let left = popup.downgrade();

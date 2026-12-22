@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use gpui::App;
-use jolt_editor::search::Search;
+use jolt_editor::search::{Search, SearchOptions};
 use jolt_editor::{Document, DocumentChange};
 use jolt_ui::popup_menu::ActionTexts;
 
@@ -37,6 +37,8 @@ pub(crate) struct FindRequest {
     pub(crate) replace: bool,
     pub(super) search: Option<Arc<Search>>,
     pub(super) mask: String,
+    /// Whether many results are asked about (`UsageLimitUtil`): not those of one file.
+    pub(crate) asks: bool,
 }
 
 fn message(key: &str, args: &[&str], cx: &App) -> String {
@@ -44,6 +46,28 @@ fn message(key: &str, args: &[&str], cx: &App) -> String {
 }
 
 impl FindRequest {
+    /// `FindUtil.findAllAndShow`: the find bar's search, in all of its file.
+    pub fn in_file(path: PathBuf, project: PathBuf, text: String, options: SearchOptions, cx: &App) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let search = Search::new(&text, options).and_then(Result::ok).map(Arc::new);
+        let mut model = FindModel::new(cx);
+        model.query = Some(text);
+        model.options = options;
+        model.file_mask = None;
+        model.scope = super::Scope::Custom;
+        Self {
+            model,
+            folder: path.parent().unwrap_or(&project).to_owned(),
+            files: Files::These(vec![path]),
+            project,
+            scope: message("file.scope.name.0", &[&name], cx),
+            replace: false,
+            search,
+            mask: String::new(),
+            asks: false,
+        }
+    }
+
     pub fn query(&self) -> &str {
         self.model.query.as_deref().unwrap_or_default()
     }

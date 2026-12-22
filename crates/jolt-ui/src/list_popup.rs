@@ -1673,8 +1673,9 @@ impl PopupWindow {
         on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
         cx: &mut App,
     ) -> Self {
-        let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
         let size = popup.read(cx).size_for_window(parent, cx);
+        let origin = crate::popup_window::fitted(origin, size, parent, cx);
+        let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
             titlebar: None,

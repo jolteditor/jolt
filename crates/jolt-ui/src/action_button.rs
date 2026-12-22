@@ -73,6 +73,7 @@ pub struct ActionButton {
     on_click: Option<ClickHandler>,
     /// A click that opens a popup underneath the button, given the button's bounds.
     on_click_bounds: Option<BoundsHandler>,
+    vertical: bool,
 }
 
 impl ActionButton {
@@ -111,6 +112,7 @@ impl ActionButton {
             dropdown: false,
             on_click: None,
             on_click_bounds: None,
+            vertical: false,
         }
     }
 
@@ -225,6 +227,12 @@ impl ActionButton {
         self
     }
 
+    /// A button of a vertical toolbar, whose size and insets are the other way round.
+    pub(crate) fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
+    }
+
     /// A click given the button's window bounds, for a popup group's button, whose popup shows
     /// underneath it (`ActionButton.showActionGroupPopup`).
     pub fn on_click_bounds(mut self, handler: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
@@ -244,6 +252,12 @@ impl ActionButton {
         // button given its own size (a stripe's, the main toolbar's) fills it.
         let (width, height, inset_x, inset_y) = match self.size {
             Some(size) => (size, size, px(0.), px(0.)),
+            None if self.vertical => (
+                px(crate::action_toolbar::BUTTON_HEIGHT),
+                px(crate::action_toolbar::BUTTON_WIDTH),
+                px(crate::action_toolbar::BUTTON_INSET_Y),
+                px(crate::action_toolbar::BUTTON_INSET_X),
+            ),
             None => (
                 px(crate::action_toolbar::BUTTON_WIDTH),
                 px(crate::action_toolbar::BUTTON_HEIGHT),

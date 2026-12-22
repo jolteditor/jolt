@@ -470,10 +470,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   vague patterns, empty matches and the replace buttons' focus ring; the Tab order, the keys in the
   fields and dragging their bars in Jolt only.
 - **Missing:**
-  - More's Open Results in Find Window does nothing.
   - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
   - Undoing a Replace All forgets the exclusions between its matches.
-  - Find All.
   - Find Next after a search in the selection searches the whole text, and never goes through the
     places Highlight Usages marked (not ported).
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
@@ -779,6 +777,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 - **Works:**
   - Find in Files' Open in Find Window (⌘⏎), and Open results in new tab.
+  - The find bar's Open Results in Find Window (⌥F7): its search in the whole file.
   - The tree: targets, usage types, modules, folders, files and results; Group By, merging of lines,
     speed search, Expand All and Collapse All.
   - Rerun, Settings, Next and Previous Occurrence (from the editor too), Preview Source.
@@ -787,7 +786,6 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Replace: Replace All, which asks when it changes several files, and Replace for the selected ones.
   - Results follow edits. More than 1000 results ask first. Nothing found shows a balloon.
 - **Missing:**
-  - The find bar's Find All (⌥F7).
   - Export to Text File, Recent Find Usages, grouping by File Structure, Help.
   - The balloon about skipped project configuration files, with Include them, and the note on files
     too large to search.
@@ -797,11 +795,15 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Checked against IntelliJ:**
   - Dark and light: the header, one and two tabs, toolbar, tree, struck-out results, preview, the
     replace buttons and the nothing found balloon.
+  - Dark: the find bar's results, the toolbar's tooltips (texts' widths and places), the Group By
+    popup's place on screen.
   - By entries: the tree's menu, the tab's menu and Group By.
-- **Not checked:** the menus' and the Group By popup's places on screen, a pinned tab's icon, the
-  too many results dialog, tooltips, and dragging the splitter.
+- **Not checked:** the menus' places on screen, a pinned tab's icon and the too many results dialog.
+  Dragging the splitter works, in Jolt only.
 - **Differs:**
-  - Opened in a new view, the first result is 4 pixels lower than in IntelliJ.
+  - The first result is a few pixels off (4 in a new view, 15 for the find bar's results). Jolt
+    scrolls as `TreeUtil.showRowCentered` does for the finished tree; IntelliJ's scroll ends
+    earlier, which isn't explained yet.
   - IntelliJ's Java plugin calls Group by Directory "Package".
 
 #### Recent files and locations

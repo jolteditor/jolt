@@ -611,9 +611,13 @@ impl TipLayout {
         // A component (`Header` or `Paragraph`): its lines, each as wide as Swing measures it
         // (`BoundWidthLabel`).
         let mut component = |lines: Vec<String>, shortcut: Option<&SharedString>, font_size: Pixels, color| {
-            // The labels are HTML: `SwingUtilities.layoutCompoundLabel` cuts the view's
-            // `getPreferredSpan` to an integer.
-            let measure = |text: &str| px(crate::text_metrics::java_text_width(text, &font, font_size, window).floor());
+            // The labels are HTML: each run of text is a view, whose width is rounded
+            // (`FontMetrics.charsWidth`), and the shortcut is a run of its own (`getShortcutAsHtml`).
+            let run = |text: &str| crate::text_metrics::java_text_width(text, &font, font_size, window).round();
+            let measure = |text: &str| {
+                let key = shortcut.map_or("", |shortcut| shortcut.as_ref());
+                px(text.strip_suffix(key).map_or_else(|| run(text), |title| run(title) + run(key)))
+            };
             let mut wrapped = Vec::new();
             for line in lines {
                 if measure(&line) > max_width {

@@ -93,10 +93,25 @@ pub fn bordered(border: Option<Hsla>, content: impl IntoElement) -> Div {
         .child(div().relative().size_full().child(content))
 }
 
+/// The room, both sides together, of a default border that the window takes over once it shows: the
+/// content's preferred size still has it when the popup is placed.
+fn taken_over_border(cx: &App) -> f32 {
+    if paints_default_border(cx) && window_draws_border(cx) { 2. } else { 0. }
+}
+
+/// Where a popup `size` large asked for at `origin` goes to be all on the screen
+/// (`AbstractPopup.adjustAndFitToScreen`).
+pub fn fitted(origin: Point<Pixels>, size: Size<f32>, parent: &Window, cx: &App) -> Point<Pixels> {
+    let Some(display) = parent.display(cx) else { return origin };
+    let mut bounds = Bounds::new(origin, size.map(|side| px(side + taken_over_border(cx))));
+    crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
+    bounds.origin
+}
+
 /// Where `showInCenterOf` puts a popup `size` large, over `owner`, in whole pixels. It centers the
 /// content's preferred size before the window takes over the border, whose room still counts.
 pub fn centered(owner: Bounds<Pixels>, size: Size<f32>, cx: &App) -> Point<Pixels> {
-    let taken_over = if paints_default_border(cx) && window_draws_border(cx) { 2. } else { 0. };
+    let taken_over = taken_over_border(cx);
     let half = |owner: Pixels, size: f32| px(((f32::from(owner) - size - taken_over) / 2.).floor());
     owner.origin + point(half(owner.size.width, size.width), half(owner.size.height, size.height))
 }
