@@ -769,9 +769,19 @@ impl Workbench {
             })
             .ok();
         });
+        self.update_search_context(window, cx);
         let (source, model, initial) = self.editors.read(cx).search_everywhere(cx);
         let area = self.editors.downgrade();
         crate::search_everywhere::show(tab, initial, source, model, area, on_choice, window, cx);
+    }
+
+    /// Has Search Everywhere's actions see this window as it is now.
+    fn update_search_context(&self, window: &Window, cx: &mut Context<Self>) {
+        let context = crate::main_menu::SearchContext {
+            editor: self.editors.read(cx).edit_menu_state(window, cx),
+            project_view: self.project_view.read(cx).toggles(cx),
+        };
+        crate::main_menu::set_search_context(context, cx);
     }
 
     fn search_everywhere_chose(&mut self, choice: crate::search_everywhere::Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -795,7 +805,14 @@ impl Workbench {
             }),
             Choice::Select(folder) => self.select_in_project(&folder, window, cx),
             Choice::AssignShortcut(id) => jolt_settings::keymap::assign_shortcut(&id, window, cx),
-            Choice::Perform(id) => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
+            Choice::Perform(id) => {
+                window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx);
+                // The popup stays open for a toggle, and shows its new state: that after the action,
+                // which is dispatched deferred, and after what observes its change.
+                cx.defer_in(window, |_, window, cx| {
+                    cx.defer_in(window, |this, window, cx| this.update_search_context(window, cx));
+                });
+            }
             Choice::FindInFiles(query) => self.editors.update(cx, |editors, cx| editors.find_text(query, window, cx)),
             // `UsageViewPresentation.isOpenInNewTab` is on.
             Choice::ShowResults(results) => {
@@ -4456,6 +4473,9 @@ impl Render for Workbench {
                     }
                     "ChangeFileEncodingAction" => {
                         this.editors.update(cx, |ed, cx| ed.format_menu(false, window.mouse_position(), window, cx))
+                    }
+                    id if this.project_view.read(cx).toggles(cx).iter().any(|(option, _)| *option == id) => {
+                        this.project_view.update(cx, |view, cx| view.option(id, window, cx))
                     }
                     "Git.Fetch" => {
                         if this.log_view.read(cx).has_remotes() {

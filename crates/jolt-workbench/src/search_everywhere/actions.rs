@@ -9,11 +9,10 @@
 //! The actions Search Everywhere finds.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use gpui::{App, SharedString};
 use jolt_ui::name_matcher::{MatcherBuilder, MatchingMode, MinusculeMatcher, build_matcher};
-use jolt_ui::popup_menu::{ActionAvailability, ActionCatalog, ActionGroups, MenuEntry};
+use jolt_ui::popup_menu::{ActionAvailability, ActionCatalog};
 
 /// `BONUS_FOR_SPACE_IN_PATTERN`.
 const BONUS_FOR_SPACE_IN_PATTERN: i32 = 100;
@@ -24,11 +23,13 @@ pub(super) struct ActionItem {
     pub id: SharedString,
     pub text: String,
     /// The menu path it is under (`GroupMapping.getBestGroupName`).
-    pub location: Option<String>,
+    pub location: Option<SharedString>,
     pub shortcut: Option<SharedString>,
     pub icon: Option<SharedString>,
     pub description: Option<SharedString>,
     pub enabled: bool,
+    /// Whether a toggle is on (`switcherState`); none for another action.
+    pub switch: Option<bool>,
     pub weight: i32,
     mode: MatchMode,
 }
@@ -39,6 +40,15 @@ enum MatchMode {
     Name,
     Description,
     Group,
+}
+
+impl ActionItem {
+    /// `refreshPresentations`: takes the action's state now.
+    pub fn refresh(&mut self, cx: &App) {
+        let state = ActionAvailability::state(&self.id, &self.text, cx);
+        self.enabled = state.enabled;
+        self.switch = self.switch.map(|_| state.selected);
+    }
 }
 
 /// `buildMatcher`: a pattern with a space matches word by word (`WordPrefixMatcher`).
@@ -127,29 +137,6 @@ fn compare(a: &ActionItem, b: &ActionItem) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// `GotoActionModel.buildGroupMappings`: the menu path of each action in the main menu, the first
-/// it is under.
-fn group_names(cx: &App) -> HashMap<SharedString, String> {
-    fn walk(entries: &[MenuEntry], path: &mut Vec<String>, names: &mut HashMap<SharedString, String>) {
-        for entry in entries {
-            let MenuEntry::Item(item) = entry else { continue };
-            match &item.submenu {
-                Some(children) => {
-                    path.push(item.text.replace('_', "").replace('&', ""));
-                    walk(children, path, names);
-                    path.pop();
-                }
-                None => {
-                    names.entry(item.id.clone()).or_insert_with(|| path.join(" | "));
-                }
-            }
-        }
-    }
-    let mut names = HashMap::new();
-    walk(&ActionGroups::entries("MainMenu", cx), &mut Vec::new(), &mut names);
-    names
-}
-
 /// `findItems`: the actions that match `pattern`, those that can't run now only with
 /// `include_disabled`, the best first.
 pub(super) fn search(pattern: &str, include_disabled: bool, cx: &App) -> Vec<ActionItem> {
@@ -159,22 +146,21 @@ pub(super) fn search(pattern: &str, include_disabled: bool, cx: &App) -> Vec<Act
     let matcher = Matcher::new(pattern);
     let weights = weight_matcher(pattern);
     let pattern_words: Vec<String> = words(pattern).collect();
-    let mut groups = group_names(cx);
     let mut found: Vec<ActionItem> = ActionCatalog::actions(cx)
         .into_iter()
         .filter_map(|action| {
-            let location = groups.remove(&action.id).filter(|name| !name.is_empty());
-            let mode = action_matches(&matcher, &pattern_words, &action.text, action.description.as_deref(), location.as_deref())?;
-            let enabled = ActionAvailability::enabled(&action.id, &action.text, cx);
-            (enabled || include_disabled).then(|| ActionItem {
+            let mode = action_matches(&matcher, &pattern_words, &action.text, action.description.as_deref(), action.group.as_deref())?;
+            let state = ActionAvailability::state(&action.id, &action.text, cx);
+            (state.enabled || include_disabled).then(|| ActionItem {
                 weight: weight(&weights, pattern, &action.text),
                 id: action.id,
                 text: action.text.to_string(),
-                location,
+                location: action.group,
                 shortcut: action.shortcut,
                 icon: action.icon,
                 description: action.description,
-                enabled,
+                enabled: state.enabled,
+                switch: action.toggle.then_some(state.selected),
                 mode,
             })
         })

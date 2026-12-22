@@ -42,14 +42,16 @@ struct Style {
 #[derive(Default)]
 struct IconCache {
     generation: u64,
-    images: HashMap<(SharedString, i32, Style), Option<Arc<RenderImage>>>,
+    images: HashMap<(SharedString, [i32; 2], Style), Option<Arc<RenderImage>>>,
 }
 
 impl Global for IconCache {}
 
-fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+fn render_icon(path: &SharedString, area: gpui::Size<Pixels>, style: Style, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
     let scale = window.scale_factor();
-    let device_size = (f32::from(size) * scale).round() as i32;
+    let size = area.width;
+    let device = |side: Pixels| (f32::from(side) * scale).round() as i32;
+    let device_size = device(size);
     let theme: &Theme = cx.theme();
     let generation = theme.generation();
     let dark = theme.is_dark();
@@ -64,7 +66,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
         cache.generation = generation;
         cache.images.clear();
     }
-    let key = (path.clone(), device_size, style);
+    let key = (path.clone(), [device_size, device(area.height)], style);
     if let Some(image) = cache.images.get(&key) {
         return image.clone();
     }
@@ -72,9 +74,14 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     let svg = match style.stroke {
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
-        // Check boxes take the theme's palette by element id; other icons by color.
+        // Check boxes take the theme's palette by element id, switches the colors their elements
+        // name; other icons by color.
         None => jolt_icons::load(path, dark).map(|svg| match &checkbox_palette {
             Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),
+            None if jolt_icons::toggle::in_scope(path) => {
+                let colors = cx.theme().defaults();
+                jolt_icons::toggle::patch_keys(&svg, |key| colors.color(&format!("ColorPalette.{key}"))).into_owned().into()
+            }
             None => jolt_icons::patch_colors(&svg, &palette).into_owned().into(),
         }),
     };
@@ -89,7 +96,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
         let bounds = if style.badge.is_some() {
             badge.combined_bounds(f32::from(size))
         } else {
-            gpui::Bounds::new(gpui::point(0., 0.), gpui::size(f32::from(size), f32::from(size)))
+            gpui::Bounds::new(gpui::point(0., 0.), gpui::size(f32::from(size), f32::from(area.height)))
         };
         let exact = SvgSize::ExactSize(bounds.size.map(|side| DevicePixels((side * scale).round() as i32 * factor)));
         renderer
@@ -236,17 +243,22 @@ fn color_from_u32(rgba: u32) -> Color {
 #[derive(IntoElement)]
 pub struct Icon {
     path: SharedString,
-    size: Pixels,
+    size: gpui::Size<Pixels>,
     style: Style,
 }
 
 pub fn icon(path: impl Into<SharedString>) -> Icon {
-    Icon { path: path.into(), size: px(16.), style: Style::default() }
+    Icon { path: path.into(), size: gpui::size(px(16.), px(16.)), style: Style::default() }
 }
 
 impl Icon {
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
+    pub fn size(self, size: Pixels) -> Self {
+        self.area(size, size)
+    }
+
+    /// The size of an icon that isn't square.
+    pub fn area(mut self, width: Pixels, height: Pixels) -> Self {
+        self.size = gpui::size(width, height);
         self
     }
 
@@ -277,12 +289,12 @@ impl RenderOnce for Icon {
         match render_icon(&self.path, self.size, self.style, window, cx) {
             Some(image) => {
                 let size = match self.style.badge {
-                    Some(_) => Badge::new(cx.theme()).combined_bounds(f32::from(self.size)).size.map(px),
-                    None => gpui::size(self.size, self.size),
+                    Some(_) => Badge::new(cx.theme()).combined_bounds(f32::from(self.size.width)).size.map(px),
+                    None => self.size,
                 };
                 img(ImageSource::Render(image)).w(size.width).h(size.height).flex_none().into_any_element()
             }
-            None => div().size(self.size).flex_none().into_any_element(),
+            None => div().w(self.size.width).h(self.size.height).flex_none().into_any_element(),
         }
     }
 }

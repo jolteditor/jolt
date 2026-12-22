@@ -61,6 +61,7 @@ use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 use crate::editor_area::EditorArea;
 use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
 use crate::usage_preview::{Previewed, UsagePreview, WHOLE_FILE};
+use actions::ActionItem;
 use files::Listed;
 use filter::{Hidden, OpenFilter};
 pub(crate) use find_window::TabResults;
@@ -382,6 +383,15 @@ impl SearchEverywhere {
                 }
             })
             .ok();
+        });
+        // `refreshPresentations`, after a toggle was performed.
+        crate::main_menu::observe(cx, |this, cx| {
+            for row in &mut this.results.borrow_mut().rows {
+                if let Row::Action(action) = row {
+                    action.refresh(cx);
+                }
+            }
+            this.table.update(cx, |_, cx| cx.notify());
         });
         let filter = TabFilter { scope: PROJECT_FILES, auto_toggle: true, last_not_found: None };
         let mut popup = Self {
@@ -733,6 +743,10 @@ impl SearchEverywhere {
         // `GotoActionAction.openOptionOrPerformAction`: a disabled action does nothing.
         if selected.is_empty() || selected.iter().any(|row| matches!(row, Row::Action(action) if !action.enabled)) {
             return;
+        }
+        // `inplaceChange`: the popup stays open for a toggle.
+        if let [Row::Action(ActionItem { id, switch: Some(_), .. })] = selected.as_slice() {
+            return self.choose(Choice::Perform(id.clone()), cx);
         }
         let line = files::line_and_column(&self.query(cx));
         self.close(window, cx);

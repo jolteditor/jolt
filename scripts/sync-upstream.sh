@@ -94,6 +94,8 @@ for keymap in '$default.xml' 'Mac OS X 10.5+.xml'; do
 done
 # The plugin each descriptor belongs to, which the keymap groups its actions by.
 python3 "$root/scripts/plugin-descriptors.py" "$upstream" "$actions_dst" > "$actions_dst/plugins.txt"
+# The actions that are toggles, which lists of actions show with a switch.
+python3 "$root/scripts/toggle-actions.py" "$upstream" "$actions_dst" > "$actions_dst/toggles.txt"
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
 
 # The icons the action descriptors name (AllIcons and the modules' own icon classes), which popup

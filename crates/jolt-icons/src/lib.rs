@@ -10,6 +10,7 @@ pub mod expui;
 mod gray;
 mod patch;
 mod stroke;
+pub mod toggle;
 
 use std::borrow::Cow;
 

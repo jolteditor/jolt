@@ -14,6 +14,7 @@ use std::rc::Rc;
 use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE, TEXT_BORDER};
 use jolt_ui::icons::nodes;
+use jolt_ui::on_off_button::{self, OnOffButton};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::CellPainter;
 use jolt_ui::{ActiveTheme, FontMetrics};
@@ -60,6 +61,8 @@ pub(super) fn content_inset(cx: &App) -> f32 {
 enum Part {
     Icon(SharedString, bool),
     Text(Fragment, Vec<std::ops::Range<usize>>),
+    /// `LcrSwitchImpl`: whether it is on.
+    Switch(bool),
 }
 
 /// `listCellRenderer`'s row (`LcrRow`): its cells one after the other `LCR_GAP` apart from the
@@ -80,6 +83,7 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
         for part in parts {
             let width = match &part {
                 Part::Icon(..) => ICON_SIZE,
+                Part::Switch(_) => on_off_button::WIDTH,
                 Part::Text(fragment, _) => jolt_ui::colored_text::fragments_width(std::slice::from_ref(fragment), window, cx).ceil(),
             };
             placed.push((part, x, width));
@@ -95,6 +99,12 @@ fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> Cell
             Part::Icon(path, disabled) => {
                 div().absolute().left(px(*x)).top(px(icon_y)).child(jolt_ui::icon(path.clone()).disabled(*disabled)).into_any_element()
             }
+            Part::Switch(on) => div()
+                .absolute()
+                .left(px(*x))
+                .top(px(((row_height - on_off_button::HEIGHT) / 2.).floor()))
+                .child(OnOffButton::new(*on))
+                .into_any_element(),
             Part::Text(fragment, matches) => div()
                 .absolute()
                 .left(px(x - TEXT_BORDER))
@@ -200,7 +210,8 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
 }
 
 /// `SeActionItemPresentationRenderer`: the action's icon or its room, its name with the pattern
-/// marked while selected, its shortcut small and bold after it, and its menu path at the right.
+/// marked while selected, its shortcut small and bold after it, and its menu path at the right. A
+/// toggle has its menu path before its name, and a switch at the right.
 fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, window: &Window, cx: &App) -> CellPainter {
     let theme = cx.theme();
     let (foreground, gray) = colors(selected, cx);
@@ -214,16 +225,27 @@ fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, wind
     } else {
         gray
     };
-    let name = cut_name(&action.text, action.shortcut.as_deref(), width, window, cx);
+    // `getName`.
+    let full_name = match &action.location {
+        Some(location) if action.switch.is_some() && action.text.is_empty() => location.to_string(),
+        Some(location) if action.switch.is_some() => format!("{location}: {}", action.text),
+        _ => action.text.clone(),
+    };
+    let name = cut_name(&full_name, action.shortcut.as_deref(), width, window, cx);
     let matches = if selected { find_ignore_case(&name, query).into_iter().collect() } else { Vec::new() };
     let mut left =
         vec![Part::Icon(action.icon.clone().unwrap_or_default(), disabled), Part::Text(Fragment::new(name, name_color), matches)];
     if let Some(shortcut) = &action.shortcut {
         left.push(Part::Text(Fragment::bold(shortcut.clone(), group_color).smaller(), Vec::new()));
     }
-    let location =
-        action.location.clone().map(|location| Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new()));
-    lcr_row(left, location.into_iter().collect(), window, cx)
+    let right = match action.switch {
+        Some(on) => Some(Part::Switch(on)),
+        None => action
+            .location
+            .clone()
+            .map(|location| Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new())),
+    };
+    lcr_row(left, right.into_iter().collect(), window, cx)
 }
 
 /// `cutName`: a long name cut to the list's width less the shortcut's.

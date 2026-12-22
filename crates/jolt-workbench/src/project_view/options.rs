@@ -8,18 +8,52 @@
 use super::*;
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, present};
 
+/// The options that turn something on and off.
+const TOGGLES: [&str; 13] = [
+    "ProjectView.OpenInPreviewTab",
+    "ProjectView.AutoscrollToSource",
+    "ProjectView.OpenDirectoriesWithSingleClick",
+    "ProjectView.AutoscrollFromSource",
+    "ProjectView.FoldersAlwaysOnTop",
+    "ProjectView.ShowScratchesAndConsoles",
+    "ProjectView.CompactDirectories",
+    "ViewInplaceComments",
+    "ProjectView.ShowExcludedFiles",
+    "ProjectView.SortByName",
+    "ProjectView.SortByType",
+    "ProjectView.SortByTimeDescending",
+    "ProjectView.SortByTimeAscending",
+];
+
 impl ProjectView {
+    /// Whether an option is on; none for one the view doesn't have now.
+    fn option_state(&self, id: &str, cx: &App) -> Option<bool> {
+        Some(match id {
+            "ProjectView.OpenInPreviewTab" => Self::preview_enabled(cx),
+            "ProjectView.AutoscrollToSource" => self.single_files,
+            "ProjectView.OpenDirectoriesWithSingleClick" => self.single_dirs,
+            "ProjectView.AutoscrollFromSource" => self.follow,
+            "ProjectView.FoldersAlwaysOnTop" => self.folders_first(),
+            "ProjectView.ShowScratchesAndConsoles" if self.pane() == Pane::Project => !self.model.hide_scratches,
+            "ProjectView.CompactDirectories" => self.model.compact,
+            "ViewInplaceComments" => self.model.details,
+            "ProjectView.ShowExcludedFiles" => self.show_excluded(),
+            "ProjectView.SortByName" => self.sort() == Sort::Name,
+            "ProjectView.SortByType" => self.sort() == Sort::Type,
+            "ProjectView.SortByTimeDescending" => self.sort() == Sort::Newest,
+            "ProjectView.SortByTimeAscending" => self.sort() == Sort::Oldest,
+            _ => return None,
+        })
+    }
+
+    /// The options the view has now, and whether each is on.
+    pub fn toggles(&self, cx: &App) -> Vec<(&'static str, bool)> {
+        TOGGLES.into_iter().filter_map(|id| Some((id, self.option_state(id, cx)?))).collect()
+    }
+
     pub fn options(&self, cx: &App) -> Vec<MenuEntry> {
         let mut entries = present(ActionGroups::entries("ProjectView.ToolWindow.SecondaryActions", cx), &|item| {
             let selected = match item.id.as_ref() {
-                "ProjectView.OpenInPreviewTab" => Self::preview_enabled(cx),
-                "ProjectView.AutoscrollToSource" => self.single_files,
-                "ProjectView.OpenDirectoriesWithSingleClick" => self.single_dirs,
-                "ProjectView.AutoscrollFromSource" => self.follow,
-                "ProjectView.FoldersAlwaysOnTop" => self.folders_first(),
-                "ProjectView.ShowScratchesAndConsoles" if self.pane() == Pane::Project => !self.model.hide_scratches,
-                "ProjectView.CompactDirectories" => self.model.compact,
-                "ViewInplaceComments" => self.model.details,
                 "ProjectView.FileNesting" if self.pane() == Pane::Project => {
                     item.set_enabled(true);
                     return true;
@@ -28,16 +62,14 @@ impl ProjectView {
                     item.set_enabled(true);
                     return true;
                 }
-                "ProjectView.ShowExcludedFiles" => self.show_excluded(),
-                "ProjectView.SortByName" => self.sort() == Sort::Name,
-                "ProjectView.SortByType" => self.sort() == Sort::Type,
-                "ProjectView.SortByTimeDescending" => self.sort() == Sort::Newest,
-                "ProjectView.SortByTimeAscending" => self.sort() == Sort::Oldest,
                 _ if item.submenu.is_some() => {
                     item.set_enabled(true);
                     return true;
                 }
-                _ => return false,
+                id => match self.option_state(id, cx) {
+                    Some(selected) => selected,
+                    None => return false,
+                },
             };
             // ToolwindowPopup override texts from ActionsBundle.
             if let Some(text) = item.text.strip_prefix("Sort by ").or_else(|| item.text.strip_prefix("Show ")) {

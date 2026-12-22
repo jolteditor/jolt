@@ -35,6 +35,16 @@ pub fn patch_ids<'a>(svg: &'a [u8], palette: &HashMap<String, Color>) -> Cow<'a,
     if palette.is_empty() {
         return Cow::Borrowed(svg);
     }
+    patch_elements(svg, |tag| {
+        let id = attribute(tag, "id")?;
+        let (fill_key, stroke_key) = id.split_once('_').unwrap_or((id, id));
+        Some((palette.get(fill_key).copied(), palette.get(stroke_key).copied()))
+    })
+}
+
+/// Returns `svg` with the fill and the stroke it has of each element set to the colors `colors`
+/// gives for its tag. A color's own alpha replaces the element's opacity.
+pub(crate) fn patch_elements(svg: &[u8], colors: impl Fn(&str) -> Option<(Option<Color>, Option<Color>)>) -> Cow<'_, [u8]> {
     let Ok(text) = std::str::from_utf8(svg) else { return Cow::Borrowed(svg) };
     let mut out = String::with_capacity(text.len() + 32);
     let mut rest = text;
@@ -43,27 +53,24 @@ pub fn patch_ids<'a>(svg: &'a [u8], palette: &HashMap<String, Color>) -> Cow<'a,
         let Some(len) = rest[start..].find('>') else { break };
         let tag = &rest[start..start + len + 1];
         out.push_str(&rest[..start]);
-        match attribute(tag, "id") {
-            Some(id) => {
-                let (fill_key, stroke_key) = id.split_once('_').unwrap_or((id, id));
-                let mut patched = tag.to_owned();
-                for (name, key) in [("fill", fill_key), ("stroke", stroke_key)] {
-                    if let Some(color) = palette.get(key)
-                        && let Some(value) = attribute(&patched, name)
-                    {
-                        let old = format!(" {name}=\"{value}\"");
-                        let mut new = format!(" {name}=\"#{}\"", color.to_hex(false));
-                        if color.a != 0xFF {
-                            new.push_str(&format!(" {name}-opacity=\"{:.3}\"", color.a as f32 / 255.0));
-                        }
-                        patched = patched.replacen(&old, &new, 1);
-                        changed = true;
-                    }
+        let mut patched = tag.to_owned();
+        if let Some((fill, stroke)) = colors(tag) {
+            for (name, color) in [("fill", fill), ("stroke", stroke)] {
+                let Some(color) = color else { continue };
+                let Some(value) = attribute(&patched, name) else { continue };
+                let old = format!(" {name}=\"{value}\"");
+                let mut new = format!(" {name}=\"#{}\"", color.to_hex(false));
+                if color.a != 0xFF {
+                    new.push_str(&format!(" {name}-opacity=\"{:.3}\"", color.a as f32 / 255.0));
                 }
-                out.push_str(&patched);
+                if let Some(opacity) = attribute(&patched, &format!("{name}-opacity")) {
+                    patched = patched.replacen(&format!(" {name}-opacity=\"{opacity}\""), "", 1);
+                }
+                patched = patched.replacen(&old, &new, 1);
+                changed = true;
             }
-            None => out.push_str(tag),
         }
+        out.push_str(&patched);
         rest = &rest[start + len + 1..];
     }
     if !changed {
@@ -74,7 +81,7 @@ pub fn patch_ids<'a>(svg: &'a [u8], palette: &HashMap<String, Color>) -> Cow<'a,
 }
 
 /// An attribute's value in a tag (` name="value"`).
-fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
+pub(crate) fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
     let needle = format!(" {name}=\"");
     let start = tag.find(&needle)? + needle.len();
     let len = tag[start..].find('"')?;

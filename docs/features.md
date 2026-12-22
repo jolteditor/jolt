@@ -630,6 +630,9 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The project's configuration files (`.idea`, `*.iml`) are found by name in All Places only, and
     never by their text.
   - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
+  - Toggles (the editor's soft wraps, whitespaces, line numbers..., the Project view's options) have
+    their menu path before their name and a switch at the right. Choosing one flips it and keeps the
+    popup open. They act on the window under the popup.
   - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled.
   - Open in Find Window on All, Files and Text: every result in a tab "Matches for 'x' in [Files]".
   - The scope chooser (⌥P, ⌥C), Include non-project items, and turning to All Places by itself
@@ -660,7 +663,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     macOS's own shortcuts (IntelliJ's link doesn't either, its Keymap page does).
   - An open popup menu leaves the focus ring on the field behind it; Swing takes the focus away while
     one shows. All of Jolt's menus do this.
-  - Toggle actions: no switch in their row, and they close the popup.
+  - Toggles Jolt doesn't run yet are listed as disabled, their switch always off.
   - Settings options, intentions, action groups and recent actions; action texts that change with
     the state.
   - `/` commands, resizing the popup and keeping its size and place, hints for cut-off rows.
@@ -672,7 +675,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   and light: rows, selection, hover, buttons, its place, its smallest size, what closes it, and its
   shadow on screen (dark). The Keyboard Shortcut dialog, dark and light: empty, set, two strokes,
   conflicts, resized, at its smallest; its menu on screen (dark), its tooltip's size and place, and the
-  warning.
+  warning. Toggles' rows, dark and light: on and off, selected and not (the switch's curves differ
+  only in smoothing).
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search

@@ -49,6 +49,7 @@ pub mod list_selection;
 pub mod mnemonic;
 pub mod name_matcher;
 pub mod notification_balloon;
+pub mod on_off_button;
 pub mod owned_window;
 pub mod popup_menu;
 pub mod popup_window;

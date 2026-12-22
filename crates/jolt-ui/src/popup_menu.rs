@@ -169,17 +169,25 @@ impl ActionGroups {
     }
 }
 
-/// Whether an action can run now, as the main menu presents it (`AnAction.update` through
-/// `Presentation.isEnabled`): its id and text.
+/// An action's state now (`AnAction.update`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionState {
+    /// `Presentation.isEnabled`, and visible.
+    pub enabled: bool,
+    /// `Toggleable.isSelected`.
+    pub selected: bool,
+}
+
+/// The state of an action by its id and text, for lists of actions such as Find Action's.
 #[derive(Clone)]
-pub struct ActionAvailability(pub std::rc::Rc<dyn Fn(&str, &str, &App) -> bool>);
+pub struct ActionAvailability(pub std::rc::Rc<dyn Fn(&str, &str, &App) -> ActionState>);
 
 impl gpui::Global for ActionAvailability {}
 
 impl ActionAvailability {
-    /// Whether the action is enabled; false when the app has not said.
-    pub fn enabled(id: &str, text: &str, cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|availability| (availability.0)(id, text, cx))
+    /// The action's state; disabled when the app has not said.
+    pub fn state(id: &str, text: &str, cx: &App) -> ActionState {
+        cx.try_global::<Self>().map(|availability| (availability.0)(id, text, cx)).unwrap_or_default()
     }
 }
 
@@ -230,6 +238,10 @@ pub struct CatalogAction {
     pub description: Option<SharedString>,
     pub icon: Option<SharedString>,
     pub shortcut: Option<SharedString>,
+    /// The groups it is in ("View | Active Editor").
+    pub group: Option<SharedString>,
+    /// Whether it turns something on and off (`ToggleAction`).
+    pub toggle: bool,
 }
 
 /// Every registered action (`ActionManager.getActionIdList`), but groups and those without a text.

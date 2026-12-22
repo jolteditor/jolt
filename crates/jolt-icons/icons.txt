@@ -113,6 +113,13 @@ platform/platform-resources/src/themes/expUI/icons/dark/checkBoxSelectedFocused.
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelected.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelectedDisabled.svg
 platform/platform-resources/src/themes/expUI/icons/dark/checkBoxIndeterminateSelectedFocused.svg
+# On/off switches (DarculaOnOffButtonUI)
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/toggleOn.svg
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/toggleOnFocused.svg
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/toggleOnDisabled.svg
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/toggleOff.svg
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/toggleOffFocused.svg
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/toggleOffDisabled.svg
 # Radio buttons (DarculaRadioButtonUI)
 platform/platform-resources/src/themes/expUI/icons/dark/radio.svg
 platform/platform-resources/src/themes/expUI/icons/dark/radioDisabled.svg

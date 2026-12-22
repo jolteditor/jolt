@@ -23,6 +23,17 @@ struct MainMenuContext {
     editor: Option<jolt_editor::EditMenuState>,
     root: Option<PathBuf>,
     context: Option<Rc<FileContext>>,
+    /// What Search Everywhere's actions see, for the window it is shown over.
+    search: SearchContext,
+}
+
+/// The state that actions chosen in Search Everywhere act on: that of the window under it, which
+/// isn't the active one then.
+#[derive(Default)]
+pub(crate) struct SearchContext {
+    pub editor: Option<jolt_editor::EditMenuState>,
+    /// The Project view's options and whether each is on.
+    pub project_view: Vec<(&'static str, bool)>,
 }
 
 impl Global for MainMenuContext {}
@@ -45,7 +56,20 @@ pub struct MenuPresentation {
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
 pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
     let state = cx.try_global::<MainMenuContext>()?;
-    if let Some(editor) = state.editor
+    present_action(id, text, state.editor, state)
+}
+
+/// The same for Search Everywhere's list of actions, in the window it is shown over.
+pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
+    let state = cx.try_global::<MainMenuContext>()?;
+    if let Some((_, checked)) = state.search.project_view.iter().find(|(option, _)| *option == id) {
+        return Some(MenuPresentation { checked: *checked, visible: true, enabled: true, text: text.to_owned(), unported: false });
+    }
+    present_action(id, text, state.search.editor, state)
+}
+
+fn present_action(id: &str, text: &str, editor: Option<jolt_editor::EditMenuState>, state: &MainMenuContext) -> Option<MenuPresentation> {
+    if let Some(editor) = editor
         && let Some(item) = present_edit_menu(id, text, editor)
     {
         return Some(item);
@@ -62,7 +86,7 @@ pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
     };
     let visible = crate::context_menus::present_main_menu(&mut item, context)?;
     Some(MenuPresentation {
-        checked: false,
+        checked: item.icon == MenuIcon::Checked,
         visible,
         enabled: item.enabled,
         text: item.text.to_string(),
@@ -132,6 +156,17 @@ pub(crate) fn set_editor(editor: Option<jolt_editor::EditMenuState>, cx: &mut Ap
         state.editor = editor;
         rebuild(cx);
     }
+}
+
+/// Sets what Search Everywhere's actions see.
+pub(crate) fn set_search_context(context: SearchContext, cx: &mut App) {
+    cx.default_global::<MainMenuContext>().search = context;
+}
+
+/// Calls `changed` when what actions see may have changed.
+pub(crate) fn observe<T: 'static>(cx: &mut gpui::Context<T>, changed: impl FnMut(&mut T, &mut gpui::Context<T>) + 'static) {
+    cx.default_global::<MainMenuContext>();
+    cx.observe_global::<MainMenuContext>(changed).detach();
 }
 
 fn rebuild(cx: &mut App) {

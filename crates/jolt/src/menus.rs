@@ -38,6 +38,9 @@ const IMPLEMENTED: &[&str] = &[
     "ReopenClosedTab",
     "EditorToggleShowWhitespaces",
     "EditorToggleShowIndentLines",
+    "EditorGutterToggleGlobalLineNumbers",
+    "EditorGutterToggleGlobalIndentLines",
+    "EditorGutterToggleGlobalStickyLines",
     "PreviousTab",
     "NextTab",
     "SplitVertically",
@@ -233,9 +236,11 @@ fn install(cx: &mut App) {
 
     // Find Action and the other lists of actions see them enabled as the menu bar does.
     cx.set_global(jolt_ui::popup_menu::ActionAvailability(std::rc::Rc::new(
-        |id, text, cx| match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
-            Some(presentation) => presentation.visible && presentation.enabled,
-            None => IMPLEMENTED.contains(&id),
+        |id, text, cx| match jolt_workbench::main_menu::present_in_search(id, text, cx) {
+            Some(presentation) => {
+                jolt_ui::popup_menu::ActionState { enabled: presentation.visible && presentation.enabled, selected: presentation.checked }
+            }
+            None => jolt_ui::popup_menu::ActionState { enabled: IMPLEMENTED.contains(&id), selected: is_on(id, cx) },
         },
     )));
     cx.set_global(Actions(system));
@@ -244,20 +249,29 @@ fn install(cx: &mut App) {
     set_menus(cx);
 }
 
+/// `ActionPlaces.ACTION_SEARCH`.
+const ACTION_SEARCH: &str = "GoToAction";
+
 /// The registry's actions that have a text, by id.
 fn all_actions(system: &ActionSystem) -> Vec<jolt_ui::popup_menu::CatalogAction> {
+    let mut groups = system.group_names();
     let mut actions: Vec<_> = system
         .registry
         .actions()
         .filter(|def| !def.is_group())
         .filter_map(|def| {
-            let text = def.text.as_deref().map(jolt_actions::strip_mnemonic).filter(|text| !text.is_empty())?;
+            let text = def.text_at(Some(ACTION_SEARCH)).map(jolt_actions::strip_mnemonic).filter(|text| !text.is_empty())?;
             Some(jolt_ui::popup_menu::CatalogAction {
                 id: def.id.clone().into(),
                 text: text.into(),
                 description: def.description.clone().map(Into::into),
-                icon: def.icon.as_deref().and_then(jolt_icons::action_icon).map(Into::into),
+                // `ToggleUseSoftWrapsMenuAction.update`: an icon only on a toolbar.
+                icon: (def.id != "EditorToggleUseSoftWraps")
+                    .then(|| def.icon.as_deref().and_then(jolt_icons::action_icon).map(Into::into))
+                    .flatten(),
                 shortcut: shortcut_text(system, &def.id),
+                group: groups.remove(&def.id).map(Into::into),
+                toggle: system.is_toggle(&def.id),
             })
         })
         .collect();
@@ -322,6 +336,22 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
         .collect()
 }
 
+/// The option of every editor that a toggle turns on and off.
+fn editor_option<'a>(id: &str, settings: &'a mut jolt_editor::EditorSettings) -> Option<&'a mut bool> {
+    Some(match id {
+        "EditorToggleShowWhitespaces" => &mut settings.whitespaces,
+        "EditorToggleShowIndentLines" | "EditorGutterToggleGlobalIndentLines" => &mut settings.indent_guides,
+        "EditorGutterToggleGlobalStickyLines" => &mut settings.sticky_lines,
+        "EditorGutterToggleGlobalLineNumbers" => &mut settings.line_numbers,
+        _ => return None,
+    })
+}
+
+/// `ToggleAction.isSelected`, for a toggle the app runs itself.
+fn is_on(id: &str, cx: &App) -> bool {
+    editor_option(id, &mut jolt_editor::EditorSettings::get(cx)).is_some_and(|on| *on)
+}
+
 fn perform(id: &str, cx: &mut App) {
     match id {
         "Exit" | "SaveAll" => {
@@ -347,14 +377,12 @@ fn perform(id: &str, cx: &mut App) {
         | "EditorGutterToggleGlobalStickyLines"
         | "EditorGutterToggleGlobalLineNumbers" => {
             let mut settings = jolt_editor::EditorSettings::get(cx);
-            match id {
-                "EditorToggleShowWhitespaces" => settings.whitespaces ^= true,
-                "EditorToggleShowIndentLines" | "EditorGutterToggleGlobalIndentLines" => settings.indent_guides ^= true,
-                "EditorGutterToggleGlobalStickyLines" => settings.sticky_lines ^= true,
-                _ => settings.line_numbers ^= true,
+            if let Some(on) = editor_option(id, &mut settings) {
+                *on = !*on;
             }
             cx.set_global(settings);
             jolt_settings::save(cx);
+            set_menus(cx);
             cx.refresh_windows();
         }
         // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after
@@ -412,7 +440,9 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
                     ),
                     None => {
                         let implemented = IMPLEMENTED.contains(&id.as_str());
-                        items.push(MenuItem::action(label(text.clone(), !implemented), action).disabled(!implemented));
+                        items.push(
+                            MenuItem::action(label(text.clone(), !implemented), action).checked(is_on(id, cx)).disabled(!implemented),
+                        );
                     }
                 }
             }

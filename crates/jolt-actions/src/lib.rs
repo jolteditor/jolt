@@ -7,6 +7,7 @@
 mod action_tree;
 mod bundle;
 mod group;
+mod group_mapping;
 mod keymap;
 mod menu;
 mod properties;
@@ -41,6 +42,8 @@ const CORE_DESCRIPTORS: &[&str] =
 /// The plugin each bundled descriptor belongs to, by scripts/plugin-descriptors.py; the others are
 /// the platform's own.
 const PLUGINS: &str = "plugins.txt";
+/// The actions that are toggles (`ToggleAction`), by scripts/toggle-actions.py.
+const TOGGLES: &str = "toggles.txt";
 
 #[derive(Clone)]
 pub struct ActionSystem {
@@ -51,6 +54,7 @@ pub struct ActionSystem {
     pub keymap: ResolvedKeymap,
     /// The message bundles the descriptors' texts came from, for texts actions set in code.
     pub bundles: std::rc::Rc<Bundles>,
+    toggles: std::rc::Rc<std::collections::HashSet<String>>,
 }
 
 impl ActionSystem {
@@ -93,7 +97,14 @@ impl ActionSystem {
             ResolvedKeymap::default()
         });
         let keymap = own.bound(&registry.shortcut_bindings);
-        Self { registry: registry.into(), own, keymap, bundles: bundles.into() }
+        let toggles = Upstream::get(TOGGLES).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();
+        let toggles: std::collections::HashSet<_> = toggles.lines().filter(|line| !line.starts_with('#')).map(str::to_owned).collect();
+        Self { registry: registry.into(), own, keymap, bundles: bundles.into(), toggles: toggles.into() }
+    }
+
+    /// Whether the action is a `ToggleAction`.
+    pub fn is_toggle(&self, id: &str) -> bool {
+        self.toggles.contains(id)
     }
 
     /// Gives actions shortcuts of their own in place of the keymap's (a keymap edited by the user).
