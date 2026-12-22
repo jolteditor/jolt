@@ -382,6 +382,7 @@ impl DialogWrapper {
         let modal = ModalGuard::new();
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
+            crate::owned_window::decorate_window_header(window, cx);
             let dialog = cx.new(|cx| Self {
                 title,
                 content,

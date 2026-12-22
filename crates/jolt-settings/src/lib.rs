@@ -127,6 +127,7 @@ fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, c
     let modal = jolt_ui::dialog::ModalGuard::new();
     let task = cx.open_window(options, move |window, cx| {
         jolt_ui::dialog::show_native_title(window);
+        jolt_ui::owned_window::decorate_window_header(window, cx);
         let dialog = cx.new(|cx| SettingsDialog::new(window, cx));
         modal.hold_for(&dialog, cx);
         dialog

@@ -181,7 +181,10 @@ pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Re
         window_min_size: Some(size(px(640.), px(400.))),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new(root, window, cx)))
+    cx.open_window(options, |window, cx| {
+        jolt_ui::owned_window::decorate_window_header(window, cx);
+        cx.new(|cx| Workbench::new(root, window, cx))
+    })
 }
 
 /// The files with unsaved changes in a window's workbench, for development tools; none when the

@@ -699,6 +699,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The replace state: both fields focused and not, their options selected, the buttons, Replace
     All's tooltip and its question, the rows after a Replace, the window's level.
   - The emptied results after Replace, with an option used.
+  - Islands Light, with an error: the panel fills the window (no border of its own there), and the
+    window has the theme's appearance, so the system's line around it is a light one.
   - The error popups' sizes and texts, and their places over the replace and mask fields. Over the
     directory field the place is from the source only. On screen, with its shadow and rim, the replace
     field's is the same to the pixel; so are the history list's left edge and corner.

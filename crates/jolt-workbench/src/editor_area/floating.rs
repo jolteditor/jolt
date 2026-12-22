@@ -251,6 +251,7 @@ impl EditorArea {
         let side = self.groups.next;
         let owner = cx.weak_entity();
         let task = cx.open_window(options, move |window, cx| {
+            jolt_ui::owned_window::decorate_window_header(window, cx);
             cx.new(|cx: &mut Context<Satellite>| {
                 if let Some(area) = owner.upgrade() {
                     // DockWindow.closeIfEmpty runs even when a covered frame

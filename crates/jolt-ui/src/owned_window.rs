@@ -30,11 +30,39 @@ pub fn order_above_owner(owner: &Window, owned: impl IntoIterator<Item = AnyWind
     let _ = (owner, owned.into_iter().count(), cx);
 }
 
+/// `ComponentUtil.decorateWindowHeader`, for a frame or a dialog: on macOS the window has the
+/// theme's appearance, whatever the system's, which the system draws its title, its buttons and
+/// the line around it in. It follows the theme (`IJSwingUtilities.updateComponentTreeUI`). A popup
+/// keeps the system's.
+pub fn decorate_window_header(window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::set_appearance(window, crate::ActiveTheme::theme(cx).is_dark());
+        window
+            .observe_global::<crate::Theme>(cx, |window, cx| mac::set_appearance(window, crate::ActiveTheme::theme(cx).is_dark()))
+            .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, cx);
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    pub(super) fn set_appearance(window: &gpui::Window, dark: bool) {
+        use objc2_foundation::NSString;
+        let Some(native) = native_window(window) else { return };
+        let name = NSString::from_str(if dark { "NSAppearanceNameVibrantDark" } else { "NSAppearanceNameVibrantLight" });
+        // SAFETY: a live window, on the main thread; `appearanceNamed:` returns an appearance or nil,
+        // which `setAppearance:` takes too.
+        unsafe {
+            let appearance: *mut AnyObject = msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name];
+            let _: () = msg_send![native as *mut AnyObject, setAppearance: appearance];
+        }
+    }
 
     /// The window's `NSWindow`, by address.
     pub(super) fn native_window(window: &gpui::Window) -> Option<usize> {

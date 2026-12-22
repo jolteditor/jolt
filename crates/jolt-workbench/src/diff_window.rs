@@ -86,6 +86,7 @@ pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, cx: &mut App) {
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
+        jolt_ui::owned_window::decorate_window_header(window, cx);
         cx.new(|cx| {
             let mut diff_window = DiffWindow { chain, diff: None, _subscription: None };
             diff_window.show(index, window, cx);

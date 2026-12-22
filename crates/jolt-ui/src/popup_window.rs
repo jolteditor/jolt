@@ -63,6 +63,11 @@ fn paints_default_border(cx: &App) -> bool {
     !cfg!(target_os = "macos") || cx.theme().bool("Popup.paintBorder", false)
 }
 
+/// `PopupBorder.Factory.create(true, true)`: the border a window's root draws itself, a pixel wide.
+pub fn root_border(cx: &App) -> Option<Hsla> {
+    paints_default_border(cx).then(|| default_border(cx))
+}
+
 /// [`content_border`] for a popup showing the default border.
 pub fn default_content_border(cx: &App) -> Option<Hsla> {
     content_border(paints_default_border(cx).then(|| default_border(cx)), cx)

@@ -267,6 +267,7 @@ impl AlertDialog {
         let (option_count, preferred) = (options.len(), preferred_focus(&options, default));
         let modal = crate::dialog::ModalGuard::new();
         cx.open_window(window_options, move |window, cx| {
+            crate::owned_window::decorate_window_header(window, cx);
             // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the
             // root pane's border on the window in a dark theme.
             let border = crate::popup_window::default_border(cx);

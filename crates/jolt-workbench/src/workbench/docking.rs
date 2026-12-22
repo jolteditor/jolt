@@ -153,6 +153,7 @@ impl Workbench {
         let owner = cx.weak_entity();
         let main = window.window_handle();
         let task = cx.open_window(options, move |window, cx| {
+            jolt_ui::owned_window::decorate_window_header(window, cx);
             let closing = owner.clone();
             window.on_window_should_close(cx, move |window, cx| {
                 // `FloatingDecorator.windowClosing`: it keeps its bounds and hides, still floating.

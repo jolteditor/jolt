@@ -718,6 +718,8 @@ pub(super) struct FindFiles {
     /// Where the search and replace fields were last painted: their histories show under them.
     areas: [std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>; 2],
     validator: validation::Validator,
+    /// Whether the last search's validation passed (`applyValidationResult`).
+    valid: bool,
     /// Where the filter button (`myFilterContextButton`) was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// `MyPinAction` (`UISettings.pinFindInPath`) and the Open results in new tab check box
@@ -941,6 +943,7 @@ impl FindFiles {
             filter_button: Default::default(),
             areas: Default::default(),
             validator: Default::default(),
+            valid: true,
             pinned: false,
             new_tab: FilesSettings::get(cx).new_tab,
             new_tab_box: cx.focus_handle(),
@@ -993,6 +996,11 @@ impl FindFiles {
         panel
     }
 
+    /// The panel's width, inside the root's border.
+    fn panel_width(window: &Window, cx: &App) -> f32 {
+        f32::from(window.viewport_size().width) - 2. * jolt_ui::popup_window::border_inset(jolt_ui::popup_window::root_border(cx))
+    }
+
     /// `scheduleResultsUpdate`: a new search in 100 ms, the results so far staying until its first
     /// ones.
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -1027,6 +1035,7 @@ impl FindFiles {
         self.set_loading_row(false, cx);
         let validation = self.validation(cx);
         self.update_validator(validation.clone(), cx);
+        self.valid = validation.is_none();
         // `isValidationOnReplaceComponent`: a malformed replacement doesn't stop the search.
         if let Some((_, message)) = validation.filter(|(part, _)| *part != Part::Replace) {
             return self.reset_ui(message, cx);
@@ -2009,7 +2018,7 @@ impl FindFiles {
             });
         let clear = (!editor.read(cx).text().is_empty())
             .then(|| SearchTextArea::clear_button(if index == 0 { "find-clear" } else { "replace-clear" }, editor.clone()));
-        let width = f32::from(window.viewport_size().width) - 2. - 2. * TEXT_AREA_WRAPPER.1;
+        let width = Self::panel_width(window, cx) - 2. * TEXT_AREA_WRAPPER.1;
         let viewport = SearchTextArea::viewport_width(frame, style, width, clear.is_some(), if index == 0 { 3 } else { 1 });
         let rows = Self::text_rows(editor.read(cx), style, viewport, window, cx);
         let mut area = SearchTextArea::new(
@@ -2657,6 +2666,7 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
     };
     let root = popup.clone();
     let task = cx.open_window(options, move |window, cx| {
+        jolt_ui::owned_window::decorate_window_header(window, cx);
         // `WindowRoundedCornersManager.configure(myDialog)` rounds the window; the root's
         // `PopupBorder` draws the border inside it.
         jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, None, cx);
@@ -2709,8 +2719,7 @@ impl Render for FindFiles {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
         use jolt_ui::{button::Button, checkbox::CheckBox};
-        // The panel, inside the root's border.
-        let width = f32::from(window.viewport_size().width) - 2.;
+        let width = Self::panel_width(window, cx);
         let header = self.render_header(width, window, cx);
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
         if self.preview_outdated(cx) {
@@ -2741,7 +2750,7 @@ impl Render for FindFiles {
         let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, window, cx);
         let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, window, cx));
         let has_hits = !self.hits.is_empty() && !self.first_pass();
-        let valid = self.validation(cx).is_none();
+        let valid = self.valid;
         self.show_validation(window, cx);
         // A focused button that gets disabled gives the focus to the next component in the
         // panel's order (`Component.enable`, `ListFocusTraversalPolicy`): past the last button,
@@ -2761,7 +2770,7 @@ impl Render for FindFiles {
         let directory_card = (self.scope == Scope::Directory).then(|| {
             // The panel, inside the root's border, less the scopes panel's other parts.
             let insets = scopes_insets(cx);
-            let panel = f32::from(window.viewport_size().width) - 2.;
+            let panel = Self::panel_width(window, cx);
             let width = panel - f32::from(insets.left + insets.right) - Self::scope_toolbar_width(window, cx) - SCOPES_GAP;
             self.directory_card(width, cx)
         });
@@ -2879,9 +2888,7 @@ impl Render for FindFiles {
             .flex()
             .flex_col()
             .bg(bg)
-            // `PopupBorder.Factory.create(true, true)`: the root's border, a pixel wide.
-            .border_1()
-            .border_color(jolt_ui::popup_window::default_border(cx))
+            .when_some(jolt_ui::popup_window::root_border(cx), |root, border| root.border_1().border_color(border))
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
             .on_action(cx.listener(Self::perform))
