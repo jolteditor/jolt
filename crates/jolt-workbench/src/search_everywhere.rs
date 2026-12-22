@@ -817,6 +817,16 @@ pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
     folder_files(root)
 }
 
+/// The files under `root` that git tracks.
+pub(crate) fn tracked_files(root: &std::path::Path) -> Vec<String> {
+    let output =
+        std::process::Command::new(jolt_git::executable()).args(["-c", "core.quotepath=false", "ls-files"]).current_dir(root).output();
+    match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Every file under `root` but those in hidden folders.
 pub(crate) fn folder_files(root: &std::path::Path) -> Vec<String> {
     let mut files = Vec::new();

@@ -122,6 +122,9 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// `DarculaJBPopupComboPopup.getMaximumRowCount`: `max(10, getMaximumRowCount())`, 8 by default.
+const LIST_POPUP_ROWS: usize = 10;
+
 pub enum ComboBoxEvent {
     Changed(usize),
 }
@@ -148,6 +151,12 @@ pub struct ComboBox {
     flat: Option<Flat>,
     /// `JComponent.outline = error`.
     error: bool,
+    /// Whether the items show in a list popup (`setSwingPopup(false)`), its separators, the popup
+    /// while it shows, and where the box is in its window, below which it goes.
+    list_popup: bool,
+    separators: Vec<(usize, SharedString)>,
+    list: Option<OpenList>,
+    bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
@@ -159,6 +168,16 @@ impl Focusable for ComboBox {
             None => self.focus_handle.clone(),
         }
     }
+}
+
+/// A combo box's list popup while it shows (`DarculaJBPopupComboPopup.myPopup`).
+struct OpenList {
+    popup: gpui::Entity<crate::list_popup::ListPopup>,
+    window: crate::list_popup::PopupWindow,
+    /// Closes the popup with the combo box's window left for another than the popup's.
+    _left: gpui::Subscription,
+    /// Closes it with the combo box (`ancestorRemoved`).
+    _removed: gpui::Subscription,
 }
 
 impl ComboBox {
@@ -178,7 +197,117 @@ impl ComboBox {
             renderer: Renderer::ListCellRenderer,
             flat: None,
             error: false,
+            list_popup: false,
+            separators: Vec::new(),
+            list: None,
+            bounds: Default::default(),
         }
+    }
+
+    /// Shows the items in a list popup of its own, with a speed search (`setSwingPopup(false)`).
+    pub fn set_list_popup(&mut self) {
+        self.list_popup = true;
+    }
+
+    /// Separators with a caption above the items at these indices (`listCellRenderer`'s
+    /// `separator`), in a list popup.
+    pub fn set_separators(&mut self, separators: Vec<(usize, SharedString)>) {
+        self.separators = separators;
+    }
+
+    /// Whether the popup shows (`isPopupVisible`).
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// `DarculaJBPopupComboPopup.show`: the list, at most `max(10, maximumRowCount)` rows, below the
+    /// combo box, its content on the box's (`getPopupHorizontalShift`), at least as wide as the
+    /// box and the same overhang at both sides. The box keeps the focus.
+    fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+        self.open = true;
+        let mut entries = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            if let Some((_, caption)) = self.separators.iter().find(|(at, _)| *at == index) {
+                entries.push(ListEntry::Header(caption.clone()));
+            }
+            let mut entry = ListItem::new(index.to_string(), item.clone());
+            entry.icon = self.icons.get(index).cloned().flatten();
+            entries.push(ListEntry::Item(entry));
+        }
+        let bounds = self.bounds.get();
+        let style = ListStyle {
+            min_width: f32::from(bounds.size.width) + 2. * POPUP_SHIFT,
+            max_rows: Some(LIST_POPUP_ROWS),
+            combo_box: true,
+            ..Default::default()
+        };
+        let selected = self.selected.to_string();
+        let popup = cx.new(|cx| {
+            let mut popup = ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style).with_speed_search();
+            popup.select_initially(&selected, cx);
+            popup
+        });
+        let origin = window.bounds().origin + bounds.bottom_left() + gpui::point(px(-POPUP_SHIFT), px(0.));
+        let this = cx.weak_entity();
+        let own = window.window_handle();
+        let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
+            // Deferred: the combo box itself may be handing the popup the key that closes it.
+            cx.defer(move |cx| {
+                own.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.list = None;
+                        this.open = false;
+                        if let Some(index) = chosen.and_then(|id| id.parse().ok()) {
+                            this.choose(index, window, cx);
+                        }
+                        cx.notify();
+                    })
+                })
+                .ok();
+            });
+        };
+        let popup_window = PopupWindow::open_unfocused(popup.clone(), origin, window, on_close, cx);
+        let left = cx.observe_window_activation(window, move |_, window, cx| {
+            if window.is_window_active() {
+                return;
+            }
+            // Which window is active is known once the activation settles.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                this.update(cx, |this: &mut Self, cx| {
+                    let popup = this.list.as_ref().and_then(|list| list.window.window());
+                    if cx.active_window().is_some_and(|active| Some(active) != popup && active != own) {
+                        this.close_list(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        });
+        let removed = cx.on_release(|this, cx| {
+            if let Some(list) = &this.list {
+                list.popup.update(cx, |_, cx| cx.emit(crate::list_popup::ListPopupEvent::Dismissed));
+            }
+        });
+        self.list = Some(OpenList { popup, window: popup_window, _left: left, _removed: removed });
+        cx.notify();
+    }
+
+    /// `hidePopup`.
+    fn close_list(&mut self, cx: &mut Context<Self>) {
+        if let Some(list) = &self.list {
+            list.popup.update(cx, |_, cx| cx.emit(crate::list_popup::ListPopupEvent::Dismissed));
+        }
+    }
+
+    /// Hands a key to the open list (`PopupDispatcher`), whether it took it.
+    fn list_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.list.as_ref().is_some_and(|list| list.popup.update(cx, |popup, cx| popup.key(keystroke, window, cx)))
+    }
+
+    fn list_named_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.list_key(&gpui::Keystroke { key: key.to_owned(), ..Default::default() }, window, cx)
     }
 
     /// Outlines the box as invalid (`JComponent.outline = error`).
@@ -360,7 +489,10 @@ impl ComboBox {
         display_width + insets + display_height + pad_left
     }
 
-    fn open(&mut self, cx: &mut Context<Self>) {
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_popup {
+            return self.show_list(window, cx);
+        }
         self.open = true;
         self.hovered = Some(self.selected);
         cx.notify();
@@ -376,32 +508,36 @@ impl ComboBox {
         cx.notify();
     }
 
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_named_key("down", window, cx) {
+        } else if self.open {
             self.move_hover(|from, _| from + 1, cx);
         } else {
-            self.open(cx);
+            self.open(window, cx);
         }
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+        if self.list_named_key("up", window, cx) {
+        } else if self.open {
             self.move_hover(|from, _| from.saturating_sub(1), cx);
         } else if self.selected > 0 {
             self.choose(self.selected - 1, window, cx);
         }
     }
 
-    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+    fn select_first(&mut self, _: &SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_named_key("home", window, cx) {
+        } else if self.open {
             self.move_hover(|_, _| 0, cx);
         } else {
             cx.propagate();
         }
     }
 
-    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+    fn select_last(&mut self, _: &SelectLast, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_named_key("end", window, cx) {
+        } else if self.open {
             self.move_hover(|_, len| len - 1, cx);
         } else {
             cx.propagate();
@@ -409,7 +545,8 @@ impl ComboBox {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+        if self.list_named_key("enter", window, cx) {
+        } else if self.open {
             let index = self.hovered.unwrap_or(self.selected);
             self.choose(index, window, cx);
         } else {
@@ -417,8 +554,9 @@ impl ComboBox {
         }
     }
 
-    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_named_key("escape", window, cx) {
+        } else if self.open {
             self.open = false;
             cx.notify();
         } else {
@@ -426,12 +564,20 @@ impl ComboBox {
         }
     }
 
-    fn toggle_popup(&mut self, _: &TogglePopup, _: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+    fn toggle_popup(&mut self, _: &TogglePopup, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = &self.list {
+            // A space goes on with the pattern typed.
+            if list.popup.read(cx).is_searching() {
+                let space = gpui::Keystroke { key: "space".to_owned(), key_char: Some(" ".to_owned()), ..Default::default() };
+                self.list_key(&space, window, cx);
+            } else {
+                self.close_list(cx);
+            }
+        } else if self.open {
             self.open = false;
             cx.notify();
         } else {
-            self.open(cx);
+            self.open(window, cx);
         }
     }
 
@@ -441,7 +587,7 @@ impl ComboBox {
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "EditorDown" if self.open => self.move_hover(|from, _| from + 1, cx),
-            "EditorDown" => self.open(cx),
+            "EditorDown" => self.open(window, cx),
             "EditorUp" if self.open => self.move_hover(|from, _| from.saturating_sub(1), cx),
             "EditorEnter" if self.open => {
                 let index = self.hovered.unwrap_or(self.selected);
@@ -720,6 +866,14 @@ impl Render for ComboBox {
             let toggle = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
                 let focus = this.focus_handle(cx);
                 window.focus(&focus, cx);
+                if this.list_popup {
+                    if this.list.is_some() {
+                        this.close_list(cx)
+                    } else {
+                        this.show_list(window, cx)
+                    }
+                    return;
+                }
                 this.open = !this.open;
                 this.hovered = Some(this.selected);
                 cx.notify();
@@ -740,7 +894,18 @@ impl Render for ComboBox {
                 combo = combo.on_mouse_down(MouseButton::Left, toggle);
             }
         }
-        if self.open {
+        if self.list_popup {
+            let bounds = self.bounds.clone();
+            combo = combo
+                .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    if this.list_key(&event.keystroke, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                // `cancelOnClickOutside`.
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_list(cx)));
+        } else if self.open {
             let icon_width = |index: usize| if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + LCR_GAP } else { 0. };
             let widest = self
                 .items

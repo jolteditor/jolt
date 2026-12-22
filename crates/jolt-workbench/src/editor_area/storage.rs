@@ -306,7 +306,14 @@ mod tests {
         let b = Journal::store(d.path(), Some(&a), &path, b"two").unwrap();
         assert!(Journal::load(d.path()).is_empty());
         drop(b);
-        let (file, doc, journal) = Journal::load(d.path()).pop().unwrap();
+        // A process another test is starting shares the lock for a moment, from its fork to its exec.
+        let recovered = (0..100).find_map(|_| {
+            Journal::load(d.path()).pop().or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            })
+        });
+        let (file, doc, journal) = recovered.unwrap();
         assert_eq!(file, path);
         assert_eq!(doc.contents(), "two");
         assert!(!path.exists());

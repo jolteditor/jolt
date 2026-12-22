@@ -587,6 +587,13 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The folder comes from where the popup is asked for (`FindInProjectUtil.setDirectoryName`): the
     selected folder or file's folder, and an editor's file only adds its folder to the recent ones.
   - A folder that isn't there: Directory is not found, and the combo box's error outline.
+  - The Scope scope (`PredefinedSearchScopeProviderImpl`): All Places (ignored files too), Project
+    Files, without git-ignored ones, tracked by Git, Recently Viewed, Open Files, the module, Current
+    File, All Changed Files, and only the uncommitted lines of all files or the current one.
+  - The scope chosen last is selected again.
+  - The module and scope lists (`ComboBoxPopup`): a window below the box, which keeps the focus; 10
+    rows and a half, scrolling; speed search, red with Nothing to show when nothing matches; arrows,
+    Home, End, page keys, Enter, Escape, Space; a click outside or on the box closes them.
   - The bottom panel: Open results in new tab, the ⌘⏎ hint (`MacKeymapUtil.RETURN`) and Open in
     Find Window, centered by MigLayout's rounding.
 - **Checked:** against the reference at 649×558:
@@ -599,11 +606,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The emptied results after Replace, with an option used.
   - The Directory scope: its controls, a folder that isn't there, nothing found without
     subdirectories and the link that turns them on.
+  - The Scope scope: its controls, a name cut off, an icon in the box; its list at the top, at the
+    end, searched, with nothing found, and the module's list.
+  - Not checked: the lists' shadow and order on screen (the display was locked).
   - Not checked: the "..." button's native chooser (the display was locked).
   - Not yet on screen (the display was locked): alerts' window order and focus over the windows
     they block.
   - The shortcuts in Jolt only: the reference took no key events with the display locked.
 - **Differs:**
+  - Project Files leaves out git-ignored files, as In Project does. IntelliJ leaves out only
+    excluded folders.
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
   - The "..." button opens the system's folder chooser; IntelliJ forces its own.
   - A usage's indent is always left out. IntelliJ shows it in files it has no lexer for.
@@ -612,10 +624,13 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     results' cap message.
   - The file column's unique paths for files of the same name (`UniqueVFilePathBuilder`).
   - The preview's replacement balloon in replace mode, and its boxed usage.
-  - The scope chooser (only All Places, its browse button missing) and the module combo box's list
-    popup with its speed search.
+  - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
+  - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
+    Hierarchy, and each changelist's.
+  - The scope chosen last is forgotten on quit.
+  - The module and scope lists near the screen's edge: not moved to fit.
   - Recent directories and searches are shared by all projects and forgotten on quit.
-  - A combo box's list is drawn inside its window, so a wide one moves left to fit.
+  - The Directory combo box's list is drawn inside its window, so a wide one moves left to fit.
   - The File mask and Open results in new tab mnemonics; multiline text (the New Line button).
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).

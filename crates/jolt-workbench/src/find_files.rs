@@ -115,29 +115,146 @@ fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
 pub(crate) const RECENT_DIRECTORIES: usize = 2;
 
 /// Which files under a folder are searched.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Files {
     /// The project's.
     Project,
+    /// Everything in the folder, what the project ignores too (`EverythingGlobalScope`).
+    Everything,
     /// The Directory scope's: what the project ignores too when it is a folder the project ignores.
     Subdirectories,
     /// The files right in the folder (`FindModel.isWithSubdirectories` off).
     Directory,
+    /// The project's files Git tracks (`GitTrackedSearchScope`).
+    Tracked,
+    /// These files (`GlobalSearchScope.filesScope`, `LocalSearchScope`).
+    These(Vec<PathBuf>),
+    /// The files changed since the last commit (`ChangeListScope`).
+    Changed,
+    /// The changed lines of the files changed since the last commit, or of this one, which counts
+    /// whole when it isn't in Git yet (`VcsChangesLocalSearchScope`).
+    ChangedLines(Option<PathBuf>),
 }
 
 impl Files {
-    fn list(self, root: &std::path::Path) -> Vec<PathBuf> {
-        if self == Self::Directory {
+    fn list(&self, root: &std::path::Path) -> Vec<PathBuf> {
+        match self {
+            Self::These(files) => return files.clone(),
+            Self::ChangedLines(Some(file)) => return vec![file.clone()],
+            Self::Changed | Self::ChangedLines(None) => {
+                let Some(repository) = jolt_git::Repository::discover(root) else { return Vec::new() };
+                let changes = repository.status().map(|status| status.changes).unwrap_or_default();
+                let files = changes.into_iter().map(|change| repository.root().join(change.path));
+                return files.filter(|file| file.starts_with(root) && file.is_file()).collect();
+            }
+            Self::Tracked => {
+                return crate::search_everywhere::tracked_files(root).into_iter().map(|path| root.join(path)).collect();
+            }
+            Self::Everything => {
+                // The walk leaves hidden folders out, and the project's files may be in one.
+                let mut files = crate::search_everywhere::project_files(root);
+                files.extend(crate::search_everywhere::folder_files(root));
+                return files.into_iter().map(|path| root.join(path)).collect();
+            }
+            _ => {}
+        }
+        if *self == Self::Directory {
             let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
             return entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())).map(|entry| entry.path()).collect();
         }
         let mut files = crate::search_everywhere::project_files(root);
-        if files.is_empty() && self == Self::Subdirectories {
+        if files.is_empty() && *self == Self::Subdirectories {
             files = crate::search_everywhere::folder_files(root);
         }
         files.into_iter().map(|path| root.join(path)).collect()
     }
+
+    /// Whether an open file under the folder is searched, whatever `list` finds (a new file too).
+    fn takes_open(&self, path: &std::path::Path, root: &std::path::Path, listed: &[PathBuf]) -> bool {
+        match self {
+            Self::Project | Self::Everything | Self::Subdirectories => path.starts_with(root),
+            Self::Directory => path.parent() == Some(root),
+            _ => listed.iter().any(|file| file == path),
+        }
+    }
 }
+
+/// The lines of the file at `path` that differ from the last commit's, or none for a file Git
+/// doesn't have.
+fn changed_lines(path: &std::path::Path, doc: &Document) -> Option<Vec<std::ops::Range<usize>>> {
+    let ranges = crate::editor_area::line_status_ranges(path, &doc.contents())?;
+    Some(ranges.into_iter().map(|range| range.line1..range.line2).collect())
+}
+
+/// Whether the file at `path`, which the last commit doesn't have, is new to Git rather than
+/// ignored or outside it.
+fn is_new(path: &std::path::Path) -> bool {
+    jolt_git::Repository::discover(path).is_some_and(|repository| !repository.is_ignored(path))
+}
+
+/// A scope of the scope chooser (`ScopeDescriptor`): its name, its icon and what it searches.
+struct NamedScope {
+    name: String,
+    icon: Option<&'static str>,
+    files: Files,
+}
+
+/// The scopes for the popup's files (`PredefinedSearchScopeProviderImpl`, then
+/// `GitSearchScopeProvider` and `ChangeListsSearchScopeProvider`), and where the Local Changes
+/// start. Jolt has no libraries, scratch files or class hierarchies to search.
+fn scopes(
+    root: &std::path::Path,
+    recent: &[PathBuf],
+    open: &[PathBuf],
+    current: Option<&std::path::Path>,
+) -> (Vec<NamedScope>, Option<usize>) {
+    let scope = |name: &str, files| NamedScope { name: name.to_owned(), icon: None, files };
+    // EverythingGlobalScope's name and CoreBundle `psi.search.scope.project`.
+    let mut scopes = vec![scope("All Places", Files::Everything), scope("Project Files", Files::Project)];
+    let git = jolt_git::Repository::discover(root).is_some();
+    if git {
+        // GitBundle `search.scope.project.git.exclude.ignored` and `search.scope.project.git.tracked`.
+        scopes.push(scope("Project Files Excluding Git-ignored", Files::Project));
+        scopes.push(scope("Project Files Tracked by Git", Files::Tracked));
+    }
+    // IdeBundle `scope.recent.files` (`recentFilesScope`: the open files too) and `scope.open.files`.
+    let mut viewed = recent.to_vec();
+    viewed.extend(open.iter().filter(|path| !recent.contains(path)).cloned());
+    if !viewed.is_empty() {
+        scopes.push(scope("Recently Viewed Files", Files::These(viewed)));
+    }
+    if !open.is_empty() {
+        scopes.push(scope("Open Files", Files::These(open.to_vec())));
+    }
+    if let Some(current) = current {
+        // IndexingBundle `search.scope.module` and IdeBundle `scope.current.file`.
+        let module = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        scopes.push(scope(&format!("Module '{module}'"), Files::Project));
+        scopes.push(scope("Current File", Files::These(vec![current.to_path_buf()])));
+    }
+    if !git {
+        return (scopes, None);
+    }
+    let local_changes = scopes.len();
+    // VcsBundle `scope.name.changelist.all.changed.files`, `change.list.scope.provider.only.changes`
+    // and `change.list.scope.provider.only.changes.in.file`.
+    scopes.push(NamedScope { icon: Some("expui/fileTypes/changedFiles.svg"), ..scope("All Changed Files", Files::Changed) });
+    scopes.push(scope("Only changes uncommitted to VCS in all files", Files::ChangedLines(None)));
+    if let Some(current) = current {
+        // `displayUrlRelativeToProject`.
+        let shown = match current.strip_prefix(root) {
+            Ok(relative) => format!("...{}{}", std::path::MAIN_SEPARATOR, relative.display()),
+            Err(_) => current.display().to_string(),
+        };
+        scopes.push(scope(&format!("Only changes uncommitted to VCS in file {shown}"), Files::ChangedLines(Some(current.to_path_buf()))));
+    }
+    (scopes, Some(local_changes))
+}
+
+/// The scope chosen last (`FindSettings.getDefaultScopeName`), selected again next time.
+struct DefaultScope(String);
+
+impl gpui::Global for DefaultScope {}
 
 /// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
 /// order), then the scope's other files; the results ordered as
@@ -154,12 +271,9 @@ fn scan(
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
-    let mut paths: Vec<PathBuf> = open.iter().filter(|path| path.starts_with(root)).cloned().collect();
-    if files == Files::Directory {
-        paths.retain(|path| path.parent() == Some(root));
-    }
     let mut scope = files.list(root);
     scope.sort_unstable();
+    let mut paths: Vec<PathBuf> = open.iter().filter(|path| files.takes_open(path, root, &scope)).cloned().collect();
     paths.extend(scope);
     let mut seen = std::collections::HashSet::new();
     paths.retain(|path| seen.insert(path.clone()));
@@ -181,7 +295,24 @@ fn scan(
         }
         let Some(doc) = load(&path, buffers) else { continue };
         let path = Arc::new(path);
-        let matches = search.find_all(&doc, limit - hits.len());
+        let matches = if matches!(files, Files::ChangedLines(_)) {
+            let mut matches = search.find_all(&doc, usize::MAX);
+            if !matches.is_empty() {
+                match changed_lines(&path, &doc) {
+                    Some(changed) => matches.retain(|&(start, end)| {
+                        let (first, last) = (doc.position_of(start).0, doc.position_of(end).0);
+                        changed.iter().any(|lines| lines.contains(&first) && lines.contains(&last))
+                    }),
+                    // A new file is changed throughout (`Change.Type.NEW`, `isUnversioned`).
+                    None if !is_new(&path) => matches.clear(),
+                    None => {}
+                }
+            }
+            matches.truncate(limit - hits.len());
+            matches
+        } else {
+            search.find_all(&doc, limit - hits.len())
+        };
         if matches.is_empty() {
             continue;
         }
@@ -364,6 +495,8 @@ pub(super) struct FindFiles {
     directory: Entity<jolt_ui::combo_box::ComboBox>,
     module: Entity<jolt_ui::combo_box::ComboBox>,
     custom_scope: Entity<jolt_ui::combo_box::ComboBox>,
+    /// The scope chooser's scopes.
+    scopes: Vec<NamedScope>,
     scope: Scope,
     /// `FindModel.isWithSubdirectories`, the Directory scope's Recursive toggle.
     recursive: bool,
@@ -428,6 +561,7 @@ impl FindFiles {
         open: Vec<(PathBuf, Arc<Document>)>,
         documents: Vec<(PathBuf, Arc<Document>)>,
         area: gpui::WeakEntity<crate::editor_area::EditorArea>,
+        (recent, current): (Vec<PathBuf>, Option<PathBuf>),
         query: String,
         replace: bool,
         window: &mut Window,
@@ -454,8 +588,40 @@ impl FindFiles {
         // `FindPopupScopeUIImpl`: the project's modules (one, the project's folder, as Jolt has no
         // modules), and the scope chooser on its default scope.
         let module_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let module = cx.new(|cx| jolt_ui::combo_box::ComboBox::new(vec![module_name.into()], 0, cx));
-        let custom_scope = cx.new(|cx| jolt_ui::combo_box::ComboBox::new(vec!["All Places".into()], 0, cx));
+        let module = cx.new(|cx| {
+            let mut combo = jolt_ui::combo_box::ComboBox::new(vec![module_name.into()], 0, cx);
+            combo.set_list_popup();
+            combo.set_width(SCOPE_COMBO_WIDTH);
+            combo
+        });
+        let opened: Vec<PathBuf> = open.iter().map(|(path, _)| path.clone()).collect();
+        let (scopes, local_changes) = scopes(&root, &recent, &opened, current.as_deref());
+        let custom_scope = cx.new(|cx| {
+            let names = scopes.iter().map(|scope| scope.name.clone().into()).collect();
+            let last = cx.try_global::<DefaultScope>().and_then(|last| scopes.iter().position(|scope| scope.name == last.0));
+            let mut combo = jolt_ui::combo_box::ComboBox::new(names, last.unwrap_or(0), cx);
+            combo.set_icons(scopes.iter().map(|scope| scope.icon.map(Into::into)).collect(), cx);
+            // VcsBundle `change.list.scope.provider.local.changes`.
+            combo.set_separators(local_changes.map(|index| (index, "Local Changes".into())).into_iter().collect());
+            combo.set_list_popup();
+            combo.set_width(SCOPE_COMBO_WIDTH);
+            combo
+        });
+        // Each searches again when it is the scope selected.
+        cx.subscribe(&module, |this, _, _: &jolt_ui::combo_box::ComboBoxEvent, cx| {
+            if this.scope == Scope::Module {
+                this.search(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&custom_scope, |this, combo, _: &jolt_ui::combo_box::ComboBoxEvent, cx| {
+            let name = combo.read(cx).selected_text(cx).to_string();
+            cx.set_global(DefaultScope(name));
+            if this.scope == Scope::Custom {
+                this.search(cx);
+            }
+        })
+        .detach();
         let replacement = cx.new(|cx| {
             let mut field = TextField::new(cx);
             // The results move on Up and Down.
@@ -515,6 +681,7 @@ impl FindFiles {
             directory,
             module,
             custom_scope,
+            scopes,
             scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
             recursive: true,
             choosing: false,
@@ -522,7 +689,7 @@ impl FindFiles {
             files_count: String::new(),
             info: String::new(),
             root,
-            open: Arc::new(open.iter().map(|(path, _)| path.clone()).collect()),
+            open: Arc::new(opened),
             area,
             buffers: Arc::new(open.into_iter().chain(documents).collect()),
             field,
@@ -587,7 +754,7 @@ impl FindFiles {
             Some(Ok(s)) => s,
         };
         self.status = "Searching…".into();
-        let files = self.searched_files();
+        let files = self.searched_files(cx);
         let buffers = self.buffers.clone();
         let open = self.open.clone();
         let mask = self.file_mask(cx);
@@ -640,8 +807,9 @@ impl FindFiles {
     }
 
     /// Which files under the scope's folder are searched.
-    fn searched_files(&self) -> Files {
+    fn searched_files(&self, cx: &App) -> Files {
         match self.scope {
+            Scope::Custom => self.scopes.get(self.custom_scope.read(cx).selected()).map_or(Files::Project, |scope| scope.files.clone()),
             Scope::Directory if !self.recursive => Files::Directory,
             Scope::Directory => Files::Subdirectories,
             _ => Files::Project,
@@ -1083,7 +1251,7 @@ impl FindFiles {
         let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
         let Some(root) = self.search_root(cx) else { return };
         let replacement = self.replacement.read(cx).text().to_owned();
-        let (buffers, open, mask, files) = (self.buffers.clone(), self.open.clone(), self.file_mask(cx), self.searched_files());
+        let (buffers, open, mask, files) = (self.buffers.clone(), self.open.clone(), self.file_mask(cx), self.searched_files(cx));
         self.remember(cx);
         self.job = Some(cx.spawn(async move |this, cx| {
             let search = Arc::new(search);
@@ -1668,7 +1836,9 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
                     this.update(cx, |this, cx| {
                         // A modal dialog over the popup (Replace All's question) isn't leaving it.
                         let modal = jolt_ui::dialog::modal_dialogs() > 0;
-                        if !this.pinned && !this.choosing && !modal && cx.active_window().is_some_and(|active| active != own) {
+                        // `hideAllPopups`: a list that is open closes first.
+                        let listing = [&this.module, &this.custom_scope].iter().any(|combo| combo.read(cx).is_open());
+                        if !this.pinned && !this.choosing && !listing && !modal && cx.active_window().is_some_and(|active| active != own) {
                             cx.emit(FindEvent::Close);
                         }
                     })
@@ -1759,9 +1929,16 @@ impl Render for FindFiles {
         });
         let details = match self.scope {
             Scope::Project => None,
-            Scope::Module => Some(div().w(px(300.)).child(self.module.clone()).into_any_element()),
+            Scope::Module => Some(div().flex().child(self.module.clone()).into_any_element()),
             Scope::Directory => directory_card,
-            Scope::Custom => Some(div().w(px(300.)).child(self.custom_scope.clone()).into_any_element()),
+            Scope::Custom => Some(
+                div()
+                    .flex()
+                    .child(self.custom_scope.clone())
+                    // It opens the Scopes settings (`EditScopesDialog`), which Jolt doesn't have.
+                    .child(Button::browse("find-scope-browse").focusable(false).unported())
+                    .into_any_element(),
+            ),
         };
         let scopes = div()
             .flex()
@@ -1887,6 +2064,61 @@ mod tests {
         assert_eq!(found(Files::Directory), [PathBuf::from("top.txt")]);
         assert_eq!(found(Files::Subdirectories), [PathBuf::from("inner/deep.txt"), PathBuf::from("top.txt")]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn scopes_search_their_files() {
+        let root = std::env::temp_dir().join(format!("jolt-scopes-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            let output = std::process::Command::new(jolt_git::executable()).args(identity).args(args).current_dir(&root).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        write(".gitignore", "ignored.txt");
+        write("changed.txt", "apple\nkept apple");
+        write("same.txt", "apple");
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        write("changed.txt", "new apple\nkept apple");
+        for file in ["added.txt", "unversioned.txt", "ignored.txt"] {
+            write(file, "apple\napple");
+        }
+        git(&["add", "added.txt"]);
+
+        let open = [root.join("same.txt")];
+        let current = root.join("unversioned.txt");
+        let (scopes, local_changes) = scopes(&root, &[], &open, Some(&current));
+        assert_eq!(scopes[local_changes.unwrap()].name, "All Changed Files");
+        let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
+        let found = |name: &str| {
+            let files = scopes.iter().find(|scope| scope.name.starts_with(name)).unwrap().files.clone();
+            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", MATCHES_LIMIT, &AtomicBool::new(false));
+            let mut lines: Vec<_> =
+                hits.iter().map(|hit| format!("{}:{}", hit.path.strip_prefix(&root).unwrap().display(), hit.line + 1)).collect();
+            lines.sort();
+            lines.join(" ")
+        };
+        let results = [
+            (
+                "All Places",
+                "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2 ignored.txt:1 ignored.txt:2 same.txt:1 unversioned.txt:1 unversioned.txt:2",
+            ),
+            ("Project Files Excl", "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2 same.txt:1 unversioned.txt:1 unversioned.txt:2"),
+            ("Project Files Tracked", "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2 same.txt:1"),
+            ("Open Files", "same.txt:1"),
+            ("Current File", "unversioned.txt:1 unversioned.txt:2"),
+            ("All Changed Files", "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2"),
+            ("Only changes uncommitted to VCS in all", "added.txt:1 added.txt:2 changed.txt:1"),
+            ("Only changes uncommitted to VCS in file", "unversioned.txt:1 unversioned.txt:2"),
+        ];
+        let actual = results.map(|(name, _)| (name, found(name)));
+        std::fs::remove_dir_all(&root).unwrap();
+        for ((name, expected), (_, found)) in results.iter().zip(&actual) {
+            assert_eq!(found, expected, "{name}");
+        }
     }
     #[test]
     fn usage_offsets_follow_open_documents_and_file_mask() {

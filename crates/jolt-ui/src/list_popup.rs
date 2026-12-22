@@ -5,6 +5,9 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/PopupListElementRenderer.java
 // - platform/platform-api/src/com/intellij/openapi/ui/popup/util/PopupUtil.java (configListRendererFixedHeight)
+// - platform/platform-impl/src/com/intellij/ui/popup/list/ComboBoxPopup.java
+// - platform/platform-api/src/com/intellij/ui/ScrollingUtil.java
+// - platform/platform-api/src/com/intellij/ui/components/JBViewport.java (getPreferredScrollableViewportSize)
 // - platform/util/ui/src/com/intellij/ui/TitlePanel.java
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Popup)
 
@@ -39,6 +42,12 @@ const SEPARATOR_INSET_Y: f32 = 4.;
 const SEPARATOR_INSET_X: f32 = 8.;
 /// `Popup.Body.bottomInsetNoAd`.
 const BOTTOM_INSET: f32 = 8.;
+/// `ListPopupImpl.DEFAULT_MAX_ROW_COUNT`.
+const DEFAULT_MAX_ROW_COUNT: usize = 30;
+/// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond the one moved to.
+const ROW_PADDING: usize = 2;
+/// The gap after an icon in a `listCellRenderer` row (`LcrRowImpl.DEFAULT_GAP`).
+const LCR_ICON_GAP: f32 = 6.;
 /// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
 /// (`ActionsList.mnemonicsInsets`).
 const MNEMONIC_LEFT: f32 = 4.;
@@ -276,6 +285,12 @@ pub struct ListStyle {
     /// The items' icons drawn smaller, centered in a slot (`SizedIcon`, as the Paths filter's
     /// recent paths show their check), as (slot, icon) sizes.
     pub sized_icons: Option<(f32, f32)>,
+    /// The rows shown before the list scrolls (`setMaxRowCount`), 30 by default.
+    pub max_rows: Option<usize>,
+    /// A combo box's list (`ComboBoxPopup`), which loses its top inset under the speed search's
+    /// field. Its rows are a `listCellRenderer`'s: only a row with an icon keeps room for it, and a text is
+    /// as wide as its `TextLayout`, rounded up (`SimpleColoredComponent`).
+    pub combo_box: bool,
     /// A key context of the popup's own besides `ListPopup`, where its owner binds keymap actions
     /// it registers on the popup (`registerCustomShortcutSet` on its content).
     pub key_context: Option<&'static str>,
@@ -375,6 +390,9 @@ pub struct ListPopup {
     /// Where it shows, in the window (`showInBestPositionFor`).
     position: Point<Pixels>,
     focus_handle: FocusHandle,
+    /// The list's scroll pane (`WizardPopup.createPopupComponent`) and its bar.
+    scroll: gpui::ScrollHandle,
+    scrollbar: gpui::Entity<crate::scrollbar::Scrollbar>,
 }
 
 impl EventEmitter<ListPopupEvent> for ListPopup {}
@@ -393,7 +411,11 @@ impl ListPopup {
         });
         let entries = tidy(entries);
         let selected = entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled));
+        let scroll = gpui::ScrollHandle::new();
+        let scrollbar = crate::scrollbar::for_handle(&scroll, cx);
         Self {
+            scroll,
+            scrollbar,
             search: None,
             style: ListStyle::default(),
             title,
@@ -542,6 +564,10 @@ impl ListPopup {
         search.size.get_or_insert(size);
         search.pattern = pattern;
         self.refilter();
+        self.scroll.set_offset(Point::default());
+        if let Some(selected) = self.selected {
+            self.ensure_visible(selected, 0, cx);
+        }
         cx.notify();
     }
 
@@ -578,6 +604,181 @@ impl ListPopup {
     pub fn with_on_select(mut self, on_select: impl Fn(&SharedString, &mut App) + 'static) -> Self {
         self.on_select = Some(std::rc::Rc::new(on_select));
         self
+    }
+
+    /// `ListPopupStep.getDefaultOptionIndex`: the item selected at first, scrolled to
+    /// (`ListPopupImpl.selectFirstSelectableItem`).
+    pub fn select_initially(&mut self, id: &str, cx: &App) {
+        if let Some(index) = self.entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled && item.id == id)) {
+            self.selected = Some(index);
+            self.ensure_visible(index, 0, cx);
+        }
+    }
+
+    /// The list's inset above its first row (`PopupUtil.getListInsets`): none below a title, nor in a
+    /// combo box's list below the speed search's field (`ComboBoxPopup.configureList`).
+    fn top_inset(&self) -> f32 {
+        if self.title.is_some() || self.style.combo_box && self.is_searching() { 0. } else { BOTTOM_INSET }
+    }
+
+    /// The list's cells: each item's row with the separator above it, as (top, height) in the
+    /// list, its insets included.
+    fn cells(&self, cx: &App) -> Vec<(usize, f32, f32)> {
+        let mut y = self.top_inset();
+        let mut top = y;
+        let mut cells = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            y += self.entry_height(index, cx);
+            if matches!(entry, ListEntry::Item(_)) {
+                cells.push((index, top, y - top));
+                top = y;
+            }
+        }
+        cells
+    }
+
+    /// The scroll pane's height (`JBViewport.getPreferredScrollableViewportSize`): the whole list,
+    /// or its first `max_rows` cells, half a cell more to show that there are others, and the
+    /// bottom inset.
+    fn list_height(&self, cx: &App) -> f32 {
+        let cells = self.cells(cx);
+        let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
+        let last = cells.get(max.min(cells.len()).wrapping_sub(1));
+        let bottom = match last {
+            Some(&(_, top, height)) if cells.len() > max => top + height + (height / 2.).floor(),
+            _ => {
+                let top = self.top_inset();
+                top + (0..self.entries.len()).map(|index| self.entry_height(index, cx)).sum::<f32>()
+            }
+        };
+        bottom + BOTTOM_INSET
+    }
+
+    /// Whether the list is taller than its scroll pane.
+    fn scrolls(&self) -> bool {
+        let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
+        self.entries.iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count() > max
+    }
+
+    /// The cells in view (`JList.getFirstVisibleIndex` to `getLastVisibleIndex`), counted.
+    fn visible_rows(&self, cx: &App) -> usize {
+        let (offset, viewport) = self.viewport(cx);
+        self.cells(cx).iter().filter(|(_, top, height)| top + height > offset && *top < offset + viewport).count()
+    }
+
+    /// The scroll pane's position and height, its preferred one before it is laid out.
+    fn viewport(&self, cx: &App) -> (f32, f32) {
+        let shown = f32::from(self.scroll.bounds().size.height);
+        (-f32::from(self.scroll.offset().y), if shown > 0. { shown } else { self.list_height(cx) })
+    }
+
+    /// `ScrollingUtil.ensureIndexIsVisible`: scrolls the item into view with the rows around it:
+    /// `ROW_PADDING` more in the direction moved, or without one as many as are in view.
+    fn ensure_visible(&self, index: usize, direction: i32, cx: &App) {
+        let cells = self.cells(cx);
+        let Some(row) = cells.iter().position(|(item, ..)| *item == index) else { return };
+        let (first, last) = match direction {
+            0 => {
+                let visible = self.visible_rows(cx).max(1);
+                let first = row as isize - (visible as isize - 1) / ROW_PADDING as isize;
+                (first.max(0) as usize, (first + visible as isize - 1).max(0) as usize)
+            }
+            ..0 => (row.saturating_sub(ROW_PADDING), row),
+            _ => (row, row + ROW_PADDING),
+        };
+        self.show_rows(first, last, cx);
+    }
+
+    /// `JList.scrollRectToVisible` for the cells from `first` to `last`.
+    fn show_rows(&self, first: usize, last: usize, cx: &App) {
+        let cells = self.cells(cx);
+        let Some(end) = cells.len().checked_sub(1) else { return };
+        let (_, top, _) = cells[first.min(end)];
+        let (_, last_top, last_height) = cells[last.min(end)];
+        let (offset, viewport) = self.viewport(cx);
+        let (above, below) = (top - offset, last_top + last_height - offset - viewport);
+        // `JViewport.positionAdjustment`: nothing when the rows are all in view or fill it, else
+        // the nearer edges meet, or the farther ones for rows taller than the view.
+        let fits = last_top + last_height - top <= viewport;
+        let delta = match (above < 0., below > 0.) {
+            (true, false) => {
+                if fits {
+                    above
+                } else {
+                    below
+                }
+            }
+            (false, true) => {
+                if fits {
+                    below
+                } else {
+                    above
+                }
+            }
+            _ => return,
+        };
+        self.scroll.set_offset(point(px(0.), px(-(offset + delta))));
+    }
+
+    /// Moves the selection to an item, scrolling to it as moving in `direction` does.
+    fn move_to(&mut self, index: usize, direction: i32, cx: &mut Context<Self>) {
+        self.set_selected(index, cx);
+        self.ensure_visible(index, direction, cx);
+        cx.notify();
+    }
+
+    /// The items that can be selected.
+    fn selectable(&self) -> Vec<usize> {
+        let items = self.entries.iter().enumerate();
+        items.filter(|(_, entry)| matches!(entry, ListEntry::Item(item) if item.enabled)).map(|(index, _)| index).collect()
+    }
+
+    /// Home and End (`ScrollingUtil.moveHome`, `moveEnd`) and the page keys (`movePageUp`,
+    /// `movePageDown`): the first or last item, or one a view less a row away.
+    fn jump(&mut self, key: &str, cx: &mut Context<Self>) {
+        let selectable = self.selectable();
+        let Some(end) = selectable.len().checked_sub(1) else { return };
+        let position = self.selected.and_then(|selected| selectable.iter().position(|&index| index == selected)).unwrap_or(0);
+        let visible = self.visible_rows(cx).max(1);
+        let page = visible - 1;
+        let (offset, _) = self.viewport(cx);
+        let first = self.cells(cx).iter().take_while(|(_, top, height)| top + height <= offset).count();
+        // The page keys move the view a page first.
+        let (to, view) = match key {
+            "home" => (0, None),
+            "end" => (end, None),
+            "pageup" => (position.saturating_sub(page), Some(first.saturating_sub(page))),
+            _ => ((position + page).min(end), Some(first + page)),
+        };
+        if let Some(top) = view {
+            self.show_rows(top, top + page, cx);
+        }
+        let index = selectable[to];
+        self.set_selected(index, cx);
+        // `JList.ensureIndexIsVisible`: the item alone.
+        if let Some(row) = self.cells(cx).iter().position(|(item, ..)| *item == index) {
+            self.show_rows(row, row, cx);
+        }
+        cx.notify();
+    }
+
+    /// The list in its scroll pane, `height` tall or filling the popup's rest.
+    fn list_pane(&self, rows: Vec<gpui::AnyElement>, height: Option<f32>, cx: &App) -> gpui::Div {
+        let content = div()
+            .id("list-popup-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(div().pt(px(self.top_inset())).pb(px(BOTTOM_INSET)).children(rows));
+        let pane = if self.scrolls() {
+            crate::scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx)
+        } else {
+            div().relative().child(content)
+        };
+        match height {
+            Some(height) => pane.flex_none().w_full().h(px(height)),
+            None => pane.flex_1().min_h_0().w_full(),
+        }
     }
 
     fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -646,7 +847,7 @@ impl ListPopup {
         let selected = self.selected?;
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
         let before: f32 = (0..selected).map(|index| self.entry_height(index, cx)).sum();
-        Some(header + before)
+        Some(header + before + f32::from(self.scroll.offset().y))
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -659,13 +860,7 @@ impl ListPopup {
 
     /// The next selectable row down or up, wrapping (`ListScrollingUtil.moveDown`/`moveUp`).
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        let selectable: Vec<usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches!(entry, ListEntry::Item(item) if item.enabled))
-            .map(|(i, _)| i)
-            .collect();
+        let selectable = self.selectable();
         if selectable.is_empty() {
             return;
         }
@@ -675,47 +870,57 @@ impl ListPopup {
             (Some(p), true) => (p + 1) % selectable.len(),
             (Some(p), false) => (p + selectable.len() - 1) % selectable.len(),
         };
-        self.set_selected(selectable[next], cx);
+        self.move_to(selectable[next], if down { 1 } else { -1 }, cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key(&event.keystroke, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Whether the speed search holds a pattern (`SpeedSearch.isHoldingFilter`).
+    pub fn is_searching(&self) -> bool {
+        self.pattern().is_some()
+    }
+
+    /// Handles a key, its own or one its owner keeps the focus for (`PopupDispatcher`); whether it
+    /// took it.
+    pub fn key(&mut self, keystroke: &gpui::Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
         // `SpeedSearch.processKeyEvent`: a typed character extends the pattern, Backspace
         // shortens it, and Escape clears it before it closes the popup (`goBack`).
         if self.speed_search.is_some() {
-            let modifiers = event.keystroke.modifiers;
+            let modifiers = keystroke.modifiers;
             let pattern = self.speed_search.as_ref().map(|search| search.pattern.clone()).unwrap_or_default();
-            let typed = event
-                .keystroke
+            let typed = keystroke
                 .key_char
                 .clone()
                 .filter(|text| !modifiers.control && !modifiers.platform && !modifiers.alt && text.chars().all(|c| !c.is_control()));
-            match event.keystroke.key.as_str() {
+            match keystroke.key.as_str() {
                 "backspace" if !modifiers.modified() => {
                     if !pattern.is_empty() {
                         let mut pattern = pattern;
                         pattern.pop();
                         self.set_pattern(pattern, window, cx);
                     }
-                    cx.stop_propagation();
-                    return;
+                    return true;
                 }
                 "escape" if !pattern.is_empty() => {
                     self.set_pattern(String::new(), window, cx);
-                    cx.stop_propagation();
-                    return;
+                    return true;
                 }
                 _ => {
                     if let Some(text) = typed.filter(|text| !text.is_empty()) {
                         self.set_pattern(pattern + &text, window, cx);
-                        cx.stop_propagation();
-                        return;
+                        return true;
                     }
                 }
             }
         }
-        match event.keystroke.key.as_str() {
+        match keystroke.key.as_str() {
             "down" => self.step(true, cx),
             "up" => self.step(false, cx),
+            key @ ("home" | "end" | "pageup" | "pagedown") if !keystroke.modifiers.modified() => self.jump(key, cx),
             "enter" => {
                 if let Some(index) = self.selected {
                     self.choose(index, cx);
@@ -744,14 +949,17 @@ impl ListPopup {
                     self.choose(index, cx);
                 }
             }
-            _ => return,
+            _ => return false,
         }
-        cx.stop_propagation();
+        true
     }
 
     /// The room an item's icon takes: its size and gap when any item has one
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
-    fn icon_room(&self) -> f32 {
+    fn icon_room(&self, item: &ListItem) -> f32 {
+        if self.style.combo_box {
+            return if item.icon.is_some() { ICON_SIZE + LCR_ICON_GAP } else { 0. };
+        }
         // An item with an icon only while selected keeps its room too (an `EmptyIcon`).
         let any =
             self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some() || item.selected_icon.is_some()));
@@ -821,12 +1029,13 @@ impl ListPopup {
                 ListEntry::Item(item) => {
                     let text = match (&item.column, column_x) {
                         (Some(column), Some(column_x)) => column_x + width_of(column, &font),
+                        _ if self.style.combo_box => crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil(),
                         _ => width_of(&item.text, &font),
                     };
                     Some(
                         SELECTION_INSET
                             + INNER_INSET
-                            + self.icon_room()
+                            + self.icon_room(item)
                             + self.mnemonic_room(window, cx)
                             + text
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(shortcut, &font))
@@ -840,8 +1049,7 @@ impl ListPopup {
             })
             .fold(0., f32::max);
         let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), false).preferred_width(window, cx));
-        let header = if self.title.is_some() { TitlePanel::height(cx) } else { BOTTOM_INSET };
-        let list: f32 = (0..self.entries.len()).map(|index| self.entry_height(index, cx)).sum();
+        let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
         let (filter, height) = if self.search.is_some() {
             {
                 let (outer, input, height) = search_geometry(cx);
@@ -864,7 +1072,7 @@ impl ListPopup {
             Some(text) => ad_width(text, width, window, cx),
             None => width,
         };
-        gpui::size(width.max(self.style.min_width).ceil(), header + list + BOTTOM_INSET + height + ad)
+        gpui::size(width.max(self.style.min_width).ceil(), header + self.list_height(cx) + height + ad)
     }
 }
 
@@ -883,7 +1091,13 @@ const SPEED_SEARCH_HARD_SEPARATORS: &str = "\u{1F}";
 /// The speed search's pattern field (`ListPopupImpl.mySpeedSearchPatternField`, a
 /// `SearchTextField` as `AbstractPopup.customizeSearchFieldLook` shows it): the search icon, the
 /// pattern and the clear icon, a line below, at the popup's top.
-fn render_pattern_field(pattern: String, width: f32, popup: gpui::WeakEntity<ListPopup>, cx: &App) -> gpui::AnyElement {
+fn render_pattern_field(
+    pattern: String,
+    nothing_found: bool,
+    width: f32,
+    popup: gpui::WeakEntity<ListPopup>,
+    cx: &App,
+) -> gpui::AnyElement {
     let theme = cx.theme();
     let (outer, input, height) = search_geometry(cx);
     let separator = theme.color_or("Popup.separatorColor", 0x33353B);
@@ -921,7 +1135,12 @@ fn render_pattern_field(pattern: String, width: f32, popup: gpui::WeakEntity<Lis
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .text_color(theme.color_or("TextField.foreground", 0xD1D3D9))
+                    // `AbstractPopup.updateSpeedSearchColors`.
+                    .text_color(if nothing_found {
+                        theme.color_or("Label.errorForeground", 0xF0717A)
+                    } else {
+                        theme.color_or("TextField.foreground", 0xD1D3D9)
+                    })
                     .child(pattern),
             ),
         )
@@ -1041,7 +1260,6 @@ impl Render for ListPopup {
                 .child(text)
         };
         let width = size.width;
-        let icon_room = self.icon_room();
         let mnemonic_room = self.mnemonic_room(window, cx);
         // `JBUI.CurrentTheme.Popup.mnemonicForeground`.
         let mnemonic_color = theme.color_chain(&["Popup.mnemonicForeground", "Component.infoForeground"], 0x868A91);
@@ -1109,7 +1327,7 @@ impl Render for ListPopup {
                         foreground
                     };
                     let content_x = SELECTION_INSET + INNER_INSET;
-                    let text_x = content_x + icon_room + mnemonic_room;
+                    let text_x = content_x + self.icon_room(item) + mnemonic_room;
                     // The number, right-aligned in its column, in the selection's color while selected.
                     let mnemonic = self.mnemonic(index).map(|digit| {
                         let digit = digit.to_string();
@@ -1203,6 +1421,12 @@ impl Render for ListPopup {
             .collect();
         let header = self.title.clone().map(|title| TitlePanel::new(title, false).render(width, window, cx));
         if self.style.own_window {
+            // The list's empty text (`JBList`'s `StatusText`), when nothing matches the pattern.
+            let nothing = self.entries.is_empty().then(|| {
+                let taken = self.pattern().map_or(0., |_| search_geometry(cx).2);
+                let owner = gpui::size(width, size.height - taken);
+                crate::status_text::status_text(crate::status_text::NOTHING_TO_SHOW.into(), owner, true, window, cx)
+            });
             // A window of its own (`HeavyWeightWindow`), rounded by the runtime; its border on the
             // window in a dark theme, else the content's (`popup_window`).
             let border = crate::popup_window::content_border(Some(crate::popup_window::default_border(cx)), cx);
@@ -1224,16 +1448,10 @@ impl Render for ListPopup {
                         .flex()
                         .flex_col()
                         .when_some(header, |list, header| list.child(header))
-                        .children(
-                            self.pattern().map(|pattern| render_pattern_field(pattern.to_owned(), width, cx.entity().downgrade(), cx)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_hidden()
-                                .child(div().when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET))).children(rows)),
-                        )
+                        .children(self.pattern().map(|pattern| {
+                            render_pattern_field(pattern.to_owned(), self.entries.is_empty(), width, cx.entity().downgrade(), cx)
+                        }))
+                        .child(self.list_pane(rows, None, cx).children(nothing))
                         .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
                 )
                 // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
@@ -1277,10 +1495,8 @@ impl Render for ListPopup {
                             .w(px(width))
                             .when_some(header, |list, header| list.child(header))
                             .children(filter)
-                            .child(div().when(self.title.is_none(), |list| list.pt(px(BOTTOM_INSET))).children(rows))
-                            .when_some(self.ad_text.clone(), |list, ad| {
-                                list.child(div().h(px(BOTTOM_INSET))).child(render_ad(ad, width, cx))
-                            }),
+                            .child(self.list_pane(rows, Some(self.list_height(cx)), cx))
+                            .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
                     ),
                 ),
             )
@@ -1430,12 +1646,35 @@ impl PopupWindow {
         on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
         cx: &mut App,
     ) -> Self {
+        Self::open_window(popup, origin, parent, true, on_close, cx)
+    }
+
+    /// Opens `popup` without taking the focus (`setRequestFocus(false)`): its owner keeps it, hands
+    /// the popup the keys (`ListPopup::key`) and closes it (`close`).
+    pub fn open_unfocused(
+        popup: gpui::Entity<ListPopup>,
+        origin: Point<Pixels>,
+        parent: &Window,
+        on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        Self::open_window(popup, origin, parent, false, on_close, cx)
+    }
+
+    fn open_window(
+        popup: gpui::Entity<ListPopup>,
+        origin: Point<Pixels>,
+        parent: &Window,
+        focus: bool,
+        on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
         popup.update(cx, |popup, _| popup.style.own_window = true);
         let size = popup.read(cx).size_for_window(parent, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
             titlebar: None,
-            focus: true,
+            focus,
             kind: gpui::WindowKind::PopUp,
             is_movable: false,
             is_resizable: false,
@@ -1477,8 +1716,13 @@ impl PopupWindow {
             crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
             root.update(cx, |_, cx| {
                 // Clicking elsewhere closes it (`cancelOnClickOutside`).
+                // The runtime tells a window its state as it opens, which for an unfocused one is
+                // inactive: only one that was active has been left.
+                let mut was_active = focus;
                 cx.observe_window_activation(window, move |_, window, cx| {
-                    if !window.is_window_active() {
+                    if window.is_window_active() {
+                        was_active = true;
+                    } else if was_active {
                         left_close(cx);
                     }
                 })
@@ -1500,6 +1744,11 @@ impl PopupWindow {
 
     pub fn is_open(&self) -> bool {
         self.handle.get().is_some()
+    }
+
+    /// The popup's window, once open.
+    pub fn window(&self) -> Option<gpui::AnyWindowHandle> {
+        self.handle.get().map(Into::into)
     }
 }
 

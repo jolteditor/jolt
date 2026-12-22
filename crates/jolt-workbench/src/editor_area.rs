@@ -1939,7 +1939,9 @@ impl EditorArea {
         let directory = context.and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) });
         let documents = self.cached_documents(cx);
         let area = cx.weak_entity();
-        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, documents, area, query, replace, window, cx));
+        let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
+        let viewed = (self.history.recent.clone(), current.map(|tab| tab.path.clone()));
+        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), directory, open, documents, area, viewed, query, replace, window, cx));
         cx.subscribe_in(&popup, window, |this, _, event, window, cx| {
             // Replace leaves the popup open; everything else closes it.
             let stays = matches!(event, FindEvent::Replace(_, false));
