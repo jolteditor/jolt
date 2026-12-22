@@ -611,22 +611,24 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The Directory scope: its controls, a folder that isn't there, nothing found without
     subdirectories and the link that turns them on.
   - The window's first size and place, its smallest size in both states, and 1000×800.
-  - Moving, every edge and corner, the cursors and remembering across a restart, in Jolt with
-    simulated drags. Not checked: a real mouse (the display was locked), Windows (not compiled),
+  - Moving, every edge and corner, the cursors and remembering across a restart. With a real
+    mouse, to the pixel: moving, the top left corner, the right and bottom edges. Not checked: Windows (not compiled),
     Linux (only `jolt-ui` compiled).
   - Replace in Files opened after a Find window at its smallest: 630 tall, as in IntelliJ on macOS.
   - The Scope scope: its controls, a name cut off, an icon in the box; its list at the top, at the
     end, searched, with nothing found, and the module's list.
-  - Not checked: the lists' shadow and order on screen (the display was locked).
-  - Not checked: the "..." button's native chooser (the display was locked).
-  - Not yet on screen (the display was locked): alerts' window order and focus over the windows
-    they block.
+  - The scope list's and the alert's shadow, rim, corners and level on screen.
+  - The "..." button's chooser opens over the popup, and cancelling keeps the popup. Not checked:
+    choosing a folder in it.
+  - An alert over the popup: a click on the blocked main window brings that above the alert, in
+    both, and Escape still closes the alert.
   - The shortcuts in Jolt only: the reference took no key events with the display locked.
 - **Differs:**
   - Project Files leaves out git-ignored files, as In Project does. IntelliJ leaves out only
     excluded folders.
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
-  - The "..." button opens the system's folder chooser; IntelliJ forces its own.
+  - The "..." button opens the system's folder chooser, where IntelliJ forces its own. It doesn't
+    start at the current folder, and the popup isn't blocked meanwhile.
   - A usage's indent is always left out. IntelliJ shows it in files it has no lexer for.
 - **Missing:**
   - Multiple selection in the results (`MULTIPLE_INTERVAL_SELECTION`), the load-more row and the

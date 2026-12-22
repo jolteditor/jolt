@@ -902,3 +902,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   grows from the second, which replaces the saved size.
 - **Jolt:** `find_files::show` opens such a window at `showUI`'s size on macOS.
 - **Fork:** open it at its minimum size.
+
+### Clicking the main window hides a modal alert
+
+- **IntelliJ:** on macOS, a click on the frame an alert blocks brings the frame above the alert, which
+  keeps the focus but may be covered entirely.
+- **Jolt** does the same.
+- **Fork:** bring the alert back to the front.

@@ -22,6 +22,8 @@ const ZONE: f32 = if cfg!(target_os = "macos") { 8. } else { 4. };
 #[derive(Default)]
 pub struct WindowMouse {
     session: Option<Session>,
+    /// The press a drag of the system's own starts from.
+    press: Option<platform::Press>,
 }
 
 /// `WindowListenerSession`.
@@ -42,18 +44,32 @@ impl WindowMouse {
     }
 
     fn start(&mut self, edge: Option<ResizeEdge>, position: Point<Pixels>, window: &Window) {
-        self.session = platform::bounds(window).map(|bounds| Session { edge, location: on_screen(bounds, position), bounds });
+        self.press = platform::press();
+        self.session = platform::bounds(window).map(|bounds| {
+            let location = self.press.as_ref().and_then(|_| platform::mouse_location()).unwrap_or_else(|| on_screen(bounds, position));
+            Session { edge, location, bounds }
+        });
     }
 
     /// `handleDragEvent`.
     fn drag(&mut self, position: Point<Pixels>, minimum: Size<f32>, window: &Window, cx: &App) {
         let Some(session) = self.session else { return };
-        if session.edge.is_none() && platform::move_with_mouse(window) {
+        if session.edge.is_none() && platform::move_with_mouse(window, self.press.take()) {
             self.session = None;
             return;
         }
         let Some(current) = platform::bounds(window) else { return };
-        let delta = on_screen(current, position) - session.location;
+        // `event.locationOnScreen`: the position in the window is from when the event was made, and
+        // the window may have moved since. GPUI also repeats the last position by itself once the
+        // window has changed, which isn't the mouse moving.
+        let location = match &self.press {
+            Some(_) => match platform::mouse_location() {
+                Some(location) => location,
+                None => return,
+            },
+            None => on_screen(current, position),
+        };
+        let delta = location - session.location;
         let bounds = updated_bounds(session.bounds, session.edge, delta, minimum);
         if bounds != current {
             platform::set_bounds(window, bounds, cx);
@@ -247,7 +263,8 @@ fn updated_bounds(mut bounds: Bounds<f32>, edge: Option<ResizeEdge>, delta: Poin
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
-    use objc2::{class, msg_send, runtime::AnyObject};
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_core_graphics::CGEvent;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
     pub(super) fn bounds(window: &Window) -> Option<Bounds<f32>> {
@@ -269,24 +286,49 @@ mod platform {
             .detach();
     }
 
-    /// `JBR.getWindowMove().startMovingTogetherWithMouse`: the system moves the window, which it can
-    /// for a drag of its own making.
-    pub(super) fn move_with_mouse(window: &Window) -> bool {
-        /// `NSEventTypeLeftMouseDragged`.
-        const LEFT_MOUSE_DRAGGED: usize = 6;
+    /// The mouse down event.
+    pub(super) type Press = Retained<AnyObject>;
+
+    /// `NSEventTypeLeftMouseDown` and `NSEventTypeLeftMouseDragged`.
+    const LEFT_MOUSE_DOWN: usize = 1;
+    const LEFT_MOUSE_DRAGGED: usize = 6;
+
+    /// The event the application is handling, if it is a `kind`; none for the debug port's.
+    fn current_event(kind: usize) -> Option<Retained<AnyObject>> {
         // SAFETY: the application's current event, on the AppKit main thread.
-        let dragged = unsafe {
+        unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let event: *mut AnyObject = msg_send![app, currentEvent];
-            !event.is_null() && {
-                let kind: usize = msg_send![event, type];
-                kind == LEFT_MOUSE_DRAGGED
-            }
-        };
-        if dragged {
-            window.start_window_move();
+            let event: Option<Retained<AnyObject>> = msg_send![app, currentEvent];
+            event.filter(|event| {
+                let own: usize = msg_send![&**event, type];
+                own == kind
+            })
         }
-        dragged
+    }
+
+    pub(super) fn press() -> Option<Press> {
+        current_event(LEFT_MOUSE_DOWN)
+    }
+
+    /// Where the press or drag being handled was on the screen, from the top left.
+    pub(super) fn mouse_location() -> Option<Point<f32>> {
+        let event = current_event(LEFT_MOUSE_DOWN).or_else(|| current_event(LEFT_MOUSE_DRAGGED))?;
+        // SAFETY: a method without arguments, on the AppKit main thread.
+        let event: Option<Retained<CGEvent>> = unsafe { msg_send![&*event, CGEvent] };
+        let location = CGEvent::location(event.as_deref());
+        event.map(|_| point(location.x as f32, location.y as f32))
+    }
+
+    /// `JBR.getWindowMove().startMovingTogetherWithMouse`: the system moves the window, which it can
+    /// for a drag of its own making, from where the mouse was pressed.
+    pub(super) fn move_with_mouse(window: &Window, press: Option<Press>) -> bool {
+        let (Some(press), Some(_)) = (press, current_event(LEFT_MOUSE_DRAGGED)) else { return false };
+        let Some(native) = crate::drag_image::native_window(window) else { return false };
+        // SAFETY: the event is the press on this window, on the AppKit main thread.
+        unsafe {
+            let _: () = msg_send![&*native, performWindowDragWithEvent: &*press];
+        }
+        true
     }
 
     pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge) -> bool {
@@ -299,6 +341,17 @@ mod platform {
     use super::*;
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    pub(super) type Press = ();
+
+    pub(super) fn press() -> Option<Press> {
+        None
+    }
+
+    /// The position in the window is current here.
+    pub(super) fn mouse_location() -> Option<Point<f32>> {
+        None
+    }
 
     pub(super) fn bounds(window: &Window) -> Option<Bounds<f32>> {
         let hwnd = crate::drag_image::native_window(window)?;
@@ -337,7 +390,7 @@ mod platform {
             .detach();
     }
 
-    pub(super) fn move_with_mouse(_: &Window) -> bool {
+    pub(super) fn move_with_mouse(_: &Window, _: Option<Press>) -> bool {
         false
     }
 
@@ -351,13 +404,24 @@ mod platform {
 mod platform {
     use super::*;
 
+    pub(super) type Press = ();
+
+    pub(super) fn press() -> Option<Press> {
+        None
+    }
+
+    /// The position in the window is current here.
+    pub(super) fn mouse_location() -> Option<Point<f32>> {
+        None
+    }
+
     pub(super) fn bounds(window: &Window) -> Option<Bounds<f32>> {
         Some(window.bounds().map(f32::from))
     }
 
     pub(super) fn set_bounds(_: &Window, _: Bounds<f32>, _: &App) {}
 
-    pub(super) fn move_with_mouse(window: &Window) -> bool {
+    pub(super) fn move_with_mouse(window: &Window, _: Option<Press>) -> bool {
         window.start_window_move();
         true
     }
