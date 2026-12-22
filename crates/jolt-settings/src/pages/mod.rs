@@ -127,7 +127,8 @@ impl Page {
             Self::Tabs(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Font(_) | Self::Keymap(_) | Self::DefaultExclusions(_) => {}
+            Self::Keymap(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::Font(_) | Self::DefaultExclusions(_) => {}
         }
     }
 

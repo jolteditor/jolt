@@ -14,6 +14,7 @@ pub use keymap::{Keymaps, Overrides};
 pub mod recent_projects;
 pub mod registry;
 mod search;
+mod shortcut_filtering_panel;
 mod shortcut_text_field;
 mod spotlight;
 mod storage;

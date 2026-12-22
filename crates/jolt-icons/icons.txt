@@ -205,3 +205,9 @@ platform/vcs-impl/resources/icons/CommitInline.svg
 
 # The Paths filter's recent paths (`PlatformIcons.CHECK_ICON_SMALL`)
 platform/icons/src/expui/actions/checked.svg
+
+# The keymap settings (AllIcons.Actions.ShortcutFilter and Cancel, General.ShowWarning and Mouse)
+platform/icons/src/expui/actions/shortcutFilter.svg
+platform/icons/src/expui/general/close.svg
+platform/icons/src/expui/status/warningOutline.svg
+platform/icons/src/general/mouse.svg

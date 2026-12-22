@@ -804,7 +804,7 @@ impl BranchesPopup {
                     this.user_expanded.remove(node);
                 }
             }
-            TreeEvent::SelectionChanged(_) | TreeEvent::ContextMenu { .. } => {}
+            TreeEvent::SelectionChanged(_) | TreeEvent::ContextMenu { .. } | TreeEvent::Entered(_) => {}
         })
         .detach();
         let search = cx.new(TextField::new);

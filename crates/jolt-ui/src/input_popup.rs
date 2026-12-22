@@ -64,6 +64,8 @@ pub struct InputPopup {
     live: bool,
     validate: Validator,
     _subscription: Subscription,
+    /// Where the popup last rendered, for the hint to follow it.
+    window_bounds: Option<Bounds<gpui::Pixels>>,
 }
 
 impl EventEmitter<InputPopupEvent> for InputPopup {}
@@ -100,6 +102,7 @@ impl InputPopup {
             live,
             validate: Box::new(validate),
             _subscription: subscription,
+            window_bounds: None,
         }
     }
 
@@ -154,88 +157,32 @@ pub fn show(popup: Entity<InputPopup>, parent: &mut Window, cx: &mut App) {
     if let Some(display) = parent.display(cx) {
         crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
     }
-    let options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        focus: true,
-        kind: gpui::WindowKind::PopUp,
-        is_movable: true,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: gpui::WindowBackgroundAppearance::Transparent,
-        ..Default::default()
+    // The hint goes with the popup, and keeps its place over the field as the title is dragged.
+    popup.update(cx, |popup, cx| {
+        let hint = popup.hint.clone();
+        cx.subscribe_self(move |_, _: &InputPopupEvent, cx| hint.close(cx)).detach();
+    });
+    let shown = crate::component_popup::ComponentPopup {
+        bounds,
+        stays_when_inactive: true,
+        dismissed: || InputPopupEvent::Dismissed,
+        closes: |_| true,
     };
-    // Coming back to the app by a click on the owner is a click outside too.
-    popup.update(cx, |_, cx| {
-        cx.observe_window_activation(parent, |_, window, cx| {
-            if window.is_window_active() {
-                cx.emit(InputPopupEvent::Dismissed);
-            }
-        })
-        .detach();
-    });
-    let owned = std::cell::Cell::new(Some(crate::popup_window::Owned::by(parent)));
-    let shown: std::rc::Rc<std::cell::Cell<Option<gpui::AnyWindowHandle>>> = Default::default();
-    let answered = std::rc::Rc::new(std::cell::Cell::new(false));
-    let (window, closed) = (shown.clone(), answered.clone());
-    cx.subscribe(&popup, move |popup, _, cx| {
-        owned.take();
-        closed.set(true);
-        popup.read(cx).hint.clone().close(cx);
-        if let Some(window) = window.take() {
-            cx.defer(move |cx| _ = window.update(cx, |_, window, _| window.remove_window()));
-        }
-    })
-    .detach();
-    let task = cx.open_window(options, move |window, cx| {
-        // A heavyweight popup (`AbstractPopup.show`), showing the default border.
-        let border = crate::popup_window::default_border(cx);
-        crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
-        crate::popup_window::normal_level(window);
-        popup.update(cx, |_, cx| {
-            cx.observe_window_activation(window, |_, window, cx| {
-                if window.is_window_active() {
-                    return;
-                }
-                // Which window is active is known once the activation settles.
-                let own = window.window_handle();
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
-                    this.update(cx, |_, cx| {
-                        let left = own.update(cx, |_, window, _| !window.is_window_active()).unwrap_or(false);
-                        if left && cx.active_window().is_some() {
-                            cx.emit(InputPopupEvent::Dismissed);
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            })
-            .detach();
-            // The hint keeps its place over the field as the title is dragged.
-            cx.observe_window_bounds(window, |this, _, cx| {
-                this.hint.close(cx);
-                cx.notify();
-            })
-            .detach();
-        });
-        let focus = popup.focus_handle(cx);
-        window.focus(&focus, cx);
-        popup
-    });
-    cx.spawn(async move |cx| {
-        let Ok(window) = task.await else { return };
-        if answered.get() {
-            cx.update(|cx| _ = window.update(cx, |_, window, _| window.remove_window()));
-        } else {
-            shown.set(Some(window.into()));
-        }
-    })
-    .detach();
+    crate::component_popup::show(popup, shown, parent, cx);
 }
 
 impl Render for InputPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.window_bounds.is_none() {
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if this.window_bounds.replace(window.bounds()) != Some(window.bounds()) {
+                    this.hint.close(cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.window_bounds = Some(window.bounds());
+        }
         let size = self.size(window, cx);
         let focused = self.field.read(cx).has_focus(window);
         let theme = cx.theme();

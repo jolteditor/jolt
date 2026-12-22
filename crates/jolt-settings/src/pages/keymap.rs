@@ -2,200 +2,897 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/KeymapPanel.java
 // - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/KeymapPanelUi.java
+// - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/KeymapSelector.java
+// - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/ActionsTree.java
+// - platform/platform-impl/src/com/intellij/openapi/keymap/impl/ui/ActionsTreeUtil.java
+// - platform/platform-impl/src/com/intellij/packageDependencies/ui/TreeExpansionMonitor.java
 
-use crate::form::{COMPONENT_GAP, DEFAULT_GAP, SMALL_ROW_GAP};
-use crate::keymap::{Keymaps, Overrides};
-use gpui::{App, AppContext as _, Context, Entity, Render, SharedString, Window, div, prelude::*, px, uniform_list};
-use jolt_actions::{ActionSystem, MAC_KEYMAP, strip_mnemonic};
-use jolt_ui::{
-    ActiveTheme,
-    button::Button,
-    search_field::SearchFieldWithExtension,
-    text_field::{TextField, TextFieldEvent},
-    tree::TreeLayout,
-};
+//! The Keymap page: the actions as a tree of their groups with their shortcuts, a filter by text
+//! or by shortcut, and an action's shortcuts added, removed and reset from its popup.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point, px,
+};
+use jolt_actions::{ActionDef, ActionSystem, Group, MAC_KEYMAP, Node, Shortcut, ShortcutRestrictions};
+use jolt_ui::colored_text::{ColoredCell, Fragment, fragments_width};
+use jolt_ui::combo_box::ComboBox;
+use jolt_ui::field_extensions::Extension;
+use jolt_ui::form::BorderedField;
+use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::link_label::LinkLabel;
+use jolt_ui::list_popup::from_menu;
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem, mac_shortcut_keys, mac_shortcut_text};
+use jolt_ui::shortcut_text::{ShortcutKeys, ShortcutsCell};
+use jolt_ui::text_field::{TextField, TextFieldEvent};
+use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, action_toolbar};
+
+use crate::keyboard_shortcut_dialog::message;
+use crate::keymap::{Keymaps, Overrides, shortcut_text, strokes};
+use crate::search::{is_component_highlighted, marked_ranges};
+use crate::shortcut_filtering_panel::{FilteringEvent, ShortcutFilteringPanel};
+
+/// The page's margin (`ConfigurableCardPanel`: `(11, 16, 16, 16)`).
+const TOP: f32 = 11.;
+const SIDE: f32 = 16.;
+const BOTTOM: f32 = 16.;
+/// `SimpleSchemesPanel`: the scheme combo box's width and height, the gaps before the help label
+/// (`ContextHelpLabel`'s left inset) and the toolbar, and its height.
+const COMBO_WIDTH: f32 = 200.;
+const COMBO_ROW: f32 = 34.;
+const HELP_LEFT: f32 = 6.;
+const HELP_ICON: f32 = 16.;
+const AFTER_HELP: f32 = 4.;
+/// `KeymapSelector.createTopComponent`: the gaps above, before and below the link, and an
+/// `ActionLink`'s focus inset.
+const LINK_TOP: f32 = 5.;
+const LINK_LEFT: f32 = 2. + 1.;
+const LINK_BOTTOM: f32 = 12.;
+/// The separator under the schemes (`JSeparator`): its height, and its line's place in it.
+const SEPARATOR_HEIGHT: f32 = 3.;
+/// The toolbars' height (`DarculaTextBorder`'s field, which is taller).
+const TOOLBAR_HEIGHT: f32 = 34.;
+/// `FlowLayout(LEFT, 0, 5)`: the system shortcuts' conflicts panel while it is empty.
+const CONFLICTS_GAP: f32 = 5.;
+/// The tree's scroll pane's border.
+const BORDER: f32 = 1.;
+/// `EmptyIcon.ICON_18`: an action's icon slot.
+const ICON_SLOT: f32 = 18.;
+/// `FilterComponent.onChange` and `KeymapPanelUi`'s own alarm after it.
+const CHANGE_DELAY: Duration = Duration::from_millis(100);
+const FILTER_DELAY: Duration = Duration::from_millis(300);
+/// The separator between a node's names in its path (`Group.SETTINGS_GROUP_SEPARATOR`).
+const PATH_SEPARATOR: &str = " | ";
+/// `JBColor.gray`.
+const GRAY: u32 = 0x808080;
+
+const FOLDER: &str = "expui/nodes/folder.svg";
+const IDE_BUNDLE: &str = "messages.IdeBundle";
+
+/// The entries of an action's popup.
+const ADD_KEYBOARD: &str = "add.keyboard.shortcut";
+const ADD_MOUSE: &str = "add.mouse.shortcut";
+const ADD_ABBREVIATION: &str = "add.abbreviation";
+const REMOVE: &str = "remove.";
+const REMOVE_ALL: &str = "remove.all";
+const RESET: &str = "reset";
+
+/// What a row shows of its node.
+#[derive(Clone, Debug, Default)]
+struct RowData {
+    separator: bool,
+    /// The action's id, or the group's if it has one (`getSelectedActionId`).
+    id: Option<String>,
+    group: bool,
+    text: SharedString,
+    icon: Option<SharedString>,
+    /// `isShortcutCustomized`, `areGroupShortcutsCustomized`.
+    changed: bool,
+    /// The action whose shortcuts it takes: its id and text.
+    bound: Option<(String, SharedString)>,
+    description: Option<SharedString>,
+    shortcuts: Vec<ShortcutKeys>,
+}
+
+/// The tree's nodes by their paths, which the renderer reads.
+#[derive(Default)]
+struct Model {
+    rows: HashMap<String, RowData>,
+    filter: String,
+}
+
+/// Builds the tree of nodes and their rows.
+struct ModelBuilder<'a> {
+    system: &'a ActionSystem,
+    edits: &'a Overrides,
+    bindings: HashMap<&'a str, &'a str>,
+    rows: HashMap<String, RowData>,
+}
+
+impl ModelBuilder<'_> {
+    fn action_text(&self, id: &str) -> SharedString {
+        self.system.action_name(id).into()
+    }
+
+    fn shortcuts(&self, id: &str) -> Vec<ShortcutKeys> {
+        self.system.keymap.shortcuts(id).iter().map(|shortcut| mac_shortcut_keys(&strokes(shortcut))).collect()
+    }
+
+    fn action(&self, id: &str) -> RowData {
+        let def = self.system.registry.get(id);
+        let bound = (!self.system.own.lists(id)).then(|| self.bindings.get(id)).flatten();
+        RowData {
+            separator: false,
+            id: Some(id.to_owned()),
+            group: false,
+            text: self.action_text(id),
+            icon: def.and_then(|def| def.icon.as_deref()).and_then(jolt_icons::action_icon).map(SharedString::from),
+            changed: self.edits.0.contains_key(id),
+            bound: bound.filter(|id| self.system.registry.get(id).is_some()).map(|id| ((*id).to_owned(), self.action_text(id))),
+            description: def.and_then(|def| def.description.clone()).filter(|text| !text.is_empty()).map(SharedString::from),
+            shortcuts: self.shortcuts(id),
+        }
+    }
+
+    /// The nodes of a group's children under `path`, and whether any is customized.
+    fn children(&mut self, group: &Group, path: &str) -> (Vec<TreeNode<String>>, bool) {
+        let mut nodes = Vec::new();
+        let mut changed = false;
+        for (index, child) in group.children.iter().enumerate() {
+            let name = match child {
+                Node::Separator => format!("\u{0}{index}"),
+                Node::Action(id) => id.clone(),
+                Node::Group(group) => group.id.clone().unwrap_or_else(|| group.name.clone()),
+            };
+            let mut id = if path.is_empty() { name } else { format!("{path}{PATH_SEPARATOR}{name}") };
+            // The same action twice in a group.
+            if self.rows.contains_key(&id) {
+                id = format!("{id}\u{0}{index}");
+            }
+            let (data, node) = match child {
+                Node::Separator => (RowData { separator: true, ..RowData::default() }, TreeNode::leaf(id.clone())),
+                Node::Action(action) => (self.action(action), TreeNode::leaf(id.clone())),
+                Node::Group(group) => {
+                    let (children, any) = self.children(group, &id);
+                    let data = RowData {
+                        id: group.id.clone(),
+                        group: true,
+                        text: group.name.clone().into(),
+                        icon: Some(FOLDER.into()),
+                        changed: any || group.id.as_ref().is_some_and(|id| self.edits.0.contains_key(id)),
+                        shortcuts: group.id.as_deref().map(|id| self.shortcuts(id)).unwrap_or_default(),
+                        ..RowData::default()
+                    };
+                    let leaf = children.is_empty();
+                    (data, TreeNode { id: id.clone(), leaf, children })
+                }
+            };
+            changed |= data.changed;
+            self.rows.insert(id, data);
+            nodes.push(node);
+        }
+        (nodes, changed)
+    }
+}
+
+/// `ActionsTreeUtil.createActionFilter`: whether an action's text, description or id answers the
+/// filter.
+fn answers(def: &ActionDef, name: &str, filter: &str, force: bool) -> bool {
+    let test = |text: &str| is_component_highlighted(text, filter, force) || text.to_lowercase().contains(&filter.to_lowercase());
+    test(name) || def.description.as_deref().is_some_and(test) || test(&def.id)
+}
+
+/// `Shortcut.startsWith`.
+fn starts_with(shortcut: &Shortcut, start: &Shortcut) -> bool {
+    shortcut.first == start.first && (start.second.is_none() || shortcut.second == start.second)
+}
+
+/// `ActionsTree.reset`'s tree: with a text, the actions that have all its words, or if none has,
+/// any of them; else with a shortcut, those that have one starting with it.
+fn filtered_group(system: &ActionSystem, filter: &str, shortcut: Option<&Shortcut>) -> Group {
+    if !filter.is_empty() {
+        let tree = |force: bool| {
+            let accepts = |def: &ActionDef| answers(def, &system.action_name(&def.id), filter, force);
+            system.filtered_main_group(&accepts, &|name| is_component_highlighted(name, filter, force))
+        };
+        let tree_of_all = tree(true);
+        return if tree_of_all.has_ids() { tree_of_all } else { tree(false) };
+    }
+    match shortcut {
+        Some(start) => {
+            let accepts = |def: &ActionDef| system.keymap.shortcuts(&def.id).iter().any(|shortcut| starts_with(shortcut, start));
+            system.filtered_main_group(&accepts, &|_| false)
+        }
+        None => system.main_group(),
+    }
+}
+
+/// `TreeExpansionMonitor`: what the user expanded and selected, brought back once a filter is gone.
+/// It knows a node by its instance, so collapsing one forgets only what was expanded since the tree
+/// was last built.
+#[derive(Default)]
+struct ExpansionMonitor {
+    expanded: HashSet<(u64, String)>,
+    /// The tree's build.
+    build: u64,
+    selection: Option<String>,
+}
+
+impl ExpansionMonitor {
+    fn expand(&mut self, ids: impl IntoIterator<Item = String>) {
+        let build = self.build;
+        self.expanded.extend(ids.into_iter().map(|id| (build, id)));
+    }
+
+    fn collapse(&mut self, id: &str) {
+        let below = format!("{id}{PATH_SEPARATOR}");
+        self.expanded.retain(|(build, other)| *build != self.build || (other != id && !other.starts_with(&below)));
+    }
+}
 
 pub struct KeymapPage {
     bundled: Rc<ActionSystem>,
-    names: Vec<(String, String)>,
-    selected: Option<String>,
     edits: Overrides,
+    model: Rc<RefCell<Model>>,
+    tree: Entity<Tree<String>>,
+    monitor: ExpansionMonitor,
+    /// While not 0 the monitor remembers nothing (`freeze`).
+    frozen: usize,
+    schemes: Entity<ComboBox>,
     filter: Entity<TextField>,
-    status: SharedString,
+    /// The filter the tree shows (`myFilter`).
+    applied_filter: String,
+    /// Bumped by each change, which replaces a filtering that waits.
+    filter_request: u64,
+    filtering: Entity<ShortcutFilteringPanel>,
+    menu: ContextMenu,
+    width: f32,
+    bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
+
+fn ide_message(key: &str, args: &[&str], cx: &App) -> SharedString {
+    ActionTexts::message(IDE_BUNDLE, key, args, cx).unwrap_or_default()
+}
+
 impl KeymapPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let bundled = cx.try_global::<Keymaps>().map(|keymaps| keymaps.bundled.clone());
-        let system = bundled.unwrap_or_else(|| ActionSystem::load_bundled(MAC_KEYMAP).into());
-        let mut ids: Vec<_> = system.keymap.action_ids().chain(jolt_editor::ACTIONS.iter().copied()).collect();
-        ids.extend([
-            "RecentLocations",
-            "ShowBookmarks",
-            "SplitVertically",
-            "SplitHorizontally",
-            "PinActiveEditorTab",
-            "SaveAll",
-            "ReopenClosedTab",
-            "ToggleBookmark",
-        ]);
-        ids.sort_unstable();
-        ids.dedup();
-        let mut names: Vec<_> = ids
-            .into_iter()
-            .map(|id| {
-                let label = system
-                    .registry
-                    .get(id)
-                    .and_then(|def| def.text.as_deref())
-                    .map(strip_mnemonic)
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| id.to_owned());
-                (label, id.to_owned())
-            })
-            .collect();
-        names.sort_by_cached_key(|entry| entry.0.to_lowercase());
-        let filter = cx.new(TextField::new);
-        cx.subscribe(&filter, |this, _, _: &TextFieldEvent, cx| {
-            this.selected = None;
-            this.status = "".into();
-            cx.notify();
+        let bundled = bundled.unwrap_or_else(|| ActionSystem::load_bundled(MAC_KEYMAP).into());
+        let model: Rc<RefCell<Model>> = Default::default();
+        let page = cx.weak_entity();
+        let tree = cx.new(|cx| {
+            let layout = TreeLayout::from_theme(cx);
+            let (cells, widths, enter) = (model.clone(), model.clone(), model.clone());
+            let inherited = ide_message("uses.shortcut.of", &[], cx);
+            let label = inherited.clone();
+            let mut tree = Tree::new(layout, move |row, state, _, cx| render_row(&cells.borrow(), &page, row, state, &label, cx), cx);
+            tree.set_shrinking_rows(move |row, window, cx| {
+                let model = widths.borrow();
+                let Some(data) = model.rows.get(&row.id).filter(|row| !row.separator) else { return 0. };
+                let height = TreeLayout::from_theme(cx).row_height;
+                shortcuts_cell(data, &model.filter, &inherited, false, false, height, cx).preferred_width(window, cx)
+            });
+            // `EditShortcutAction`, registered on the tree with Enter while an id is selected.
+            tree.set_enter_rows(move |id| enter.borrow().rows.get(id).is_some_and(|row| row.id.is_some()));
+            tree
+        });
+        cx.subscribe(&tree, |this, _, event: &TreeEvent<String>, cx| match event {
+            TreeEvent::ExpansionChanged(id) if this.frozen == 0 => this.remember_expansion(id, cx),
+            TreeEvent::SelectionChanged(id) => {
+                if this.frozen == 0 {
+                    this.monitor.selection = id.clone();
+                }
+                cx.notify();
+            }
+            _ => {}
         })
         .detach();
-        Self {
-            bundled: system,
-            names,
-            selected: None,
+        let filter = cx.new(TextField::new);
+        cx.subscribe(&filter, |this, _, _: &TextFieldEvent, cx| this.request_filter(CHANGE_DELAY + FILTER_DELAY, cx)).detach();
+        let filtering = cx.new(ShortcutFilteringPanel::new);
+        cx.subscribe(&filtering, |this, _, event: &FilteringEvent, cx| {
+            if matches!(event, FilteringEvent::Changed) {
+                this.filter_by_shortcut(cx);
+            }
+        })
+        .detach();
+        let schemes = cx.new(|cx| {
+            // `DefaultKeymap.getKeymapPresentableName`.
+            let mut combo = ComboBox::new(vec!["macOS".into()], 0, cx);
+            combo.set_width(COMBO_WIDTH);
+            combo
+        });
+        let mut page = Self {
+            bundled,
             edits: cx.try_global::<Overrides>().cloned().unwrap_or_default(),
+            model,
+            tree,
+            monitor: ExpansionMonitor::default(),
+            frozen: 0,
+            schemes,
             filter,
-            status: "".into(),
-        }
+            applied_filter: String::new(),
+            filter_request: 0,
+            filtering,
+            menu: ContextMenu::default(),
+            width: 0.,
+            bounds: Default::default(),
+        };
+        page.reset_tree(cx);
+        page
     }
+
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
+    }
+
     pub fn is_modified(&self, cx: &App) -> bool {
         self.edits != cx.try_global::<Overrides>().cloned().unwrap_or_default()
     }
+
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         cx.set_global(self.edits.clone());
         cx.notify();
     }
+
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.edits = cx.try_global::<Overrides>().cloned().unwrap_or_default();
-        self.status = "".into();
+        self.reset_tree(cx);
+    }
+
+    /// `ActionsTree.reset`: the tree of what the filters take, keeping what was expanded and
+    /// selected; with nothing selected, the first row.
+    fn reset_tree(&mut self, cx: &mut Context<Self>) {
+        self.build_tree(cx);
+        // The monitor isn't frozen, and hears the expanded nodes expand again (`PathsKeeper`).
+        let model = self.model.borrow();
+        let expanded = self.tree.read(cx).expanded().iter().filter(|id| model.rows.contains_key(*id)).cloned();
+        self.monitor.expand(expanded);
+    }
+
+    /// [`Self::reset_tree`] while the monitor is frozen.
+    fn build_tree(&mut self, cx: &mut Context<Self>) {
+        self.monitor.build += 1;
+        let system = self.edits.applied_to(&self.bundled);
+        let shortcut = self.filtering.read(cx).shortcut().cloned();
+        let group = filtered_group(&system, &self.applied_filter, shortcut.as_ref());
+        let bindings = system.registry.shortcut_bindings.iter().map(|(action, source)| (action.as_str(), source.as_str())).collect();
+        let mut builder = ModelBuilder { system: &system, edits: &self.edits, bindings, rows: HashMap::new() };
+        let (roots, _) = builder.children(&group, "");
+        let rows = builder.rows;
+        *self.model.borrow_mut() = Model { rows, filter: self.applied_filter.clone() };
+        self.tree.update(cx, |tree, cx| tree.set_roots(roots, cx));
+        // `PathsKeeper.restorePaths`: what was selected, shown, or else the first row.
+        let selected = self.tree.read(cx).selected().cloned();
+        self.tree.update(cx, |tree, cx| match selected {
+            Some(selected) => tree.select_path(selected, cx),
+            None => {
+                let first = tree.rows().first().map(|row| row.id.clone());
+                tree.select(first, cx);
+            }
+        });
         cx.notify();
     }
-    /// The Add Keyboard Shortcut dialog, for the selected action.
-    fn add_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.clone() else { return };
+
+    /// Freezes the monitor until what the tree tells of the changes made now has been heard.
+    fn freeze(&mut self, cx: &mut Context<Self>) {
+        self.frozen += 1;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| _ = this.update(cx, |this, _| this.frozen -= 1));
+    }
+
+    fn remember_expansion(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.tree.read(cx).is_expanded(&id.to_owned()) {
+            self.monitor.expand([id.to_owned()]);
+        } else {
+            self.monitor.collapse(id);
+        }
+    }
+
+    /// `TreeExpansionMonitor.restore`, over a collapsed or an expanded tree.
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        self.freeze(cx);
+        let model = self.model.borrow();
+        let mut expanded: Vec<String> =
+            self.monitor.expanded.iter().map(|(_, id)| id).filter(|id| model.rows.contains_key(*id)).cloned().collect();
+        let selection = self.monitor.selection.clone().filter(|id| model.rows.contains_key(id));
+        drop(model);
+        // A `JTree` shows what is selected (`expandsSelectedPaths`).
+        if let Some(id) = &selection {
+            expanded.extend(id.match_indices(PATH_SEPARATOR).map(|(end, _)| id[..end].to_owned()));
+        }
+        self.tree.update(cx, |tree, cx| tree.expand_all_of(expanded, cx));
+        if let Some(id) = selection {
+            self.tree.update(cx, |tree, cx| tree.select_path_centered(id, cx));
+        }
+    }
+
+    fn request_filter(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.filter_request += 1;
+        let request = self.filter_request;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                if this.filter_request == request {
+                    this.apply_filter(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `FilterComponent.filter`.
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        self.freeze(cx);
+        self.filtering.update(cx, |panel, cx| panel.clear(cx));
+        self.applied_filter = self.filter.read(cx).text().to_owned();
+        self.build_tree(cx);
+        if self.applied_filter.is_empty() {
+            self.tree.update(cx, |tree, cx| tree.collapse_all(cx));
+            self.restore(cx);
+        } else {
+            self.tree.update(cx, |tree, cx| tree.expand_all(cx));
+        }
+    }
+
+    /// `filterTreeByShortcut`.
+    fn filter_by_shortcut(&mut self, cx: &mut Context<Self>) {
+        self.freeze(cx);
+        self.build_tree(cx);
+        self.tree.update(cx, |tree, cx| tree.expand_all(cx));
+        self.restore(cx);
+    }
+
+    /// `FindByShortcutAction`.
+    fn find_by_shortcut(&mut self, button: &Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.filter.read(cx).text().is_empty() {
+            self.filter.update(cx, |field, cx| field.set_text("", cx));
+        }
+        self.reset_tree(cx);
+        // The toolbar, whose first button this is.
+        let toolbar = Bounds::new(
+            point(button.left() - px(action_toolbar::INSET_X), button.top() - px((TOOLBAR_HEIGHT - action_toolbar::BUTTON_HEIGHT) / 2.)),
+            gpui::size(px(right_toolbar_width()), px(TOOLBAR_HEIGHT)),
+        );
+        ShortcutFilteringPanel::show(&self.filtering.clone(), toolbar, window, cx);
+    }
+
+    /// `ClearFilteringAction`.
+    fn clear_filtering(&mut self, cx: &mut Context<Self>) {
+        self.freeze(cx);
+        self.filtering.update(cx, |panel, cx| panel.clear(cx));
+        self.applied_filter = String::new();
+        self.build_tree(cx);
+        self.tree.update(cx, |tree, cx| tree.collapse_all(cx));
+        self.restore(cx);
+    }
+
+    fn expand_all(&mut self, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.expand_all(cx));
+        let model = self.model.borrow();
+        self.monitor.expand(model.rows.iter().filter(|(_, row)| row.group).map(|(id, _)| id.clone()));
+    }
+
+    fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.collapse_to_top(cx));
+        let expanded = self.tree.read(cx).expanded().clone();
+        let build = self.monitor.build;
+        self.monitor.expanded.retain(|(of, id)| *of != build || expanded.contains(id));
+    }
+
+    /// `ActionsTree.selectAction`: the action where it first is in the tree, in view.
+    fn select_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        fn path_to(nodes: &[TreeNode<String>], model: &Model, id: &str, path: &mut Vec<String>) -> bool {
+            nodes.iter().any(|node| {
+                path.push(node.id.clone());
+                let found =
+                    model.rows.get(&node.id).is_some_and(|row| row.id.as_deref() == Some(id)) || path_to(&node.children, model, id, path);
+                if !found {
+                    path.pop();
+                }
+                found
+            })
+        }
+        let mut path = Vec::new();
+        if !path_to(self.tree.read(cx).roots(), &self.model.borrow(), id, &mut path) {
+            return;
+        }
+        let Some(target) = path.pop() else { return };
+        self.monitor.expand(path.iter().cloned());
+        self.tree.update(cx, |tree, cx| {
+            tree.expand_all_of(path, cx);
+            tree.select_path_centered(target, cx);
+        });
+        let focus = self.tree.focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn selected(&self, cx: &App) -> Option<RowData> {
+        self.model.borrow().rows.get(self.tree.read(cx).selected()?).cloned()
+    }
+
+    fn selected_id(&self, cx: &App) -> Option<String> {
+        self.selected(cx)?.id
+    }
+
+    /// `createEditActionGroup`.
+    fn edit_entries(&self, id: &str, cx: &App) -> Vec<MenuEntry> {
+        let restrictions = ShortcutRestrictions::for_action(id);
+        let text = |key: &str, args: &[&str]| ide_message(key, args, cx);
+        let item = |id: &str, text: SharedString| MenuEntry::Item(MenuItem::new(id.to_owned(), text));
+        let unported = |id: &str, text: SharedString| MenuEntry::Item(MenuItem { unported: true, ..MenuItem::new(id.to_owned(), text) });
+        let mut entries = Vec::new();
+        if restrictions.allow_keyboard_shortcut {
+            entries.push(item(ADD_KEYBOARD, text("action.Anonymous.text.add.keyboard.shortcut", &[])));
+        }
+        if restrictions.allow_mouse_shortcut {
+            entries.push(unported(ADD_MOUSE, text("action.Anonymous.text.add.mouse.shortcut", &[])));
+        }
+        if restrictions.allow_abbreviation {
+            entries.push(unported(ADD_ABBREVIATION, text("action.Anonymous.text.add.abbreviation", &[])));
+        }
+        entries.push(MenuEntry::Separator);
+        let system = self.edits.applied_to(&self.bundled);
+        let shortcuts = system.keymap.shortcuts(id);
+        for (index, shortcut) in shortcuts.iter().enumerate() {
+            entries.push(item(&format!("{REMOVE}{index}"), text("action.text.remove.0", &[&shortcut_text(shortcut)])));
+        }
+        let (remove_all, reset) = (shortcuts.len() > 2, self.edits.0.contains_key(id));
+        if remove_all || reset {
+            entries.push(MenuEntry::Separator);
+        }
+        if remove_all {
+            entries.push(item(REMOVE_ALL, text("action.text.remove.all.shortcuts", &[])));
+        }
+        if reset {
+            entries.push(item(RESET, text("action.Anonymous.text.reset.shortcuts", &[])));
+        }
+        jolt_ui::popup_menu::present(entries, &|_| true)
+    }
+
+    fn choose(&mut self, action: &str, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match choice {
+            ADD_KEYBOARD => return self.add_shortcut(action, window, cx),
+            REMOVE_ALL => self.edits.set(action, Vec::new(), &self.bundled),
+            RESET => _ = self.edits.0.remove(action),
+            choice => {
+                let Some(index) = choice.strip_prefix(REMOVE).and_then(|index| index.parse::<usize>().ok()) else { return };
+                let shortcut = self.edits.applied_to(&self.bundled).keymap.shortcuts(action).get(index).cloned();
+                let Some(shortcut) = shortcut else { return };
+                self.edits.remove_from_action(action, &shortcut, &self.bundled);
+            }
+        }
+        self.reset_tree(cx);
+    }
+
+    /// The Add Keyboard Shortcut dialog.
+    fn add_shortcut(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let apply = move |edits: Overrides, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.edits = edits;
-                cx.notify();
+                this.reset_tree(cx);
             })
             .ok();
         };
-        crate::keymap::add_keyboard_shortcut(&id, self.edits.clone(), self.bundled.clone(), window, apply, cx);
+        crate::keymap::add_keyboard_shortcut(action, self.edits.clone(), self.bundled.clone(), window, apply, cx);
     }
-}
-impl Render for KeymapPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let border = theme.color_or("Component.borderColor", 0x393B40);
-        let selected = theme.color_or("Tree.selectionBackground", 0x2E436E);
-        let row_height = TreeLayout::from_theme(cx).row_height;
-        let map = self.edits.applied_to(&self.bundled).keymap;
-        let query = self.filter.read(cx).text().to_lowercase();
-        let rows: Vec<_> = self
-            .names
-            .iter()
-            .filter(|(label, id)| label.to_lowercase().contains(&query) || id.to_lowercase().contains(&query))
-            .cloned()
-            .collect();
-        let available = self.selected.is_some();
-        let edited = self.selected.as_ref().is_some_and(|id| self.edits.0.contains_key(id));
-        let list = uniform_list(
-            "keymap-actions",
-            rows.len(),
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|i| {
-                        let (name, id) = rows[i].clone();
-                        let label = map
-                            .shortcuts(&id)
-                            .iter()
-                            .map(|s| {
-                                let strokes: Vec<_> = std::iter::once(&s.first)
-                                    .chain(s.second.as_ref())
-                                    .map(|k| (k.ctrl, k.alt, k.shift, k.meta, k.key.as_str()))
-                                    .collect();
-                                jolt_ui::popup_menu::mac_shortcut_text(&strokes)
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        div()
-                            .id(("binding", i))
-                            .w_full()
-                            .gap(px(DEFAULT_GAP))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(DEFAULT_GAP))
-                            .h(px(row_height))
-                            .whitespace_nowrap()
-                            .when(this.selected.as_ref() == Some(&id), |d| d.bg(selected))
-                            .child(div().flex_1().min_w_0().overflow_hidden().child(name))
-                            .child(label)
-                            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                                this.selected = Some(id.clone());
-                                this.status = id.clone().into();
-                                if ev.click_count() == 2 {
-                                    this.add_shortcut(window, cx);
-                                }
-                                cx.notify();
-                            }))
-                    })
-                    .collect()
-            }),
-        )
-        .size_full();
+
+    /// `editSelection`: the action's popup, at the mouse or, from the keyboard or the button, in the
+    /// middle of the page (`showInBestPositionFor` the page, not its tree).
+    fn show_popup(&mut self, position: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.selected_id(cx) else { return };
+        let bounds = self.bounds.get();
+        let half = |length: Pixels| px((f32::from(length) / 2.).floor());
+        let position = position.unwrap_or(bounds.origin + point(half(bounds.size.width), half(bounds.size.height)));
+        let entries = from_menu(self.edit_entries(&action, cx));
+        let title = ide_message("popup.title.edit.shortcuts", &[], cx);
+        let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+            this.choose(&action, &id, window, cx);
+        };
+        ContextMenu::show_list(self, |this| &mut this.menu, Some(title), entries, position, choose, window, cx);
+    }
+
+    fn show_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.selected_id(cx) else { return };
+        let entries = self.edit_entries(&action, cx);
+        let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+            this.choose(&action, &id, window, cx);
+        };
+        ContextMenu::show(self, |this| &mut this.menu, entries, position, choose, window, cx);
+    }
+
+    /// The tree's events that open a popup, which needs the window.
+    fn observe_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(&self.tree, window, |this, _, event: &TreeEvent<String>, window, cx| match event {
+            TreeEvent::Activated(_) => this.show_popup(Some(window.mouse_position()), window, cx),
+            TreeEvent::Entered(_) => this.show_popup(None, window, cx),
+            TreeEvent::ContextMenu { id: Some(_), position } => this.show_menu(*position, window, cx),
+            _ => {}
+        })
+        .detach();
+    }
+
+    /// The filter's keys: Enter filters and goes no further, and a `JTextField` does nothing with
+    /// Up and Down.
+    fn filter_action(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+        match action.id.as_ref() {
+            "EditorEnter" => self.request_filter(FILTER_DELAY, cx),
+            "EditorUp" | "EditorDown" => {}
+            _ => cx.propagate(),
+        }
+    }
+
+    fn render_schemes(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let line = jolt_ui::current_theme::window::separator(cx.theme());
+        let help = HelpTooltip::new(message("keymap.Mac_OS_X_10.5+.description", cx));
+        let help = help.install_on(div().id("keymap-help").relative().child(jolt_ui::form::context_help()), "keymap-help", window, cx);
+        let link = ActionTexts::message("messages.KeyMapBundle", "link.get.more.keymaps.in.0.plugins", &["Settings"], cx);
+        let link = LinkLabel::new("more-keymaps", link.unwrap_or_default());
         div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(SMALL_ROW_GAP))
-            .p(px(DEFAULT_GAP))
-            .text_color(theme.color_or("Label.foreground", 0xDFE1E5))
-            .child(
-                div().flex().items_center().gap(px(DEFAULT_GAP)).child(MAC_KEYMAP).child(
-                    div()
-                        .flex_1()
-                        .h(px(jolt_ui::form::FIELD_HEIGHT))
-                        .child(SearchFieldWithExtension::new("Search actions").editor(self.filter.clone())),
-                ),
-            )
-            .child(div().flex_1().min_h_0().border_1().border_color(border).child(list))
-            .child(div().child(self.status.clone()))
+            .flex_none()
             .child(
                 div()
+                    .h(px(COMBO_ROW))
                     .flex()
-                    .gap(px(COMPONENT_GAP))
+                    .items_center()
+                    .child(jolt_ui::unported::wrap(self.schemes.clone(), true))
+                    .child(div().pl(px(HELP_LEFT)).w(px(HELP_LEFT + HELP_ICON)).child(help))
                     .child(
-                        Button::new("change-key", "Add Keyboard Shortcut")
-                            .enabled(available)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_shortcut(window, cx))),
-                    )
-                    .child(Button::new("clear-key", "Remove Shortcut").enabled(available).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = &this.selected {
-                            this.edits.set(id, Vec::new(), &this.bundled);
-                            cx.notify();
-                        }
-                    })))
-                    .child(Button::new("reset-key", "Reset Shortcut").enabled(edited).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = &this.selected {
-                            this.edits.0.remove(id);
-                            cx.notify();
-                        }
-                    }))),
+                        div()
+                            .pl(px(AFTER_HELP))
+                            .child(ActionButton::new("keymap-schemes", "expui/general/settings.svg").dropdown(true).unported()),
+                    ),
             )
+            .child(div().pt(px(LINK_TOP)).pb(px(LINK_BOTTOM)).pl(px(LINK_LEFT)).flex().child(jolt_ui::unported::wrap(link, true)))
+            .child(div().h(px(SEPARATOR_HEIGHT)).child(div().mt(px(1.)).h(px(1.)).bg(line)))
+    }
+
+    fn render_toolbars(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use jolt_ui::icons::general;
+        // `GridLayout(1, 2)`.
+        let half = (width / 2.).floor();
+        let filtering = self.filtering.read(cx).shortcut().is_some();
+        let edit = HelpTooltip::new(message("edit.shortcut.action.text", cx))
+            .shortcut(Some(mac_shortcut_text(&[(false, false, false, false, "enter")]).into()));
+        let left = action_toolbar::ActionToolbar::new("keymap-edit")
+            .height(TOOLBAR_HEIGHT)
+            .button(
+                ActionButton::new("keymap-expand", general::EXPAND_ALL)
+                    .action("ExpandAll", None)
+                    .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
+            )
+            .button(
+                ActionButton::new("keymap-collapse", general::COLLAPSE_ALL)
+                    .action("CollapseAll", None)
+                    .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+            )
+            .button(
+                ActionButton::new("keymap-edit-shortcut", "expui/general/edit.svg")
+                    .dropdown(true)
+                    .help(edit)
+                    .disabled(self.selected_id(cx).is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.show_popup(None, window, cx))),
+            );
+        let this = cx.weak_entity();
+        let find = ActionButton::new("keymap-find-shortcut", "expui/actions/shortcutFilter.svg")
+            .tooltip(message("filter.shortcut.action.text", cx))
+            .live(filtering, cx)
+            .on_click_bounds(move |bounds, window, cx| {
+                this.update(cx, |this, cx| this.find_by_shortcut(bounds, window, cx)).ok();
+            });
+        let clear_text = message("filter.clear.action.text", cx);
+        let right = action_toolbar::ActionToolbar::new("keymap-filter").height(TOOLBAR_HEIGHT).button(find);
+        let right = if filtering {
+            right.button(
+                ActionButton::new("keymap-clear-filter", "expui/general/close.svg")
+                    .tooltip(clear_text)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_filtering(cx))),
+            )
+        } else {
+            // `EmptyIcon.ICON_16`, disabled.
+            right.custom(action_toolbar::BUTTON_WIDTH, move |window, cx| {
+                let button = div().id("keymap-clear-disabled").relative().size_full();
+                HelpTooltip::new(clear_text.clone()).install_on(button, "keymap-clear-disabled", window, cx).into_any_element()
+            })
+        };
+        let _ = &window;
+        let clear = self.filter.clone();
+        let field = BorderedField::new(self.filter.clone(), half - right_toolbar_width())
+            .with_extension(Extension::search(true))
+            .with_extension(Extension::clear(!self.filter.read(cx).text().is_empty(), move |_, cx| {
+                clear.update(cx, |field, cx| field.set_text("", cx));
+            }));
+        div()
+            .flex_none()
+            .h(px(TOOLBAR_HEIGHT))
+            .flex()
+            .child(div().flex_none().w(px(half)).child(left))
+            .child(div().flex_none().on_action(cx.listener(Self::filter_action)).child(field))
+            .child(div().flex_none().w(px(right_toolbar_width())).child(right))
+    }
+}
+
+/// The filter's toolbar: its two buttons between its insets.
+fn right_toolbar_width() -> f32 {
+    2. * (action_toolbar::INSET_X + action_toolbar::BUTTON_WIDTH)
+}
+
+/// `KeymapsRenderer.customizeCellRenderer`: a node's cell, with its shortcuts.
+fn shortcuts_cell(
+    data: &RowData,
+    filter: &str,
+    inherited: &SharedString,
+    selected: bool,
+    focused: bool,
+    height: f32,
+    cx: &App,
+) -> ShortcutsCell {
+    let theme = cx.theme();
+    let foreground = jolt_ui::current_theme::tree::foreground(theme);
+    let color = if selected && focused {
+        theme.color_chain(&["Tree.selectionForeground", "Tree.foreground", "Label.foreground"], 0xDFE1E5)
+    } else if data.changed && !selected {
+        // `PlatformColors.BLUE`.
+        theme.color_or("Tree.modifiedItemForeground", if theme.is_dark() { 0x589DF6 } else { 0x0000FF })
+    } else {
+        foreground
+    };
+    let mut cell = ColoredCell::new(height).icon_slot(ICON_SLOT);
+    if let Some(icon) = &data.icon {
+        cell = cell.icon(icon.clone());
+    }
+    let ranges = if filter.is_empty() { Vec::new() } else { marked_ranges(&data.text, filter) };
+    cell = cell.append(Fragment::new(data.text.clone(), color)).highlight_matches(1, &ranges);
+    if let Some((_, text)) = &data.bound {
+        let gray = gpui::rgb(GRAY).into();
+        cell = cell.append_all(inherited_fragments(inherited, foreground)).append(Fragment::new(text.clone(), gray).underline(true));
+    }
+    ShortcutsCell::new(cell, data.shortcuts.clone(), height)
+}
+
+/// The text between an action's name and the one whose shortcuts it takes.
+fn inherited_fragments(inherited: &SharedString, foreground: gpui::Hsla) -> [Fragment; 3] {
+    [Fragment::new(" ", foreground), Fragment::new(inherited.clone(), gpui::rgb(GRAY).into()), Fragment::new(" ", foreground)]
+}
+
+fn render_row(
+    model: &Model,
+    page: &gpui::WeakEntity<KeymapPage>,
+    row: &TreeRow<String>,
+    state: CellState,
+    inherited: &SharedString,
+    cx: &App,
+) -> CellPainter {
+    let Some(data) = model.rows.get(&row.id).cloned() else { return jolt_ui::tree::paint_nothing() };
+    let height = state.row_height;
+    if data.separator {
+        // `KeymapsRenderer.doPaint`: a line over the renderer's middle, all its width.
+        let color = cx.theme().color_chain(&["Popup.separatorColor", "Separator.separatorColor"], 0x33353B);
+        return Rc::new(move |_, _| div().size_full().pt(px((height / 2.).floor())).child(div().h(px(1.)).bg(color)).into_any_element());
+    }
+    let cell = shortcuts_cell(&data, &model.filter, inherited, state.selected, state.focused, height, cx);
+    let (id, page, inherited) = (SharedString::from(row.id.clone()), page.clone(), inherited.clone());
+    Rc::new(move |window, cx| {
+        let link = data.bound.as_ref().map(|(target, text)| {
+            // `TreeLinkMouseListener`: the link's fragment takes the click.
+            let foreground = jolt_ui::current_theme::tree::foreground(cx.theme());
+            let before: Vec<Fragment> =
+                std::iter::once(Fragment::new(data.text.clone(), foreground)).chain(inherited_fragments(&inherited, foreground)).collect();
+            let left = ColoredCell::new(height).icon_slot(ICON_SLOT).text_left() + fragments_width(&before, window, cx);
+            let width = fragments_width(&[Fragment::new(text.clone(), foreground)], window, cx);
+            let (page, target) = (page.clone(), target.clone());
+            div().id("inherited-link").absolute().top_0().bottom_0().left(px(left)).w(px(width)).cursor_pointer().on_click(
+                move |_, window, cx| {
+                    page.update(cx, |page, cx| page.select_action(&target, window, cx)).ok();
+                },
+            )
+        });
+        let element = div().id(id.clone()).relative().size_full().overflow_hidden().child(cell.clone()).children(link);
+        match &data.description {
+            // `setToolTipText`, which the New UI shows as a help tooltip.
+            Some(description) => HelpTooltip::new(description.clone()).install_on(element, id.clone(), window, cx).into_any_element(),
+            None => element.into_any_element(),
+        }
+    })
+}
+
+impl Render for KeymapPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.bounds.get().size.width == px(0.) {
+            self.observe_tree(window, cx);
+        }
+        let theme = cx.theme();
+        let border = theme.color_or("Borders.color", 0x26282C);
+        let bounds = self.bounds.clone();
+        div().size_full().pt(px(TOP)).px(px(SIDE)).pb(px(BOTTOM)).child(
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
+                .child(self.render_schemes(window, cx))
+                .child(self.render_toolbars(self.width, window, cx))
+                .child(div().flex_1().min_h_0().border(px(BORDER)).border_color(border).child(self.tree.clone()))
+                .child(div().flex_none().h(px(2. * CONFLICTS_GAP)))
+                .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .children(self.menu.render(window)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(group: &Group) -> Vec<&str> {
+        group.children.iter().filter_map(|child| if let Node::Group(group) = child { Some(group.name.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn filters_by_text_and_by_shortcut() {
+        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        let copy = filtered_group(&system, "copy", None);
+        assert_eq!(names(&copy)[..2], ["Editor Actions", "Main Menu"]);
+        assert!(copy.action_path("$Copy", &system).is_some());
+        assert!(copy.action_path("SaveAll", &system).is_none());
+        // No action has both words, so either will do.
+        assert!(filtered_group(&system, "copy xyzzy", None).action_path("$Copy", &system).is_some());
+        assert!(!filtered_group(&system, "xyzzy", None).has_ids());
+        let save = Shortcut::parse("meta S", None).unwrap();
+        let by_shortcut = filtered_group(&system, "", Some(&save));
+        assert!(by_shortcut.action_path("SaveAll", &system).is_some());
+        assert!(by_shortcut.action_path("$Copy", &system).is_none());
+    }
+
+    #[test]
+    fn a_shortcut_starts_with_its_first_stroke() {
+        let two = Shortcut::parse("meta K", Some("meta S")).unwrap();
+        let one = Shortcut::parse("meta K", None).unwrap();
+        assert!(starts_with(&two, &one));
+        assert!(starts_with(&two, &two));
+        assert!(!starts_with(&one, &two));
+    }
+
+    #[test]
+    fn a_collapse_forgets_what_the_same_tree_expanded() {
+        let mut monitor = ExpansionMonitor::default();
+        monitor.expand(["a".to_owned(), "a | b".to_owned(), "ab".to_owned()]);
+        monitor.collapse("a");
+        assert_eq!(monitor.expanded, HashSet::from([(0, "ab".to_owned())]));
+        monitor.build += 1;
+        monitor.collapse("ab");
+        assert_eq!(monitor.expanded.len(), 1);
+    }
+
+    #[test]
+    fn a_change_marks_the_groups_around_it() {
+        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        let mut edits = Overrides::default();
+        edits.set("SaveAll", Vec::new(), &system);
+        let bindings = HashMap::new();
+        let mut builder = ModelBuilder { system: &system, edits: &edits, bindings, rows: HashMap::new() };
+        let (nodes, changed) = builder.children(&system.main_group(), "");
+        assert!(changed && !nodes.is_empty());
+        let row = |path: &[&str]| {
+            // The ids of groups without one are their names.
+            let (mut nodes, mut found) = (&nodes, None);
+            for text in path {
+                let node = nodes.iter().find(|node| builder.rows[&node.id].text == **text).unwrap();
+                (nodes, found) = (&node.children, Some(&builder.rows[&node.id]));
+            }
+            found.unwrap().changed
+        };
+        assert!(row(&["Main Menu"]) && row(&["Main Menu", "File"]));
+        assert!(!row(&["Editor Actions"]));
     }
 }

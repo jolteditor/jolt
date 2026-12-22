@@ -178,6 +178,9 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
 #[derive(IntoElement, Clone)]
 pub struct ColoredCell {
     icon: Option<SharedString>,
+    /// The icon's slot, in which it is centered and which stays without one (a `LayeredIcon` over an
+    /// `EmptyIcon`), or none where the icon takes its own room.
+    icon_slot: Option<f32>,
     /// Drawn over the icon (`IconLayerProvider`).
     icon_layer: Option<SharedString>,
     fragments: Vec<Fragment>,
@@ -190,7 +193,7 @@ pub struct ColoredCell {
 
 impl ColoredCell {
     pub fn new(height: f32) -> Self {
-        Self { icon: None, icon_layer: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT), border: 0. }
+        Self { icon: None, icon_slot: None, icon_layer: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT), border: 0. }
     }
 
     /// `setIpad`: the room at the left and the right.
@@ -202,6 +205,12 @@ impl ColoredCell {
     /// The border a table gives a renderer (`TableCellState.updateRenderer`).
     pub fn table_border(mut self) -> Self {
         self.border = crate::table::CELL_INSET;
+        self
+    }
+
+    /// Every cell keeps an icon slot `size` wide (`ActionsTree.getEvenIcon`), its icon in the middle.
+    pub fn icon_slot(mut self, size: f32) -> Self {
+        self.icon_slot = Some(size);
         self
     }
 
@@ -275,15 +284,16 @@ impl ColoredCell {
 
     /// Where the text starts in the cell.
     pub fn text_x(has_icon: bool) -> f32 {
-        Self::text_x_after(IPAD_LEFT, has_icon)
+        Self::text_x_after(IPAD_LEFT, has_icon.then_some(ICON_SIZE))
     }
 
-    fn text_x_after(ipad: f32, has_icon: bool) -> f32 {
-        ipad + if has_icon { ICON_SIZE + ICON_TEXT_GAP } else { 0. } + TEXT_BORDER
+    fn text_x_after(ipad: f32, icon: Option<f32>) -> f32 {
+        ipad + icon.map_or(0., |icon| icon + ICON_TEXT_GAP) + TEXT_BORDER
     }
 
-    fn text_left(&self) -> f32 {
-        Self::text_x_after(self.ipad.0, self.icon.is_some()) + self.border
+    /// Where the text starts in this cell.
+    pub fn text_left(&self) -> f32 {
+        Self::text_x_after(self.ipad.0, self.icon_slot.or(self.icon.is_some().then_some(ICON_SIZE))) + self.border
     }
 
     /// The cell's preferred height (`SimpleColoredComponent.computePreferredHeight`) without an
@@ -308,6 +318,7 @@ impl RenderOnce for ColoredCell {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(self.height as i32);
         let text_x = self.text_left();
+        let icon_x = self.ipad.0 + self.icon_slot.map_or(0., |slot| ((slot - ICON_SIZE) / 2.).trunc());
         let icon_y = ((self.height as i32 - ICON_SIZE as i32) / 2) as f32;
         // `doPaintText` draws the plain fragments first, then in a second pass each search match's
         // highlight and its text over it (`JBColor(Gray._50, Gray._0)`), the highlight covering
@@ -348,7 +359,7 @@ impl RenderOnce for ColoredCell {
                 self.icon
                     .into_iter()
                     .chain(self.icon_layer)
-                    .map(|path| div().absolute().left(px(self.ipad.0)).top(px(icon_y)).child(icon(path))),
+                    .map(|path| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon(path))),
             )
             .child(place(fragments(first_pass, window, cx)))
             .children(highlights)

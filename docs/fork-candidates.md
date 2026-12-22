@@ -1096,3 +1096,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   kinds, so the buttons change nothing.
 - **Jolt:** `crates/jolt-workbench/src/usage_view/filters.rs`.
 - **Fork:** let the comments filter hide the results found in comments, and leave the others out.
+
+### Collapsed keymap groups expand again after a filter
+
+- **IntelliJ:** `TreeExpansionMonitor` remembers expanded nodes by instance. Every rebuild of the keymap
+  tree makes new nodes, so collapsing a group forgets only what was expanded since the last rebuild,
+  and clearing a filter expands the group again.
+- **Jolt:** `ExpansionMonitor` in `crates/jolt-settings/src/pages/keymap.rs`.
+- **Fork:** remember the groups by their paths.

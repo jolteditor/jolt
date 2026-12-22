@@ -11,7 +11,8 @@
 //! IntelliJ builds its index when the product is built, from every page's components. Jolt builds
 //! it from the pages it has, each listing the texts it shows (see `pages::search_hits`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 
 use crate::registry::Upstream;
 
@@ -65,6 +66,11 @@ fn processed_words(text: &str) -> HashSet<String> {
 /// `SearchUtil.isComponentHighlighted`: whether a text a page shows answers the filter: they share
 /// a word's stem, or the text contains the filter.
 pub fn is_highlighted(text: &str, filter: &str) -> bool {
+    is_component_highlighted(text, filter, false)
+}
+
+/// The same; with `force` the text must have every word of the filter.
+pub fn is_component_highlighted(text: &str, filter: &str, force: bool) -> bool {
     if filter.is_empty() {
         return false;
     }
@@ -74,7 +80,69 @@ pub fn is_highlighted(text: &str, filter: &str) -> bool {
         return contains();
     }
     let tokens = processed_words(text);
-    words.iter().any(|word| tokens.contains(word)) || contains()
+    if force { words.is_subset(&tokens) } else { !words.is_disjoint(&tokens) || contains() }
+}
+
+/// `SearchUtil.appendFragments`: the parts of `text` a filter marks: each of the filter's words the
+/// text contains, wherever it does, and in what is between, the words with the stem of another.
+pub fn marked_ranges(text: &str, filter: &str) -> Vec<Range<usize>> {
+    let lower = text.to_lowercase();
+    // `quoteStrictOccurrences`, `processFilter`.
+    let (strict, rest): (Vec<&str>, Vec<&str>) =
+        filter.split(' ').filter(|part| !part.is_empty()).partition(|part| lower.contains(*part) || lower.contains(&part.to_lowercase()));
+    let mut found: BTreeMap<usize, usize> = BTreeMap::new();
+    for part in strict {
+        let part: Vec<char> = part.chars().flat_map(char::to_lowercase).collect();
+        let mut from = 0;
+        while let Some((start, end)) = find_ignoring_case(text, &part, from) {
+            found.insert(start, end);
+            from = end;
+        }
+    }
+    let stems = processed_words(&rest.join(" "));
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut position = 0;
+    // `appendSelectedWords`.
+    let between = |ranges: &mut Vec<Range<usize>>, from: usize, to: usize| {
+        let Some(part) = text.get(from..to) else { return };
+        for word in part.split(|c: char| !c.is_alphabetic() || c == '-').filter(|word| !word.is_empty()) {
+            if stem(&word.to_lowercase()).is_some_and(|stem| stems.contains(&stem)) {
+                let start = word.as_ptr() as usize - text.as_ptr() as usize;
+                ranges.push(start..start + word.len());
+            }
+        }
+    };
+    for (start, end) in found {
+        if position > start {
+            // The longer of two that overlap.
+            if ranges.last().is_some_and(|last| last.len() < end - start) {
+                ranges.pop();
+            } else {
+                continue;
+            }
+        }
+        between(&mut ranges, position, start);
+        ranges.push(start..end);
+        position = end;
+    }
+    between(&mut ranges, position, text.len());
+    ranges
+}
+
+/// Where the lowercase `part` next is in `text` from `from`, as bytes.
+fn find_ignoring_case(text: &str, part: &[char], from: usize) -> Option<(usize, usize)> {
+    text[from..].char_indices().map(|(offset, _)| from + offset).find_map(|start| {
+        let mut chars = text[start..].char_indices();
+        let mut end = start;
+        for expected in part {
+            let (offset, c) = chars.next()?;
+            if c.to_lowercase().next() != Some(*expected) {
+                return None;
+            }
+            end = start + offset + c.len_utf8();
+        }
+        (end > start).then_some((start, end))
+    })
 }
 
 /// The search index (`MySearchableOptionProcessor.storage`): each word to the pages that show it.
@@ -404,6 +472,19 @@ mod tests {
         assert!(!is_highlighted("Use block caret", "smooth"));
         // Part of a word matches as a substring.
         assert!(is_highlighted("Show whitespaces", "whi"));
+    }
+
+    #[test]
+    fn marks_what_a_filter_finds() {
+        let marked =
+            |text: &'static str, filter: &str| marked_ranges(text, filter).into_iter().map(|range| &text[range]).collect::<Vec<_>>();
+        assert_eq!(marked("Cut/Copy/Paste Actions", "copy"), ["Copy"]);
+        assert_eq!(marked("Copy Copyright", "copy"), ["Copy", "Copy"]);
+        // A word with the stem of the filter's.
+        assert_eq!(marked("Move Statement Up", "moved"), ["Move"]);
+        assert!(marked("Paste", "copy").is_empty());
+        assert!(is_component_highlighted("Save All", "save all", true));
+        assert!(!is_component_highlighted("Save", "save file", true));
     }
 
     #[test]

@@ -278,6 +278,8 @@ pub enum TreeEvent<T> {
     /// A popup tree's leaf asked to open its next step with Right (`handleSelect(false)`); a click
     /// or Enter activates it (`handleSelect(true)`).
     Opened(T),
+    /// Enter on a row the owner takes it for ([`Tree::set_enter_rows`]).
+    Entered(T),
 }
 
 /// Whether a row is a separator, and the icon a row draws where its expand control would be.
@@ -344,6 +346,12 @@ pub struct Tree<T: TreeId> {
     /// scroll sideways when that is wider than the view (`BasicTreeUI.getPreferredSize`).
     cell_width: Option<Rc<CellWidth<T>>>,
     cache_width: bool,
+    /// The renderers end at the view's right edge however wide they would be, and the tree doesn't
+    /// scroll sideways (`RenderingHelper` with `HORIZONTAL_SCROLLBAR_NEVER`); an expanded one is
+    /// drawn in full.
+    shrinks: bool,
+    /// Rows that Enter reports rather than toggles (an action registered on the tree with Enter).
+    enter_rows: Option<Rc<RowCheck<T>>>,
     measured: Option<MeasuredTree>,
     /// The rows' width at the last render, the widest row's.
     content_width: Option<f32>,
@@ -472,6 +480,8 @@ impl<T: TreeId> Tree<T> {
             expandable_seen: (None, 0, 0),
             rows_generation: 0,
             cache_width: false,
+            shrinks: false,
+            enter_rows: None,
             measured: None,
             content_width: None,
             drag_rows: false,
@@ -494,6 +504,13 @@ impl<T: TreeId> Tree<T> {
         self.measured = None;
     }
 
+    /// Shrinks long renderers to the view, for a tree in a scroll pane without a horizontal bar;
+    /// `width` gives a row's renderer width, for its hint.
+    pub fn set_shrinking_rows(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {
+        self.set_cell_width(width);
+        self.shrinks = true;
+    }
+
     /// Opt in only for renderers whose widths depend exclusively on the rows,
     /// tree layout and UI font. Other trees may show changing badges or labels.
     pub fn cache_row_width(&mut self) {
@@ -512,6 +529,9 @@ impl<T: TreeId> Tree<T> {
     /// The widest row and the rows' width: the renderer's start, its preferred width and the
     /// right inset, as `BasicTreeUI.getPreferredSize` sums the rows' bounds.
     fn widest_row(&mut self, window: &Window, cx: &App) -> Option<(usize, f32)> {
+        if self.shrinks {
+            return None;
+        }
         let width = self.cell_width.as_ref()?;
         let theme = cx.theme();
         if let Some(measured) = &self.measured
@@ -611,6 +631,11 @@ impl<T: TreeId> Tree<T> {
     }
     fn actionable(&self, row: &TreeRow<T>) -> bool {
         row.leaf || self.actionable.as_ref().is_some_and(|check| check(&row.id))
+    }
+
+    /// The rows for which Enter is an action's, reported as [`TreeEvent::Entered`].
+    pub fn set_enter_rows(&mut self, check: impl Fn(&T) -> bool + 'static) {
+        self.enter_rows = Some(Rc::new(check));
     }
 
     /// JTree.setToggleClickCount and single-click file activation are independent.
@@ -1374,6 +1399,11 @@ impl<T: TreeId> Tree<T> {
         // Enter closes the popup and goes on to the tree.
         self.hide_search(cx);
         if let Some(index) = self.selected_index() {
+            let id = &self.rows[index].id;
+            if self.enter_rows.as_ref().is_some_and(|check| check(id)) {
+                cx.emit(TreeEvent::Entered(id.clone()));
+                return;
+            }
             self.activate(index, cx);
         }
     }
@@ -1595,11 +1625,17 @@ impl<T: TreeId> Tree<T> {
         // `RenderingHelper`: the selection is laid against the visible part of the tree, and
         // reaches past it to the renderer's end while the tree scrolls sideways
         // (`isShrinkingSelectionDisabled`).
-        let view = self.view_bounds();
+        // The row with a hint isn't shrunk (`isRendererShrinkingDisabled`).
+        let unshrunk = self.shrinks && self.expandable.expanded() == Some(&row.id);
+        let view = match self.view_right.filter(|_| unshrunk) {
+            Some(right) => Some((0., f32::from(right - self.origin.x))),
+            None => self.view_bounds(),
+        };
         let renderer_right = match (&self.cell_width, view) {
             (Some(width), Some(_)) => Some(layout.renderer_x(row.depth) + width(&row, window, cx) + RENDERER_SELECTION_GAP),
             _ => None,
         };
+        let cell_width = self.cell_width.as_ref().filter(|_| unshrunk).map(|width| width(&row, window, cx));
         let renderer = self.renderer.clone();
         let cell = renderer(&row, state, window, cx)(window, cx);
         let theme = cx.theme();
@@ -1693,7 +1729,18 @@ impl<T: TreeId> Tree<T> {
                         ),
                 )
             })
-            .child(div().absolute().top_0().bottom_0().left(px(renderer_x)).right_0().child(cell))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(renderer_x))
+                    .map(|d| match cell_width {
+                        Some(width) => d.w(px(width)),
+                        None => d.right_0(),
+                    })
+                    .child(cell),
+            )
             // Where the key row is, for its hint.
             .children(self.expandable.bounds_recorder(&row.id))
             // The tree's hover is the mouse's (`TreeHoverListener`): a key press leaves it.
@@ -1782,7 +1829,8 @@ impl<T: TreeId> Tree<T> {
         let range = self.scrollbar.read(cx).range();
         let horizontal_range = self.horizontal_scrollbar.read(cx).range();
         let widest = self.widest_row(window, cx);
-        self.content_width = widest.map(|(_, width)| width);
+        // `HORIZONTAL_SCROLLBAR_NEVER` for a tree that shrinks its rows.
+        self.content_width = widest.filter(|_| !self.shrinks).map(|(_, width)| width);
         let content_width = self.content_width;
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();

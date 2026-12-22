@@ -25,6 +25,9 @@ pub(crate) struct ShortcutTextField {
     field: Entity<TextField>,
     stroke: Option<KeyStroke>,
     enabled: bool,
+    /// A search field (`JTextField.variant`), which takes every key, those of the focus traversal too
+    /// (`isFocusTraversalKeysEnabled` off).
+    search: bool,
     width: f32,
     bounds: Bounds<Pixels>,
     menu: ContextMenu,
@@ -76,7 +79,21 @@ impl ShortcutTextField {
                 cx.stop_propagation();
             }
         });
-        Self { field, stroke: None, enabled: true, width: 0., bounds: Bounds::default(), menu: ContextMenu::default(), _keys: keys }
+        Self {
+            field,
+            stroke: None,
+            enabled: true,
+            search: false,
+            width: 0.,
+            bounds: Bounds::default(),
+            menu: ContextMenu::default(),
+            _keys: keys,
+        }
+    }
+
+    /// The field of the Find Shortcut popup (`ShortcutFilteringPanel`).
+    pub(crate) fn search(cx: &mut Context<Self>) -> Self {
+        Self { search: true, ..Self::new(cx) }
     }
 
     pub(crate) fn stroke(&self) -> Option<&KeyStroke> {
@@ -118,6 +135,7 @@ impl ShortcutTextField {
         let modifiers = key.modifiers;
         let (plain, ctrl) = (!modifiers.modified(), modifiers.control);
         match key.key.as_str() {
+            _ if self.search => {}
             // The focus traversal keys: the dialog has Tab and Shift+Tab, and with Ctrl they do the same.
             "tab" if !modifiers.alt && !modifiers.platform => {
                 if ctrl && modifiers.shift {
@@ -160,6 +178,15 @@ impl Render for ShortcutTextField {
         let keys: Vec<_> = special_strokes().iter().filter(|stroke| !stroke.ctrl && !stroke.shift).map(stroke_text).collect();
         let tooltip = HelpTooltip::new(ide_message("tooltip.text.add.shortcut.with.special.keys", &keys.join(", "), cx));
         let this = cx.weak_entity();
+        // `ClearExtension`: `setText(null)`.
+        let clear = Extension::clear(self.stroke.is_some(), move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.show_stroke(None, cx);
+                cx.emit(StrokeChanged);
+            })
+            .ok();
+        });
+        let this = cx.weak_entity();
         let mut add = Extension::action("expui/inline/inlineAdd.svg", tooltip, move |window, cx| {
             this.update(cx, |this, cx| this.show_menu(window, cx)).ok();
         });
@@ -169,7 +196,10 @@ impl Render for ShortcutTextField {
         let this = cx.weak_entity();
         div()
             .relative()
-            .child(BorderedField::new(self.field.clone(), self.width).enabled(self.enabled).with_extension(add))
+            .child({
+                let field = BorderedField::new(self.field.clone(), self.width).enabled(self.enabled);
+                if self.search { field.with_extension(Extension::search(true)).with_extension(clear) } else { field.with_extension(add) }
+            })
             .child(
                 canvas(
                     |_, _, _| {},

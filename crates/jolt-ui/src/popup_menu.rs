@@ -1386,6 +1386,21 @@ pub fn mac_shortcut_text(strokes: &[(bool, bool, bool, bool, &str)]) -> String {
         .join(", ")
 }
 
+/// A shortcut's keys apart (`ShortcutTextList.getShortcutTexts` on macOS): each modifier's symbol,
+/// then the key, of each stroke.
+pub fn mac_shortcut_keys(strokes: &[(bool, bool, bool, bool, &str)]) -> Vec<SharedString> {
+    let mut keys = Vec::new();
+    for &(ctrl, alt, shift, meta, key) in strokes {
+        for (held, symbol) in [(ctrl, "\u{2303}"), (alt, "\u{2325}"), (shift, "\u{21E7}"), (meta, "\u{2318}")] {
+            if held {
+                keys.push(symbol.into());
+            }
+        }
+        keys.push(mac_key_text(key).into());
+    }
+    keys
+}
+
 /// `MacKeymapUtil.getKeyText` for gpui's key names.
 fn mac_key_text(key: &str) -> String {
     match key {

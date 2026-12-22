@@ -127,8 +127,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Some actions that work by shortcut show disabled in the menu (Rename, Annotate).
   - No menu button on Linux and Windows.
   - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
-  - The Keymap page is a simple list: no keymap chooser, no action tree, removing a shortcut removes
-    all of an action's, no search by shortcut.
+  - The Keymap page's gaps are under [Keymap page](#keymap-page).
   - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**
   - Jolt knows languages the reference treats as plain text (`.rs`), so Refactor This, Rename,
@@ -297,7 +296,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Lists other than `JbList` (the Unstash dialog's list has it).
   - The file nesting table: its cells are always text fields (IntelliJ shows labels until a cell
     is edited), and an editing cell shows no hint.
-  - List popups, Search Everywhere, Find in Files results, the keymap list.
+  - List popups, Search Everywhere, Find in Files results.
   - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).
 
@@ -1090,6 +1089,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | Feature | What it is | Status |
 |---|---|---|
 | [Settings dialog](#settings-dialog) | Settings tree, pages and search | Partial |
+| [Keymap page](#keymap-page) | Actions and their shortcuts | Partial |
 
 #### Settings dialog
 
@@ -1099,6 +1099,30 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
+  - The divider between the settings tree and the page can't be dragged.
+
+#### Keymap page
+
+- **Works:**
+  - The action tree with icons, shortcuts, changed actions in blue, inherited shortcuts and their
+    links, tooltips and hints for cut-off rows.
+  - The filter by text; Find Actions by Shortcut with one or two strokes; both bring back what was
+    expanded and selected.
+  - Edit Shortcuts by Enter, double click, the button and right click: add a keyboard shortcut,
+    remove one or all, reset.
+- **Missing:**
+  - Keymap schemes: choosing, copying, renaming, deleting. Changes go to the one keymap.
+  - The conflicts with macOS's shortcuts: the panel below the tree and its toolbar button.
+  - Mouse shortcuts, abbreviations and double-press modifiers: not shown, added or searched.
+  - The Tool Windows, External Tools, External Build Systems and Debugger Actions groups; macros and
+    quick lists are empty.
+  - The filter's history popup; synonyms in the filter; the description in the status bar.
+  - The Get more keymaps link does nothing.
+- **Checked:** pixels with the reference, dark: the plain, expanded and filtered tree, the Edit
+  Shortcuts popup and menu, the Find Shortcut popup, the tooltip. Light: the filtered tree.
+- **Differs:** the scheme's name isn't bold.
+- **Not checked:** hints of cut-off rows and the popups' light looks against the reference; the
+  scroll position right after filtering; Linux and Windows.
 
 ## Git (`plugins/git4idea`)
 

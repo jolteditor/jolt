@@ -67,6 +67,25 @@ impl Overrides {
         }
     }
 
+    /// `SafeKeymapAccessor.add`: an editor action's shortcut goes to its twin too (`$Copy` and
+    /// `EditorCopy`).
+    pub fn add_to_action(&mut self, id: &str, shortcut: Shortcut, bundled: &ActionSystem) {
+        if !self.applied_to(bundled).keymap.shortcuts(id).contains(&shortcut) {
+            if let Some(twin) = editor_twin(id) {
+                self.add(&twin, shortcut.clone(), bundled);
+            }
+            self.add(id, shortcut, bundled);
+        }
+    }
+
+    /// `RemoveShortcutAction`: from the action and its twin.
+    pub fn remove_from_action(&mut self, id: &str, shortcut: &Shortcut, bundled: &ActionSystem) {
+        self.remove(id, shortcut, bundled);
+        if let Some(twin) = editor_twin(id) {
+            self.remove(&twin, shortcut, bundled);
+        }
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         let stroke = |stroke: &KeyStroke| json!([stroke.ctrl, stroke.alt, stroke.shift, stroke.meta, stroke.key]);
         let shortcut = |shortcut: &Shortcut| Value::Array(std::iter::once(&shortcut.first).chain(&shortcut.second).map(stroke).collect());
@@ -103,6 +122,25 @@ impl Overrides {
     }
 }
 
+/// The `EditorX` that an action `$X` shares its shortcuts with (`editor.shortcut`).
+fn editor_twin(id: &str) -> Option<String> {
+    id.strip_prefix('$').map(|name| format!("Editor{name}"))
+}
+
+/// `KeymapUtil.getShortcutText`.
+pub fn shortcut_text(shortcut: &Shortcut) -> String {
+    jolt_ui::popup_menu::mac_shortcut_text(&strokes(shortcut))
+}
+
+/// A shortcut's strokes, as jolt-ui takes them.
+pub(crate) fn strokes(shortcut: &Shortcut) -> Vec<(bool, bool, bool, bool, &str)> {
+    let stroke = |stroke| {
+        let KeyStroke { ctrl, alt, shift, meta, key }: &KeyStroke = stroke;
+        (*ctrl, *alt, *shift, *meta, key.as_str())
+    };
+    std::iter::once(&shortcut.first).chain(&shortcut.second).map(stroke).collect()
+}
+
 /// `KeymapPanel.addKeyboardShortcut`: asks for a shortcut for the action `id` over `parent`, and
 /// what to do with the other actions that have it; `apply` gets `overrides` with the change.
 pub fn add_keyboard_shortcut(
@@ -132,7 +170,7 @@ pub fn add_keyboard_shortcut(
                     }
                 }
             }
-            overrides.add(&action, shortcut, &bundled);
+            overrides.add_to_action(&action, shortcut, &bundled);
             apply(overrides, cx);
         };
         if !conflicts {
@@ -196,6 +234,21 @@ mod tests {
             overrides.remove("SaveAll", shortcut, &bundled);
         }
         assert!(overrides.applied_to(&bundled).keymap.shortcuts("SaveAll").is_empty());
+    }
+
+    #[test]
+    fn an_editor_action_shares_its_shortcuts() {
+        let bundled = ActionSystem::load_bundled(MAC_KEYMAP);
+        let mut overrides = Overrides::default();
+        let new = shortcut("meta K", Some("meta C"));
+        overrides.add_to_action("$Copy", new.clone(), &bundled);
+        for id in ["$Copy", "EditorCopy"] {
+            assert!(overrides.applied_to(&bundled).keymap.shortcuts(id).contains(&new), "{id}");
+        }
+        overrides.remove_from_action("$Copy", &new, &bundled);
+        for id in ["$Copy", "EditorCopy"] {
+            assert!(!overrides.applied_to(&bundled).keymap.shortcuts(id).contains(&new), "{id}");
+        }
     }
 
     #[test]

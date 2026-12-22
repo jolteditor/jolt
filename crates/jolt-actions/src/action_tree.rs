@@ -67,6 +67,13 @@ impl Group {
         }
     }
 
+    /// Whether an action or a group with an id is under this one (`initIds`).
+    pub fn has_ids(&self) -> bool {
+        let mut ids = HashSet::new();
+        self.collect_ids(&mut ids);
+        !ids.is_empty()
+    }
+
     /// `getActionQualifiedPath` on the root: the names of the groups around the action `id` where
     /// it first is, then its own.
     pub fn action_path(&self, id: &str, system: &ActionSystem) -> Option<String> {
@@ -96,6 +103,34 @@ impl ActionSystem {
 
     /// `ActionTreeGroupUtil.createMainGroup`, without a filter.
     pub fn main_group(&self) -> Group {
+        Builder { system: self, filter: None }.main_group()
+    }
+
+    /// `createMainGroup` with a filter: the actions and groups `accepts` takes and the groups
+    /// around them, of the top groups those left with something or that `keeps` names
+    /// (`removeEmptyFilteredGroups`).
+    pub fn filtered_main_group(&self, accepts: &dyn Fn(&ActionDef) -> bool, keeps: &dyn Fn(&str) -> bool) -> Group {
+        let mut main = Builder { system: self, filter: Some(accepts) }.main_group();
+        main.children.retain(|child| !matches!(child, Node::Group(group) if group.children.is_empty() && !keeps(&group.name)));
+        main
+    }
+}
+
+/// Builds the tree of the actions a filter takes, or of all.
+struct Builder<'a> {
+    system: &'a ActionSystem,
+    filter: Option<&'a dyn Fn(&ActionDef) -> bool>,
+}
+
+impl std::ops::Deref for Builder<'_> {
+    type Target = ActionSystem;
+    fn deref(&self) -> &ActionSystem {
+        self.system
+    }
+}
+
+impl Builder<'_> {
+    fn main_group(&self) -> Group {
         let message = |key: &str| self.bundles.get("messages.KeyMapBundle", key).unwrap_or_default().to_owned();
         let mut main = Group::new(message("all.actions.group.title"), None);
         main.children.push(Node::Group(self.editor_group(message("editor.actions.group.title"))));
@@ -110,10 +145,11 @@ impl ActionSystem {
         main
     }
 
-    /// `wrapFilter`: leaves out an action whose shortcuts can't change. Those that take another's
-    /// shortcuts stay, as `keymap.show.alias.actions` is on.
+    /// `wrapFilter`: leaves out an action whose shortcuts can't change, then what the filter does.
+    /// Those that take another's shortcuts stay, as `keymap.show.alias.actions` is on.
     fn listed(&self, id: &str) -> bool {
         crate::ShortcutRestrictions::for_action(id).allow_changing
+            && self.filter.is_none_or(|filter| self.registry.get(id).is_some_and(filter))
     }
 
     fn children_of(&self, group: &str) -> Vec<&Child> {
@@ -151,7 +187,10 @@ impl ActionSystem {
     /// `ActionsTreeUtil.addActionImpl`.
     fn add_action(&self, group: &mut Group, child: &Child, mode: PopupMode, depth: usize) {
         let Some(id) = child.id() else {
-            group.children.push(Node::Separator);
+            // A separator has no text for a filter to find.
+            if self.filter.is_none() {
+                group.children.push(Node::Separator);
+            }
             return;
         };
         let Some(def) = self.registry.get(id) else { return };
@@ -173,7 +212,7 @@ impl ActionSystem {
 
     /// `createEditorActionsGroup`: the actions of the editor group and those in it, by id.
     fn editor_group(&self, title: String) -> Group {
-        fn add(system: &ActionSystem, group: &str, ids: &mut Vec<String>, depth: usize) {
+        fn add(system: &Builder, group: &str, ids: &mut Vec<String>, depth: usize) {
             for id in system.children_of(group).into_iter().filter_map(Child::id) {
                 match system.registry.get(id) {
                     Some(def) if def.is_group() && depth < 16 => add(system, id, ids, depth + 1),
@@ -259,7 +298,7 @@ impl ActionSystem {
             .chain(self.registry.actions().filter(|def| !def.is_group()).map(|def| def.id.as_str()))
             .filter(|id| !ids.contains(id))
             .collect();
-        fn exclude(system: &ActionSystem, group: &str, rest: &mut BTreeSet<&str>, depth: usize) {
+        fn exclude(system: &Builder, group: &str, rest: &mut BTreeSet<&str>, depth: usize) {
             for id in system.children_of(group).into_iter().filter_map(Child::id) {
                 if system.registry.get(id).is_some_and(ActionDef::is_group) && depth < 16 {
                     exclude(system, id, rest, depth + 1);
@@ -277,7 +316,7 @@ impl ActionSystem {
                 .actions()
                 .filter(|def| def.is_group() && !def.is_anonymous() && !self.non_executable_group(def))
                 .map(|def| def.id.as_str())
-                .filter(|id| !ids.contains(id) && !self.parents_listed(id, &ids)),
+                .filter(|id| !ids.contains(id) && self.listed(id) && !self.parents_listed(id, &ids)),
         );
         // `filtered(actionOrStub)`: an id of the keymap without an action isn't listed.
         let listed = rest.into_iter().filter(|id| self.registry.get(id).is_some() && self.listed(id)).map(str::to_owned);
@@ -337,5 +376,15 @@ mod tests {
         assert_eq!(path("NavBar-return").as_deref(), Some("Plugins | Navigation Bar | Perform Action on Selected Item"));
         assert_eq!(path("DirDiffMenu.SynchronizeDiff").as_deref(), Some("Version Control Systems | Diff & Merge | Synchronize Selected"));
         assert_eq!(path("ExpandLiveTemplateByTab"), None);
+    }
+
+    #[test]
+    fn a_filter_keeps_the_groups_around_what_it_takes() {
+        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        let tree = system.filtered_main_group(&|def| def.id == "SaveAll", &|_| false);
+        assert_eq!(tree.action_path("SaveAll", &system).as_deref(), Some("Main Menu | File | Save All"));
+        assert_eq!(tree.action_path("CloseProject", &system), None);
+        assert_eq!(tree.children.len(), 1);
+        assert!(!system.filtered_main_group(&|_| false, &|name| name == "Macros").has_ids());
     }
 }
