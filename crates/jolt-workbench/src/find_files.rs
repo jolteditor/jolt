@@ -28,9 +28,11 @@ use std::{
 
 mod find_model;
 mod search_state;
+mod validation;
 use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
 use search_state::SearchState;
+use validation::{FileMask, Part, track};
 
 type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(super) enum FindEvent {
@@ -156,6 +158,13 @@ const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
 fn find_message(key: &str, cx: &App) -> String {
     jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).map(|text| text.to_string()).unwrap_or_default()
 }
+
+/// The search and replace fields' border (`JBTextArea`s in `SearchTextArea`s).
+const FIELD_FRAME: jolt_ui::search_text_area::Frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
+/// `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the clear
+/// button's room.
+const FIELD_STYLE: jolt_ui::search_text_area::Style =
+    jolt_ui::search_text_area::Style { islands: false, border: jolt_ui::search_text_area::FieldBorder::SearchArea, reserve_clear: true };
 
 const SERVICE_KEY: &str = "find.popup";
 const SPLITTER_SERVICE_KEY: &str = "find.popup.splitter";
@@ -327,18 +336,8 @@ impl FileScan {
         let mut seen = std::collections::HashSet::new();
         paths.retain(|path| seen.insert(path.clone()));
         let all = paths.clone();
-        let masks: Vec<_> = mask
-            .split(',')
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .filter_map(|m| {
-                let pattern = regex::escape(m).replace(r"\*", ".*").replace(r"\?", ".");
-                regex::Regex::new(&format!("^{pattern}$")).ok()
-            })
-            .collect();
-        if !masks.is_empty() {
-            paths.retain(|path| masks.iter().any(|m| m.is_match(&path.file_name().unwrap_or_default().to_string_lossy())));
-        }
+        let mask = FileMask::new(mask);
+        paths.retain(|path| mask.takes(&path.file_name().unwrap_or_default().to_string_lossy()));
         Self {
             files,
             paths: Arc::new(paths),
@@ -352,11 +351,12 @@ impl FileScan {
     }
 
     /// The next `limit` matches, and how many were found: as many rows, or with `merge` one per
-    /// line. `shown` are the rows of the pages before.
+    /// line. `shown` are the rows of the pages before. Without a search the files themselves are
+    /// found (`processUsagesInFile`, `new UsageInfo(psiFile)`).
     fn page(
         &mut self,
         buffers: &Buffers,
-        search: &Search,
+        search: Option<&Search>,
         limit: usize,
         merge: bool,
         shown: &[Hit],
@@ -376,7 +376,9 @@ impl FileScan {
             let changed: Option<std::collections::HashSet<usize>> = (self.taken > 0 && self.stamp != stamp)
                 .then(|| shown.iter().filter(|hit| *hit.path == *path).flat_map(Hit::matches).map(|(start, _)| start).collect());
             let wanted = if changed.is_some() { usize::MAX } else { self.taken.saturating_add(limit - count) };
-            let mut matches = if matches!(self.files, Files::ChangedLines(_)) {
+            let mut matches = if let Some(search) = search
+                && matches!(self.files, Files::ChangedLines(_))
+            {
                 let mut matches = search.find_all(&doc, usize::MAX);
                 if !matches.is_empty() {
                     match changed_lines(path, &doc) {
@@ -391,7 +393,7 @@ impl FileScan {
                 }
                 matches
             } else {
-                search.find_all(&doc, wanted)
+                search.map_or_else(|| vec![(0, doc.len_chars())], |search| search.find_all(&doc, wanted))
             };
             let skipped = if changed.is_some() { 0 } else { self.taken.min(matches.len()) };
             let mut taken = skipped;
@@ -482,7 +484,7 @@ fn scan(
     mask: &str,
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
-    let (mut hits, _) = FileScan::new(root, root, open, files, mask).page(buffers, search, usize::MAX, false, &[], cancel);
+    let (mut hits, _) = FileScan::new(root, root, open, files, mask).page(buffers, Some(search), usize::MAX, false, &[], cancel);
     let first = hits.first().map(|hit| hit.path.clone());
     sort_rows(&mut hits, first.as_ref());
     hits
@@ -703,12 +705,14 @@ pub(super) struct FindFiles {
     options: SearchOptions,
     /// Where the search and replace fields were last painted: their histories show under them.
     areas: [std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>; 2],
+    validator: validation::Validator,
     /// Where the filter button (`myFilterContextButton`) was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// `MyPinAction` (`UISettings.pinFindInPath`) and the Open results in new tab check box
     /// (`FindSettings.isShowResultsInSeparateView`).
     pinned: bool,
     new_tab: bool,
+    new_tab_box: gpui::FocusHandle,
     hits: Arc<Vec<Hit>>,
     /// `myReplaceSelectedButton`'s focus.
     replace_button: gpui::FocusHandle,
@@ -738,7 +742,7 @@ pub(super) struct FindFiles {
     /// The search in progress: what loads, how far it has got, and where it goes on.
     pass: Pass,
     search_state: SearchState,
-    scan: Option<(FileScan, Arc<Search>)>,
+    scan: Option<(FileScan, Option<Arc<Search>>)>,
     /// The spinning icons in the header and under the rows.
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     loading_row_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
@@ -862,6 +866,13 @@ impl FindFiles {
         }
         let mask = cx.new(|cx| jolt_ui::combo_box::ComboBox::editable(vec![], "", cx));
         cx.subscribe(&field, |this, _, _, cx| this.search(cx)).detach();
+        cx.subscribe(&replacement, |this, _, _, cx| {
+            if this.options.regex {
+                let validation = this.validation(cx);
+                this.update_validator(validation, cx);
+            }
+        })
+        .detach();
         for combo in [&mask, &directory] {
             if let Some(editor) = combo.read(cx).editor().cloned() {
                 cx.subscribe(&editor, |this, _, _, cx| this.search(cx)).detach();
@@ -912,8 +923,10 @@ impl FindFiles {
             options: SearchOptions::default(),
             filter_button: Default::default(),
             areas: Default::default(),
+            validator: Default::default(),
             pinned: false,
             new_tab: FilesSettings::get(cx).new_tab,
+            new_tab_box: cx.focus_handle(),
             hits: Arc::default(),
             replace_button: cx.focus_handle(),
             window: None,
@@ -992,23 +1005,18 @@ impl FindFiles {
     fn start_search(&mut self, cx: &mut Context<Self>) {
         self.search_state = SearchState::default();
         self.set_loading_row(false, cx);
-        // `FindPopupDirectoryChooser.validate`, before the text's own validation.
-        let root = self.search_root(cx);
-        self.directory.update(cx, |combo, cx| combo.set_error(root.is_none(), cx));
-        let Some(root) = root else { return self.reset_ui(DIRECTORY_NOT_FOUND, cx) };
-        let search = match Search::new(self.field.read(cx).text(), self.options) {
-            None => return self.reset_ui("", cx),
-            Some(Err(error)) => return self.reset_ui(bad_pattern(self.field.read(cx).text(), &error), cx),
-            // FindBundle `find.empty.match.regular.expression.error`.
-            Some(Ok(search)) if search.matches_empty(self.field.read(cx).text()) => {
-                return self.reset_ui("Regular expression matches empty string", cx);
-            }
-            Some(Ok(search)) => search,
-        };
+        let validation = self.validation(cx);
+        self.update_validator(validation.clone(), cx);
+        // `isValidationOnReplaceComponent`: a malformed replacement doesn't stop the search.
+        if let Some((_, message)) = validation.filter(|(part, _)| *part != Part::Replace) {
+            return self.reset_ui(message, cx);
+        }
+        let Some(root) = self.search_root(cx) else { return };
+        let search = Search::new(self.field.read(cx).text(), self.options).and_then(Result::ok).map(Arc::new);
         self.status = SEARCHING.into();
         let (files, open, mask) = (self.searched_files(cx), self.open.clone(), self.file_mask(cx));
         let project = self.root.clone();
-        let scan = move || (FileScan::new(&root, &project, &open, files, &mask), Arc::new(search));
+        let scan = move || (FileScan::new(&root, &project, &open, files, &mask), search);
         self.run_pass(scan, false, cx);
     }
 
@@ -1023,7 +1031,12 @@ impl FindFiles {
     }
 
     /// `runPass`: a page of the search `scan` is at.
-    fn run_pass(&mut self, scan: impl FnOnce() -> (FileScan, Arc<Search>) + Send + 'static, load_more: bool, cx: &mut Context<Self>) {
+    fn run_pass(
+        &mut self,
+        scan: impl FnOnce() -> (FileScan, Option<Arc<Search>>) + Send + 'static,
+        load_more: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.pass = if load_more { Pass::More } else { Pass::First };
         let (buffers, cancel, merge) = (self.buffers.clone(), self.cancel.clone(), !self.replace);
         let shown = if load_more { self.hits.clone() } else { Arc::default() };
@@ -1032,7 +1045,7 @@ impl FindFiles {
             let pass = async move {
                 let (mut scan, search) = scan();
                 let limit = SearchState::page_limit(load_more);
-                let (hits, count) = scan.page(&buffers, &search, limit, merge, &shown, &cancel);
+                let (hits, count) = scan.page(&buffers, search.as_deref(), limit, merge, &shown, &cancel);
                 ((scan, search), hits, count)
             };
             let (scan, hits, count) = cx.background_spawn(pass).await;
@@ -1251,6 +1264,7 @@ impl FindFiles {
     /// `saveSettings`, as the popup closes: the project's model takes the search, and the recent
     /// texts and the application's settings with it.
     pub(crate) fn save_settings(&self, model: &mut FindModel, cx: &mut App) {
+        self.close_validation(cx);
         *model = self.model(model, cx);
         self.remember(cx);
         model.update_settings(cx);
@@ -1312,7 +1326,7 @@ impl FindFiles {
         if could_be_regex {
             used.push(option_text("find.regex", cx));
         }
-        if self.mask_on {
+        if !self.file_mask(cx).is_empty() {
             // `cbFileFilter`'s text without its colon.
             let (text, shortcut) = option_text("find.popup.filemask", cx);
             used.push((text.replace(':', ""), shortcut));
@@ -1388,7 +1402,7 @@ impl FindFiles {
     /// What [`Self::preview_replace`] is for `usages`: in the replace state with a regular
     /// expression (`FindInProjectUtil.setupViewPresentation`).
     fn replace_shown(&self, usages: &[(usize, usize)], cx: &App) -> Option<(Vec<(usize, usize)>, String, *const Search)> {
-        let search = self.scan.as_ref().map(|(_, search)| search).filter(|search| self.replace && search.options().regex)?;
+        let search = self.scan.as_ref().and_then(|(_, search)| search.as_ref()).filter(|search| self.replace && search.options().regex)?;
         Some((usages.to_vec(), self.replacement.read(cx).text().to_owned(), Arc::as_ptr(search)))
     }
 
@@ -1401,7 +1415,7 @@ impl FindFiles {
         cx: &mut Context<Self>,
     ) {
         self.preview_replace = self.replace_shown(usages, cx);
-        let search = self.scan.as_ref().map(|(_, search)| search.clone());
+        let search = self.scan.as_ref().and_then(|(_, search)| search.clone());
         let preview = self.preview_replace.as_ref().zip(search).and_then(|((_, replace, _), search)| {
             let &[(start, end)] = usages else { return None };
             let text = search.replacer(doc).replacement(start, end, replace).ok()??;
@@ -1753,7 +1767,7 @@ impl FindFiles {
         let find = self.field.read(cx).text().to_owned();
         let replacement = self.replacement.read(cx).text().to_owned();
         // `getValidationInfo`; `CommonBundle.getErrorTitle`.
-        if let Some((_, search)) = &self.scan
+        if let Some((_, Some(search))) = &self.scan
             && let Err(message) = search.validate_replacement(&replacement)
         {
             return jolt_editor::replacement::show_error("Error", message, window, cx);
@@ -1918,9 +1932,9 @@ impl FindFiles {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> jolt_ui::search_text_area::SearchTextArea {
-        use jolt_ui::search_text_area::{FieldBorder, SearchTextArea, Style};
+        use jolt_ui::search_text_area::SearchTextArea;
         let editor = if index == 0 { self.field.clone() } else { self.replacement.clone() };
-        let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
+        let (frame, style) = (FIELD_FRAME, FIELD_STYLE);
         let history = ActionButton::new(("find-history", index), "expui/inline/searchHistory.svg")
             .help(jolt_ui::search_text_area::history_tooltip(index == 0, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.show_history(index, window, cx)));
@@ -1931,9 +1945,6 @@ impl FindFiles {
                 break_field.update(cx, |field, cx| field.insert_break(cx));
                 TextField::focus(&break_field, window, cx);
             });
-        // `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the
-        // clear button's room.
-        let style = Style { islands: false, border: FieldBorder::SearchArea, reserve_clear: true };
         let clear = (!editor.read(cx).text().is_empty())
             .then(|| SearchTextArea::clear_button(if index == 0 { "find-clear" } else { "replace-clear" }, editor.clone()));
         let width = f32::from(window.viewport_size().width) - 2. - 2. * TEXT_AREA_WRAPPER.1;
@@ -2046,9 +2057,11 @@ impl FindFiles {
         if !modifiers.alt || modifiers.shift || modifiers.platform {
             return false;
         }
-        let mac = cfg!(target_os = "macos");
-        let option_mnemonic = if mac { true } else { !modifiers.control };
-        let scope_mnemonic = if mac { modifiers.control } else { !modifiers.control };
+        // `KeymapUtil.getShortcutsForMnemonicCode` and `MnemonicWrapper`: Alt, on macOS with
+        // Control too.
+        if modifiers.control && !cfg!(target_os = "macos") {
+            return false;
+        }
         let option = match key {
             "c" => Some(&mut self.options.case_sensitive),
             "w" => Some(&mut self.options.whole_words),
@@ -2056,7 +2069,7 @@ impl FindFiles {
             "e" => Some(&mut self.options.preserve_case),
             _ => None,
         };
-        if let Some(option) = option.filter(|_| option_mnemonic) {
+        if let Some(option) = option {
             *option = !*option;
             // `MySwitchStateToggleAction.setSelected`: `scheduleResultsUpdate`.
             self.search(cx);
@@ -2065,17 +2078,53 @@ impl FindFiles {
         let scope = Scope::ALL.into_iter().find(|(_, label)| {
             label.find('&').and_then(|i| label[i + 1..].chars().next()).is_some_and(|c| c.to_ascii_lowercase().to_string() == key)
         });
-        if let Some((scope, _)) = scope.filter(|_| scope_mnemonic) {
+        if let Some((scope, _)) = scope {
             self.scope = scope;
             self.search(cx);
             return true;
         }
-        // `MyRecursiveDirectoryAction`'s, registered on the panel: also with the card hidden.
-        if key == "y" && scope_mnemonic {
+        // `MyRecursiveDirectoryAction`'s, registered on the panel: also with the card hidden. On
+        // macOS it is on Control+Option alone.
+        if key == "y" && (modifiers.control || !cfg!(target_os = "macos")) {
             self.toggle_recursive(cx);
             return true;
         }
-        false
+        match key {
+            // `find.popup.filemask`: "File mas&k:".
+            "k" => self.set_mask_on(!self.mask_on, window, cx),
+            // `find.open.in.new.tab.checkbox`: "Open results in new ta&b". The macOS keymap has
+            // an action on Control+Option+B, which takes the key first.
+            // A mnemonic presses its button, which takes the focus (`BasicButtonListener`).
+            "b" if !modifiers.control => {
+                self.new_tab_box.focus(window, cx);
+                self.set_new_tab(!self.new_tab, cx);
+            }
+            // `find.popup.replace.all.button`: "Replace &All".
+            "a" if self.replace => {
+                if self.has_results {
+                    self.replace_all(window, cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `cbFileFilter`'s item listener: the mask's field takes the focus, or gives it back.
+    fn set_mask_on(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.mask_on = on;
+        self.mask.update(cx, |combo, cx| combo.set_enabled(on, cx));
+        match (on, self.mask.read(cx).editor().cloned()) {
+            (true, Some(editor)) => TextField::focus(&editor, window, cx),
+            _ => TextField::focus(&self.field, window, cx),
+        }
+        self.search(cx);
+    }
+
+    fn set_new_tab(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.new_tab = on;
+        cx.default_global::<FilesSettings>().new_tab = on;
+        cx.notify();
     }
 
     /// `FindPopupDirectoryChooser`'s row: the combo box, which takes the room left, its browse
@@ -2097,7 +2146,7 @@ impl FindFiles {
         div()
             .flex()
             .items_center()
-            .child(self.directory.clone())
+            .child(div().relative().child(self.directory.clone()).child(track(&self.validator.directory)))
             .child(
                 jolt_ui::button::Button::browse("find-directory-browse")
                     .focusable(false)
@@ -2257,15 +2306,7 @@ impl FindFiles {
         let check_width = CheckBox::width("File mask:", window, cx);
         let check_x = mask_x + combo_padding - SMALL_GAP - check_width;
         let button_y = ((row_height - button) / 2.).floor();
-        let mask_toggle = cx.listener(|this, on: &bool, window, cx| {
-            this.mask_on = *on;
-            this.mask.update(cx, |combo, cx| combo.set_enabled(*on, cx));
-            match (*on, this.mask.read(cx).editor().cloned()) {
-                (true, Some(editor)) => TextField::focus(&editor, window, cx),
-                _ => TextField::focus(&this.field, window, cx),
-            }
-            this.search(cx);
-        });
+        let mask_toggle = cx.listener(|this, on: &bool, window, cx| this.set_mask_on(*on, window, cx));
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
         div()
             .relative()
@@ -2315,7 +2356,8 @@ impl FindFiles {
                     .left(px(mask_x))
                     .top(px(baseline - jolt_ui::form_layout::FIELD_BASELINE as f32))
                     .w(px(mask_width))
-                    .child(self.mask.clone()),
+                    .child(self.mask.clone())
+                    .child(track(&self.validator.mask)),
             )
             .child(
                 held(div())
@@ -2637,11 +2679,8 @@ impl Render for FindFiles {
         let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, window, cx);
         let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, window, cx));
         let has_hits = !self.hits.is_empty() && !self.first_pass();
-        // `getValidationInfo`: something to search for, a regular expression that reads as one and
-        // doesn't match the empty string, and a replacement that isn't malformed.
-        let query = self.field.read(cx).text();
-        let valid = matches!(Search::new(query, self.options), Some(Ok(search)) if !search.matches_empty(query)
-            && !(self.replace && search.validate_replacement(self.replacement.read(cx).text()).is_err()));
+        let valid = self.validation(cx).is_none();
+        self.show_validation(window, cx);
         // A focused button that gets disabled gives the focus to the next component in the
         // panel's order (`Component.enable`, `ListFocusTraversalPolicy`): past the last button,
         // the search field.
@@ -2733,15 +2772,10 @@ impl Render for FindFiles {
             .pr(bottom.right)
             .bg(theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C))
             .child(held(centered(jolt_ui::checkbox::HEIGHT)).child(
-                CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).on_toggle({
+                CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).focus_handle(self.new_tab_box.clone()).on_toggle({
                     let this = cx.weak_entity();
                     move |on, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.new_tab = on;
-                            cx.default_global::<FilesSettings>().new_tab = on;
-                            cx.notify();
-                        })
-                        .ok();
+                        this.update(cx, |this, cx| this.set_new_tab(on, cx)).ok();
                     }
                 }),
             ))
@@ -2792,6 +2826,7 @@ impl Render for FindFiles {
             .capture_key_down(cx.listener(Self::key_down))
             .relative()
             // `new WindowMoveListener(this).installTo(header.panel).installTo(this)`.
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| this.dismiss_validation(event.position, cx)))
             .on_any_mouse_down(cx.listener(|this, event, window, cx| {
                 this.mouse.update(cx, |mouse, cx| mouse.press_to_move(event, window, cx));
             }))
@@ -2926,17 +2961,17 @@ mod tests {
         let starts = |hits: &[Hit]| hits.iter().map(|hit| hit.matches().map(|(start, _)| start).collect::<Vec<_>>()).collect::<Vec<_>>();
         // A line's matches share a row, but count one by one.
         let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
-        let (first, count) = scan.page(&buffers, &search, 4, true, &[], &go);
+        let (first, count) = scan.page(&buffers, Some(&search), 4, true, &[], &go);
         assert_eq!((starts(&first), count), (vec![vec![0, 2], vec![4], vec![6]], 4));
-        let (second, count) = scan.page(&buffers, &search, 4, true, &first, &go);
+        let (second, count) = scan.page(&buffers, Some(&search), 4, true, &first, &go);
         assert_eq!((starts(&second), count), (vec![vec![8, 10], vec![12]], 3));
-        assert_eq!(scan.page(&buffers, &search, 4, true, &first, &go).1, 0);
+        assert_eq!(scan.page(&buffers, Some(&search), 4, true, &first, &go).1, 0);
         // The first line's matches replaced meanwhile: the rest follow, none twice or left out.
         let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
-        let (mut first, _) = scan.page(&buffers, &search, 3, false, &[], &go);
+        let (mut first, _) = scan.page(&buffers, Some(&search), 3, false, &[], &go);
         assert_eq!(starts(&first), [[0], [2], [4]]);
         first.drain(..2);
-        let (rest, _) = scan.page(&files("- -\nx\nx x x\nx"), &search, 9, false, &first, &go);
+        let (rest, _) = scan.page(&files("- -\nx\nx x x\nx"), Some(&search), 9, false, &first, &go);
         assert_eq!(starts(&rest), [[6], [8], [10], [12]]);
     }
 }

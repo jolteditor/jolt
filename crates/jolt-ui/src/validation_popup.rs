@@ -40,7 +40,8 @@ fn layout(message: &str, warning: bool, window: &Window, cx: &App) -> (Vec<Line>
     let text = message.replace("<br/>", "\n").replace("<br>", "\n");
     let measure = |line: &str| f32::from(crate::text_metrics::java_string_width(line, &font, size, window));
     let widest = text.lines().map(measure).fold(0., f32::max);
-    let wrap = if widest > MAX_WIDTH { MAX_WIDTH } else { widest.ceil() };
+    // A narrower text has no width set, so it never wraps.
+    let wrap = if widest > MAX_WIDTH { MAX_WIDTH } else { f32::MAX };
     let lines = wrapped_text::layout(&[Run::new(text, font.clone(), foreground)], wrap, size, true, window, cx);
     let width = lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max).ceil();
     let height = wrapped_text::height(&lines);

@@ -231,6 +231,17 @@ impl SearchTextArea {
         width - Self::preferred_width(frame, style, 0., clear, extras)
     }
 
+    /// The text area's own top inset (its `getBorderInsets` in the new UI).
+    pub fn text_area_top_inset(style: Style) -> f32 {
+        if style.islands { 1. } else { 3. }
+    }
+
+    /// Where the text area is in a field at `field`, down to the field's bottom right.
+    pub fn text_area(field: Bounds<Pixels>, frame: Frame, style: Style) -> Bounds<Pixels> {
+        let origin = field.origin + gpui::point(px(Self::text_x(frame, style)), px(frame.top + SCROLL_TOP));
+        Bounds::from_corners(origin, field.bottom_right())
+    }
+
     /// Where the text starts from the field's left.
     pub fn text_x(frame: Frame, style: Style) -> f32 {
         let (_, left, right) = Self::history_border(style);

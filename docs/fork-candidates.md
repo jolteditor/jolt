@@ -962,11 +962,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Editor::highlighted_search` and `Editor::too_many_matches`.
 - **Fork:** use one comparison for both.
 
-## History lists cut their texts off
+### History lists cut their texts off
 
 - **IntelliJ:** `SearchTextArea.ShowHistoryAction` fixes the list's width before the popup gives it its
   own wider renderer, so even a list with room to grow cuts its longest text off, without an ellipsis.
   An emptied query also joins the history, as a blank row, and an empty list says "No matches found"
   (`ListWithFilter`).
 - **Jolt:** `FindHistory::show` in `crates/jolt-editor/src/search_bar.rs`.
-- **Instead:** size the list to its texts, end cut ones with an ellipsis, and leave blank ones out.
+- **Fork:** size the list to its texts, end cut ones with an ellipsis, and leave blank ones out.

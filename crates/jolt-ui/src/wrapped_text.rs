@@ -32,6 +32,7 @@ pub struct Piece {
     pub font: Font,
     pub color: Hsla,
     pub x: f32,
+    run: usize,
 }
 
 #[derive(Clone)]
@@ -119,7 +120,13 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
     };
     let place = |part: &UnitPart, text: String, width: f32, x: &mut f32, pieces: &mut Vec<Piece>| {
         let run = &runs[part.run];
-        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x });
+        // A run's text on a line is one view (`GlyphView`), measured as a whole.
+        if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run) {
+            last.text = format!("{}{text}", last.text).into();
+            *x = last.x + measure(&last.text, &run.font);
+            return;
+        }
+        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, run: part.run });
         *x += width;
     };
     for unit in units {
