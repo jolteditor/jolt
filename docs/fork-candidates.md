@@ -979,3 +979,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** not reproduced: the popup and the outline move to the new error's field
   (`crates/jolt-workbench/src/find_files/validation.rs`).
 - **Fork:** nothing to do.
+
+### The find bar's icons overlap when it is narrow
+
+- **IntelliJ:** `SearchTextArea` lays its icons out from the right whatever the field's width, so in a
+  narrow editor they run over the history button and the text has no room.
+- **Jolt:** `SearchTextArea` in `crates/jolt-ui/src/search_text_area.rs` does the same.
+- **Fork:** keep a least width for the text, and move the options into the More popup.
