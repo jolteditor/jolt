@@ -78,16 +78,26 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     with the balloon. Cancel Exclusion selects the line, or takes out the `excludeFolder`.
   - The Project view: the folder's icon, the mark on a file's, the rows' color, Excluded Files in
     the options menu.
+  - Settings, Default Exclusions: adding, editing and removing lines, by buttons and keys, with the
+    errors' balloons. Cancel Exclusion opens it at a default line, highlighted.
+  - The tint on editor tabs of excluded files and of files outside the project.
+  - The banner over a `.analysisignore`, until it is closed once.
 - **Missing:**
-  - The settings page Default Exclusions; Cancel Exclusion is marked for a default line.
   - Excluded for the project's own folder (it goes in the module's file).
-  - The banner over a `.analysisignore`, its highlighting, and the defaults for one made empty.
-  - The color of Non-Project Files on editor tabs and files outside the project.
+  - Highlighting a `.analysisignore`, and the defaults for one made empty.
+  - The color of Non-Project Files in the Commit tree and lists such as Recent Files.
+  - Selecting and copying the banner's text.
   - No file watcher: a `.analysisignore` changed outside Jolt shows in the Project view when Jolt's
     window is activated. Searches started after the change use it.
-- **Checked** (against the reference build, dark): the menus' entries, the icons and the rows'
-  color. Cancelling and the new file's text in Jolt only.
-- **Differs:** names are compared regardless of case on macOS and Windows; IntelliJ asks the volume.
+- **Checked** (against the reference build):
+  - Dark: the menus' entries, the icons and the rows' color.
+  - Dark and light: tabs (plain, hovered, selected, without the focus), the banner (wide, narrow, over
+    the find bar) and the settings page (each state of its field, the balloons, the highlight).
+  - In Jolt only: cancelling, the new file's text, closing the banner, saving the lines.
+- **Not checked:** compact mode; the buttons' and the banner's tooltips against the reference.
+- **Differs:**
+  - Names are compared regardless of case on macOS and Windows; IntelliJ asks the volume.
+  - The tint is one step of 255 lighter in the light theme: Java2D rounds blending down.
 
 #### Actions, menus and keymaps
 
@@ -1022,8 +1032,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 #### Settings dialog
 
-- **Works:** 6 of 61 pages (Appearance, Editor Appearance, Font, Tabs, Keymap, Git); the rest are
-  empty.
+- **Works:** 7 of 61 pages (Appearance, Editor Appearance, Font, Tabs, Keymap, Git, Default
+  Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;

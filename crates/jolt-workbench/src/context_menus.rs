@@ -257,9 +257,8 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         }
         // The project's own folder goes in the module's file, which Jolt doesn't write.
         "MarkExcludeRoot" if !context.is_project_root => item.set_enabled(true),
-        // The default lines are edited on a settings page that isn't ported.
-        "UnmarkRoot" if !matches!(context.exclusion.cancel, Some(Cancel::Default(_))) => item.set_enabled(true),
-        "MarkSourceRootAction" | "MarkGeneratedSourceRoot" | "MarkExcludeRoot" | "UnmarkRoot" => {
+        "UnmarkRoot" => item.set_enabled(true),
+        "MarkSourceRootAction" | "MarkGeneratedSourceRoot" | "MarkExcludeRoot" => {
             item.enabled = false;
             item.unported = true;
         }

@@ -265,6 +265,16 @@ impl Workbench {
             }
         })
         .detach();
+        // The tabs of excluded files take their color as the Project view reads what is excluded.
+        cx.observe(&project_view, |this, view, cx| {
+            let exclusions = view.read(cx).exclusions();
+            this.editors.update(cx, |editors, cx| editors.set_exclusions(exclusions, cx));
+        })
+        .detach();
+        let exclusions = project_view.read(cx).exclusions();
+        editors.update(cx, |editors, cx| editors.set_exclusions(exclusions, cx));
+        // `AnalysisIgnoreDefaultsListener`.
+        cx.observe_global::<jolt_settings::default_exclusions::DefaultExclusions>(|this, cx| this.exclusions_changed(cx)).detach();
         let usage_views = cx.new(|_| UsageViews::new(root.clone(), editors.downgrade()));
         cx.observe(&usage_views, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&usage_views, window, Self::usage_views_event).detach();
@@ -2490,7 +2500,11 @@ impl Workbench {
             Some(Cancel::Line(file, source)) => {
                 self.editors.update(cx, |editors, cx| editors.show_exclusion(file, source, window, cx));
             }
-            Some(Cancel::Default(_)) | None => {}
+            Some(Cancel::Default(line)) => {
+                let project = Some((self.toolbar.project_name.clone(), self.root.clone()));
+                jolt_settings::open_default_exclusion(project, line.clone(), cx);
+            }
+            None => {}
         }
     }
 

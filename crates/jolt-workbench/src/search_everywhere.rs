@@ -1028,7 +1028,7 @@ impl SearchEverywhere {
                     .w(px(width))
                     .h(px(tab_height))
                     // `IslandsTabPainter`: the pill under the tab.
-                    .child(jolt_ui::islands_tab::pill(px(tab_height), false, true, selected, group, theme))
+                    .child(jolt_ui::islands_tab::pill(px(tab_height), false, true, selected, None, group, theme))
                     .child(
                         div()
                             .absolute()

@@ -1,0 +1,188 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/BalloonImpl.java
+// - platform/platform-impl/src/com/intellij/ui/popup/BalloonPopupBuilderImpl.java
+
+//! A balloon with a label that shows at a point of its owner and goes by itself
+//! (`JBPopupFactory.createBalloonBuilder(new JLabel(text))` with a fadeout time), such as an error
+//! under a field: it fades in, and fades out after its time, at a key or at a press outside it.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, Context, Entity, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _,
+    Subscription, Window, canvas, div, px,
+};
+
+use crate::balloon::{self, BalloonStyle, Placement, Position};
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme as _, FontMetrics, Theme};
+
+/// `BalloonPopupBuilderImpl.myAnimationCycle`, and `BalloonImpl.runAnimation`'s frames.
+const ANIMATION_CYCLE: Duration = Duration::from_millis(500);
+const FRAMES: u32 = 8;
+/// `BalloonImpl.ARC`'s default (`ToolTip.arc`).
+const ARC: i32 = 4;
+
+struct Shown {
+    id: usize,
+    text: SharedString,
+    style: BalloonStyle,
+    placement: Placement,
+    opacity: f32,
+    hiding: bool,
+}
+
+/// The balloons an owner shows: one hiding fades out while the next fades in.
+pub struct LabelBalloons<V: 'static> {
+    shown: Vec<Shown>,
+    next: usize,
+    this: fn(&mut V) -> &mut Self,
+    /// Hides them at a key (`setHideOnKeyOutside`).
+    keys: Option<Subscription>,
+}
+
+impl<V: 'static> LabelBalloons<V> {
+    /// `this` finds the balloons in their owner.
+    pub fn new(this: fn(&mut V) -> &mut Self) -> Self {
+        Self { shown: Vec::new(), next: 0, this, keys: None }
+    }
+
+    /// An error's balloon (`HintUtil.getErrorColor`), with the builder's own border
+    /// (`MessageType.INFO`).
+    pub fn error_style(theme: &Theme) -> BalloonStyle {
+        let dark = theme.is_dark();
+        BalloonStyle {
+            fill: theme.color_or("Editor.ToolTip.errorBackground", 0x000000),
+            border: theme.color_or("Notification.ToolWindow.informativeBorderColor", if dark { 0x85997A } else { 0xA0BF9D }),
+            arc: theme.int("ToolTip.arc", ARC) as f32,
+            callout_shift: 0.,
+            ..BalloonStyle::tooltip(theme)
+        }
+    }
+
+    /// `Balloon.show(point, Position.below)`: `text` below `point` (in the window), for `fadeout`
+    /// once it has faded in.
+    pub fn show(
+        &mut self,
+        text: impl Into<SharedString>,
+        point: Point<Pixels>,
+        style: BalloonStyle,
+        fadeout: Duration,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let text = text.into();
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let content = (f32::from(java_string_width(&text, &font, theme.ui_font_size, window)).ceil(), metrics.height as f32);
+        let viewport = window.viewport_size();
+        let pane = (f32::from(viewport.width), f32::from(viewport.height));
+        let placement = balloon::place(&style, content, (f32::from(point.x), f32::from(point.y)), Position::Below, pane);
+        let id = self.next;
+        self.next += 1;
+        self.shown.push(Shown { id, text, style, placement, opacity: 0., hiding: false });
+        let (this, owner, handle) = (self.this, cx.weak_entity(), window.window_handle());
+        self.keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
+            if window.window_handle() == handle {
+                owner.update(cx, |view, cx| this(view).hide(cx)).ok();
+            }
+        }));
+        cx.spawn(async move |view, cx| {
+            for frame in 1..=FRAMES {
+                cx.background_executor().timer(ANIMATION_CYCLE / FRAMES).await;
+                let going = view.update(cx, |view, cx| {
+                    let shown = this(view).shown.iter_mut().find(|shown| shown.id == id && !shown.hiding);
+                    let going = shown.map(|shown| shown.opacity = frame as f32 / FRAMES as f32).is_some();
+                    cx.notify();
+                    going
+                });
+                if !going.unwrap_or(false) {
+                    return;
+                }
+            }
+            cx.background_executor().timer(fadeout).await;
+            view.update(cx, |view, cx| this(view).hide_one(id, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Fades out the balloons showing.
+    pub fn hide(&mut self, cx: &mut Context<V>) {
+        let ids: Vec<usize> = self.shown.iter().filter(|shown| !shown.hiding).map(|shown| shown.id).collect();
+        for id in ids {
+            self.hide_one(id, cx);
+        }
+    }
+
+    fn hide_one(&mut self, id: usize, cx: &mut Context<V>) {
+        let Some(shown) = self.shown.iter_mut().find(|shown| shown.id == id && !shown.hiding) else { return };
+        shown.hiding = true;
+        let this = self.this;
+        cx.spawn(async move |view, cx| {
+            // Backwards from the last frame, wherever the fade in had got to.
+            for frame in (0..FRAMES).rev() {
+                let shows = view.update(cx, |view, cx| {
+                    if let Some(shown) = this(view).shown.iter_mut().find(|shown| shown.id == id) {
+                        shown.opacity = frame as f32 / FRAMES as f32;
+                    }
+                    cx.notify();
+                });
+                if shows.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(ANIMATION_CYCLE / FRAMES).await;
+            }
+            view.update(cx, |view, cx| {
+                this(view).shown.retain(|shown| shown.id != id);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The balloons, over the window's content, for the owner to add to its element.
+    pub fn render(&self, owner: &Entity<V>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let color = theme.color_or("Label.foreground", 0xDFE1E5);
+        let this = self.this;
+        self.shown
+            .iter()
+            .map(|shown| {
+                let (id, owner, bounds) = (shown.id, owner.clone(), shown.placement.component_bounds(&shown.style));
+                // `setHideOnClickOutside`.
+                let watch = canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                            let at = (f32::from(event.position.x), f32::from(event.position.y));
+                            if phase.capture() && !crate::ide_tooltip::contains(bounds, at) {
+                                owner.update(cx, |view, cx| this(view).hide_one(id, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size(px(0.));
+                let text = div()
+                    .relative()
+                    .h(px(metrics.height as f32))
+                    .child(
+                        div()
+                            .mt(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
+                            .line_height(metrics.line_height())
+                            .whitespace_nowrap()
+                            .text_color(color)
+                            .child(shown.text.clone()),
+                    )
+                    .child(watch)
+                    .into_any_element();
+                balloon::render(&shown.style, &shown.placement, shown.opacity, text, window, cx)
+            })
+            .collect()
+    }
+}

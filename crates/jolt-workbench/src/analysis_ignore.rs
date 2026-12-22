@@ -1,6 +1,5 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnoreDefaults.kt
 // - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnoreExclusionContributor.kt
 // - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnoreExclusionLookup.kt
 // - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnoreFileReader.kt
@@ -16,37 +15,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub(crate) const FILE_NAME: &str = ".analysisignore";
+use jolt_settings::default_exclusions::{self, is_supported, pattern_source};
 
-/// `AnalysisIgnoreDefaults.BUILT_IN_LINES`: names excluded anywhere, then those only right under
-/// the project's folder.
-const DEFAULT_LINES: [&str; 25] = [
-    ".ccache",
-    ".git",
-    ".hg",
-    ".jj",
-    ".mypy_cache",
-    ".next",
-    ".parcel-cache",
-    ".pnpm-store",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".svn",
-    ".tox",
-    ".venv",
-    ".yarn",
-    "CVS",
-    "__pycache__",
-    "node_modules",
-    "/.cache/",
-    "/.gradle/",
-    "/bin/",
-    "/dist/",
-    "/obj/",
-    "/out/",
-    "/target/",
-    "/venv/",
-];
+pub(crate) const FILE_NAME: &str = ".analysisignore";
 
 /// Whether file names are compared regardless of case (`VirtualFile.isCaseSensitive`), as the
 /// systems' own file systems do by default.
@@ -111,19 +82,6 @@ struct Pattern {
     segments: Vec<Segment>,
 }
 
-/// `patternSource`: the pattern a line holds, none for a blank line or a comment.
-fn pattern_source(line: &str) -> Option<&str> {
-    let source = line.trim_end_matches(' ');
-    (!source.is_empty() && !source.starts_with('#')).then_some(source)
-}
-
-/// `unsupportedReason`: negations, classes, escapes, and asterisks other than `*` and a `**` that
-/// fills a component.
-fn is_supported(source: &str) -> bool {
-    let stars = |component: &str| component == "**" || !component.contains("**");
-    !source.starts_with('!') && !source.contains(['[', '\\']) && source.split('/').all(stars)
-}
-
 impl Pattern {
     /// None for a pattern the format doesn't support.
     fn compile(source: &str) -> Option<Self> {
@@ -136,9 +94,6 @@ impl Pattern {
         // `**/name` is the same as `name`.
         if let Some(name) = body.strip_prefix("**/").filter(|name| !name.contains('/')) {
             (body, anchored) = (name, false);
-        }
-        if body.is_empty() {
-            return None;
         }
         let segments = if anchored {
             let segment = |component| if component == "**" { Segment::AnySegments } else { Segment::new(component) };
@@ -263,6 +218,8 @@ pub(crate) struct Exclusions {
     root: PathBuf,
     /// The modules' `excludeFolder`s.
     modules: Vec<PathBuf>,
+    /// The default lines in effect (`AnalysisIgnoreDefaults.lines`).
+    defaults: Arc<Vec<String>>,
     /// The patterns of the folders looked at, and whether the folders looked at are excluded.
     patterns: Mutex<HashMap<PathBuf, Option<Arc<Vec<Pattern>>>>>,
     folders: Mutex<HashMap<PathBuf, bool>>,
@@ -270,7 +227,7 @@ pub(crate) struct Exclusions {
 
 impl Exclusions {
     pub fn new(root: &Path, modules: Vec<PathBuf>) -> Self {
-        Self { root: root.to_owned(), modules, ..Self::default() }
+        Self { root: root.to_owned(), modules, defaults: default_exclusions::lines(), ..Self::default() }
     }
 
     /// The patterns of the folder's own file; the project's folder without one has the defaults.
@@ -284,7 +241,7 @@ impl Exclusions {
             let text = std::fs::read(&file).unwrap_or_default();
             Some(compile_all(String::from_utf8_lossy(&text).lines()))
         } else {
-            (folder == self.root).then(|| compile_all(DEFAULT_LINES))
+            (folder == self.root).then(|| compile_all(self.defaults.iter().map(String::as_str)))
         };
         known.insert(folder.to_owned(), patterns.clone());
         patterns
@@ -355,8 +312,8 @@ impl Exclusions {
     }
 
     /// `linesOfNewFileIn`: a new file in the project's folder states the defaults.
-    fn lines_of_new(&self, file: &Path) -> &'static [&'static str] {
-        if file.parent() == Some(&self.root) { &DEFAULT_LINES } else { &[] }
+    fn lines_of_new(&self, file: &Path) -> &[String] {
+        if file.parent() == Some(&self.root) { &self.defaults } else { &[] }
     }
 
     /// `appendLine`: the file's text with the line added, and whether the defaults went in before
@@ -367,7 +324,7 @@ impl Exclusions {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        for line in defaults.iter().filter(|default| **default != line).chain([&line]) {
+        for line in defaults.iter().map(String::as_str).filter(|default| *default != line).chain([line]) {
             text.push_str(line);
             text.push('\n');
         }

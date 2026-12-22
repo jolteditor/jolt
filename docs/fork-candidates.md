@@ -1033,3 +1033,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   Text. On Actions with the disabled ones included it has nothing to offer, so the list stays blank.
 - **Jolt:** `empty_lines` in `crates/jolt-workbench/src/search_everywhere.rs` does the same.
 - **Fork:** say "Nothing found." on every tab.
+
+### Escape in the pattern field closes Settings
+
+- **IntelliJ:** `IgnoredFilesAndFoldersPanel`'s field cancels the edit at Escape, but the dialog's
+  own action (`DialogWrapperPeerImpl`, `ACTION_EDITOR_ESCAPE` on the root pane) takes the key first,
+  so the dialog closes and the other changes on its pages are lost.
+- **Jolt:** `field_action` in `crates/jolt-settings/src/patterns_panel.rs` does the same.
+- **Fork:** cancel the edit only.
+
+### An invalid pattern shows only at Enter, and moves the list by a pixel
+
+- **IntelliJ:** `PatternEditField` means to turn red while an invalid pattern is typed, but
+  `parseValue` throws before the listener runs. The red border is a pixel taller, and a text field is
+  its own validate root, so the height follows only when a balloon comes or goes. The same race can
+  leave the field without a height for a moment when it opens; Jolt doesn't reproduce that.
+- **Jolt:** `Editing.tall` in `crates/jolt-settings/src/patterns_panel.rs`.
+- **Fork:** turn red while typing, and give both borders the same height.

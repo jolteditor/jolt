@@ -1,0 +1,165 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/EditorNotificationPanel.java
+// - platform/platform-api/src/com/intellij/ui/InplaceButton.java
+// - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt (EditorNotificationPanelWrapper)
+// - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Banner, CurrentTheme.Editor.Notification)
+
+//! A banner over an editor (`EditorNotificationPanel`), in the rounded frame the Islands themes
+//! give it: an icon and a text on the status's background, and a close button.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{
+    App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, canvas,
+    div, prelude::*, px,
+};
+
+use crate::current_theme::editor_tabs;
+use crate::help_tooltip::HelpTooltip;
+use crate::text_metrics::java_string_width;
+use crate::{ActiveTheme, FontMetrics, Insets, icon};
+
+/// The icons' size.
+const ICON: f32 = 16.;
+/// `myTextLabel.setIconTextGap`.
+const ICON_TEXT_GAP: f32 = 8.;
+/// The label's border on the right.
+const LABEL_RIGHT: f32 = 20.;
+/// The close button's panel's border on the left, and `HorizontalLayout`'s gap in it.
+const LINKS_GAP: f32 = 16.;
+
+/// `EditorNotificationPanel.Status`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Warning,
+}
+
+type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct EditorNotificationPanel {
+    id: SharedString,
+    status: Status,
+    text: SharedString,
+    tabs_above: bool,
+    on_close: Option<CloseHandler>,
+}
+
+impl EditorNotificationPanel {
+    /// A banner as wide as its parent.
+    pub fn new(id: impl Into<SharedString>, status: Status, text: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), status, text: text.into(), tabs_above: true, on_close: None }
+    }
+
+    /// Whether the tab row is right above the banner (`UISettings.editorTabPlacement`).
+    pub fn tabs_above(mut self, above: bool) -> Self {
+        self.tabs_above = above;
+        self
+    }
+
+    /// `setCloseAction`.
+    pub fn on_close(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for EditorNotificationPanel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let dark = theme.is_dark();
+        let or = |key: &str, light: u32, in_dark: u32| theme.color_or(key, if dark { in_dark } else { light });
+        let (image, background, border) = match self.status {
+            Status::Warning => (
+                "expui/status/warning.svg",
+                or("Banner.warningBackground", 0xFFFAEB, 0x3D3223),
+                or("Banner.warningBorderColor", 0xFED277, 0x5E4D33),
+            ),
+        };
+        let foreground = or("Banner.foreground", 0x000000, 0xDFE1E5);
+        let compact = theme.is_compact();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        // The wrapper's border, of the only banner over the editor.
+        let top = if self.tabs_above { 1. } else { 7. };
+        let (side, bottom) = (if compact { 11. } else { 13. }, 1.);
+        // The panel's own (`JBUI.CurrentTheme.Editor.Notification.borderInsets`).
+        let insets = theme.insets("Editor.Notification.borderInsets", Insets::new(10, 12, 10, 12));
+        let row = (metrics.height as f32).max(ICON);
+        let height = top + f32::from(insets.top) + row + f32::from(insets.bottom) + bottom;
+        let frame_x = f32::from(editor_tabs::pill_h_offset(theme, false) + editor_tabs::FIRST_TAB_OFFSET);
+        let frame_y = top - 1.;
+        let arc = theme.int("Banner.arc", 12) as f32;
+        let left = side + f32::from(insets.left);
+        let right = side + f32::from(insets.right);
+        let text_x = left + ICON + ICON_TEXT_GAP;
+        let links = if self.on_close.is_some() { 2. * LINKS_GAP + ICON } else { 0. };
+        let row_y = top + f32::from(insets.top);
+        let icon_y = row_y + ((row - ICON) / 2.).floor();
+
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let needed = java_string_width(&self.text, &font, theme.ui_font_size, window);
+        // The label's width, as last laid out (`componentResized`).
+        let id = self.id.clone();
+        let width = window.use_keyed_state(SharedString::from(format!("{id}-width")), cx, |_, _| Rc::new(Cell::new(px(f32::MAX))));
+        let width = width.read(cx).clone();
+        let truncated = needed > width.get();
+        let frame = |outset: f32| {
+            div()
+                .absolute()
+                .left(px(frame_x))
+                .top(px(frame_y))
+                .right(px(frame_x))
+                .h(px(height - frame_y - (bottom - 1.)))
+                .rounded(px(arc / 2. + outset))
+        };
+        let mut label = div()
+            .id(SharedString::from(format!("{id}-text")))
+            .absolute()
+            .left(px(text_x))
+            .top(px(row_y) + metrics.top_for_baseline(metrics.label_baseline(0, row as i32)))
+            .right(px(right + links + LABEL_RIGHT))
+            .line_height(metrics.line_height())
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .text_color(foreground)
+            .child(canvas(move |area, _, _| width.set(area.size.width), |_, _, _, _| {}).absolute().size_full())
+            .child(self.text.clone());
+        // `updateTextLabelTooltip`.
+        if truncated {
+            label = HelpTooltip::new(self.text.clone()).install_on(label, SharedString::from(format!("{id}-text")), window, cx);
+        }
+        let close = self.on_close.map(|handler| {
+            let id = SharedString::from(format!("{id}-close"));
+            let button = div()
+                .id(id.clone())
+                .absolute()
+                .right(px(right))
+                .top(px(row_y))
+                .w(px(ICON))
+                .h(px(row))
+                .flex()
+                .items_start()
+                .cursor_pointer()
+                .child(icon("expui/general/close.svg"))
+                .on_click(move |event, window, cx| handler(event, window, cx));
+            HelpTooltip::new("Close").install_on(button, id, window, cx)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(height))
+            .overflow_hidden()
+            .font(font)
+            .text_size(cx.theme().ui_font_size)
+            // `RectanglePainter2D` with a centered stroke: the fill goes to the outline's edge.
+            .child(frame(1.).bg(background))
+            .child(frame(0.5).border_1().border_color(border))
+            .child(div().absolute().left(px(left)).top(px(icon_y)).child(icon(image)))
+            .child(label)
+            .children(close)
+    }
+}

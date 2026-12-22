@@ -19,9 +19,16 @@ mod options;
 mod presentation;
 use presentation::Presentation;
 
-fn scratch_dir() -> Option<PathBuf> {
+pub(crate) fn scratch_dir() -> Option<PathBuf> {
     jolt_settings::config_dir().map(|p| p.join("scratches"))
 }
+/// The file color of the scope Non-Project Files, which excluded files are in
+/// (`NonProjectFilesScope.getDefaultColorName`, `FileColorManagerImpl.ourDefaultColors`).
+pub(crate) fn non_project_color(cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    theme.color_or("FileColor.Yellow", if theme.is_dark() { 0x4F4B41 } else { 0xFFFFE4 })
+}
+
 mod scope;
 use scope::Model;
 pub(crate) use scope::{Pane, Sort};
@@ -106,14 +113,10 @@ impl ProjectView {
             tree.set_search_text(move |p| names.borrow().name(p));
             let nesting = rows.clone();
             tree.set_actionable_branches(move |p| nesting.borrow().files_with_children.contains(p));
-            // The file color of the scope Non-Project Files, which excluded files are in
-            // (`NonProjectFilesScope.getDefaultColorName`, `FileColorManagerImpl.ourDefaultColors`).
             let excluded = rows.clone();
             tree.set_row_background(move |path, cx| {
                 let rows = excluded.borrow();
-                let theme = cx.theme();
-                let color = || theme.color_or("FileColor.Yellow", if theme.is_dark() { 0x4F4B41 } else { 0xFFFFE4 });
-                rows.exclusions.is_excluded(path, path.is_dir()).then(color)
+                rows.exclusions.is_excluded(path, path.is_dir()).then(|| non_project_color(cx))
             });
             let rows = rows.clone();
             let root = root.clone();
@@ -425,6 +428,11 @@ impl ProjectView {
             tree.select(Some(rows.compacted.get(path).cloned().unwrap_or_else(|| path.to_owned())), cx);
             tree.reveal_selection(false)
         });
+    }
+
+    /// What the project excludes, as last read.
+    pub(crate) fn exclusions(&self) -> std::sync::Arc<Exclusions> {
+        self.model.exclusions.clone()
     }
 
     /// Reads the folders again (`ProjectView.refresh`).

@@ -303,6 +303,8 @@ pub struct Editor {
     replacement_preview: Option<ReplacementPreview>,
     /// The find bar above the text, while open (the editor's header component).
     search_bar: Option<Entity<SearchBar>>,
+    /// A banner shows over the editor, see [`Self::set_header_above`].
+    header_above: bool,
     _search_bar_events: Option<gpui::Subscription>,
     /// Embedded in a component (`EditorTextField`), with this placeholder while empty: no
     /// gutter, caret row, right margin, error stripe or inspection widget.
@@ -913,6 +915,7 @@ impl Editor {
             replace_text: None,
             replacement_preview: None,
             search_bar: None,
+            header_above: false,
             _search_bar_events: None,
             embedded: None,
             annotation: None,
@@ -1456,6 +1459,24 @@ impl Editor {
         first_from(matches, caret)
     }
 
+    pub fn has_search_bar(&self) -> bool {
+        self.search_bar.is_some()
+    }
+
+    /// Whether a banner shows right above `editor`, from which its find bar keeps away.
+    pub fn set_header_above(editor: &Entity<Self>, above: bool, cx: &mut App) {
+        if editor.read(cx).header_above == above {
+            return;
+        }
+        let bar = editor.update(cx, |editor, _| {
+            editor.header_above = above;
+            editor.search_bar.clone()
+        });
+        if let Some(bar) = bar {
+            bar.update(cx, |bar, cx| bar.set_header_above(above, cx));
+        }
+    }
+
     /// The editor's width, as last painted.
     pub(crate) fn view_width(&self) -> Pixels {
         self.painted.get().0.size.width
@@ -1495,6 +1516,8 @@ impl Editor {
             SearchBarEvent::Close => this.close_search(window, cx),
             SearchBarEvent::FindAll(text, options) => cx.emit(EditorEvent::FindAll(text.clone(), *options)),
         }));
+        let above = self.header_above;
+        bar.update(cx, |bar, cx| bar.set_header_above(above, cx));
         let height = bar.read(cx).shown_height();
         bar.update(cx, |bar, cx| bar.focus_search(window, cx));
         // The first search leaves the selection alone (`initLivePreview`).

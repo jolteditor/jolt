@@ -632,6 +632,15 @@ impl EditorArea {
             None => self.render_empty(cx).into_any_element(),
         };
         let options = TabOptions::get(cx);
+        // `EditorCompositePanel`: the banners over the editor.
+        let content = match selected.filter(|&i| super::analysis_ignore_banner::shows(&self.tabs[i].path, cx)) {
+            Some(_) => {
+                let above = !options.vertical() && !options.after() && !options.hidden();
+                let banner = super::analysis_ignore_banner::render(side, above);
+                div().size_full().flex().flex_col().child(banner).child(div().flex_1().min_h_0().child(content)).into_any_element()
+            }
+            None => content,
+        };
         div().size_full().min_h_0().min_w_0().child(
             div()
                 .id(("editor-group", side))

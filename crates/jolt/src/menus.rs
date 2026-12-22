@@ -153,6 +153,10 @@ fn install(cx: &mut App) {
         for id in ids {
             for shortcut in system.keymap.shortcuts(id) {
                 let first = &shortcut.first;
+                // `CommonShortcuts.getNewForDialogs` leaves Ctrl+Enter to the dialog.
+                if context == jolt_settings::PATTERNS_LIST_KEY_CONTEXT && first.ctrl && first.key == "enter" {
+                    continue;
+                }
                 let plain = !(first.ctrl || first.alt || first.meta || first.shift);
                 if speed_search
                     && shortcut.second.is_none()

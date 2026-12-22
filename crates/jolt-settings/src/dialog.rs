@@ -76,6 +76,7 @@ actions!(settings, [Cancel, Confirm]);
 /// The dialog's key bindings: Escape and Enter on the window (the tree has the shared tree's).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Cancel, Some("SettingsDialog")), KeyBinding::new("enter", Confirm, Some("SettingsDialog"))]);
+    crate::patterns_panel::bind_keys(cx);
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
 }
@@ -396,6 +397,14 @@ impl SettingsDialog {
         }
     }
 
+    /// `selectDefaultExclusion`: the line highlighted on the Default Exclusions page.
+    pub(crate) fn select_default_exclusion(&mut self, line: &str, cx: &mut Context<Self>) {
+        self.select(crate::pages::DEFAULT_EXCLUSIONS, cx);
+        if let Some(Page::DefaultExclusions(page)) = self.pages.get(crate::pages::DEFAULT_EXCLUSIONS) {
+            page.update(cx, |page, cx| page.highlight(line, cx));
+        }
+    }
+
     fn is_modified(&self, cx: &App) -> bool {
         self.pages.values().any(|page| page.is_modified(cx))
     }
@@ -688,8 +697,8 @@ impl Render for SettingsDialog {
                         });
                         let page_width = viewport.max(preferred);
                         let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
-                        if self.selected == "preferences.keymap" {
-                            // KeymapPanel implements Configurable.NoScroll and supplies its own scrolling list.
+                        if self.pages.get(self.selected).is_some_and(|page| page.scrolls_itself()) {
+                            // `Configurable.NoScroll`: the page supplies its own scrolling list.
                             div().flex_1().min_h_0().child(page.h_full()).into_any_element()
                         } else {
                             scrollbar::scroll_pane(
@@ -931,7 +940,10 @@ impl SettingsDialog {
             let view = page.view();
             return match page.margin() {
                 crate::pages::Margin::None => div().size_full().child(view),
-                crate::pages::Margin::Dsl => div().pt(px(5.)).px(px(PAGE_SIDE)).pb(px(10.)).child(view),
+                crate::pages::Margin::Dsl => {
+                    let panel = div().pt(px(5.)).px(px(PAGE_SIDE)).pb(px(10.)).child(view);
+                    if page.scrolls_itself() { panel.size_full() } else { panel }
+                }
             };
         }
         let mut page = div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(16.)).flex().flex_col();

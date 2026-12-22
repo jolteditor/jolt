@@ -157,6 +157,7 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
     }
+    crate::default_exclusions::load(options.get("defaultExclusions"), cx);
     if let Some(Value::Array(ids)) = options.get("doNotAsk") {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
@@ -297,6 +298,9 @@ pub fn save(cx: &App) {
     }
     if let Some(ids) = cx.try_global::<DoNotAsk>().filter(|ids| !ids.0.is_empty()) {
         options.insert("doNotAsk".into(), json!(ids.0.iter().collect::<Vec<_>>()));
+    }
+    if let Some(lines) = crate::default_exclusions::to_json() {
+        options.insert("defaultExclusions".into(), lines);
     }
 
     let Some(path) = options_path() else { return };

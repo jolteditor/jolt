@@ -27,6 +27,7 @@
 
 //! The editor area: editor tabs over the open file's editor.
 
+mod analysis_ignore_banner;
 mod documents;
 mod file_dialogs;
 mod files;
@@ -262,6 +263,7 @@ pub struct EditorArea {
     forward: Vec<(PathBuf, usize)>,
     /// Whether the Project tool window shows, which drops its line from the empty text.
     project_view_visible: bool,
+    exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>,
 }
 
 /// What the editor area asks of the window it is in.
@@ -305,6 +307,8 @@ impl EditorArea {
             cx.notify();
         })
         .detach();
+        analysis_ignore_banner::init(cx);
+        cx.observe_global::<analysis_ignore_banner::Dismissed>(|_, cx| cx.notify()).detach();
         Self {
             groups: Default::default(),
             history: Default::default(),
@@ -329,7 +333,30 @@ impl EditorArea {
             back: vec![],
             forward: vec![],
             project_view_visible: true,
+            exclusions: Default::default(),
         }
+    }
+
+    /// Takes what the project excludes, for the tabs' colors.
+    pub(crate) fn set_exclusions(&mut self, exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>, cx: &mut Context<Self>) {
+        let colored = |this: &Self| this.tabs.iter().map(|tab| this.is_non_project(tab)).collect::<Vec<_>>();
+        let before = colored(self);
+        self.exclusions = exclusions;
+        if colored(self) != before {
+            cx.notify();
+        }
+    }
+
+    /// `NonProjectFilesScope`: an excluded file or one outside the project, but no scratch file
+    /// and nothing that isn't a file (`EditorTabColorProviderImpl` gives its tab the scope's color).
+    fn is_non_project(&self, tab: &EditorTab) -> bool {
+        let path = self.root.join(&tab.path);
+        !tab.is_diff()
+            && if path.starts_with(&self.root) {
+                self.exclusions.is_excluded(&path, false)
+            } else {
+                !crate::project_view::scratch_dir().is_some_and(|scratches| path.starts_with(scratches))
+            }
     }
 
     /// Shows the change at `index` of `chain` in a comparison tab: its preview's for a changes
@@ -1381,6 +1408,7 @@ impl EditorArea {
             TabOptions::get(cx).vertical(),
             active,
             selected,
+            tab.filter(|tab| self.is_non_project(tab)).map(|_| crate::project_view::non_project_color(cx)),
             group.clone(),
             theme,
         );
@@ -1521,6 +1549,11 @@ impl EditorArea {
         let actions = editor_tabs::actions_insets(theme);
         let button = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let vertical = TabOptions::get(cx).vertical();
+        let bottom_line = !self.selected(side).and_then(|index| self.tabs.get(index)).is_some_and(|tab| {
+            let content = tab.mirrors.get(&side).filter(|_| tab.side != side).unwrap_or(&tab.content);
+            analysis_ignore_banner::shows(&tab.path, cx)
+                || matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar())
+        });
         let tabs: Vec<_> = (0..self.tabs.len())
             .filter(|&i| self.tabs[i].in_side(side))
             .map(|index| self.render_tab(index, side, active, window, cx))
@@ -1550,9 +1583,9 @@ impl EditorArea {
             )
             // `JBEditorTabsBorder.paintBorder`: a line along the top in the main toolbar border
             // color, and one under the last row of labels, at the row height plus the first label's
-            // y less the thickness. IntelliJ leaves the bottom one out when the editor's top
-            // component has a border of its own (`EditorTabbedContainer.shouldPaintBottomBorder`),
-            // which no Jolt editor has yet.
+            // y less the thickness. The bottom one is left out over a banner, whose
+            // editor has a border of its own, and over a find bar
+            // (`EditorTabbedContainer.shouldPaintBottomBorder`, `shouldPaintEditorTabsBottomBorder`).
             .child(
                 div()
                     .absolute()
@@ -1562,15 +1595,15 @@ impl EditorArea {
                     .h(editor_tabs::TOP_BORDER)
                     .bg(jolt_ui::current_theme::main_toolbar::border_color(theme)),
             )
-            .child(
+            .children(bottom_line.then(|| {
                 div()
                     .absolute()
                     .top(row_height)
                     .left_0()
                     .right_0()
                     .h(editor_tabs::TOP_BORDER)
-                    .bg(editor_tabs::under_tabs_border_color(theme)),
-            )
+                    .bg(editor_tabs::under_tabs_border_color(theme))
+            }))
             // `getEntryPointRect` then `centerEntryPointToolbarPosition`, which moves it 2px right.
             .child(
                 div().absolute().right(actions.right - px(2.)).top(editor_tabs::TOP_BORDER + ((row_height - button) / 2.).floor()).child(
@@ -1634,6 +1667,14 @@ impl Render for EditorArea {
             let handle = self.groups.scroll.entry(side).or_default();
             if self.groups.bars.get(&side).is_none_or(|bar| bar.vertical() != vertical) {
                 self.groups.bars.insert(side, jolt_ui::scrollbar::TabsScrollBar::new(handle, vertical, cx));
+            }
+        }
+        for tab in &self.tabs {
+            let above = analysis_ignore_banner::shows(&tab.path, cx);
+            for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
+                if let TabContent::Editor(editor) = content {
+                    Editor::set_header_above(editor, above, cx);
+                }
             }
         }
         let window: &Window = window;
@@ -1869,7 +1910,9 @@ impl TabGeometry {
                 )
             })
             .child(
+                // Text takes its color at layout, where only an element with an id knows of the hover.
                 div()
+                    .id("name")
                     .absolute()
                     .left(self.text_x)
                     .top(self.text_top)

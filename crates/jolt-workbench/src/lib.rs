@@ -104,6 +104,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         (log_view::TABLE_KEY_CONTEXT, log_view::TABLE_ACTIONS.to_vec()),
         (log_view::CHANGES_KEY_CONTEXT, log_view::CHANGES_ACTIONS.to_vec()),
         (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
+        (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),
     ]
 }
 

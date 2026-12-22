@@ -270,10 +270,18 @@ pub(crate) fn take_focus(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<FocusHandle> {
-    takes.then(|| match given {
+    let focus = match given {
         Some(handle) => handle.tab_stop(true),
         None => window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone(),
-    })
+    };
+    if !takes && focus.is_focused(window) {
+        // `Component.disable`: one disabled while it has the focus passes it on to the next one (the
+        // last frame still has it in the traversal order), so that the window's keys go on working.
+        window.focus_next(cx);
+        // What rendered before this one shows the focus from the next frame.
+        window.on_next_frame(|window, _| window.refresh());
+    }
+    takes.then_some(focus)
 }
 
 /// The ring a focused button shows (Swing has no focus owner in an inactive window), as

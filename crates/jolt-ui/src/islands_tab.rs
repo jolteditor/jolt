@@ -4,10 +4,14 @@
 //! `IslandsTabPainter.paintTab`: the rounded rectangle under a tab in the Islands themes, for the
 //! editor tabs and the content tabs of tool window headers alike.
 
-use gpui::{Div, Pixels, SharedString, Styled, div, prelude::*};
+use gpui::{Div, Hsla, Pixels, SharedString, Styled, div, prelude::*, px};
 
 use crate::Theme;
+use crate::color_util::alpha_blending;
 use crate::current_theme::editor_tabs;
+
+/// `COLOR_TAB_ALPHA`: how much of a file's color a tab that isn't both selected and active takes.
+const COLOR_TAB_ALPHA: f32 = 0.4;
 
 /// The pill's vertical place in a tab label `height` tall, at the top of its container: at most
 /// `pill_height` tall with at least `pill_min_v_offset` left above and below, its top rounded down.
@@ -20,11 +24,33 @@ pub fn pill_rows(height: Pixels, side: bool, theme: &Theme) -> (Pixels, Pixels) 
 /// The pill of a tab label `height` tall, filled and outlined for the tab's state, to put first in
 /// the label (absolutely, `getHOffsetUnscaled` in from its sides). With the mouse over `group`, the
 /// label's group, it takes the hovered colors.
-pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, group: SharedString, theme: &Theme) -> Div {
+///
+/// `color` is the file's color (`TabInfo.tabColor`): it tints an unselected tab's fill, and fills
+/// a smaller rectangle inside a selected tab's outline.
+pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, color: Option<Hsla>, group: SharedString, theme: &Theme) -> Div {
     let (top, pill_height) = pill_rows(height, side, theme);
     let h_offset = editor_tabs::pill_h_offset(theme, side);
     let (fill, border) = editor_tabs::pill_colors(theme, active, false, selected);
     let (hover_fill, hover_border) = editor_tabs::pill_colors(theme, active, true, selected);
+    // `getColors(tabColor, ...)`.
+    let tinted = |fill: Option<Hsla>| match color {
+        Some(_) if selected => Some(editor_tabs::background(theme)),
+        Some(color) => Some(alpha_blending(fill.unwrap_or(gpui::transparent_black()), color.alpha(COLOR_TAB_ALPHA))),
+        None => fill,
+    };
+    let (fill, hover_fill) = (tinted(fill), tinted(hover_fill));
+    // The outline, drawn over the fill's edge, takes a pixel of the room inside.
+    let inner = color.filter(|_| selected).map(|color| {
+        let offset = px(if theme.is_compact() { 2. } else { 3. });
+        // The arcs are diameters (`RectanglePainter2D`): `innerArc = arc - offset - 2`.
+        let radius = (editor_tabs::pill_radius(theme) - (offset + px(2.)) / 2.).max(px(0.));
+        div()
+            .absolute()
+            .inset(offset - px(1.))
+            .rounded(radius)
+            // `getColoredTabBackground`.
+            .bg(if active { color } else { color.alpha(COLOR_TAB_ALPHA) })
+    });
     div()
         .absolute()
         .left(h_offset)
@@ -42,4 +68,5 @@ pub fn pill(height: Pixels, side: bool, active: bool, selected: bool, group: Sha
                 None => s,
             }
         })
+        .children(inner)
 }

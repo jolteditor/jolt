@@ -14,13 +14,14 @@
 //! `JBList` installs.
 
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 
 use crate::ActiveTheme as _;
+use crate::scrollbar::{self, Scrollbar};
 
-actions!(jb_list, [SelectPreviousRow, SelectNextRow]);
+actions!(jb_list, [SelectPreviousRow, SelectNextRow, SelectFirstRow, SelectLastRow, ScrollUp, ScrollDown]);
 
 const KEY_CONTEXT: &str = "JBList";
 
@@ -35,9 +36,17 @@ pub const VISIBLE_ROW_COUNT: usize = 8;
 const EMPTY_VISIBLE_ROWS: usize = 10;
 pub const EMPTY_WIDTH: f32 = 256.;
 
-/// The keys of every list (`BasicListUI`'s input map: `selectPreviousRow`, `selectNextRow`).
+/// The keys of every list (`BasicListUI`'s input map: `selectPreviousRow`, `selectNextRow`,
+/// `selectFirstRow`, `selectLastRow`, `scrollUp`, `scrollDown`).
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("up", SelectPreviousRow, Some(KEY_CONTEXT)), KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPreviousRow, Some(KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
+        KeyBinding::new("home", SelectFirstRow, Some(KEY_CONTEXT)),
+        KeyBinding::new("end", SelectLastRow, Some(KEY_CONTEXT)),
+        KeyBinding::new("pageup", ScrollUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("pagedown", ScrollDown, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// The selection changed (`ListSelectionListener.valueChanged`).
@@ -63,6 +72,12 @@ pub struct JbList {
     /// the rows' count it last saw (its selection and model listeners).
     expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
     expandable_seen: (Option<usize>, usize),
+    /// `setEnabled`: a disabled list takes no mouse and no focus, and looks the same.
+    enabled: bool,
+    /// Whether the scroll pane draws a line on its top side too.
+    top_border: bool,
+    scroll: ScrollHandle,
+    scrollbar: Entity<Scrollbar>,
 }
 
 impl EventEmitter<ListSelectionChanged> for JbList {}
@@ -81,6 +96,7 @@ impl JbList {
         renderer: impl Fn(usize, bool, bool, &mut Window, &mut App) -> crate::tree::CellPainter + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let scroll = ScrollHandle::new();
         Self {
             rows,
             selected: None,
@@ -91,7 +107,37 @@ impl JbList {
             hovered: None,
             expandable: Default::default(),
             expandable_seen: (None, 0),
+            enabled: true,
+            top_border: true,
+            scrollbar: scrollbar::for_handle(&scroll, cx),
+            scroll,
         }
+    }
+
+    /// Leaves the scroll pane's border out on the top side (`customLine(border, 0, 1, 1, 1)`), for
+    /// a list right under a toolbar's line.
+    pub fn without_top_border(mut self) -> Self {
+        self.top_border = false;
+        self
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled = enabled;
+        cx.notify();
+    }
+
+    /// `ensureIndexIsVisible`.
+    pub fn ensure_visible(&self, row: usize, cx: &App) {
+        let height = self.row_height(cx);
+        let top = f32::from(crate::current_theme::list::insets(cx.theme()).top) + row as f32 * height;
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        let offset = -f32::from(self.scroll.offset().y);
+        let to = if top < offset || viewport <= 0. { top } else { offset.max(top + height - viewport) };
+        self.scroll.set_offset(gpui::point(px(0.), px(-to)));
     }
 
     /// The rows' renderers' preferred widths, by which a row cut off at the list's edge shows
@@ -205,14 +251,59 @@ impl JbList {
         crate::scrollbar::scroll_pane_minimum_size(1., false)
     }
 
-    fn select_previous(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
-        let row = self.selected.map_or(0, |row| row.saturating_sub(1));
+    /// A key's selection, which scrolls to its row.
+    fn select_visible(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.rows == 0 {
+            return;
+        }
+        let row = row.min(self.rows - 1);
         self.select(Some(row), cx);
+        self.ensure_visible(row, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_visible(self.selected.map_or(0, |row| row.saturating_sub(1)), cx);
     }
 
     fn select_next(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
-        let row = self.selected.map_or(0, |row| (row + 1).min(self.rows.saturating_sub(1)));
-        self.select(Some(row), cx);
+        self.select_visible(self.selected.map_or(0, |row| row + 1), cx);
+    }
+
+    fn select_first(&mut self, _: &SelectFirstRow, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_visible(0, cx);
+    }
+
+    fn select_last(&mut self, _: &SelectLastRow, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_visible(self.rows.saturating_sub(1), cx);
+    }
+
+    /// The first and last rows shown (`getFirstVisibleIndex`, `getLastVisibleIndex`).
+    fn visible_rows(&self, cx: &App) -> (usize, usize) {
+        let height = self.row_height(cx);
+        let inset = f32::from(crate::current_theme::list::insets(cx.theme()).top);
+        let top = -f32::from(self.scroll.offset().y) - inset;
+        let bottom = top + f32::from(self.scroll.bounds().size.height);
+        ((top / height).max(0.) as usize, ((bottom - 1.) / height).max(0.) as usize)
+    }
+
+    /// `BasicListUI.Actions.getNextPageIndex` up: the first row shown, or a page above it.
+    fn scroll_up(&mut self, _: &ScrollUp, _: &mut Window, cx: &mut Context<Self>) {
+        let (first, last) = self.visible_rows(cx);
+        let row = match self.selected {
+            Some(lead) if lead <= first => lead.saturating_sub(last.saturating_sub(first)),
+            _ => first,
+        };
+        self.select_visible(row, cx);
+    }
+
+    /// `getNextPageIndex` down: the last row shown, or a page below it.
+    fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
+        let (first, last) = self.visible_rows(cx);
+        let row = match self.selected {
+            Some(lead) if lead >= last => lead + last.saturating_sub(first),
+            _ => last,
+        };
+        self.select_visible(row, cx);
     }
 }
 
@@ -293,6 +384,9 @@ impl Render for JbList {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
+                            if !this.enabled {
+                                return;
+                            }
                             window.focus(&this.focus_handle, cx);
                             this.select(Some(row), cx);
                         }),
@@ -301,23 +395,35 @@ impl Render for JbList {
                     .into_any_element()
             })
             .collect();
-        div()
-            .id("jb-list")
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::select_previous))
-            .on_action(cx.listener(Self::select_next))
+        // `List.border`'s insets around the rows, inside the viewport.
+        let content = div()
+            .id("jb-list-viewport")
             .size_full()
-            .border_1()
-            .border_color(border)
-            .bg(background)
             .overflow_y_scroll()
-            // `List.border`'s insets around the rows.
+            .track_scroll(&self.scroll)
             .pt(insets.top)
             .pb(insets.bottom)
             .pl(insets.left)
             .pr(insets.right)
-            .children(rows)
+            .children(rows);
+        div()
+            .id("jb-list")
+            .when(self.enabled, |list| {
+                list.key_context(KEY_CONTEXT)
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(Self::select_previous))
+                    .on_action(cx.listener(Self::select_next))
+                    .on_action(cx.listener(Self::select_first))
+                    .on_action(cx.listener(Self::select_last))
+                    .on_action(cx.listener(Self::scroll_up))
+                    .on_action(cx.listener(Self::scroll_down))
+            })
+            .size_full()
+            .border_1()
+            .when(!self.top_border, |list| list.border_t_0())
+            .border_color(border)
+            .bg(background)
+            .child(scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full())
     }
 }
 

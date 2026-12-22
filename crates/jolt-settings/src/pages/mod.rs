@@ -1,6 +1,7 @@
 //! The settings pages Jolt has ported, by their configurable ids.
 
 mod appearance;
+mod default_exclusions;
 mod editor_appearance;
 mod tabs;
 pub use tabs::{TabOptions, TabsPage};
@@ -14,6 +15,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity};
 use crate::SettingsDialog;
 
 pub use appearance::{AppearanceOptions, AppearancePage};
+pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage};
 pub use font::FontPage;
 pub use git::{GitOptions, GitPage};
@@ -27,6 +29,7 @@ pub enum Page {
     EditorAppearance(Entity<EditorAppearancePage>),
     Font(Entity<FontPage>),
     Git(Entity<GitPage>),
+    DefaultExclusions(Entity<DefaultExclusionsPage>),
 }
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
@@ -42,12 +45,13 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 5] = [
+    let pages: [(&'static str, SearchHits); 6] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
         ("editor.preferences.fonts.default", font::search_hits),
         ("vcs.Git", git::search_hits),
+        (default_exclusions::ID, default_exclusions::search_hits),
     ];
     for (id, hits) in pages {
         for hit in hits(cx) {
@@ -67,6 +71,7 @@ pub fn is_ported(id: &str) -> bool {
             | "editor.preferences.appearance"
             | "editor.preferences.fonts.default"
             | "vcs.Git"
+            | default_exclusions::ID
     )
 }
 
@@ -80,8 +85,14 @@ impl Page {
             "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
+            default_exclusions::ID => Some(Self::DefaultExclusions(cx.new(DefaultExclusionsPage::new))),
             _ => None,
         }
+    }
+
+    /// Whether the page fills the dialog and scrolls its own content (`Configurable.NoScroll`).
+    pub fn scrolls_itself(&self) -> bool {
+        matches!(self, Self::Keymap(_) | Self::DefaultExclusions(_))
     }
 
     /// Re-renders the dialog when the page changes, for its Apply button.
@@ -93,6 +104,7 @@ impl Page {
             Self::Keymap(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Git(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::DefaultExclusions(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
         }
     }
 
@@ -104,6 +116,7 @@ impl Page {
             Self::Keymap(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
             Self::Git(page) => page.clone().into(),
+            Self::DefaultExclusions(page) => page.clone().into(),
         }
     }
 
@@ -114,7 +127,7 @@ impl Page {
             Self::Tabs(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Font(_) | Self::Keymap(_) => {}
+            Self::Font(_) | Self::Keymap(_) | Self::DefaultExclusions(_) => {}
         }
     }
 
@@ -126,14 +139,14 @@ impl Page {
             Self::Appearance(page) => page.read(cx).preferred_width(),
             Self::Tabs(page) => page.read(cx).preferred_width(),
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
-            Self::Keymap(_) | Self::Git(_) | Self::Font(_) => 0.,
+            Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) => 0.,
         }
     }
 
     pub fn margin(&self) -> Margin {
         match self {
             Self::Tabs(_) => Margin::Dsl,
-            Self::Appearance(_) | Self::EditorAppearance(_) | Self::Git(_) => Margin::Dsl,
+            Self::Appearance(_) | Self::EditorAppearance(_) | Self::Git(_) | Self::DefaultExclusions(_) => Margin::Dsl,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) | Self::Keymap(_) => Margin::None,
         }
@@ -147,6 +160,7 @@ impl Page {
             Self::Keymap(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
             Self::Git(page) => page.read(cx).is_modified(cx),
+            Self::DefaultExclusions(page) => page.read(cx).is_modified(cx),
         }
     }
 
@@ -158,6 +172,7 @@ impl Page {
             Self::Keymap(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Git(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
     }
 
@@ -169,6 +184,7 @@ impl Page {
             Self::Keymap(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Git(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }
 }

@@ -3,9 +3,11 @@
 
 //! The Settings dialog (`com.intellij.openapi.options.newEditor`) and its pages.
 
+pub mod default_exclusions;
 mod dialog;
 mod form;
 mod pages;
+mod patterns_panel;
 pub use pages::keymap::Overrides;
 pub mod recent_projects;
 pub mod registry;
@@ -27,6 +29,9 @@ pub use pages::GitOptions;
 pub use storage::{AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, TreePresentation, config_dir, save, saved_theme};
 pub use theme_sync::ThemeSync;
 
+/// How often to look for the dialog's window, 20 ms apart, once asked to open.
+const OPEN_TRIES: usize = 250;
+
 /// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.
 #[derive(Default)]
 struct OpenDialog(Option<WindowHandle<SettingsDialog>>);
@@ -38,6 +43,8 @@ impl Global for OpenDialog {}
 pub(crate) struct ProjectRoot(pub Option<PathBuf>);
 
 impl Global for ProjectRoot {}
+
+pub use patterns_panel::{LIST_ACTIONS as PATTERNS_LIST_ACTIONS, LIST_CONTEXT as PATTERNS_LIST_KEY_CONTEXT};
 
 /// The dialog's title: "Settings – <project>" (`SettingsNonModalDialog`).
 pub(crate) struct DialogTitle(pub SharedString);
@@ -64,6 +71,26 @@ pub fn init(cx: &mut App) {
 /// id), or selects it in the open one.
 pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx: &mut App) {
     open_filtered(project, page, "", cx)
+}
+
+/// The Default Exclusions page with `line` selected and highlighted (`UnmarkRootAction`, for an
+/// item a default line excludes).
+pub fn open_default_exclusion(project: Option<(SharedString, PathBuf)>, line: String, cx: &mut App) {
+    open_at(project, pages::DEFAULT_EXCLUSIONS, cx);
+    // The dialog's window opens in a task of its own, begun before this one.
+    cx.spawn(async move |cx| {
+        for _ in 0..OPEN_TRIES {
+            let shown = cx.update(|cx| {
+                let handle = cx.default_global::<OpenDialog>().0?;
+                handle.update(cx, |dialog, _, cx| dialog.select_default_exclusion(&line, cx)).ok()
+            });
+            if shown.is_some() {
+                return;
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .detach();
 }
 
 /// ShowSettingsUtilImpl.showSettingsDialog with a search filter.
