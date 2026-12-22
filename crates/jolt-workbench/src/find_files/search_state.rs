@@ -44,9 +44,8 @@ impl SearchState {
         }
     }
 
-    /// `recordPassFinished`, with the matches the page found and the rows it added.
+    /// `recordPassFinished` (the matches are counted as they come), with the matches the page found and the rows it added.
     pub fn record_page(&mut self, load_more: bool, occurrences: usize, rows_added: usize) {
-        self.occurrences += occurrences;
         self.exhausted = occurrences < Self::page_limit(load_more);
         if load_more && rows_added == 0 {
             self.autoload_stalled = true;
@@ -67,7 +66,6 @@ mod tests {
         assert!(!state.exhausted);
         state.record_page(true, 49, 49);
         assert!(state.exhausted && !state.autoload_stalled);
-        assert_eq!(state.occurrences, 199);
     }
 
     #[test]

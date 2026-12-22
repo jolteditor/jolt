@@ -350,8 +350,13 @@ impl FileScan {
         }
     }
 
-    /// The next `limit` matches, and how many were found: as many rows, or with `merge` one per
-    /// line. `shown` are the rows of the pages before. Without a search the files themselves are
+    /// Whether the next page starts within the file.
+    fn goes_on_in(&self, path: &std::path::Path) -> bool {
+        self.taken > 0 && self.paths.get(self.next).is_some_and(|next| next == path)
+    }
+
+    /// The next `limit` matches, in as many rows, or with `merge` one per line. Each file's rows go
+    /// to `report` with the number of matches as it has been searched. `shown` are the rows of the pages before. Without a search the files themselves are
     /// found (`processUsagesInFile`, `new UsageInfo(psiFile)`).
     fn page(
         &mut self,
@@ -361,8 +366,8 @@ impl FileScan {
         merge: bool,
         shown: &[Hit],
         cancel: &AtomicBool,
-    ) -> (Vec<Hit>, usize) {
-        let mut hits: Vec<Hit> = Vec::new();
+        mut report: impl FnMut(Vec<Hit>, usize),
+    ) {
         let mut count = 0;
         while count < limit && !cancel.load(Ordering::Relaxed) {
             let Some(path) = self.paths.get(self.next) else { break };
@@ -407,7 +412,9 @@ impl FileScan {
                     found.push(range);
                 }
             }
-            count += found.len();
+            let matches = found.len();
+            count += matches;
+            let mut hits: Vec<Hit> = Vec::new();
             let path = Arc::new(path.clone());
             let lines: Vec<_> = found.into_iter().map(|range| (doc.position_of(range.0).0, range)).collect();
             for row in lines.chunk_by(|a, b| merge && a.0 == b.0) {
@@ -424,14 +431,20 @@ impl FileScan {
                     merged: ranges[1..].to_vec(),
                 });
             }
+            // A row that is there already (`containsRowKey`): the page before ended within its line.
+            if merge && self.taken > 0 {
+                hits.retain(|hit| !shown.iter().any(|shown| shown.line == hit.line && *shown.path == *hit.path));
+            }
             if count < limit {
                 (self.next, self.taken) = (self.next + 1, 0);
             } else {
                 (self.taken, self.stamp) = (taken, stamp);
             }
+            if matches > 0 {
+                self.name_files(&mut hits);
+                report(hits, matches);
+            }
         }
-        self.name_files(&mut hits);
-        (hits, count)
     }
 
     /// `UniqueVFilePathBuilder.getUniqueVirtualFilePath(project, file, scope)` for the files of
@@ -464,14 +477,12 @@ impl FileScan {
 
 /// `FindPopupResultsAutoloadHandler.rowComparator`: the first result's file first, the others by
 /// path, then line and offset.
-fn sort_rows(hits: &mut [Hit], first: Option<&Arc<PathBuf>>) {
-    hits.sort_by(|a, b| {
-        (Some(&a.path) != first)
-            .cmp(&(Some(&b.path) != first))
-            .then_with(|| a.path.cmp(&b.path))
-            .then(a.line.cmp(&b.line))
-            .then(a.start.cmp(&b.start))
-    });
+fn compare_rows(a: &Hit, b: &Hit, first: Option<&Arc<PathBuf>>) -> std::cmp::Ordering {
+    (Some(&a.path) != first)
+        .cmp(&(Some(&b.path) != first))
+        .then_with(|| a.path.cmp(&b.path))
+        .then(a.line.cmp(&b.line))
+        .then(a.start.cmp(&b.start))
 }
 
 /// Every match in the scope, each in a row of its own.
@@ -484,9 +495,10 @@ fn scan(
     mask: &str,
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
-    let (mut hits, _) = FileScan::new(root, root, open, files, mask).page(buffers, Some(search), usize::MAX, false, &[], cancel);
-    let first = hits.first().map(|hit| hit.path.clone());
-    sort_rows(&mut hits, first.as_ref());
+    let mut hits = Vec::new();
+    FileScan::new(root, root, open, files, mask).page(buffers, Some(search), usize::MAX, false, &[], cancel, |rows, _| hits.extend(rows));
+    let first = hits.first().map(|hit: &Hit| hit.path.clone());
+    hits.sort_by(|a, b| compare_rows(a, b, first.as_ref()));
     hits
 }
 
@@ -741,6 +753,9 @@ pub(super) struct FindFiles {
     cancel: Arc<AtomicBool>,
     /// The search in progress: what loads, how far it has got, and where it goes on.
     pass: Pass,
+    /// The matches the page being looked for has found, and whether it has started again.
+    page_matches: usize,
+    repeats_page: bool,
     search_state: SearchState,
     scan: Option<(FileScan, Option<Arc<Search>>)>,
     /// The spinning icons in the header and under the rows.
@@ -758,8 +773,10 @@ enum Pass {
     Idle,
     /// Waiting for the typing to stop.
     Scheduled,
-    /// Looking for its first page.
+    /// Looking for its first page, with no row yet: those of the search before still show.
     First,
+    /// Looking for the rest of its first page.
+    Adding,
     /// Looking for a further page.
     More,
     /// A page has come, and is being laid out.
@@ -943,6 +960,8 @@ impl FindFiles {
             preview_usage: None,
             cancel: Arc::default(),
             pass: Pass::Idle,
+            page_matches: 0,
+            repeats_page: false,
             search_state: Default::default(),
             scan: None,
             loading_icon: cx.new(|_| Default::default()),
@@ -1004,6 +1023,7 @@ impl FindFiles {
     /// `FindPopupResultsAutoloadHandler.start`.
     fn start_search(&mut self, cx: &mut Context<Self>) {
         self.search_state = SearchState::default();
+        self.repeats_page = false;
         self.set_loading_row(false, cx);
         let validation = self.validation(cx);
         self.update_validator(validation.clone(), cx);
@@ -1041,57 +1061,94 @@ impl FindFiles {
         let (buffers, cancel, merge) = (self.buffers.clone(), self.cancel.clone(), !self.replace);
         let shown = if load_more { self.hits.clone() } else { Arc::default() };
         cx.notify();
+        self.page_matches = 0;
+        let (sender, found) = async_channel::unbounded();
         self.job = Some(cx.spawn(async move |this, cx| {
-            let pass = async move {
+            let pass = cx.background_spawn(async move {
                 let (mut scan, search) = scan();
                 let limit = SearchState::page_limit(load_more);
-                let (hits, count) = scan.page(&buffers, search.as_deref(), limit, merge, &shown, &cancel);
-                ((scan, search), hits, count)
-            };
-            let (scan, hits, count) = cx.background_spawn(pass).await;
+                scan.page(&buffers, search.as_deref(), limit, merge, &shown, &cancel, |rows, matches| {
+                    sender.try_send((rows, matches)).ok();
+                });
+                (scan, search)
+            });
+            let (mut count, mut added) = (0, 0);
+            // A further page's rows go after those before it, which keep their places.
+            let frozen = if load_more { this.read_with(cx, |this, _| this.hits.len()).unwrap_or(0) } else { 0 };
+            while let Ok((mut rows, mut matches)) = found.recv().await {
+                while let Ok((more, more_matches)) = found.try_recv() {
+                    rows.extend(more);
+                    matches += more_matches;
+                }
+                count += matches;
+                added += rows.len();
+                if this.update(cx, |this, cx| this.add_rows(rows, matches, frozen, cx)).is_err() {
+                    return;
+                }
+            }
+            let scan = pass.await;
             this.update(cx, |this, cx| {
                 this.scan = Some(scan);
-                this.finish_pass(hits, count, load_more, cx);
+                this.finish_pass(count, added, load_more, cx);
             })
             .ok();
         }));
     }
 
-    /// `handleIncomingRow` for a page's rows, then `onFinish`: a new search's replace the ones
-    /// before, a further page's go after them, which keep their places.
-    fn finish_pass(&mut self, mut hits: Vec<Hit>, count: usize, load_more: bool, cx: &mut Context<Self>) {
+    /// `handleIncomingRow`: a new search's first row takes the place of the rows before, and is
+    /// selected; the others go where they sort, after the first `frozen` rows.
+    fn add_rows(&mut self, rows: Vec<Hit>, matches: usize, frozen: usize, cx: &mut Context<Self>) {
+        self.search_state.occurrences += matches;
+        self.page_matches += matches;
+        for hit in &rows {
+            self.search_state.record_file(&hit.path);
+        }
+        let mut rows = rows.into_iter();
+        if self.pass == Pass::First
+            && let Some(first) = rows.next()
+        {
+            self.pass = Pass::Adding;
+            self.has_results = true;
+            self.search_state.first_result = Some(first.path.clone());
+            self.set_hits(Arc::new(vec![first]), cx);
+            self.select(0, cx);
+        }
+        // `containsRowKey`: a page that started again finds the rows it had added.
+        let known: std::collections::HashSet<_> = if self.repeats_page && frozen > 0 {
+            self.hits.iter().map(|hit| (hit.path.clone(), hit.start)).collect()
+        } else {
+            Default::default()
+        };
+        let rows = rows.filter(|hit| !known.contains(&(hit.path.clone(), hit.start)));
+        let mut places = Vec::new();
+        // Let go of, so that the rows are changed in place.
+        *self.rows.borrow_mut() = Arc::default();
+        let hits = Arc::make_mut(&mut self.hits);
+        for hit in rows {
+            let first = self.search_state.first_result.as_ref();
+            let frozen = frozen.min(hits.len());
+            let place = frozen + hits[frozen..].partition_point(|row| compare_rows(row, &hit, first).is_lt());
+            hits.insert(place, hit);
+            places.push(place);
+        }
+        *self.rows.borrow_mut() = self.hits.clone();
+        self.table.update(cx, |table, cx| places.into_iter().for_each(|place| table.insert_row(place, cx)));
+        self.update_info_label(self.search_state.occurrences, self.search_state.file_count(), false);
+        cx.notify();
+    }
+
+    /// `onFinish`, with the matches the page found and the rows it added.
+    fn finish_pass(&mut self, count: usize, added: usize, load_more: bool, cx: &mut Context<Self>) {
         // `onStop`: FindBundle `message.nothingFound` under the rows, if any, which shows once
         // Replace has removed them all.
         self.status = NOTHING_FOUND.into();
-        self.pass = Pass::Idle;
-        for hit in &hits {
-            self.search_state.record_file(&hit.path);
+        self.search_state.record_page(load_more, count, added);
+        self.repeats_page = false;
+        if !load_more && count == 0 {
+            self.pass = Pass::Idle;
+            return self.reset_ui(NOTHING_FOUND, cx);
         }
-        if !load_more {
-            if hits.is_empty() {
-                return self.reset_ui(NOTHING_FOUND, cx);
-            }
-            self.search_state.first_result = hits.first().map(|hit| hit.path.clone());
-        } else {
-            // A row that is there already (`containsRowKey`): the page before ended within its
-            // line.
-            let last: std::collections::HashSet<_> =
-                if self.replace { Default::default() } else { self.hits.iter().map(|hit| (hit.path.clone(), hit.line)).collect() };
-            hits.retain(|hit| !last.contains(&(hit.path.clone(), hit.line)));
-        }
-        sort_rows(&mut hits, self.search_state.first_result.as_ref());
-        self.search_state.record_page(load_more, count, hits.len());
         self.update_info_label(self.search_state.occurrences, self.search_state.file_count(), !self.search_state.exhausted);
-        if load_more {
-            let added = hits.len();
-            Arc::make_mut(&mut self.hits).extend(hits);
-            *self.rows.borrow_mut() = self.hits.clone();
-            self.table.update(cx, |table, cx| table.append_rows(added, cx));
-        } else {
-            self.has_results = true;
-            self.set_hits(Arc::new(hits), cx);
-            self.select(0, cx);
-        }
         // Whether to load more is decided once the rows are laid out.
         self.pass = Pass::Finished;
         self.table.update(cx, |table, cx| table.report_view(cx));
@@ -1541,26 +1598,31 @@ impl FindFiles {
                 self.preview_usage = Some((shown, usages));
             }
         }
-        self.restart_pass(cx);
+        self.restart_pass(path, cx);
         cx.notify();
     }
 
-    /// A page being looked for has the places from before a document's change: it starts again.
-    fn restart_pass(&mut self, cx: &mut Context<Self>) {
+    /// The document of `path` changed: a page being looked for that has yet to search it, or is
+    /// searching it on from the page before, starts again.
+    fn restart_pass(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let searched = self.hits.iter().any(|hit| **hit.path == *path);
         match self.pass {
             Pass::First => self.start_search(cx),
-            Pass::More => {
+            Pass::Adding if !searched => self.start_search(cx),
+            Pass::More if !searched || self.scan.as_ref().is_some_and(|(scan, _)| scan.goes_on_in(path)) => {
                 self.pass = Pass::Idle;
+                self.search_state.occurrences -= std::mem::take(&mut self.page_matches);
+                self.repeats_page = true;
                 self.try_load_more(cx);
             }
-            Pass::Idle | Pass::Scheduled | Pass::Finished => {}
+            Pass::Adding | Pass::More | Pass::Idle | Pass::Scheduled | Pass::Finished => {}
         }
     }
 
     /// The file's document was read again from disk.
     pub(super) fn document_reloaded(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.buffers).remove(path);
-        self.restart_pass(cx);
+        self.restart_pass(path, cx);
         if self.preview_usage.as_ref().is_some_and(|(shown, _)| **shown == path) {
             self.selection_changed(cx);
         }
@@ -2345,7 +2407,7 @@ impl FindFiles {
                     .left(px(info_x + info_width + SMALL_GAP))
                     .top(px(((row_height - LOADING_ICON) / 2.).floor()))
                     .size(px(LOADING_ICON))
-                    .when(matches!(self.pass, Pass::First | Pass::More), |icon| icon.child(self.loading_icon.clone())),
+                    .when(matches!(self.pass, Pass::First | Pass::Adding | Pass::More), |icon| icon.child(self.loading_icon.clone())),
             )
             .child(held(div()).absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
                 CheckBox::new("find-mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
@@ -2957,21 +3019,30 @@ mod tests {
         let search = Search::new("x", SearchOptions::default()).unwrap().unwrap();
         let go = AtomicBool::new(false);
         let open = [root.join("a.txt")];
+        let page = |scan: &mut FileScan, buffers: &Buffers, limit, merge, shown: &[Hit]| {
+            let (mut hits, mut count) = (Vec::new(), 0);
+            scan.page(buffers, Some(&search), limit, merge, shown, &go, |rows, matches| {
+                hits.extend(rows);
+                count += matches;
+            });
+            (hits, count)
+        };
         let buffers = files("x x\nx\nx x x\nx");
         let starts = |hits: &[Hit]| hits.iter().map(|hit| hit.matches().map(|(start, _)| start).collect::<Vec<_>>()).collect::<Vec<_>>();
         // A line's matches share a row, but count one by one.
         let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
-        let (first, count) = scan.page(&buffers, Some(&search), 4, true, &[], &go);
+        let (first, count) = page(&mut scan, &buffers, 4, true, &[]);
         assert_eq!((starts(&first), count), (vec![vec![0, 2], vec![4], vec![6]], 4));
-        let (second, count) = scan.page(&buffers, Some(&search), 4, true, &first, &go);
-        assert_eq!((starts(&second), count), (vec![vec![8, 10], vec![12]], 3));
-        assert_eq!(scan.page(&buffers, Some(&search), 4, true, &first, &go).1, 0);
+        let (second, count) = page(&mut scan, &buffers, 4, true, &first);
+        // The third line has a row already.
+        assert_eq!((starts(&second), count), (vec![vec![12]], 3));
+        assert_eq!(page(&mut scan, &buffers, 4, true, &first).1, 0);
         // The first line's matches replaced meanwhile: the rest follow, none twice or left out.
         let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
-        let (mut first, _) = scan.page(&buffers, Some(&search), 3, false, &[], &go);
+        let (mut first, _) = page(&mut scan, &buffers, 3, false, &[]);
         assert_eq!(starts(&first), [[0], [2], [4]]);
         first.drain(..2);
-        let (rest, _) = scan.page(&files("- -\nx\nx x x\nx"), Some(&search), 9, false, &first, &go);
+        let (rest, _) = page(&mut scan, &files("- -\nx\nx x x\nx"), 9, false, &first);
         assert_eq!(starts(&rest), [[6], [8], [10], [12]]);
     }
 }

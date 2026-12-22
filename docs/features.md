@@ -641,6 +641,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Replace changes files without opening them (`FileDocumentManager`'s documents,
     `editor_area/documents.rs`): they stay unsaved until the next save, a change on disk
     meanwhile asks as for a tab, and a tab opened later has the change and its undo.
+  - Results show as they are found, each file's rows at once, those of the search before staying
+    until the first.
   - Results load a page at a time: 100 matches, then 50 more near the list's end, with "+" counts,
     a loading row and a spinning icon in the header.
   - Matches on one line share a row, all marked there and in the preview. Replace gives each a row.
@@ -740,12 +742,12 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - A usage's indent is always left out. IntelliJ shows it in files it has no lexer for.
   - Opening several usages of one open file: Jolt ends on the first, highlighted, as the source
     reads. IntelliJ was seen to end on the last, with no highlight; why isn't known.
-  - Files are searched by path. IntelliJ goes through them in parallel, in an order that varies.
+  - Files are searched one by one, by path. IntelliJ goes through them in parallel, in an order that
+    varies, so a big project may be faster there (not measured).
   - Each page goes on where the last ended. IntelliJ searches from the start again.
   - Opening several files: Jolt adds the tabs in the order opened, IntelliJ was seen to add them in
     the list's order.
 - **Missing:**
-  - Results showing as they are found: they come a page at a time.
   - Scrolling the results by a drag past the list's edge.
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class

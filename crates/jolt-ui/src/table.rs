@@ -383,9 +383,14 @@ impl Table {
         cx.notify();
     }
 
-    /// Rows were added after the last (`fireTableRowsInserted`): the selection stays.
-    pub fn append_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
-        self.row_count += rows;
+    /// A row was inserted at `row` (`fireTableRowsInserted`): the selection moves with its rows.
+    pub fn insert_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.row_count += 1;
+        let before = self.selection.clone();
+        self.selection.insert_row(row);
+        if self.selection != before {
+            cx.emit(TableEvent::SelectionChanged(self.selection.lead()));
+        }
         cx.notify();
     }
 

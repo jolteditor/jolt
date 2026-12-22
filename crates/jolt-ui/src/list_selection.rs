@@ -184,6 +184,19 @@ impl ListSelection {
         self.lead = Some(lead);
     }
 
+    /// `insertIndexInterval(row, 1, true)`: a row was inserted at `row`. Those from it on move down;
+    /// the new one is selected if the one it pushed down is.
+    pub fn insert_row(&mut self, row: usize) {
+        let moved = |at: usize| if at >= row { at + 1 } else { at };
+        let selected = self.rows.contains(&row);
+        self.rows = self.rows.iter().map(|&at| moved(at)).collect();
+        if selected {
+            self.rows.insert(row);
+        }
+        self.anchor = self.anchor.map(moved);
+        self.lead = self.lead.map(moved);
+    }
+
     /// `clearSelection`, which keeps the anchor and the lead.
     pub fn clear(&mut self) {
         self.rows.clear();
