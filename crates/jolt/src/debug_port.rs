@@ -555,6 +555,19 @@ impl State {
                         })
                         .detach();
                 }
+                // nativekey CODE [shift] [TEXT]: a key pressed and released as the system sends it (an
+                // `NSEvent` of the virtual key CODE typing TEXT), through the window's first
+                // responder and the input context, which `key` and `type` go around. Without a TEXT
+                // it is a modifier going down, with `shift`, or up.
+                #[cfg(target_os = "macos")]
+                "nativekey" => {
+                    let code = number(0).ok_or("expected a key code")? as u16;
+                    let shift = args.get(1) == Some(&"shift");
+                    let text = args.get(if shift { 2 } else { 1 }).map(|text| (*text).to_owned());
+                    let native = fake_key::native_window(window).ok_or("no native window")?;
+                    cx.foreground_executor().spawn(async move { fake_key::press(native, code, shift, text.as_deref()) }).detach();
+                    return Ok("ok".into());
+                }
                 #[cfg(target_os = "macos")]
                 "buttons" => {
                     let native = fake_key::native_window(window).ok_or("no native window")?;
@@ -643,6 +656,40 @@ mod fake_key {
         }
     }
 
+    /// Sends the window a key's events (`NSWindow.sendEvent:`).
+    pub(super) fn press(window: usize, code: u16, shift: bool, text: Option<&str>) {
+        use objc2_foundation::{NSPoint, NSString};
+        const KEY_DOWN: usize = 10;
+        const KEY_UP: usize = 11;
+        const FLAGS_CHANGED: usize = 12;
+        const SHIFT: usize = 1 << 17;
+        let window = window as *mut AnyObject;
+        let kinds: &[usize] = if text.is_some() { &[KEY_DOWN, KEY_UP] } else { &[FLAGS_CHANGED] };
+        let characters = NSString::from_str(text.unwrap_or_default());
+        let Some(class) = AnyClass::get(c"NSEvent") else { return };
+        for &kind in kinds {
+            // SAFETY: the window is alive a moment after it was looked up, on the AppKit main
+            // thread; the event is autoreleased.
+            unsafe {
+                let number: isize = msg_send![window, windowNumber];
+                let event: *mut AnyObject = msg_send![
+                    class,
+                    keyEventWithType: kind,
+                    location: NSPoint::new(0., 0.),
+                    modifierFlags: if shift { SHIFT } else { 0 },
+                    timestamp: 0f64,
+                    windowNumber: number,
+                    context: std::ptr::null_mut::<AnyObject>(),
+                    characters: &*characters,
+                    charactersIgnoringModifiers: &*characters,
+                    isARepeat: false,
+                    keyCode: code
+                ];
+                let _: () = msg_send![window, sendEvent: event];
+            }
+        }
+    }
+
     pub(super) fn native_window(window: &Window) -> Option<usize> {
         let view = crate::platform::native_view(window)?;
         // SAFETY: the view belongs to this live window on the AppKit main thread.
@@ -684,10 +731,12 @@ mod fake_key {
             let style: usize = msg_send![window, styleMask];
             let shadow: Bool = msg_send![window, hasShadow];
             let opaque: Bool = msg_send![window, isOpaque];
+            let responder: *mut AnyObject = msg_send![window, firstResponder];
+            let responder = responder.as_ref().map(|responder| responder.class().name().to_string_lossy().into_owned()).unwrap_or_default();
             let title: *mut objc2_foundation::NSString = msg_send![window, title];
             let title = title.as_ref().map(|title| title.to_string()).unwrap_or_default();
             format!(
-                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={} title='{title}'",
+                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={} responder={responder} title='{title}'",
                 hides.as_bool(),
                 key.as_bool(),
                 main.as_bool(),

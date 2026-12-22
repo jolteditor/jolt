@@ -343,7 +343,11 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
                 use objc2_app_kit::NSWindowStyleMask;
                 // Only a popup's panel leaves the app inactive on a click, not a dialog's window.
                 let nonactivating = native.styleMask() & NSWindowStyleMask::NonactivatingPanel;
+                // Leaving the titled style drops the first responder, without which the window's
+                // view gets no keys and AppKit beeps at each.
+                let responder = native.firstResponder();
                 native.setStyleMask(NSWindowStyleMask::Borderless | nonactivating);
+                native.makeFirstResponder(responder.as_deref());
                 native.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
                 native.setOpaque(false);
                 native.setHasShadow(shadow);
