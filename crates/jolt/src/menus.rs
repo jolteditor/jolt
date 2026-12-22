@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use gpui::{App, Global, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
-use jolt_actions::{ActionSystem, MAC_KEYMAP, MAIN_MENU, MenuEntry};
+use jolt_actions::{ActionSystem, MAIN_MENU, MenuEntry};
 use jolt_theme::{ISLANDS_DARK_ID, ISLANDS_LIGHT_ID};
 use jolt_ui::{ActiveTheme, Theme};
 
@@ -77,10 +77,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &UseIslandsLight, cx| set_theme(ISLANDS_LIGHT_ID, cx));
     cx.on_action(|action: &PerformAction, cx| perform(&action.id, cx));
 
-    let bundled = std::rc::Rc::new(ActionSystem::load_bundled(MAC_KEYMAP));
+    let bundled = std::rc::Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
     cx.set_global(jolt_settings::Keymaps { active: bundled.clone(), bundled });
     let base: Vec<_> = cx.key_bindings().borrow().bindings().cloned().collect();
-    cx.observe_global::<jolt_settings::Overrides>(move |cx| {
+    cx.observe_global::<jolt_settings::KeymapSchemes>(move |cx| {
         cx.clear_key_bindings();
         cx.bind_keys(base.clone());
         install(cx);
@@ -112,8 +112,10 @@ fn bind(
 }
 
 fn install(cx: &mut App) {
-    let overrides = cx.try_global::<jolt_settings::Overrides>().cloned().unwrap_or_default();
     let bundled = cx.global::<jolt_settings::Keymaps>().bundled.clone();
+    let schemes = jolt_settings::KeymapSchemes::get(cx).checked(&bundled);
+    let overrides = schemes.edits();
+    let bundled = std::rc::Rc::new(bundled.with_keymap(schemes.active_parent()));
     let system = std::rc::Rc::new(overrides.applied_to(&bundled));
     let bundled_keymap = bundled.keymap.clone();
     cx.set_global(jolt_settings::Keymaps { active: system.clone(), bundled });

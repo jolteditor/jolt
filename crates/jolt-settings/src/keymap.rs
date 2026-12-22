@@ -13,15 +13,14 @@ use jolt_actions::{ActionSystem, KeyStroke, Shortcut, ShortcutRestrictions};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use serde_json::{Value, json};
 
-use crate::keyboard_shortcut_dialog;
+use crate::{KeymapSchemes, keyboard_shortcut_dialog};
 
-/// The shortcuts of the actions whose shortcuts the user changed, in place of the keymap's own.
+/// The shortcuts of the actions whose shortcuts a keymap of the user's changes, in place of those of
+/// the bundled keymap it is based on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides(pub BTreeMap<String, Vec<Shortcut>>);
 
-impl Global for Overrides {}
-
-/// The bundled keymap, and the same with the user's changes.
+/// The active keymap, and the bundled one it is or is based on.
 #[derive(Clone)]
 pub struct Keymaps {
     pub bundled: Rc<ActionSystem>,
@@ -201,12 +200,15 @@ pub fn add_keyboard_shortcut(
 /// `SeAssignShortcutAction`: gives an action a shortcut in the active keymap, at once.
 pub fn assign_shortcut(id: &str, parent: &Window, cx: &mut App) {
     let Some(keymaps) = cx.try_global::<Keymaps>().cloned() else { return };
-    let overrides = cx.try_global::<Overrides>().cloned().unwrap_or_default();
-    let apply = |overrides: Overrides, cx: &mut App| {
-        cx.set_global(overrides);
+    let system = keymaps.bundled.clone();
+    let apply = move |overrides: Overrides, cx: &mut App| {
+        // `SafeKeymapAccessor`: in a copy of the active keymap if it is a bundled one.
+        let mut schemes = KeymapSchemes::get(cx);
+        schemes.mutable(&system).edits = overrides;
+        cx.set_global(schemes);
         crate::save(cx);
     };
-    add_keyboard_shortcut(id, overrides, keymaps.bundled, parent, apply, cx);
+    add_keyboard_shortcut(id, KeymapSchemes::get(cx).edits(), keymaps.bundled, parent, apply, cx);
 }
 
 #[cfg(test)]

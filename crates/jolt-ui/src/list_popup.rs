@@ -46,8 +46,8 @@ const BOTTOM_INSET: f32 = 8.;
 const DEFAULT_MAX_ROW_COUNT: usize = 30;
 /// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond the one moved to.
 const ROW_PADDING: usize = 2;
-/// The gap after an icon in a `listCellRenderer` row (`LcrRowImpl.DEFAULT_GAP`).
-const LCR_ICON_GAP: f32 = 6.;
+/// The gap between the parts of a `listCellRenderer` row (`LcrRowImpl.DEFAULT_GAP`).
+const LCR_GAP: f32 = 6.;
 /// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
 /// (`ActionsList.mnemonicsInsets`).
 const MNEMONIC_LEFT: f32 = 4.;
@@ -97,6 +97,12 @@ pub struct ListItem {
     pub selected_icon: Option<SharedString>,
     /// Drawn by its owner rather than as an icon, a text and a shortcut.
     pub custom: Option<CustomRow>,
+    /// The text in bold (`SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES`), and its level: a space
+    /// and the row's gap before it for each (`SchemesComboRenderer`).
+    pub bold: bool,
+    pub indent: usize,
+    /// The row's tooltip (`listCellRenderer`'s `toolTipText`).
+    pub tooltip: Option<SharedString>,
     /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
     pub submenu: bool,
     /// Shown but not working yet (`crate::unported`): the row carries the unported mark.
@@ -143,6 +149,9 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 column: None,
                 selected_icon: None,
                 custom: None,
+                bold: false,
+                indent: 0,
+                tooltip: None,
                 search: SearchShow::Always,
             }),
         })
@@ -194,6 +203,9 @@ impl ListItem {
             column: None,
             selected_icon: None,
             custom: None,
+            bold: false,
+            indent: 0,
+            tooltip: None,
             submenu: false,
             search: SearchShow::Always,
         }
@@ -1075,7 +1087,7 @@ impl ListPopup {
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
     fn icon_room(&self, item: &ListItem) -> f32 {
         if self.style.combo_box {
-            return if item.icon.is_some() { ICON_SIZE + LCR_ICON_GAP } else { 0. };
+            return if item.icon.is_some() { ICON_SIZE + LCR_GAP } else { 0. };
         }
         if self.style.own_icon_room {
             return if item.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
@@ -1153,7 +1165,10 @@ impl ListPopup {
                 ListEntry::Item(item) => {
                     let text = match (&item.column, column_x) {
                         (Some(column), Some(column_x)) => column_x + width_of(column, &font),
-                        _ if self.style.combo_box => crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil(),
+                        _ if self.style.combo_box => {
+                            let font = if item.bold { bold(&font) } else { font.clone() };
+                            crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil() + indent_width(item, window, cx)
+                        }
                         _ => width_of(&item.text, &font),
                     };
                     Some(
@@ -1457,7 +1472,7 @@ impl Render for ListPopup {
                         foreground
                     };
                     let content_x = SELECTION_INSET + INNER_INSET;
-                    let text_x = content_x + self.icon_room(item) + mnemonic_room;
+                    let text_x = content_x + self.icon_room(item) + mnemonic_room + indent_width(item, window, cx);
                     // The number, right-aligned in its column, in the selection's color while selected.
                     let mnemonic = self.mnemonic(index).map(|digit| {
                         let digit = digit.to_string();
@@ -1465,7 +1480,7 @@ impl Render for ListPopup {
                         let color = if selected { selected_foreground } else { mnemonic_color };
                         text(digit.into(), text_x - MNEMONIC_RIGHT - digit_width, color)
                     });
-                    div()
+                    let row = div()
                         .id(("list-popup-item", index))
                         .relative()
                         .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
@@ -1524,7 +1539,7 @@ impl Render for ListPopup {
                                 0.,
                                 color,
                             )),
-                            None => text(item.text.clone(), text_x, color),
+                            None => text(item.text.clone(), text_x, color).when(item.bold, |text| text.font_weight(FontWeight::SEMIBOLD)),
                         })
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own
@@ -1555,8 +1570,13 @@ impl Render for ListPopup {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_selected(index, cx);
                             this.choose(index, cx);
-                        }))
-                        .into_any_element()
+                        }));
+                    match &item.tooltip {
+                        Some(text) => crate::help_tooltip::HelpTooltip::new(text.clone())
+                            .install_on(row, ("list-popup-tooltip", index), window, cx)
+                            .into_any_element(),
+                        None => row.into_any_element(),
+                    }
                 }
             })
             .collect();
@@ -1621,6 +1641,20 @@ impl Render for ListPopup {
 
 /// `createButtonsSeparator`'s preferred width: a line with a gap of 1 at each side.
 const BUTTON_SEPARATOR_WIDTH: f32 = 1. + 2. * 1.;
+
+fn bold(font: &gpui::Font) -> gpui::Font {
+    gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() }
+}
+
+/// The room of an item's level: its spaces, each a text of the row with the gap after it.
+fn indent_width(item: &ListItem, window: &Window, cx: &App) -> f32 {
+    if item.indent == 0 {
+        return 0.;
+    }
+    let theme = cx.theme();
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    item.indent as f32 * (crate::text_metrics::java_text_width(" ", &font, theme.ui_font_size, window).ceil() + LCR_GAP)
+}
 
 /// How much wider a row with a next step is (`PopupListElementRenderer.customizeComponent` in the
 /// New UI). Without one, the shortcut label's right border and the row's take the selection inset

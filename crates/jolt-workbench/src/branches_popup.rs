@@ -1621,6 +1621,9 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 column: None,
                 selected_icon: None,
                 custom: None,
+                bold: false,
+                indent: 0,
+                tooltip: None,
                 search: Default::default(),
             }),
         })

@@ -1105,6 +1105,9 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 #### Keymap page
 
 - **Works:**
+  - The keymaps the reference build bundles, for the system Jolt runs on: choosing one, its
+    description (help icon and the list's tooltips), and duplicating, renaming, restoring and deleting
+    the user's own. Changing a bundled keymap makes a copy of it.
   - The action tree with icons, shortcuts, changed actions in blue, inherited shortcuts and their
     links, tooltips and hints for cut-off rows.
   - The filter by text; Find Actions by Shortcut with one or two strokes; both bring back what was
@@ -1112,7 +1115,6 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Edit Shortcuts by Enter, double click, the button and right click: add a keyboard shortcut,
     remove one or all, reset.
 - **Missing:**
-  - Keymap schemes: choosing, copying, renaming, deleting. Changes go to the one keymap.
   - The conflicts with macOS's shortcuts: the panel below the tree and its toolbar button.
   - Mouse shortcuts, abbreviations and double-press modifiers: not shown, added or searched.
   - The Tool Windows, External Tools, External Build Systems and Debugger Actions groups; macros and
@@ -1120,9 +1122,14 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The filter's history popup; synonyms in the filter; the description in the status bar.
   - The Get more keymaps link does nothing.
 - **Checked:** pixels with the reference, dark: the plain, expanded and filtered tree, the Edit
-  Shortcuts popup and menu, the Find Shortcut popup, the tooltip. Light: the filtered tree.
-- **Differs:** the scheme's name isn't bold.
-- **Not checked:** hints of cut-off rows and the popups' light looks against the reference; the
+  Shortcuts popup and menu, the Find Shortcut popup, the tooltip, the keymap row (chosen, naming,
+  a name in use, a copy), its list and menus. Light: the filtered tree.
+- **Differs:**
+  - IntelliJ's own name is left out of the keymaps' names and descriptions ("IntelliJ IDEA Classic" is
+    "Classic", listed by that name).
+  - Keymaps are kept in Jolt's options file, not as an XML file each.
+- **Not checked:** hints of cut-off rows, the popups' and the keymap row's light looks and the
+  descriptions' tooltips against the reference; the
   scroll position right after filtering; Linux and Windows.
 
 ## Git (`plugins/git4idea`)

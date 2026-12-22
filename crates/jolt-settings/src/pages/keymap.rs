@@ -21,7 +21,6 @@ use gpui::{
 };
 use jolt_actions::{ActionDef, ActionSystem, Group, MAC_KEYMAP, Node, Shortcut, ShortcutRestrictions};
 use jolt_ui::colored_text::{ColoredCell, Fragment, fragments_width};
-use jolt_ui::combo_box::ComboBox;
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -35,6 +34,8 @@ use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, action_toolbar};
 
 use crate::keyboard_shortcut_dialog::message;
 use crate::keymap::{Keymaps, Overrides, shortcut_text, strokes};
+use crate::keymap_schemes::KeymapSchemes;
+use crate::schemes_panel::{Scheme, SchemesEvent, SchemesPanel};
 use crate::search::{is_component_highlighted, marked_ranges};
 use crate::shortcut_filtering_panel::{FilteringEvent, ShortcutFilteringPanel};
 
@@ -42,13 +43,6 @@ use crate::shortcut_filtering_panel::{FilteringEvent, ShortcutFilteringPanel};
 const TOP: f32 = 11.;
 const SIDE: f32 = 16.;
 const BOTTOM: f32 = 16.;
-/// `SimpleSchemesPanel`: the scheme combo box's width and height, the gaps before the help label
-/// (`ContextHelpLabel`'s left inset) and the toolbar, and its height.
-const COMBO_WIDTH: f32 = 200.;
-const COMBO_ROW: f32 = 34.;
-const HELP_LEFT: f32 = 6.;
-const HELP_ICON: f32 = 16.;
-const AFTER_HELP: f32 = 4.;
 /// `KeymapSelector.createTopComponent`: the gaps above, before and below the link, and an
 /// `ActionLink`'s focus inset.
 const LINK_TOP: f32 = 5.;
@@ -237,14 +231,16 @@ impl ExpansionMonitor {
 }
 
 pub struct KeymapPage {
+    /// The keymaps with the changes made here (`KeymapSchemeManager`), and the bundled keymap the
+    /// selected one is or is based on.
+    keymaps: KeymapSchemes,
     bundled: Rc<ActionSystem>,
-    edits: Overrides,
     model: Rc<RefCell<Model>>,
     tree: Entity<Tree<String>>,
     monitor: ExpansionMonitor,
     /// While not 0 the monitor remembers nothing (`freeze`).
     frozen: usize,
-    schemes: Entity<ComboBox>,
+    schemes: Entity<SchemesPanel>,
     filter: Entity<TextField>,
     /// The filter the tree shows (`myFilter`).
     applied_filter: String,
@@ -302,15 +298,11 @@ impl KeymapPage {
             }
         })
         .detach();
-        let schemes = cx.new(|cx| {
-            // `DefaultKeymap.getKeymapPresentableName`.
-            let mut combo = ComboBox::new(vec!["macOS".into()], 0, cx);
-            combo.set_width(COMBO_WIDTH);
-            combo
-        });
+        let schemes = cx.new(SchemesPanel::new);
+        cx.subscribe(&schemes, |this, _, event: &SchemesEvent, cx| this.schemes_event(event, cx)).detach();
         let mut page = Self {
             bundled,
-            edits: cx.try_global::<Overrides>().cloned().unwrap_or_default(),
+            keymaps: KeymapSchemes::default(),
             model,
             tree,
             monitor: ExpansionMonitor::default(),
@@ -324,7 +316,7 @@ impl KeymapPage {
             width: 0.,
             bounds: Default::default(),
         };
-        page.reset_tree(cx);
+        page.reset(cx);
         page
     }
 
@@ -333,17 +325,74 @@ impl KeymapPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.edits != cx.try_global::<Overrides>().cloned().unwrap_or_default()
+        self.keymaps != KeymapSchemes::get(cx).checked(&self.bundled)
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
-        cx.set_global(self.edits.clone());
+        cx.set_global(self.keymaps.clone());
         cx.notify();
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.edits = cx.try_global::<Overrides>().cloned().unwrap_or_default();
+        self.keymaps = KeymapSchemes::get(cx).checked(&self.bundled);
+        self.keymap_changed(cx);
+    }
+
+    /// `KeymapSelector.selectKeymap`: shows the keymaps, the selected one's parent beside them, and
+    /// its actions.
+    fn keymap_changed(&mut self, cx: &mut Context<Self>) {
+        let parent = self.keymaps.active_parent();
+        if self.bundled.own.name != parent {
+            self.bundled = self.bundled.with_keymap(parent).into();
+        }
+        let names = self.keymaps.names(&self.bundled);
+        let selected = names.iter().position(|name| *name == self.keymaps.active).unwrap_or(0);
+        let schemes = names
+            .iter()
+            .map(|name| {
+                let custom = self.keymaps.custom(name);
+                Scheme {
+                    name: name.clone().into(),
+                    display_name: self.keymaps.presentable_name(name).into(),
+                    description: custom.is_none().then(|| crate::keymap_schemes::description(name, cx)),
+                    indent: custom.is_some().into(),
+                    editable: custom.is_some(),
+                    differs: custom.is_some_and(|keymap| !keymap.edits.0.is_empty()),
+                }
+            })
+            .collect();
+        let info = self.keymaps.active_custom().and_then(|keymap| {
+            let parent = self.keymaps.presentable_name(&keymap.parent);
+            ActionTexts::message("messages.KeyMapBundle", "based.on.keymap.label", &[&parent], cx)
+        });
+        self.schemes.update(cx, |panel, cx| panel.set_schemes(schemes, selected, info, cx));
         self.reset_tree(cx);
+    }
+
+    fn schemes_event(&mut self, event: &SchemesEvent, cx: &mut Context<Self>) {
+        match event {
+            SchemesEvent::Selected(index) => {
+                let Some(name) = self.keymaps.names(&self.bundled).into_iter().nth(*index) else { return };
+                self.keymaps.active = name;
+            }
+            SchemesEvent::Duplicate(name) => self.keymaps.duplicate(name),
+            SchemesEvent::Rename(name) => self.keymaps.rename(name),
+            SchemesEvent::Reset => self.keymaps.mutable(&self.bundled).edits = Overrides::default(),
+            SchemesEvent::Delete => self.keymaps.remove(&self.bundled),
+        }
+        self.keymap_changed(cx);
+    }
+
+    /// Changes the selected keymap, or a copy of it if it is a bundled one.
+    fn edit(&mut self, change: impl FnOnce(&mut Overrides, &ActionSystem), cx: &mut Context<Self>) {
+        let bundled = self.bundled.clone();
+        change(&mut self.keymaps.mutable(&bundled).edits, &bundled);
+        self.keymap_changed(cx);
+    }
+
+    /// The selected keymap.
+    fn system(&self) -> ActionSystem {
+        self.keymaps.edits().applied_to(&self.bundled)
     }
 
     /// `ActionsTree.reset`: the tree of what the filters take, keeping what was expanded and
@@ -359,11 +408,12 @@ impl KeymapPage {
     /// [`Self::reset_tree`] while the monitor is frozen.
     fn build_tree(&mut self, cx: &mut Context<Self>) {
         self.monitor.build += 1;
-        let system = self.edits.applied_to(&self.bundled);
+        let edits = self.keymaps.edits();
+        let system = edits.applied_to(&self.bundled);
         let shortcut = self.filtering.read(cx).shortcut().cloned();
         let group = filtered_group(&system, &self.applied_filter, shortcut.as_ref());
         let bindings = system.registry.shortcut_bindings.iter().map(|(action, source)| (action.as_str(), source.as_str())).collect();
-        let mut builder = ModelBuilder { system: &system, edits: &self.edits, bindings, rows: HashMap::new() };
+        let mut builder = ModelBuilder { system: &system, edits: &edits, bindings, rows: HashMap::new() };
         let (roots, _) = builder.children(&group, "");
         let rows = builder.rows;
         *self.model.borrow_mut() = Model { rows, filter: self.applied_filter.clone() };
@@ -540,12 +590,12 @@ impl KeymapPage {
             entries.push(unported(ADD_ABBREVIATION, text("action.Anonymous.text.add.abbreviation", &[])));
         }
         entries.push(MenuEntry::Separator);
-        let system = self.edits.applied_to(&self.bundled);
+        let system = self.system();
         let shortcuts = system.keymap.shortcuts(id);
         for (index, shortcut) in shortcuts.iter().enumerate() {
             entries.push(item(&format!("{REMOVE}{index}"), text("action.text.remove.0", &[&shortcut_text(shortcut)])));
         }
-        let (remove_all, reset) = (shortcuts.len() > 2, self.edits.0.contains_key(id));
+        let (remove_all, reset) = (shortcuts.len() > 2, self.keymaps.edits().0.contains_key(id));
         if remove_all || reset {
             entries.push(MenuEntry::Separator);
         }
@@ -560,30 +610,25 @@ impl KeymapPage {
 
     fn choose(&mut self, action: &str, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
-            ADD_KEYBOARD => return self.add_shortcut(action, window, cx),
-            REMOVE_ALL => self.edits.set(action, Vec::new(), &self.bundled),
-            RESET => _ = self.edits.0.remove(action),
+            ADD_KEYBOARD => self.add_shortcut(action, window, cx),
+            REMOVE_ALL => self.edit(|edits, bundled| edits.set(action, Vec::new(), bundled), cx),
+            RESET => self.edit(|edits, _| _ = edits.0.remove(action), cx),
             choice => {
                 let Some(index) = choice.strip_prefix(REMOVE).and_then(|index| index.parse::<usize>().ok()) else { return };
-                let shortcut = self.edits.applied_to(&self.bundled).keymap.shortcuts(action).get(index).cloned();
+                let shortcut = self.system().keymap.shortcuts(action).get(index).cloned();
                 let Some(shortcut) = shortcut else { return };
-                self.edits.remove_from_action(action, &shortcut, &self.bundled);
+                self.edit(|edits, bundled| edits.remove_from_action(action, &shortcut, bundled), cx);
             }
         }
-        self.reset_tree(cx);
     }
 
     /// The Add Keyboard Shortcut dialog.
     fn add_shortcut(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let apply = move |edits: Overrides, cx: &mut App| {
-            this.update(cx, |this, cx| {
-                this.edits = edits;
-                this.reset_tree(cx);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.edit(|old, _| *old = edits, cx)).ok();
         };
-        crate::keymap::add_keyboard_shortcut(action, self.edits.clone(), self.bundled.clone(), window, apply, cx);
+        crate::keymap::add_keyboard_shortcut(action, self.keymaps.edits(), self.bundled.clone(), window, apply, cx);
     }
 
     /// `editSelection`: the action's popup, at the mouse or, from the keyboard or the button, in the
@@ -631,27 +676,13 @@ impl KeymapPage {
         }
     }
 
-    fn render_schemes(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_schemes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = jolt_ui::current_theme::window::separator(cx.theme());
-        let help = HelpTooltip::new(message("keymap.Mac_OS_X_10.5+.description", cx));
-        let help = help.install_on(div().id("keymap-help").relative().child(jolt_ui::form::context_help()), "keymap-help", window, cx);
         let link = ActionTexts::message("messages.KeyMapBundle", "link.get.more.keymaps.in.0.plugins", &["Settings"], cx);
         let link = LinkLabel::new("more-keymaps", link.unwrap_or_default());
         div()
             .flex_none()
-            .child(
-                div()
-                    .h(px(COMBO_ROW))
-                    .flex()
-                    .items_center()
-                    .child(jolt_ui::unported::wrap(self.schemes.clone(), true))
-                    .child(div().pl(px(HELP_LEFT)).w(px(HELP_LEFT + HELP_ICON)).child(help))
-                    .child(
-                        div()
-                            .pl(px(AFTER_HELP))
-                            .child(ActionButton::new("keymap-schemes", "expui/general/settings.svg").dropdown(true).unported()),
-                    ),
-            )
+            .child(self.schemes.clone())
             .child(div().pt(px(LINK_TOP)).pb(px(LINK_BOTTOM)).pl(px(LINK_LEFT)).flex().child(jolt_ui::unported::wrap(link, true)))
             .child(div().h(px(SEPARATOR_HEIGHT)).child(div().mt(px(1.)).h(px(1.)).bg(line)))
     }
@@ -820,7 +851,7 @@ impl Render for KeymapPage {
                 .flex()
                 .flex_col()
                 .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
-                .child(self.render_schemes(window, cx))
+                .child(self.render_schemes(cx))
                 .child(self.render_toolbars(self.width, window, cx))
                 .child(div().flex_1().min_h_0().border(px(BORDER)).border_color(border).child(self.tree.clone()))
                 .child(div().flex_none().h(px(2. * CONFLICTS_GAP)))

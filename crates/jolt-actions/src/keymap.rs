@@ -265,7 +265,7 @@ impl Keymap {
 
     /// A macOS keymap: its inherited shortcuts swap Control and Command (`MacOSDefaultKeymap`).
     fn is_mac(&self) -> bool {
-        self.name.starts_with("Mac OS X") || self.name.starts_with("macOS")
+        self.name.starts_with("Mac OS X")
     }
 }
 

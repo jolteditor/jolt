@@ -84,7 +84,7 @@ pub fn saved_theme() -> Option<String> {
 /// options.
 pub fn load(cx: &mut App) {
     let options = read();
-    cx.set_global(crate::Overrides::from_json(options.get("keymap").unwrap_or(&Value::Null)));
+    cx.set_global(crate::KeymapSchemes::from_json(options.get("keymap").unwrap_or(&Value::Null)));
     cx.set_global(TreePresentation {
         file_details: options.get("showInplaceComments").and_then(Value::as_bool).unwrap_or(false),
         rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
@@ -259,7 +259,7 @@ fn set_property(path: &std::path::Path, key: &str, value: Value) {
 pub fn save(cx: &App) {
     let theme = cx.theme();
     let mut options = Map::new();
-    if let Some(keys) = cx.try_global::<crate::Overrides>() {
+    if let Some(keys) = cx.try_global::<crate::KeymapSchemes>() {
         options.insert("keymap".into(), keys.to_json());
     }
     if let Some(tree) = cx.try_global::<TreePresentation>() {

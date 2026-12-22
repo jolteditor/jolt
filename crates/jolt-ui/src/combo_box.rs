@@ -127,6 +127,14 @@ pub fn bind_keys(cx: &mut App) {
 /// `DarculaJBPopupComboPopup.getMaximumRowCount`: `max(10, getMaximumRowCount())`, 8 by default.
 const LIST_POPUP_ROWS: usize = 10;
 
+/// How an item shows in a list popup: its text in bold, its level in the list and its tooltip there.
+#[derive(Clone, Debug, Default)]
+pub struct ItemStyle {
+    pub bold: bool,
+    pub indent: usize,
+    pub tooltip: Option<SharedString>,
+}
+
 pub enum ComboBoxEvent {
     Changed(usize),
 }
@@ -135,6 +143,8 @@ pub struct ComboBox {
     items: Vec<SharedString>,
     /// Grey text after an item (`SimpleColoredComponent` fragments), such as "Recommended".
     secondary: Vec<Option<SharedString>>,
+    /// The items' looks, by index.
+    styles: Vec<ItemStyle>,
     selected: usize,
     width: f32,
     enabled: bool,
@@ -189,6 +199,7 @@ impl ComboBox {
         Self {
             items,
             secondary: Vec::new(),
+            styles: Vec::new(),
             selected,
             width: 0.,
             enabled: true,
@@ -238,6 +249,9 @@ impl ComboBox {
             }
             let mut entry = ListItem::new(index.to_string(), item.clone());
             entry.icon = self.icons.get(index).cloned().flatten();
+            if let Some(style) = self.styles.get(index).cloned() {
+                (entry.bold, entry.indent, entry.tooltip) = (style.bold, style.indent, style.tooltip);
+            }
             entries.push(ListEntry::Item(entry));
         }
         let bounds = self.bounds.get();
@@ -403,6 +417,12 @@ impl ComboBox {
     /// Grey text to show after the items, by index.
     pub fn set_secondary(&mut self, secondary: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
         self.secondary = secondary;
+        cx.notify();
+    }
+
+    /// The items' looks, by index.
+    pub fn set_styles(&mut self, styles: Vec<ItemStyle>, cx: &mut Context<Self>) {
+        self.styles = styles;
         cx.notify();
     }
 
@@ -849,7 +869,12 @@ impl Render for ComboBox {
                                 .top(px((height - ICON_SIZE) / 2.))
                                 .child(crate::icon(icon).disabled(!self.enabled))
                         }))
-                        .child(text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, colors.text))
+                        .child(
+                            text(self.items.get(self.selected).cloned().unwrap_or_default(), text_x, value_baseline, colors.text)
+                                .when(self.styles.get(self.selected).is_some_and(|style| style.bold), |text| {
+                                    text.font_weight(gpui::FontWeight::SEMIBOLD)
+                                }),
+                        )
                         .children(
                             secondary_x(self.selected, text_x)
                                 .map(|(secondary, x)| text(secondary, x, value_baseline, if self.enabled { grey } else { colors.text })),

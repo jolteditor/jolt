@@ -30,6 +30,8 @@ pub enum Alignment {
     Left,
     Top,
     Bottom,
+    /// Above a context help icon, starting 40 pixels before it.
+    HelpButton,
     /// Below the point where the pointer entered the owner, the default.
     #[default]
     Cursor,
@@ -48,6 +50,7 @@ impl Alignment {
             Alignment::Left => point(-popup.width - gap + x_offset, px(1.) + y_offset),
             Alignment::Top => point(px(1.) + x_offset, -gap - popup.height + y_offset),
             Alignment::Bottom => point(px(1.) + x_offset, gap + owner.height - y_offset),
+            Alignment::HelpButton => point(x_offset - px(40.), y_offset - px(6.) - popup.height),
             Alignment::Cursor => point(mouse.x, mouse.y + px(theme.int("HelpTooltip.mouseCursorOffset", 20) as f32)),
         }
     }

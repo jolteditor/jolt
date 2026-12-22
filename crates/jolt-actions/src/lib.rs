@@ -6,6 +6,7 @@
 
 mod action_tree;
 mod bundle;
+mod bundled_keymaps;
 mod group;
 mod group_mapping;
 mod keymap;
@@ -18,6 +19,7 @@ use rust_embed::RustEmbed;
 
 pub use action_tree::{Group, Node};
 pub use bundle::Bundles;
+pub use bundled_keymaps::{default_keymap_name, keymap_description_key, keymap_presentable_name};
 pub use group::{Anchor, Child, GroupChildren};
 pub use keymap::{KeyStroke, Keymap, ResolvedKeymap, Shortcut, java_hash};
 pub use menu::{MenuEntry, strip_mnemonic};
@@ -55,6 +57,8 @@ pub struct ActionSystem {
     /// The message bundles the descriptors' texts came from, for texts actions set in code.
     pub bundles: std::rc::Rc<Bundles>,
     toggles: std::rc::Rc<std::collections::HashSet<String>>,
+    /// Every bundled keymap, with the shortcuts the descriptors add to it.
+    keymaps: std::rc::Rc<Vec<Keymap>>,
 }
 
 impl ActionSystem {
@@ -92,14 +96,36 @@ impl ActionSystem {
         registry.apply_placements();
 
         apply_keymap_operations(&mut keymaps, &registry.keymap_operations);
-        let own = ResolvedKeymap::resolve(keymap_name, &keymaps).unwrap_or_else(|| {
-            log::warn!("no keymap {keymap_name}");
-            ResolvedKeymap::default()
-        });
-        let keymap = own.bound(&registry.shortcut_bindings);
         let toggles = Upstream::get(TOGGLES).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();
         let toggles: std::collections::HashSet<_> = toggles.lines().filter(|line| !line.starts_with('#')).map(str::to_owned).collect();
-        Self { registry: registry.into(), own, keymap, bundles: bundles.into(), toggles: toggles.into() }
+        let system = Self {
+            registry: registry.into(),
+            own: ResolvedKeymap::default(),
+            keymap: ResolvedKeymap::default(),
+            bundles: bundles.into(),
+            toggles: toggles.into(),
+            keymaps: keymaps.into(),
+        };
+        system.with_keymap(keymap_name)
+    }
+
+    /// The same actions with the bundled keymap `name`.
+    pub fn with_keymap(&self, name: &str) -> Self {
+        let own = ResolvedKeymap::resolve(name, &self.keymaps).unwrap_or_else(|| {
+            log::warn!("no keymap {name}");
+            ResolvedKeymap::default()
+        });
+        Self { keymap: own.bound(&self.registry.shortcut_bindings), own, ..self.clone() }
+    }
+
+    pub fn has_keymap(&self, name: &str) -> bool {
+        self.keymaps.iter().any(|keymap| keymap.name == name)
+    }
+
+    /// The names of the bundled keymaps to choose from (`KeymapManagerImpl.getKeymaps` with
+    /// `KeymapSchemeManager.FILTER`).
+    pub fn keymap_names(&self) -> impl Iterator<Item = &str> {
+        self.keymaps.iter().map(|keymap| keymap.name.as_str()).filter(|name| bundled_keymaps::is_offered(name))
     }
 
     /// Whether the action is a `ToggleAction`.

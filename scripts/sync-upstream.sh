@@ -89,8 +89,11 @@ for bundle in $bundles; do
   path="$(grep -E "/messages/$bundle\.properties$" <<< "$all_files" | grep -v -E '/(test|testData)/' | head -1)"
   if [[ -n "$path" ]]; then copy "$path" "$actions_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi
 done
-for keymap in '$default.xml' 'Mac OS X 10.5+.xml'; do
-  copy "platform/platform-resources/src/keymaps/$keymap" "$actions_dst/platform/platform-resources/src/keymaps/$keymap"
+# The keymaps of the platform and of the keymap plugins IntelliJ IDEA Community bundles.
+for keymaps in platform/platform-resources/src/keymaps plugins/keymaps/{eclipse,netbeans5.6,visual-studio}-keymap/resources/keymaps; do
+  git -C "$upstream" ls-tree HEAD --name-only -- "$keymaps/" | while read -r keymap; do
+    copy "$keymap" "$actions_dst/$keymap"
+  done
 done
 # The plugin each descriptor belongs to, which the keymap groups its actions by.
 python3 "$root/scripts/plugin-descriptors.py" "$upstream" "$actions_dst" > "$actions_dst/plugins.txt"
