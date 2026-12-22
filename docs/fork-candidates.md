@@ -917,3 +917,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   the row or in the preview.
 - **Jolt** does the same (`FindFiles::finish_pass`).
 - **Fork:** end a page at the end of a line, or add the later matches to the row.
+
+### The Copy popup runs several paths together
+
+- **IntelliJ:** with several files selected, `CopyReferencePopup` shows the text it would copy in a
+  label, which leaves the line breaks out: `same.txtsame.txt`. The copied text is right.
+- **Jolt** does the same (`context_menus::copy_row`).
+- **Fork:** separate the paths with a comma, or show the first and a count.

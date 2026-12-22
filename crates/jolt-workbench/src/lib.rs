@@ -50,6 +50,7 @@ mod status_bar;
 mod structure_chooser;
 mod tag_dialog;
 mod tool_window;
+mod unique_names;
 mod unstash_dialog;
 mod update_process;
 mod update_project;

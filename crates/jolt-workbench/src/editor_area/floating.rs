@@ -55,8 +55,9 @@ impl Render for Satellite {
         let frame = self.owner.upgrade().and_then(|owner| {
             owner.update(cx, |area, cx| {
                 let i = area.selected(side)?;
-                if self.title != area.tabs[i].name {
-                    self.title = area.tabs[i].name.clone();
+                let title = area.tab_title(i, cx);
+                if self.title != title {
+                    self.title = title;
                     window.set_window_title(&self.title);
                 }
                 let blocker = jolt_ui::dialog::input_blocker(window, cx);
@@ -167,6 +168,14 @@ impl EditorArea {
         self.normalize_groups();
         cx.notify();
     }
+    /// Where a popup of tab `index`'s menu goes, the menu having been asked for at `position`: the
+    /// middle of the tab's visible part (`PopupFactoryImpl.guessBestPopupLocation` for the
+    /// `TabLabel`).
+    pub(crate) fn tab_popup_location(&self, index: usize, position: gpui::Point<Pixels>) -> gpui::Point<Pixels> {
+        let bounds = self.tab_bounds.borrow();
+        let tab = bounds.iter().find(|((tab, _), bounds)| *tab == index && bounds.contains(&position));
+        tab.map_or(position, |(_, bounds)| bounds.origin + gpui::point((bounds.size.width / 2.).floor(), (bounds.size.height / 2.).floor()))
+    }
     pub(super) fn tab_popup(&mut self, index: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(side) = self.floating_side(window) else {
             cx.emit(EditorAreaEvent::TabContextMenu { index, position });
@@ -196,10 +205,11 @@ impl EditorArea {
                     return;
                 }
                 if id == "CopyReferencePopupGroup" {
+                    let position = area.tab_popup_location(index, position);
                     crate::context_menus::show_copy_reference(
                         area,
                         |this| &mut this.context_menu,
-                        &context.file,
+                        std::slice::from_ref(&context.file.path),
                         area.root.clone(),
                         position,
                         window,
@@ -220,7 +230,7 @@ impl EditorArea {
             return;
         }
         let path = tab.path.clone();
-        let title = tab.name.clone();
+        let title = self.tab_title(index, cx);
         // EditorTabbedContainerDragOutDelegate passes the editor window size.
         let preferred = self
             .groups
@@ -234,7 +244,7 @@ impl EditorArea {
         let options = WindowOptions {
             display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some(tab.name.clone()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(title.clone()), ..Default::default() }),
             ..Default::default()
         };
         self.groups.next += 1;

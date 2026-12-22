@@ -943,48 +943,6 @@ fn action_icon(reference: &str) -> MenuIcon {
     jolt_icons::action_icon(reference).map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))
 }
 
-/// `CopyReferencePopup`'s list for a file: its absolute path and name, and its paths from the
-/// content root and the repository root. Copying a line's path, a source root's or a code
-/// reference needs what Jolt does not have (an editor's caret, source roots, PSI).
-pub(crate) fn copy_reference_entries(context: &FileContext, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
-    use jolt_ui::list_popup::{ListEntry, ListItem};
-    ActionGroups::entries("CopyReferencePopupGroup", cx)
-        .into_iter()
-        .filter_map(|entry| match entry {
-            MenuEntry::Separator => Some(ListEntry::Separator),
-            MenuEntry::Item(item) => match item.id.as_ref() {
-                "CopyAbsolutePath" | "CopyFileName" | "CopyContentRootPath" => Some(ListEntry::Item(ListItem {
-                    unported: false,
-                    id: item.id,
-                    text: item.text,
-                    shortcut: item.shortcut,
-                    icon: None,
-                    enabled: true,
-                    column: None,
-                    selected_icon: None,
-                    custom: None,
-                    submenu: false,
-                    search: Default::default(),
-                })),
-                "CopyPathFromRepositoryRootProvider" if context.vcs.is_some() => Some(ListEntry::Item(ListItem {
-                    unported: false,
-                    id: item.id,
-                    text: item.text,
-                    shortcut: item.shortcut,
-                    icon: None,
-                    enabled: true,
-                    column: None,
-                    selected_icon: None,
-                    custom: None,
-                    submenu: false,
-                    search: Default::default(),
-                })),
-                _ => None,
-            },
-        })
-        .collect()
-}
-
 /// What is wrong with creating `input` in `directory`, if anything: `checkFileNameInput` for a file,
 /// `CreateDirectoryOrPackageHandler.checkInput` for a directory. The input may be a path: its
 /// parts go down (`..` up, `~` to the home folder at its start), and none of them may be a file
@@ -1035,15 +993,16 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) 
     ))
 }
 
-/// What a copy action of `CopyReferencePopup` copies for a file.
-pub(crate) fn copy_reference(id: &str, context: &FileContext, project_root: &Path) -> Option<String> {
-    let path = &context.path;
+/// What a copy action of `CopyReferencePopup` copies for a file (`CopyPathProvider.getPathToElement`).
+/// Copying a line's path, a source root's or a code reference needs what Jolt does not have (an
+/// editor's caret, source roots, PSI).
+fn copy_reference(id: &str, path: &Path, project_root: &Path, repository_root: Option<&Path>) -> Option<String> {
     match id {
         "CopyAbsolutePath" => Some(path.display().to_string()),
         "CopyFileName" => path.file_name().map(|name| name.to_string_lossy().into_owned()),
         // `CopyContentRootPathProvider`: from the project's folder, its one content root.
         "CopyContentRootPath" => path.strip_prefix(project_root).ok().map(|relative| relative.display().to_string()),
-        "CopyPathFromRepositoryRootProvider" => context.vcs.as_ref().map(|vcs| vcs.relative.display().to_string()),
+        "CopyPathFromRepositoryRootProvider" => path.strip_prefix(repository_root?).ok().map(|relative| relative.display().to_string()),
         _ => None,
     }
 }
@@ -1161,46 +1120,63 @@ mod tests {
     #[test]
     fn copies_a_files_paths() {
         let root = Path::new("/work/demo");
-        let context = FileContext {
-            path: root.join("src/main.rs"),
-            is_directory: false,
-            vcs: None,
-            annotated: false,
-            is_project_root: false,
-            active_editor: None,
-            selection: Vec::new(),
-        };
-        assert_eq!(copy_reference("CopyAbsolutePath", &context, root).as_deref(), Some("/work/demo/src/main.rs"));
-        assert_eq!(copy_reference("CopyFileName", &context, root).as_deref(), Some("main.rs"));
-        assert_eq!(copy_reference("CopyContentRootPath", &context, root).as_deref(), Some("src/main.rs"));
+        let path = root.join("src/main.rs");
+        let copy = |id: &str, repository: Option<&Path>| copy_reference(id, &path, root, repository);
+        assert_eq!(copy("CopyAbsolutePath", None).as_deref(), Some("/work/demo/src/main.rs"));
+        assert_eq!(copy("CopyFileName", None).as_deref(), Some("main.rs"));
+        assert_eq!(copy("CopyContentRootPath", None).as_deref(), Some("src/main.rs"));
+        assert_eq!(copy("CopyPathFromRepositoryRootProvider", Some(Path::new("/work"))).as_deref(), Some("demo/src/main.rs"));
         // Without a repository there is no path from its root.
-        assert_eq!(copy_reference("CopyPathFromRepositoryRootProvider", &context, root), None);
+        assert_eq!(copy("CopyPathFromRepositoryRootProvider", None), None);
     }
 }
 
+/// `CopyReferencePopup.DEFAULT_WIDTH`.
+const COPY_POPUP_WIDTH: f32 = 500.;
+
+/// `CopyReferencePopup`'s list: what each action would copy beside its name, in a popup 500 wide.
+/// Several files' paths are copied one to a line (`getQualifiedName`).
 pub(crate) fn show_copy_reference<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
-    context: &FileContext,
-    root: std::path::PathBuf,
+    files: &[PathBuf],
+    root: PathBuf,
     position: gpui::Point<gpui::Pixels>,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<V>,
 ) {
-    let entries = copy_reference_entries(context, cx);
-    let texts: std::collections::HashMap<gpui::SharedString, String> = entries
-        .iter()
+    use jolt_ui::list_popup::{ListEntry, ListItem};
+    let repositories: Vec<_> = files.iter().map(|path| Repository::discover(path).map(|repository| repository.root().to_owned())).collect();
+    let mut texts: std::collections::HashMap<gpui::SharedString, String> = Default::default();
+    let entries = ActionGroups::entries("CopyReferencePopupGroup", cx)
+        .into_iter()
         .filter_map(|entry| match entry {
-            jolt_ui::list_popup::ListEntry::Item(item) => copy_reference(&item.id, context, &root).map(|text| (item.id.clone(), text)),
-            jolt_ui::list_popup::ListEntry::Separator | jolt_ui::list_popup::ListEntry::Header(_) => None,
+            MenuEntry::Separator => Some(ListEntry::Separator),
+            MenuEntry::Item(item) => {
+                let paths: Vec<_> = files
+                    .iter()
+                    .zip(&repositories)
+                    .filter_map(|(path, repository)| copy_reference(&item.id, path, &root, repository.as_deref()))
+                    .filter(|path| !path.trim().is_empty())
+                    .collect();
+                if paths.is_empty() {
+                    return None;
+                }
+                let text = paths.join("\n");
+                texts.insert(item.id.clone(), text.clone());
+                let row = copy_row(item.text.clone(), item.shortcut.clone(), text.into());
+                Some(ListEntry::Item(ListItem { custom: Some(row), ..ListItem::new(item.id, item.text) }))
+            }
         })
         .collect();
-    jolt_ui::popup_menu::ContextMenu::show_list(
+    jolt_ui::popup_menu::ContextMenu::show_list_with(
         view,
         menu,
-        Some("Copy Path/Reference\u{2026}".into()),
+        // LangBundle `popup.title.copy`.
+        Some("Copy".into()),
         entries,
         position,
+        jolt_ui::list_popup::ListStyle { min_width: COPY_POPUP_WIDTH, ..Default::default() },
         move |_, id, _, cx| {
             if let Some(text) = texts.get(&id) {
                 jolt_ui::clipboard::write(text.clone(), cx);
@@ -1209,4 +1185,55 @@ pub(crate) fn show_copy_reference<V: 'static>(
         window,
         cx,
     );
+}
+
+/// `CopyReferencePopup`'s renderer: a `GridBagLayout` of the action's name,
+/// its shortcut and, at the right, what it copies, cut off where it doesn't fit.
+fn copy_row(name: gpui::SharedString, shortcut: Option<gpui::SharedString>, copied: gpui::SharedString) -> jolt_ui::list_popup::CustomRow {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _, px};
+    use jolt_ui::ActiveTheme as _;
+    /// `UIUtil.DEFAULT_HGAP`, before the shortcut and the copied text.
+    const HGAP: f32 = 10.;
+    /// The labels' `JBUI.Borders.empty(1)`.
+    const BORDER: f32 = 1.;
+    let render = move |selected: bool, window: &mut gpui::Window, cx: &mut App| {
+        let theme = cx.theme();
+        let height = jolt_ui::current_theme::list::row_height(theme);
+        let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
+        let inset = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let size = theme.ui_font_size;
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        // `GridBagLayout` centers a cell as tall as the copied text's label, the tallest.
+        let line = metrics.height + 2 * BORDER as i32;
+        let top = metrics.top_for_baseline((f32::from(height) as i32 - line) / 2 + BORDER as i32 + metrics.ascent);
+        let foreground = theme.color_or(if selected { "List.selectionForeground" } else { "List.foreground" }, 0xD1D3D9);
+        // `NamedColorUtil.getInactiveTextColor`.
+        let info = if selected { foreground } else { theme.color_or("Component.infoForeground", 0x787878) };
+        let width_of = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, size, window));
+        let label = |text: gpui::SharedString, x: f32, color: gpui::Hsla| {
+            gpui::div().absolute().left(px(x)).top(top).line_height(metrics.line_height()).whitespace_nowrap().text_color(color).child(text)
+        };
+        // The icon label is empty: no action here has an icon, and `customizeComponent` takes its
+        // border away without one.
+        let name_x = inset + f32::from(inner.left);
+        let shortcut_x = name_x + width_of(&name) + HGAP;
+        let end = shortcut.as_ref().map_or(shortcut_x, |shortcut| shortcut_x + width_of(shortcut));
+        let right = COPY_POPUP_WIDTH - inset - f32::from(inner.right) - BORDER;
+        // A label paints a line break as nothing. One that fits sits at the right (`anchor(EAST)`);
+        // one that doesn't gets the cell's width (`GridBagLayout`) and starts at its left.
+        let copied = copied.replace('\n', "");
+        let start = end + HGAP;
+        let width = width_of(&copied);
+        let copied_x = (right - width).max(start);
+        let copied = jolt_ui::text_metrics::clip_string(&copied, right - start, &font, size, window);
+        gpui::div()
+            .relative()
+            .size_full()
+            .child(label(name.clone(), name_x, foreground))
+            .children(shortcut.clone().map(|shortcut| label(shortcut, shortcut_x, info)))
+            .child(label(copied.into(), copied_x, info))
+            .into_any_element()
+    };
+    jolt_ui::list_popup::CustomRow { height: 24., width: 0., selection: None, render: std::rc::Rc::new(render) }
 }

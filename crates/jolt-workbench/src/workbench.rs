@@ -2172,7 +2172,10 @@ impl Workbench {
         });
         match id {
             "RenameFile" => self.show_rename(context.file.path.clone(), window, cx),
-            "CopyReferencePopupGroup" => self.show_copy_reference(&context.file, position, window, cx),
+            "CopyReferencePopupGroup" => {
+                let position = self.editors.read(cx).tab_popup_location(index, position);
+                self.show_copy_reference(&context.file, position, window, cx)
+            }
             id if id.starts_with("Close") || id == "ReopenClosedTab" => {}
             _ => self.perform_on_file(id, &context.file, window, cx),
         }
@@ -3069,7 +3072,8 @@ impl Workbench {
 
     /// `CopyReferencePopup`: the list of what to copy for a file, at `position`.
     fn show_copy_reference(&mut self, context: &FileContext, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        context_menus::show_copy_reference(self, |this| &mut this.context_menu, context, self.root.clone(), position, window, cx);
+        let files = if context.selection.is_empty() { std::slice::from_ref(&context.path) } else { &context.selection };
+        context_menus::show_copy_reference(self, |this| &mut this.context_menu, files, self.root.clone(), position, window, cx);
     }
 
     /// Opens `path` in the editor area.

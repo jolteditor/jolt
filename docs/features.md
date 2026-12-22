@@ -73,10 +73,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Works:**
   - Menus come from IntelliJ's action groups, with per-place texts (`<override-text>`).
   - Native macOS menu bar.
+  - Copy Path/Reference's popup (`CopyReferencePopup`): each item with its shortcut and what it
+    copies, one path to a line for several files, under the selected row or in the middle of the
+    tab.
 - **Checked:** the Project view, editor, editor tab, gutter, Commit tree, Git log, tool window
   (gear, header, tab) and stripe menus list the reference's entries, apart from plugins Jolt
   replaces (Java's Analyze and Copy Classes, Kotlin Script).
+  - The Copy popup's texts, to the pixel. Its place for a tab follows the source, not compared.
 - **Missing:**
+  - The Copy popup's Path with Line Number and code reference, and the status bar's "... has been
+    copied". Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Add to .gitignore, Mark Directory As and Checkout Revision are listed but marked.
@@ -450,7 +456,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 #### Editor tabs and splits
 
-- **Works:** the tab menu; 6 of IntelliJ's tab options in Settings.
+- **Works:**
+  - The tab menu; 7 of IntelliJ's tab options in Settings.
+  - Tabs, the frame's title and detached windows' titles show the folders that differ for open files
+    of the same name (`UniqueNameEditorTabTitleProvider`), unless turned off.
+- **Checked:** the names in the tabs. Settings row and detached windows in Jolt only.
 - **Missing:**
   - Next and Previous Splitter, Maximize Editor in Split, Stretch Split, Tab List.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
@@ -605,6 +615,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     Home, End, page keys, Enter, Escape, Space; a click outside or on the box closes them.
   - Moving the window by any part no control takes (`WindowMoveListener`), and resizing it by its
     edges and corners (`WindowResizeListenerEx`), no smaller than four results and the preview's title.
+  - Files of the same name show the folders that differ (`UniqueVFilePathBuilder`), and a long name
+    its two ends.
+  - The results' context menu (`FindInFiles.Results.ContextMenu`): Copy Path/Reference for the
+    selected files. As in IntelliJ, a right click doesn't select the row (on Windows it does).
   - Its place and size are remembered per project and screen (`WindowStateServiceImpl`), another
     project starting from the last one's (`DimensionService`); the splitter's position too.
   - The bottom panel: Open results in new tab, the ⌘⏎ hint (`MacKeymapUtil.RETURN`) and Open in
@@ -639,6 +653,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     line; the old rows and the spinning icon while searching; the loading row's icon. Replace's
     separate rows and replacing before the next page in Jolt only. Not checked: a document changing
     while a page loads.
+  - The same names, a long name, the context menu, and the Copy popup for one and two files. The menu's
+    and the popup's shadows on screen not checked.
 - **Differs:**
   - Project Files leaves out git-ignored files, as In Project does. IntelliJ leaves out only
     excluded folders.
@@ -654,9 +670,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     the list's order.
 - **Missing:**
   - Results showing as they are found: they come a page at a time.
-  - The results' context menu (`FindInFiles.Results.ContextMenu`), and scrolling by a drag past the
-    list's edge.
-  - The file column's unique paths for files of the same name (`UniqueVFilePathBuilder`).
+  - Scrolling the results by a drag past the list's edge.
   - The preview's replacement balloon in replace mode, and its boxed usage.
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
@@ -695,7 +709,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Multiple selection with Cmd and Shift clicks; Delete takes them all.
   - Rename (⇧F6) and Delete (Delete, Backspace) from the keyboard.
 - **Missing:**
-  - Copy, Cut, Move, Compare and the other menu actions take only the clicked file.
+  - Copy, Cut, Move, Compare and the other menu actions, except Copy Path/Reference, take only the
+    clicked file.
   - Shift with the arrows doesn't extend the selection.
   - Drops from outside the app.
   - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.

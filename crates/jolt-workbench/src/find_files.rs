@@ -54,6 +54,8 @@ pub(super) fn stamp(doc: &Document) -> u64 {
 #[derive(Debug, Clone)]
 struct Hit {
     path: Arc<PathBuf>,
+    /// The file's name among those searched (`getPresentableFilePath`).
+    name: Arc<str>,
     line: usize,
     start: usize,
     end: usize,
@@ -293,6 +295,11 @@ impl gpui::Global for DefaultScope {}
 struct FileScan {
     files: Files,
     paths: Arc<Vec<PathBuf>>,
+    /// The scope's files, those the file mask leaves out too, and their names once needed.
+    /// `project` is the folder the names are relative to.
+    scope: Arc<Vec<PathBuf>>,
+    names: std::collections::HashMap<Arc<PathBuf>, Arc<str>>,
+    project: PathBuf,
     /// The file the next page starts in, the matches already taken from it, and its document's
     /// stamp then.
     next: usize,
@@ -301,13 +308,14 @@ struct FileScan {
 }
 
 impl FileScan {
-    fn new(root: &std::path::Path, open: &[PathBuf], files: Files, mask: &str) -> Self {
+    fn new(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, mask: &str) -> Self {
         let mut scope = files.list(root);
         scope.sort_unstable();
         let mut paths: Vec<PathBuf> = open.iter().filter(|path| files.takes_open(path, root, &scope)).cloned().collect();
         paths.extend(scope);
         let mut seen = std::collections::HashSet::new();
         paths.retain(|path| seen.insert(path.clone()));
+        let all = paths.clone();
         let masks: Vec<_> = mask
             .split(',')
             .map(str::trim)
@@ -320,7 +328,16 @@ impl FileScan {
         if !masks.is_empty() {
             paths.retain(|path| masks.iter().any(|m| m.is_match(&path.file_name().unwrap_or_default().to_string_lossy())));
         }
-        Self { files, paths: Arc::new(paths), next: 0, taken: 0, stamp: 0 }
+        Self {
+            files,
+            paths: Arc::new(paths),
+            scope: Arc::new(all),
+            names: Default::default(),
+            project: project.to_owned(),
+            next: 0,
+            taken: 0,
+            stamp: 0,
+        }
     }
 
     /// The next `limit` matches, and how many were found: as many rows, or with `merge` one per
@@ -384,6 +401,7 @@ impl FileScan {
                 let line = row[0].0;
                 let ranges: Vec<_> = row.iter().map(|(_, range)| *range).collect();
                 hits.push(Hit {
+                    name: Default::default(),
                     stamp,
                     path: path.clone(),
                     line,
@@ -399,7 +417,35 @@ impl FileScan {
                 (self.taken, self.stamp) = (taken, stamp);
             }
         }
+        self.name_files(&mut hits);
         (hits, count)
+    }
+
+    /// `UniqueVFilePathBuilder.getUniqueVirtualFilePath(project, file, scope)` for the files of
+    /// `hits`: a name used more than once in the scope shows the folders that differ.
+    fn name_files(&mut self, hits: &mut [Hit]) {
+        let mut same: std::collections::HashMap<_, Vec<&std::path::Path>> = Default::default();
+        for hit in hits.iter().filter(|hit| !self.names.contains_key(&hit.path)) {
+            same.entry(hit.path.file_name().unwrap_or_default().to_owned()).or_default();
+        }
+        if !same.is_empty() {
+            for file in self.scope.iter() {
+                if let Some(files) = file.file_name().and_then(|name| same.get_mut(name)) {
+                    files.push(file);
+                }
+            }
+        }
+        for hit in hits.iter_mut() {
+            hit.name = match self.names.get(&hit.path) {
+                Some(name) => name.clone(),
+                None => {
+                    let files = same.get(hit.path.file_name().unwrap_or_default()).into_iter().flatten().copied();
+                    let name: Arc<str> = crate::unique_names::unique_name(&self.project, &hit.path, files).into();
+                    self.names.insert(hit.path.clone(), name.clone());
+                    name
+                }
+            };
+        }
     }
 }
 
@@ -425,7 +471,7 @@ fn scan(
     mask: &str,
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
-    let (mut hits, _) = FileScan::new(root, open, files, mask).page(buffers, search, usize::MAX, false, &[], cancel);
+    let (mut hits, _) = FileScan::new(root, root, open, files, mask).page(buffers, search, usize::MAX, false, &[], cancel);
     let first = hits.first().map(|hit| hit.path.clone());
     sort_rows(&mut hits, first.as_ref());
     hits
@@ -496,7 +542,8 @@ fn usage_cells(
     };
     let chunks = hit.snippet.iter().map(|(text, matched)| Fragment::new(text.clone(), foreground).search_match(*matched));
     let usage = ColoredCell::new(height).ipad(0., 0.).append_all(chunks);
-    let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    // `StringUtil.trimMiddle`.
+    let name = jolt_ui::strings::shorten_text_with_ellipsis(&hit.name, 60, 30);
     let same_file = row > 0 && rows.get(row - 1).is_some_and(|previous| previous.path == hit.path);
     let file = ColoredCell::new(height).ipad(4., 0.).append_all([
         Fragment::new(name, if same_file { repeated } else { ordinal }),
@@ -562,6 +609,7 @@ fn results_table(
     // viewport, so `TableExpandableItemsHandler.isEnabled` is false: no hints for cut-off usages.
     table.set_expandable_items_enabled(false, cx);
     table.set_multiple_selection();
+    table.set_popup_menu(true);
     table
 }
 
@@ -800,6 +848,7 @@ impl FindFiles {
             // focus goes to the default component, the first: the search field.
             jolt_ui::table::TableEvent::ViewChanged => this.results_view_changed(cx),
             jolt_ui::table::TableEvent::Pressed => TextField::focus(&this.field, window, cx),
+            jolt_ui::table::TableEvent::ContextMenu(position) => this.show_results_menu(*position, window, cx),
         })
         .detach();
         let mut panel = Self {
@@ -900,7 +949,8 @@ impl FindFiles {
         };
         self.status = "Searching…".into();
         let (files, open, mask) = (self.searched_files(cx), self.open.clone(), self.file_mask(cx));
-        let scan = move || (FileScan::new(&root, &open, files, &mask), Arc::new(search));
+        let project = self.root.clone();
+        let scan = move || (FileScan::new(&root, &project, &open, files, &mask), Arc::new(search));
         self.run_pass(scan, false, cx);
     }
 
@@ -1619,6 +1669,43 @@ impl FindFiles {
         }
     }
 
+    /// The results' `FindInFiles.Results.ContextMenu`: Copy Path/Reference, whose popup shows under
+    /// the selected row (`guessBestPopupLocation`). Without a selected file the group has nothing
+    /// to copy, and no menu shows.
+    fn show_results_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // `getSelectedUsages` goes from the last selected row to the first; `getElementsToCopy`
+        // takes each file once.
+        let mut files: Vec<PathBuf> = Vec::new();
+        for hit in self.selected_hits().rev() {
+            if !files.contains(&hit.path) {
+                files.push((*hit.path).clone());
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let entries =
+            jolt_ui::popup_menu::present(jolt_ui::popup_menu::ActionGroups::entries("FindInFiles.Results.ContextMenu", cx), &|item| {
+                // `CopyReferencePopup` performs itself.
+                item.submenu = None;
+                item.set_enabled(true);
+                true
+            });
+        jolt_ui::popup_menu::ContextMenu::show(
+            self,
+            |this| &mut this.history,
+            entries,
+            position,
+            move |this, _, window, cx| {
+                let position = this.table.update(cx, |table, cx| table.popup_location(cx)).unwrap_or(position);
+                let root = this.root.clone();
+                crate::context_menus::show_copy_reference(this, |this| &mut this.history, &files, root, position, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
     /// `mySearchTextArea` (index 0) or `myReplaceTextArea` (1), in the border
     /// `configureTextAreaComponent` gives them (5, 3): the history button, the clear and new line
     /// buttons, then the extra actions (`setExtraActions`): Match case, Words and Regex for the
@@ -1693,6 +1780,10 @@ impl FindFiles {
     /// (`ActionButtonWithText.updateMnemonic`: Control and Option on macOS, Alt elsewhere),
     /// `REPLACE_ALL` (Shift, Alt and Enter) and `RESET_FILTERS` (Shift, Alt and Backspace).
     fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // An open menu or popup takes the keys.
+        if self.history.is_open() {
+            return;
+        }
         let stroke = &event.keystroke;
         // `MyEnterAction.update`: off in an editor, the preview's.
         let in_preview = self.preview_editor.as_ref().is_some_and(|(_, editor)| editor.focus_handle(cx).is_focused(window));
@@ -1723,6 +1814,9 @@ impl FindFiles {
     /// before key listeners: the panel's own come first, as `IdeKeyEventDispatcher` takes a
     /// component's custom shortcuts before the keymap's.
     fn shortcut_action(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.is_open() {
+            return;
+        }
         let strokes = cx.try_global::<jolt_ui::popup_menu::ActionKeystrokes>().map(|strokes| (strokes.0)(&action.id)).unwrap_or_default();
         for stroke in strokes {
             // gpui's keystroke syntax: the modifiers, then the key, joined by dashes.
@@ -2578,14 +2672,14 @@ mod tests {
         let buffers = files("x x\nx\nx x x\nx");
         let starts = |hits: &[Hit]| hits.iter().map(|hit| hit.matches().map(|(start, _)| start).collect::<Vec<_>>()).collect::<Vec<_>>();
         // A line's matches share a row, but count one by one.
-        let mut scan = FileScan::new(root, &open, Files::Directory, "");
+        let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
         let (first, count) = scan.page(&buffers, &search, 4, true, &[], &go);
         assert_eq!((starts(&first), count), (vec![vec![0, 2], vec![4], vec![6]], 4));
         let (second, count) = scan.page(&buffers, &search, 4, true, &first, &go);
         assert_eq!((starts(&second), count), (vec![vec![8, 10], vec![12]], 3));
         assert_eq!(scan.page(&buffers, &search, 4, true, &first, &go).1, 0);
         // The first line's matches replaced meanwhile: the rest follow, none twice or left out.
-        let mut scan = FileScan::new(root, &open, Files::Directory, "");
+        let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
         let (mut first, _) = scan.page(&buffers, &search, 3, false, &[], &go);
         assert_eq!(starts(&first), [[0], [2], [4]]);
         first.drain(..2);

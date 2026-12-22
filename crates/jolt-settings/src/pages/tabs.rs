@@ -19,10 +19,11 @@ use jolt_ui::{
 };
 
 const BUNDLE: &str = "messages.ApplicationBundle";
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "combobox.editor.tab.placement",
     "checkbox.show.file.icon.in.editor.tabs",
     "checkbox.show.file.extension.in.editor.tabs",
+    "checkbox.show.directory.for.non.unique.files",
     "tabs.close.button.placement",
     "checkbox.smart.tab.preview",
     "editbox.tab.limit",
@@ -36,11 +37,13 @@ pub struct TabOptions {
     pub close: usize,
     pub icons: bool,
     pub extensions: bool,
+    /// `UISettings.showDirectoryForNonUniqueFilenames`.
+    pub directories: bool,
     pub limit: usize,
 }
 impl Default for TabOptions {
     fn default() -> Self {
-        Self { placement: 0, close: 0, icons: true, extensions: true, limit: 30 }
+        Self { placement: 0, close: 0, icons: true, extensions: true, directories: true, limit: 30 }
     }
 }
 impl gpui::Global for TabOptions {}
@@ -63,11 +66,12 @@ impl TabOptions {
         opts.close = BUTTONS.iter().position(|s| v["close"] == *s).unwrap_or_default();
         opts.icons = v["icons"] != false;
         opts.extensions = v["extensions"] != false;
+        opts.directories = v["directories"] != false;
         opts.limit = v["limit"].as_u64().unwrap_or(opts.limit as u64).clamp(1, 100) as usize;
         opts
     }
     pub(crate) fn json(self) -> serde_json::Value {
-        serde_json::json!({"placement":POSITIONS[self.placement],"close":BUTTONS[self.close],"icons":self.icons,"extensions":self.extensions,"limit":self.limit})
+        serde_json::json!({"placement":POSITIONS[self.placement],"close":BUTTONS[self.close],"icons":self.icons,"extensions":self.extensions,"directories":self.directories,"limit":self.limit})
     }
 }
 
@@ -77,6 +81,7 @@ pub struct TabsPage {
     limit: Entity<TextField>,
     icons: bool,
     extensions: bool,
+    directories: bool,
     preview: bool,
     width: f32,
     preferred: f32,
@@ -110,6 +115,7 @@ impl TabsPage {
             limit,
             icons: opts.icons,
             extensions: opts.extensions,
+            directories: opts.directories,
             preview: cx.try_global::<PreviewTabs>().is_some_and(|v| v.0),
             width: 0.,
             preferred: 0.,
@@ -123,6 +129,7 @@ impl TabsPage {
             close: self.close.read(cx).selected(),
             icons: self.icons,
             extensions: self.extensions,
+            directories: self.directories,
             limit,
         }
     }
@@ -155,7 +162,7 @@ impl Render for TabsPage {
             let title = labels[key].clone();
             let width = CheckBox::width(&title, window, cx);
             let page = page.clone();
-            let control = CheckBox::new(KEYS[key], title.clone(), value).enabled(visible || key == 4).on_toggle(move |v, _, cx| {
+            let control = CheckBox::new(KEYS[key], title.clone(), value).enabled(visible || key == 5).on_toggle(move |v, _, cx| {
                 let _ = page.update(cx, |page, cx| {
                     set(page, v);
                     cx.notify()
@@ -176,13 +183,14 @@ impl Render for TabsPage {
             choice(0, &self.placement, cx),
             check(1, self.icons, |p, v| p.icons = v, cx),
             check(2, self.extensions, |p, v| p.extensions = v, cx),
-            choice(3, &self.close, cx),
+            check(3, self.directories, |p, v| p.directories = v, cx),
+            choice(4, &self.close, cx),
             Row::group(message(BUNDLE, "group.tab.opening.policy", cx)),
-            check(4, self.preview, |p, v| p.preview = v, cx),
+            check(5, self.preview, |p, v| p.preview = v, cx),
             Row::group(message(BUNDLE, "group.tab.closing.policy", cx)),
             Row::labeled(
-                labels[5].clone(),
-                vec![Cell::field(BorderedField::new(self.limit.clone(), width), width).searchable(labels[5].clone())],
+                labels[6].clone(),
+                vec![Cell::field(BorderedField::new(self.limit.clone(), width), width).searchable(labels[6].clone())],
             )
             .indent(1),
         ];

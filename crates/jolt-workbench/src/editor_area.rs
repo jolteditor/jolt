@@ -250,6 +250,8 @@ pub struct EditorArea {
     /// `LightweightHint`, forced lightweight).
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
     context_menu: ContextMenu,
+    /// Where each tab (its index and side) was painted, cut to the visible part.
+    tab_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize), gpui::Bounds<Pixels>>>>,
     /// Find in Files, and its window.
     find_files: Option<(Entity<crate::find_files::FindFiles>, gpui::AnyWindowHandle)>,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
@@ -314,6 +316,7 @@ impl EditorArea {
             chunk_commit: Default::default(),
             line_status_popup: None,
             context_menu: ContextMenu::default(),
+            tab_bounds: Default::default(),
             find_files: None,
             closed: Vec::new(),
             back: vec![],
@@ -1273,19 +1276,36 @@ impl EditorArea {
         self.tabs.get(self.active?).map(|tab| tab.path.as_path())
     }
 
+    /// `EditorTabPresentationUtil.getEditorTabTitle`: a comparison's own title, or the file's name,
+    /// told apart from the other open files' (`doGetUniqueNameEditorTabTitle`), without its extension
+    /// when tabs hide them (`getEditorTabText`).
+    fn tab_title(&self, index: usize, cx: &App) -> SharedString {
+        let Some(tab) = self.tabs.get(index) else { return SharedString::default() };
+        if tab.is_diff() {
+            return tab.name.clone();
+        }
+        let options = TabOptions::get(cx);
+        let name = if options.directories {
+            let files = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.as_path());
+            crate::unique_names::unique_name(&self.root, &tab.path, files)
+        } else {
+            tab.name.to_string()
+        };
+        match name.rsplit_once('.') {
+            Some((stem, _)) if !options.extensions && !stem.is_empty() && !stem.ends_with(std::path::MAIN_SEPARATOR) => {
+                stem.to_owned().into()
+            }
+            _ => name.into(),
+        }
+    }
+
     /// The selected tab's part of the frame's title (`PlatformFrameTitleBuilder.getFileTitle`): its
     /// tab title (`EditorTabPresentationUtil.getEditorTabTitle`, a comparison's own), or for a file
     /// outside the project its path from the home folder (`FileUtil.getLocationRelativeToUserHome`).
     pub(crate) fn file_title(&self, cx: &App) -> Option<String> {
         let tab = self.tabs.get(self.active?)?;
         if tab.is_diff() || tab.path.starts_with(&self.root) {
-            // `VirtualFile.getPresentableName`: without a known extension when tabs hide them.
-            let name = if TabOptions::get(cx).extensions || tab.is_diff() {
-                tab.name.to_string()
-            } else {
-                Path::new(tab.name.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned()
-            };
-            return Some(name);
+            return Some(self.tab_title(self.active?, cx).to_string());
         }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         Some(match home.as_deref().and_then(|home| tab.path.strip_prefix(home).ok()) {
@@ -1327,13 +1347,7 @@ impl EditorArea {
         let theme = cx.theme();
         let tab = self.tabs.get(index);
         let options = TabOptions::get(cx);
-        let diff = tab.is_some_and(EditorTab::is_diff);
-        let original = tab.map(|t| t.name.clone()).unwrap_or_default();
-        let name = if options.extensions || diff {
-            original.clone()
-        } else {
-            SharedString::from(Path::new(original.as_ref()).file_stem().unwrap_or_default().to_string_lossy().into_owned())
-        };
+        let name = self.tab_title(index, cx);
         let selected = self.selected(side) == Some(index);
         let group = SharedString::from(format!("editor-tab-{side}-{index}"));
         let preview = tab.is_some_and(|t| t.preview);
@@ -1403,6 +1417,7 @@ impl EditorArea {
                 }
             }));
 
+        let tab_bounds = self.tab_bounds.clone();
         div()
             .id(("editor-tab", index))
             .when(tab.is_some(), |d| {
@@ -1430,6 +1445,16 @@ impl EditorArea {
             .flex_none()
             .w(geometry.width)
             .h(editor_tabs::row_height(theme))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        tab_bounds.borrow_mut().insert((index, side), bounds.intersect(&window.content_mask().bounds));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(pill)
             .child(label)
             .when(options.close != 2 || pinned || dirty, |d| d.child(close))

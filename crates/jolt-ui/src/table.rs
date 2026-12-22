@@ -83,6 +83,8 @@ pub enum TableEvent {
     /// A press on a table that isn't focusable, for a listener that passes the focus on
     /// (`transferFocus`).
     Pressed,
+    /// The menu of [`Table::set_popup_menu`] was asked for, at a window position.
+    ContextMenu(gpui::Point<gpui::Pixels>),
     /// The rows were scrolled, or their number or the view's size changed (an `AdjustmentListener`
     /// on the scroll bar); or they have been laid out after [`Table::report_view`].
     ViewChanged,
@@ -135,6 +137,9 @@ pub struct Table {
     /// `BorderLayout.SOUTH`), and its height.
     footer: Option<(f32, Footer)>,
     report_view: bool,
+    popup_menu: bool,
+    /// The rows' view in the window, from the last paint.
+    rows_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
 /// How a table is set up beyond the default `JBTable`: no header (`setShowColumns(false)`), a
@@ -229,6 +234,8 @@ impl Table {
             look: TableLook::default(),
             footer: None,
             report_view: false,
+            popup_menu: false,
+            rows_bounds: Default::default(),
         }
     }
 
@@ -391,6 +398,32 @@ impl Table {
     pub fn report_view(&mut self, cx: &mut Context<Self>) {
         self.report_view = true;
         cx.notify();
+    }
+
+    /// The table has a menu (`setComponentPopupMenu`): a press that asks for it
+    /// ([`TableEvent::ContextMenu`]) reaches none of the table's own mouse listeners
+    /// (`JComponent.processMouseEvent`), so it doesn't select. On Windows the release asks, after
+    /// a press that does select.
+    pub fn set_popup_menu(&mut self, popup_menu: bool) {
+        self.popup_menu = popup_menu;
+    }
+
+    /// Where a popup for the table goes (`PopupFactoryImpl.guessBestPopupLocation`): the bottom left
+    /// of the row selected last, scrolled into view.
+    pub fn popup_location(&mut self, cx: &mut Context<Self>) -> Option<gpui::Point<gpui::Pixels>> {
+        let row = self.selection.lead().max(self.selection.anchor())?;
+        let (view, _) = self.view(cx);
+        let height = self.effective_height(cx);
+        let bounds = self.rows_bounds.get();
+        let mut top = row as f32 * height - f32::from(view.offset);
+        if top + height <= 0. || top >= f32::from(view.viewport) {
+            // `scrollRectToVisible`.
+            top = if top < 0. { 0. } else { f32::from(view.viewport) - height };
+            let handle = self.scroll_handle.0.borrow().base_handle.clone();
+            handle.set_offset(gpui::point(handle.offset().x, px(top - row as f32 * height)));
+            cx.notify();
+        }
+        Some(bounds.origin + gpui::point(px(0.), px(top + height - 1.)))
     }
 
     /// The rows' scroll model, and their height.
@@ -773,6 +806,9 @@ impl Table {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    if this.popup_menu && !cfg!(target_os = "windows") {
+                        return;
+                    }
                     this.selecting = None;
                     if this.selection.len() < 2 {
                         this.select(Some(index), cx);
@@ -872,6 +908,7 @@ impl Table {
             div().absolute().left_0().top(px(top)).w_full().h(px(height)).child(footer(window, cx))
         });
         let report = self.report_view;
+        let rows_bounds = self.rows_bounds.clone();
         let this = cx.weak_entity();
         let theme = cx.theme();
         div()
@@ -905,6 +942,22 @@ impl Table {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .when(self.popup_menu, |rows| {
+                        if cfg!(target_os = "windows") {
+                            rows.on_mouse_up(
+                                MouseButton::Right,
+                                cx.listener(|_, event: &gpui::MouseUpEvent, _, cx| cx.emit(TableEvent::ContextMenu(event.position))),
+                            )
+                        } else {
+                            rows.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|_, event: &MouseDownEvent, window, cx| {
+                                    window.prevent_default();
+                                    cx.emit(TableEvent::ContextMenu(event.position));
+                                }),
+                            )
+                        }
+                    })
                     .child(
                         uniform_list(
                             "table-rows",
@@ -924,6 +977,7 @@ impl Table {
                             move |bounds, _, _, cx| {
                                 let base = handle.0.borrow().base_handle.clone();
                                 let viewport = bounds.size.height;
+                                rows_bounds.set(bounds);
                                 let shown = ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y };
                                 if range.replace(shown) != shown || report {
                                     cx.defer(move |cx| {
