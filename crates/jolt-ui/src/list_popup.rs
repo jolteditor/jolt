@@ -7,6 +7,7 @@
 // - platform/platform-api/src/com/intellij/openapi/ui/popup/util/PopupUtil.java (configListRendererFixedHeight)
 // - platform/platform-impl/src/com/intellij/ui/popup/list/ComboBoxPopup.java
 // - platform/platform-api/src/com/intellij/ui/ScrollingUtil.java
+// - platform/platform-impl/src/com/intellij/ui/ListExpandableItemsHandler.java
 // - platform/platform-api/src/com/intellij/ui/components/JBViewport.java (getPreferredScrollableViewportSize)
 // - platform/util/ui/src/com/intellij/ui/TitlePanel.java
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Popup)
@@ -405,6 +406,10 @@ pub struct ListPopup {
     /// The list's scroll pane (`WizardPopup.createPopupComponent`) and its bar.
     scroll: gpui::ScrollHandle,
     scrollbar: gpui::Entity<crate::scrollbar::Scrollbar>,
+    /// The hint showing a row cut off at the list's edge whole, keyed by the row, and the selection
+    /// and the rows' count it last saw. Only a list with a width of its own cuts rows off.
+    expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
+    expandable_seen: (Option<usize>, usize),
 }
 
 impl EventEmitter<ListPopupEvent> for ListPopup {}
@@ -439,6 +444,8 @@ impl ListPopup {
             on_action: None,
             speed_search: None,
             focus_handle: cx.focus_handle(),
+            expandable: Default::default(),
+            expandable_seen: (None, 0),
         }
     }
 
@@ -798,6 +805,95 @@ impl ListPopup {
             div().relative().child(content)
         };
         pane.flex_1().min_h_0().w_full()
+    }
+
+    /// The mouse over a row: it is selected (`MyMouseMotionListener`), and becomes the hint's key.
+    fn mouse_over(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_selected(index, cx);
+        if self.style.width.is_some() {
+            let focused = self.focus_handle(cx).is_focused(window);
+            self.expandable.mouse_key(Some(index), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+        }
+    }
+
+    /// `ListExpandableItemsHandler`'s listeners, of the selection, the rows and the focus.
+    fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.style.width.is_none() {
+            return;
+        }
+        let focused = self.focus_handle(cx).is_focused(window) && window.is_window_active();
+        self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+        let seen = (self.selected, self.entries.len());
+        if std::mem::replace(&mut self.expandable_seen, seen) != seen {
+            self.expandable.selection_change(
+                self.selected,
+                false,
+                focused,
+                |this| &mut this.expandable,
+                Self::expanded_details,
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// `ListExpandableItemsHandler.getCellRendererAndBounds`: the row's renderer at its preferred
+    /// width, whose selection's end the hint follows (`SelectablePanel`).
+    fn expanded_details(
+        &mut self,
+        index: &usize,
+        bounds: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::expandable_items::ExpandableDetails> {
+        let Some(ListEntry::Item(item)) = self.entries.get(*index) else { return None };
+        if item.custom.is_some() {
+            return None;
+        }
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let font_size = theme.ui_font_size;
+        let text_x = SELECTION_INSET + INNER_INSET + self.icon_room(item) + self.mnemonic_room(window, cx);
+        let text_width = f32::from(java_string_width(&item.text, &font, font_size, window));
+        let selected = self.selected == Some(*index) && item.enabled;
+        let list = self.background(cx);
+        let background = if selected { theme.color_or("List.selectionBackground", 0x2A4371) } else { list };
+        let color =
+            if item.enabled { theme.color_or("List.foreground", 0xD1D3D9) } else { theme.color_or("Label.disabledForeground", 0x4C4F56) };
+        let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
+        let top = metrics.top_for_baseline(metrics.label_baseline(0, ROW_HEIGHT as i32));
+        let line_height = metrics.line_height();
+        let item_text = item.text.clone();
+        let painter: crate::expandable_items::ItemPainter = std::rc::Rc::new(move |_, _| {
+            div()
+                .size_full()
+                .relative()
+                .font(font.clone())
+                .text_size(font_size)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(text_x))
+                        .top(top)
+                        .line_height(line_height)
+                        .whitespace_nowrap()
+                        .text_color(color)
+                        .child(item_text.clone()),
+                )
+                .into_any_element()
+        });
+        let item = crate::expandable_items::ExpandedItem {
+            cell: gpui::Bounds::new(bounds.origin, gpui::size(px(text_x + text_width + INNER_INSET + SELECTION_INSET), bounds.size.height)),
+            visible_right: bounds.right(),
+            arc: if selected { SELECTION_ARC } else { 0. },
+            inset_right: SELECTION_INSET,
+        };
+        Some(crate::expandable_items::ExpandableDetails { item, background, painter })
+    }
+
+    /// The list's background (`PopupUtil.applyNewUIBackground`).
+    fn background(&self, cx: &App) -> gpui::Hsla {
+        self.style.background.unwrap_or_else(|| cx.theme().color_chain(&["Popup.background", "List.background"], 0x26282C))
     }
 
     fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1267,9 +1363,10 @@ fn search_geometry(cx: &App) -> (gpui::Edges<Pixels>, gpui::Edges<Pixels>, f32) 
 
 impl Render for ListPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.expandable_track(window, cx);
         let size = self.size(window, cx);
         let theme = cx.theme();
-        let background = self.style.background.unwrap_or_else(|| theme.color_chain(&["Popup.background", "List.background"], 0x26282C));
+        let background = self.background(cx);
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);
         let disabled = theme.color_or("Label.disabledForeground", 0x4C4F56);
         let selection = theme.color_or("List.selectionBackground", 0x2A4371);
@@ -1351,6 +1448,7 @@ impl Render for ListPopup {
                 }
                 ListEntry::Item(item) => {
                     let selected = self.selected == Some(index) && item.enabled;
+                    let expanded = self.expandable.expanded() == Some(&index);
                     let color = if !item.enabled {
                         disabled
                     } else if selected && colored {
@@ -1374,16 +1472,16 @@ impl Render for ListPopup {
                         .h(px(ROW_HEIGHT))
                         .w(px(width))
                         .when(selected, |row| {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left(px(SELECTION_INSET))
-                                    .right(px(SELECTION_INSET))
-                                    .rounded(px(SELECTION_ARC / 2.))
-                                    .bg(selection),
-                            )
+                            let selection = div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(SELECTION_INSET))
+                                .right(px(SELECTION_INSET))
+                                .rounded(px(SELECTION_ARC / 2.))
+                                .bg(selection);
+                            // A row the hint continues draws as its start, past the list's edge.
+                            row.child(if expanded { selection.right_0().rounded_r_none() } else { selection })
                         })
                         .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(
                             |path| {
@@ -1421,13 +1519,11 @@ impl Render for ListPopup {
                         .children(mnemonic)
                         .child(match self.style.width {
                             // The renderer's component is as wide as the list: the text is cut off.
-                            Some(_) => {
-                                div().absolute().top_0().left(px(text_x)).right(px(content_x)).h_full().overflow_hidden().child(text(
-                                    item.text.clone(),
-                                    0.,
-                                    color,
-                                ))
-                            }
+                            Some(_) => div().absolute().top_0().left(px(text_x)).right_0().h_full().overflow_hidden().child(text(
+                                item.text.clone(),
+                                0.,
+                                color,
+                            )),
                             None => text(item.text.clone(), text_x, color),
                         })
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
@@ -1454,9 +1550,8 @@ impl Render for ListPopup {
                                     .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
                             )
                         })
-                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                            this.set_selected(index, cx);
-                        }))
+                        .children(self.expandable.bounds_recorder(&index))
+                        .on_mouse_move(cx.listener(move |this, _, window, cx| this.mouse_over(index, window, cx)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_selected(index, cx);
                             this.choose(index, cx);

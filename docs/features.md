@@ -286,7 +286,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Checked:** Project view root (hover, Up and Down onto it), a long log subject (hover, click,
   arrow keys, focus away, unfocused hover), the Unstash dialog's stash row, the Git Remotes
   dialog's URL cell at 400 wide (hover, click) and its Name header at the dialog's least width,
-  the hint's edges on screen.
+  the hint's edges on screen; the search history's list (hover, arrow keys), the only list popup
+  that cuts its rows off (its hint's rounded end wasn't compared).
 - **Unchecked:** hiding when the window deactivates (the test window's activity is faked).
 - **Differs:**
   - One corner pixel (Java2D flattens the rounded clip a pixel narrower at its top).
@@ -296,7 +297,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Lists other than `JbList` (the Unstash dialog's list has it).
   - The file nesting table: its cells are always text fields (IntelliJ shows labels until a cell
     is edited), and an editing cell shows no hint.
-  - List popups, Search Everywhere, Find in Files results.
+  - Search Everywhere, Find in Files results.
   - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).
 
