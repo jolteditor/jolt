@@ -263,6 +263,11 @@ pub struct ListStyle {
     pub empty_action: Option<(&'static str, &'static str, &'static str)>,
     pub search_hint: Option<&'static str>,
     pub min_width: f32,
+    /// The list's own width (`JList.setPreferredSize`), which cuts longer rows off; the scroll
+    /// pane adds a bar's.
+    pub width: Option<f32>,
+    /// The list's empty text (`JBList.getEmptyText`), "Nothing to show" by default.
+    pub empty_text: Option<&'static str>,
     pub background: Option<gpui::Hsla>,
     /// Where its bottom goes, in its owner's window, when it doesn't fit below its position on the
     /// screen.
@@ -638,6 +643,9 @@ impl ListPopup {
     /// bottom inset.
     fn list_height(&self, cx: &App) -> f32 {
         let cells = self.cells(cx);
+        if cells.is_empty() && self.style.width.is_some() {
+            return self.top_inset() + ROW_HEIGHT * NO_ROWS_COUNT + (ROW_HEIGHT / 2.).floor() + BOTTOM_INSET;
+        }
         let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
         let last = cells.get(max.min(cells.len()).wrapping_sub(1));
         let bottom = match last {
@@ -1004,6 +1012,10 @@ impl ListPopup {
 
     /// The popup's size: the widest of the title and the rows, the header, the rows and the
     /// bottom inset (`pack`).
+    fn empty_text(&self) -> &'static str {
+        self.style.empty_text.unwrap_or(crate::status_text::NOTHING_TO_SHOW)
+    }
+
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
         if let Some(size) = self.speed_search.as_ref().and_then(|search| search.size) {
             return size;
@@ -1059,8 +1071,16 @@ impl ListPopup {
         };
         let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. };
         // `JBList.getPreferredSize`: at least as wide as its empty text.
-        let empty_text = crate::status_text::preferred_width(crate::status_text::NOTHING_TO_SHOW, window, cx);
+        let empty_text = crate::status_text::preferred_width(self.empty_text(), window, cx);
         let width = rows.max(title).max(filter).max(empty_text);
+        let width = match self.style.width {
+            // `JBViewport.getPreferredScrollableViewportSize` without a row.
+            Some(_) if self.entries.is_empty() => NO_ROWS_WIDTH,
+            // `JBList.getPreferredSize`: at least as wide as its empty text even so.
+            Some(width) if self.scrolls() => width.max(empty_text) + f32::from(crate::scrollbar::THICKNESS),
+            Some(width) => width.max(empty_text),
+            None => width,
+        };
         // `setAdText`: the label added (its plain text in its border), then its text wrapped in
         // a div as wide as the content within the label's border, at least
         // `Popup.minimumHintWidth` (`wrapToSize`).
@@ -1071,6 +1091,12 @@ impl ListPopup {
         gpui::size(width.max(self.style.min_width).ceil(), header + self.list_height(cx) + height + ad)
     }
 }
+
+/// `JBViewport.getPreferredScrollableViewportSize`: a list without a row is as large as this many
+/// rows (`ide.preferred.scrollable.viewport.visible.rows`) this wide
+/// (`ide.preferred.scrollable.viewport.fixed.width`), and half a row.
+const NO_ROWS_COUNT: f32 = 10.;
+const NO_ROWS_WIDTH: f32 = 256.;
 
 /// A popup's speed search (`WizardPopup.mySpeedSearch`).
 struct SpeedSearch {
@@ -1368,7 +1394,17 @@ impl Render for ListPopup {
                             },
                         ))
                         .children(mnemonic)
-                        .child(text(item.text.clone(), text_x, color))
+                        .child(match self.style.width {
+                            // The renderer's component is as wide as the list: the text is cut off.
+                            Some(_) => {
+                                div().absolute().top_0().left(px(text_x)).right(px(content_x)).h_full().overflow_hidden().child(text(
+                                    item.text.clone(),
+                                    0.,
+                                    color,
+                                ))
+                            }
+                            None => text(item.text.clone(), text_x, color),
+                        })
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own
                         // left (`SimpleColoredComponent.doPaintText`), though its preferred width
@@ -1428,7 +1464,7 @@ impl Render for ListPopup {
         let nothing = self.entries.is_empty().then(|| {
             let taken = self.pattern().map_or(0., |_| search_geometry(cx).2);
             let owner = gpui::size(width, size.height - taken);
-            crate::status_text::status_text(crate::status_text::NOTHING_TO_SHOW.into(), owner, true, window, cx)
+            crate::status_text::status_text(self.empty_text().into(), owner, true, window, cx)
         });
         // A window of its own (`HeavyWeightWindow`), rounded by the runtime; its border on the
         // window in a dark theme, else the content's (`popup_window`).

@@ -11,8 +11,10 @@ use crate::action_button::ActionButton;
 use crate::scrollbar;
 use crate::text_field::TextField;
 use gpui::{
-    AnyElement, App, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
+    AnyElement, App, Bounds, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
+    Window, div, px,
 };
+use std::{cell::Cell, rc::Rc};
 
 /// `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`: the field's buttons (`MyActionButton`).
 pub const BUTTON: f32 = 22.;
@@ -111,6 +113,7 @@ pub struct SearchTextArea {
     extras: Vec<AnyElement>,
     background: Option<Hsla>,
     rows: Rows,
+    place: Option<Rc<Cell<Bounds<Pixels>>>>,
 }
 
 impl SearchTextArea {
@@ -135,7 +138,14 @@ impl SearchTextArea {
             extras: Vec::new(),
             background: None,
             rows: Rows::default(),
+            place: None,
         }
+    }
+
+    /// Keeps where the field was last painted in `place`: its history shows under it.
+    pub fn place(mut self, place: Rc<Cell<Bounds<Pixels>>>) -> Self {
+        self.place = Some(place);
+        self
     }
 
     /// The clear button, shown while the field has text (`ClearAction`).
@@ -246,8 +256,13 @@ impl RenderOnce for SearchTextArea {
         // `UIUtil.getTextFieldBackground`.
         let inside = (!theme.is_dark()).then(|| theme.color_or("TextField.background", 0xFFFFFF));
         let border_style = style.border;
+        let place = self.place;
         let ring = gpui::canvas(
-            |_, _, _| {},
+            move |bounds, _, _| {
+                if let Some(place) = &place {
+                    place.set(bounds);
+                }
+            },
             move |bounds, _, window, cx| {
                 use crate::darcula;
                 use crate::java2d::fill_even_odd;

@@ -26,12 +26,17 @@ use std::{
     time::Duration,
 };
 
+mod find_model;
 mod search_state;
+use find_model::FilesSettings;
+pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
 use search_state::SearchState;
 
 type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(super) enum FindEvent {
     Close,
+    /// Replace in Files' shortcut (true) or Find in Files' in the popup.
+    Mode(bool),
     /// The usages to open, in the order IntelliJ opens them.
     Open(Vec<(PathBuf, usize, usize)>),
     /// The replacements to make, and whether the popup closes (Replace All) or stays (Replace).
@@ -294,11 +299,6 @@ fn scopes(
     }
     (scopes, Some(local_changes))
 }
-
-/// The scope chosen last (`FindSettings.getDefaultScopeName`), selected again next time.
-struct DefaultScope(String);
-
-impl gpui::Global for DefaultScope {}
 
 /// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
 /// order), then the scope's other files, a page of matches at a time.
@@ -678,6 +678,8 @@ pub(super) struct FindFiles {
     /// The scope chooser's scopes.
     scopes: Vec<NamedScope>,
     scope: Scope,
+    /// The frame's window, whose project's recent texts it adds to.
+    project: gpui::WindowId,
     /// `FindModel.isWithSubdirectories`, the Directory scope's Recursive toggle.
     recursive: bool,
     /// Whether the directory chooser's file chooser is open (`getCanClose`).
@@ -699,6 +701,8 @@ pub(super) struct FindFiles {
     mask: Entity<jolt_ui::combo_box::ComboBox>,
     mask_on: bool,
     options: SearchOptions,
+    /// Where the search and replace fields were last painted: their histories show under them.
+    areas: [std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>; 2],
     /// Where the filter button (`myFilterContextButton`) was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// `MyPinAction` (`UISettings.pinFindInPath`) and the Open results in new tab check box
@@ -758,6 +762,18 @@ enum Pass {
     Finished,
 }
 
+/// The items of an editable combo box and its text, or its first item's.
+fn set_items(combo: &Entity<jolt_ui::combo_box::ComboBox>, items: Vec<String>, text: Option<String>, cx: &mut App) {
+    combo.update(cx, |combo, cx| {
+        let text = text.or(items.first().cloned()).unwrap_or_default();
+        let selected = items.iter().position(|item| *item == text).unwrap_or(0);
+        combo.set_items(items.into_iter().map(Into::into).collect(), selected, cx);
+        if let Some(editor) = combo.editor().cloned() {
+            editor.update(cx, |field, cx| field.set_text(&text, cx));
+        }
+    });
+}
+
 impl Drop for FindFiles {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -767,31 +783,18 @@ impl Drop for FindFiles {
 impl FindFiles {
     pub fn new(
         root: PathBuf,
-        directory_root: Option<PathBuf>,
+        model: FindModel,
         open: Vec<(PathBuf, Arc<Document>)>,
         documents: Vec<(PathBuf, Arc<Document>)>,
         area: gpui::WeakEntity<crate::editor_area::EditorArea>,
         (recent, current): (Vec<PathBuf>, Option<PathBuf>),
-        query: String,
         replace: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // `ComboBox(200)`, editable: the model's directory, if any, then the recent ones, newest
-        // first, or an empty item (`initByModel`); the first is the one selected.
-        let mut directories = jolt_editor::FindHistory::recent(RECENT_DIRECTORIES, cx);
-        if let Some(directory) = &directory_root {
-            let directory = directory.display().to_string();
-            directories.retain(|recent| *recent != directory);
-            directories.insert(0, directory);
-        }
-        let directory_text = directories.first().cloned().unwrap_or_default();
-        if directories.is_empty() {
-            directories.push(String::new());
-        }
+        // `ComboBox(200)`, editable; `init_by_model` fills it.
         let directory = cx.new(|cx| {
-            let items = directories.into_iter().map(Into::into).collect();
-            let mut combo = jolt_ui::combo_box::ComboBox::editable(items, &directory_text, cx);
+            let mut combo = jolt_ui::combo_box::ComboBox::editable(vec![], "", cx);
             combo.set_width(DIRECTORY_COMBO_WIDTH);
             combo
         });
@@ -808,7 +811,7 @@ impl FindFiles {
         let (scopes, local_changes) = scopes(&root, &recent, &opened, current.as_deref());
         let custom_scope = cx.new(|cx| {
             let names = scopes.iter().map(|scope| scope.name.clone().into()).collect();
-            let last = cx.try_global::<DefaultScope>().and_then(|last| scopes.iter().position(|scope| scope.name == last.0));
+            let last = FilesSettings::get(cx).scope.and_then(|last| scopes.iter().position(|scope| scope.name == last));
             let mut combo = jolt_ui::combo_box::ComboBox::new(names, last.unwrap_or(0), cx);
             combo.set_icons(scopes.iter().map(|scope| scope.icon.map(Into::into)).collect(), cx);
             // VcsBundle `change.list.scope.provider.local.changes`.
@@ -826,7 +829,7 @@ impl FindFiles {
         .detach();
         cx.subscribe(&custom_scope, |this, combo, _: &jolt_ui::combo_box::ComboBoxEvent, cx| {
             let name = combo.read(cx).selected_text(cx).to_string();
-            cx.set_global(DefaultScope(name));
+            cx.default_global::<FilesSettings>().scope = Some(name);
             if this.scope == Scope::Custom {
                 this.search(cx);
             }
@@ -857,12 +860,7 @@ impl FindFiles {
                 });
             });
         }
-        // `FindSettings.getRecentFileMasks`, newest last, listed newest first, the newest selected
-        // (`initByModel`): `LangFindSettingsImpl`'s masks for IntelliJ IDEA's primary language.
-        let masks: Vec<gpui::SharedString> = RECENT_FILE_MASKS.iter().rev().map(|mask| (*mask).into()).collect();
-        let mask = cx.new(|cx| jolt_ui::combo_box::ComboBox::editable(masks, RECENT_FILE_MASKS[RECENT_FILE_MASKS.len() - 1], cx));
-        field.update(cx, |f, cx| f.set_text(&query, cx));
-        mask.update(cx, |combo, cx| combo.set_enabled(false, cx));
+        let mask = cx.new(|cx| jolt_ui::combo_box::ComboBox::editable(vec![], "", cx));
         cx.subscribe(&field, |this, _, _, cx| this.search(cx)).detach();
         for combo in [&mask, &directory] {
             if let Some(editor) = combo.read(cx).editor().cloned() {
@@ -897,7 +895,8 @@ impl FindFiles {
             mouse: cx.new(|_| Default::default()),
             minimum: Default::default(),
             proportion: jolt_settings::AppProperties::get(SPLITTER_SERVICE_KEY).and_then(|value| value.as_f64()).unwrap_or(0.33) as f32,
-            scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
+            project: window.window_handle().window_id(),
+            scope: Scope::Project,
             recursive: true,
             choosing: false,
             usages_count: String::new(),
@@ -912,8 +911,9 @@ impl FindFiles {
             mask_on: false,
             options: SearchOptions::default(),
             filter_button: Default::default(),
+            areas: Default::default(),
             pinned: false,
-            new_tab: false,
+            new_tab: FilesSettings::get(cx).new_tab,
             hits: Arc::default(),
             replace_button: cx.focus_handle(),
             window: None,
@@ -956,6 +956,7 @@ impl FindFiles {
             .ok();
         });
         panel._shortcuts = Some(shortcuts);
+        panel.init_by_model(&model, replace, cx);
         panel.search(cx);
         panel
     }
@@ -1200,16 +1201,73 @@ impl FindFiles {
         if self.mask_on { self.mask.read(cx).selected_text(cx).to_string() } else { String::new() }
     }
 
-    fn remember(&self, cx: &mut App) {
-        jolt_editor::FindHistory::remember(0, self.field.read(cx).text().to_owned(), cx);
-        if self.replace {
-            jolt_editor::FindHistory::remember(1, self.replacement.read(cx).text().to_owned(), cx);
+    /// `initByModel`.
+    pub(crate) fn init_by_model(&mut self, model: &FindModel, replace: bool, cx: &mut Context<Self>) {
+        self.replace = replace;
+        self.options = model.options;
+        self.recursive = model.recursive;
+        self.scope = model.scope;
+        let [searches, replacements, mut directories] = jolt_editor::FindHistory::recents(self.project, cx);
+        // `FindPopupDirectoryChooser.initByModel`: the model's directory, if any, then the recent
+        // ones, newest first, or an empty item; the first is the one selected.
+        if let Some(directory) = model.directory.as_ref().filter(|directory| !directory.is_empty()) {
+            directories.retain(|recent| recent != directory);
+            directories.insert(0, directory.clone());
         }
-        // `FindManagerImpl`: the searched directory joins the recent ones.
-        if self.scope == Scope::Directory {
-            jolt_editor::FindHistory::remember(RECENT_DIRECTORIES, self.directory.read(cx).selected_text(cx).to_string(), cx);
+        if directories.is_empty() {
+            directories.push(String::new());
+        }
+        set_items(&self.directory, directories, None, cx);
+        self.mask_on = model.file_mask.as_ref().is_some_and(|mask| !mask.is_empty());
+        let masks = FilesSettings::get(cx).recent_masks.into_iter().rev().collect();
+        set_items(&self.mask, masks, model.file_mask.clone(), cx);
+        let on = self.mask_on;
+        self.mask.update(cx, |combo, cx| combo.set_enabled(on, cx));
+        let recent = |texts: Vec<String>| texts.into_iter().next().unwrap_or_default();
+        let (query, replacement) = match &model.query {
+            Some(query) => (query.clone(), model.replacement.clone()),
+            None => (recent(searches), recent(replacements)),
+        };
+        if self.field.read(cx).text() != query {
+            self.field.update(cx, |field, cx| field.set_text(&query, cx));
+        }
+        self.replacement.update(cx, |field, cx| field.set_text(&replacement, cx));
+        cx.notify();
+    }
+
+    /// The popup as a search (`applyTo`), given the project's last one.
+    fn model(&self, last: &FindModel, cx: &App) -> FindModel {
+        FindModel {
+            query: Some(self.field.read(cx).text().to_owned()),
+            replacement: if self.replace { self.replacement.read(cx).text().to_owned() } else { last.replacement.clone() },
+            options: self.options,
+            file_mask: self.mask_on.then(|| self.file_mask(cx)),
+            scope: self.scope,
+            directory: (self.scope == Scope::Directory).then(|| self.directory.read(cx).selected_text(cx).to_string()),
+            recursive: self.recursive,
         }
     }
+
+    /// `saveSettings`, as the popup closes: the project's model takes the search, and the recent
+    /// texts and the application's settings with it.
+    pub(crate) fn save_settings(&self, model: &mut FindModel, cx: &mut App) {
+        *model = self.model(model, cx);
+        self.remember(cx);
+        model.update_settings(cx);
+    }
+
+    /// `FindManagerImpl.changeGlobalSettings`.
+    fn remember(&self, cx: &mut App) {
+        jolt_editor::FindHistory::remember(self.project, 0, self.field.read(cx).text().to_owned(), cx);
+        if self.replace {
+            jolt_editor::FindHistory::remember(self.project, 1, self.replacement.read(cx).text().to_owned(), cx);
+        }
+        if self.scope == Scope::Directory {
+            let directory = self.directory.read(cx).selected_text(cx).to_string();
+            jolt_editor::FindHistory::remember(self.project, RECENT_DIRECTORIES, directory, cx);
+        }
+    }
+
     /// The results changed: the table's model with them.
     fn set_hits(&mut self, hits: Arc<Vec<Hit>>, cx: &mut Context<Self>) {
         *self.rows.borrow_mut() = hits.clone();
@@ -1845,6 +1903,12 @@ impl FindFiles {
     /// `configureTextAreaComponent` gives them (5, 3): the history button, the clear and new line
     /// buttons, then the extra actions (`setExtraActions`): Match case, Words and Regex for the
     /// search, Preserve case for the replacement.
+    fn show_history(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let field = if index == 0 { self.field.clone() } else { self.replacement.clone() };
+        let area = self.areas[index].get();
+        jolt_editor::FindHistory::show(self, |this| &mut this.history, self.project, index, field, area, window, cx);
+    }
+
     fn text_area(
         &self,
         index: usize,
@@ -1859,10 +1923,7 @@ impl FindFiles {
         let frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
         let history = ActionButton::new(("find-history", index), "expui/inline/searchHistory.svg")
             .help(jolt_ui::search_text_area::history_tooltip(index == 0, cx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let field = if index == 0 { this.field.clone() } else { this.replacement.clone() };
-                jolt_editor::FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.show_history(index, window, cx)));
         let break_field = editor.clone();
         let new_line = ActionButton::new(("find-new-line", index), "expui/inline/newLine.svg")
             .help(jolt_ui::search_text_area::new_line_tooltip(cx))
@@ -1887,6 +1948,7 @@ impl FindFiles {
             SearchTextArea::button(new_line),
         )
         .rows(rows)
+        .place(self.areas[index].clone())
         .clear(clear);
         let options: &[(&str, &str, fn(&mut SearchOptions) -> &mut bool)] = if index == 0 {
             &[
@@ -1958,6 +2020,18 @@ impl FindFiles {
         if jolt_ui::popup_menu::ActionKeystrokes::matches(SHOW_FILTER_POPUP, stroke, cx) {
             self.show_filter_popup(window, cx);
             return true;
+        }
+        let field = [&self.field, &self.replacement].iter().position(|field| field.read(cx).is_focused(window));
+        if let Some(index) = field.filter(|_| jolt_ui::popup_menu::ActionKeystrokes::matches("ShowSearchHistory", stroke, cx)) {
+            self.show_history(index, window, cx);
+            return true;
+        }
+        // `FindUIHelper.registerAction`: the popup turns into the other one, or stays.
+        for (action, replace) in [("ReplaceInPath", true), ("FindInPath", false)] {
+            if jolt_ui::popup_menu::ActionKeystrokes::matches(action, stroke, cx) {
+                cx.emit(FindEvent::Mode(replace));
+                return true;
+            }
         }
         let modifiers = &stroke.modifiers;
         let key = stroke.key.as_str();
@@ -2099,10 +2173,6 @@ const SEARCHING: &str = "Searching…";
 const NOTHING_FOUND: &str = "Nothing found";
 /// `ComboBox(200)`: the directory chooser's combo box's preferred width.
 const DIRECTORY_COMBO_WIDTH: f32 = 200.;
-/// `FindSettings.getRecentFileMasks` on a fresh configuration, newest last: `LangFindSettingsImpl`
-/// with IntelliJ IDEA's primary language, Java (its `properties` and `jsp`), then `xml`, `html`
-/// and `css`, each added in reverse.
-const RECENT_FILE_MASKS: &[&str] = &["*.css", "*.html", "*.xml", "*.jsp", "*.properties", "*.java"];
 /// `FindPopupHeader`: the title's gap to the info label (`UnscaledGaps(right = 12)`).
 const TITLE_RIGHT_GAP: f32 = 12.;
 /// The width an empty `CellRendererPane` prefers (AWT's `NullComponentPeer.getMinimumSize`).
@@ -2668,6 +2738,7 @@ impl Render for FindFiles {
                     move |on, _, cx| {
                         this.update(cx, |this, cx| {
                             this.new_tab = on;
+                            cx.default_global::<FilesSettings>().new_tab = on;
                             cx.notify();
                         })
                         .ok();

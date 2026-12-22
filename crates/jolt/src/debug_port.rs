@@ -350,6 +350,11 @@ impl State {
                     // logsel: the Git log table's selection, as the reference's `tablesel`.
                     return jolt_workbench::log_selection(window, cx).ok_or_else(|| "no workbench".into());
                 }
+                "quit" => {
+                    // quit: quits the application as its menu does, saving its state.
+                    cx.defer(|cx| cx.quit());
+                    return Ok("ok".into());
+                }
                 "unsaved" => {
                     // unsaved: the files with unsaved changes in the window's editors, `|`-separated.
                     let Some(files) = jolt_workbench::unsaved_files(window, cx) else { return Err("no workbench".into()) };

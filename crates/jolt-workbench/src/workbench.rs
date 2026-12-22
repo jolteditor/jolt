@@ -131,7 +131,13 @@ impl Workbench {
         cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
-        cx.on_release(move |_, cx| cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id)).detach();
+        crate::find_files::project_opened(&root, window_id, cx);
+        cx.on_release(move |this, cx| {
+            crate::find_files::save(&this.root, window_id, cx);
+            jolt_editor::FindHistory::project_closed(window_id, cx);
+            cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id);
+        })
+        .detach();
         // The main menu presents its actions for the active project.
         crate::main_menu::refresh(root.clone(), cx);
         cx.observe_window_bounds(window, |this, window, _| this.frame_bounds = window.bounds()).detach();
@@ -2388,7 +2394,7 @@ impl Workbench {
         }
         match id {
             "FindInPath" | "ReplaceInPath" => {
-                self.editors.update(cx, |ed, cx| ed.find_in(Some(context.path.clone()), String::new(), id == "ReplaceInPath", window, cx))
+                self.editors.update(cx, |ed, cx| ed.find_in(Some(context.path.clone()), id == "ReplaceInPath", window, cx))
             }
             "OpenInRightSplit" => self.editors.update(cx, |area, cx| {
                 area.open(context.path.clone(), window, cx);
@@ -4269,7 +4275,7 @@ impl Render for Workbench {
                     "FindInPath" | "ReplaceInPath" => {
                         let focused = this.project_view.focus_handle(cx).contains_focused(window, cx);
                         let context = focused.then(|| this.project_view.read(cx).selected(cx).map(std::path::Path::to_path_buf)).flatten();
-                        this.editors.update(cx, |ed, cx| ed.find_in(context, String::new(), action.id == "ReplaceInPath", window, cx));
+                        this.editors.update(cx, |ed, cx| ed.find_in(context, action.id == "ReplaceInPath", window, cx));
                     }
                     // `SynchronizeAction`: saves every document, then refreshes the files.
                     "Synchronize" => {
@@ -4922,6 +4928,9 @@ pub fn save_all(cx: &mut App) -> bool {
 impl Workbench {
     fn save_workspace(&self, cx: &App) {
         self.editors.read(cx).persist(cx);
+        if let Some(project) = cx.global::<crate::OpenProjects>().0.iter().find(|project| project.root == self.root) {
+            crate::find_files::save(&self.root, project.window, cx);
+        }
         let b = self.frame_bounds;
         let bounds = [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
         let windows: Vec<_> = self

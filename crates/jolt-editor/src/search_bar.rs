@@ -87,51 +87,105 @@ pub enum SearchBarEvent {
     Close,
 }
 
+/// A project's recent searches, replacements and directories searched, each newest first
+/// (`FindInProjectSettings`).
+pub type Recents = [Vec<String>; 3];
+
+/// The [`Recents`] of the projects open, by their frame's window.
 #[derive(Default)]
-pub struct FindHistory([Vec<String>; 3]);
+pub struct FindHistory(Vec<(gpui::WindowId, Recents)>);
 impl Global for FindHistory {}
 impl FindHistory {
-    pub fn remember(index: usize, text: String, cx: &mut App) {
-        if text.is_empty() {
-            return;
+    /// `FindInProjectSettingsBase.MAX_RECENT_SIZE`.
+    const MAX_RECENT_SIZE: usize = 300;
+
+    /// Gives the project of `window` the texts it had when it was last open.
+    pub fn project_opened(window: gpui::WindowId, mut recents: Recents, cx: &mut App) {
+        for texts in &mut recents {
+            // `initializeComponent`: no duplicates.
+            let mut seen = std::collections::HashSet::new();
+            texts.retain(|text| seen.insert(text.clone()));
         }
-        let items = &mut cx.default_global::<Self>().0[index];
+        Self::project_closed(window, cx);
+        cx.default_global::<Self>().0.push((window, recents));
+    }
+
+    pub fn project_closed(window: gpui::WindowId, cx: &mut App) {
+        cx.default_global::<Self>().0.retain(|(id, _)| *id != window);
+    }
+
+    /// The texts of the project of `window`, or of the first one open where it is no frame.
+    pub fn recents(window: gpui::WindowId, cx: &App) -> Recents {
+        let Some(Self(projects)) = cx.try_global::<Self>() else { return Default::default() };
+        projects.iter().find(|(id, _)| *id == window).or(projects.first()).map(|(_, recents)| recents.clone()).unwrap_or_default()
+    }
+
+    /// `addRecentStringToList`: an empty text counts too.
+    pub fn remember(window: gpui::WindowId, index: usize, text: String, cx: &mut App) {
+        let projects = &mut cx.default_global::<Self>().0;
+        let place = projects.iter().position(|(id, _)| *id == window).unwrap_or(0);
+        if projects.is_empty() {
+            projects.push((window, Default::default()));
+        }
+        let items = &mut projects[place].1[index];
         items.retain(|s| s != &text);
         items.insert(0, text);
-        items.truncate(300); // FindInProjectSettingsBase.MAX_RECENT_SIZE
+        items.truncate(Self::MAX_RECENT_SIZE);
     }
-    /// The remembered texts at `index`, newest first.
-    pub fn recent(index: usize, cx: &App) -> Vec<String> {
-        cx.try_global::<Self>().map(|history| history.0[index].clone()).unwrap_or_default()
-    }
+
+    /// `SearchTextArea.ShowHistoryAction`: the texts at `index` in a list under the field `area`
+    /// (`Utils.showCompletionPopup`); the one chosen goes in `field`.
+    #[allow(clippy::too_many_arguments)]
     pub fn show<V: 'static>(
         owner: &mut V,
         menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
+        project: gpui::WindowId,
         index: usize,
         field: Entity<TextField>,
+        area: gpui::Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        use jolt_ui::list_popup::{ListEntry, ListItem};
-        let values = cx.default_global::<Self>().0[index].clone();
-        let mut entries: Vec<_> =
-            values.iter().enumerate().map(|(i, v)| ListEntry::Item(ListItem::new(i.to_string(), v.replace('\n', " ")))).collect();
-        if entries.is_empty() {
-            entries.push(ListEntry::Item(ListItem::new("empty", "No history").enabled(false)))
-        }
-        jolt_ui::popup_menu::ContextMenu::show_list(
+        /// How much wider than its field the list can be.
+        const WIDER: f32 = 200.;
+        /// `PopupChooserBuilder.myVisibleRowCount`.
+        const VISIBLE_ROWS: usize = 15;
+        /// `DefaultListCellRenderer`'s border, a pixel at each side: the list's width is taken
+        /// before the popup gives it its own renderer.
+        const RENDERER_BORDER: f32 = 2.;
+        /// `AbstractPopup.defaultPointUnderneathOf`.
+        const OFFSET_X: f32 = 2.;
+        /// UIBundle `message.noMatchesFound`, which `ListWithFilter` gives a popup's list.
+        const NO_MATCHES_FOUND: &str = "No matches found";
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+        let values = Self::recents(project, cx)[index].clone();
+        // A line break draws nothing.
+        let texts: Vec<_> = values.iter().map(|text| text.replace('\n', "")).collect();
+        let theme = cx.theme();
+        let (font, size) = (jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+        let widest =
+            texts.iter().map(|text| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, size, window))).fold(0., f32::max);
+        let style = ListStyle {
+            width: Some((widest + RENDERER_BORDER).min(f32::from(area.size.width) + WIDER)),
+            max_rows: Some(VISIBLE_ROWS),
+            background: Some(theme.color_or("List.background", 0x191A1C)),
+            empty_text: Some(NO_MATCHES_FOUND),
+            ..Default::default()
+        };
+        let entries = texts.into_iter().enumerate().map(|(i, text)| ListEntry::Item(ListItem::new(i.to_string(), text))).collect();
+        jolt_ui::popup_menu::ContextMenu::show_list_styled(
             owner,
             menu,
-            None,
             entries,
-            window.mouse_position(),
+            area.bottom_left() + gpui::point(px(OFFSET_X), px(0.)),
+            style,
             move |_, id, window, cx| {
                 if let Ok(i) = id.parse::<usize>()
                     && let Some(value) = values.get(i)
                 {
                     field.update(cx, |f, cx| {
                         f.set_text(value, cx);
-                        f.select_all(cx);
+                        f.move_to_end(cx);
                     });
                     TextField::focus(&field, window, cx);
                 }
@@ -149,6 +203,8 @@ pub struct SearchBar {
     /// The height the editor has made room for.
     shown_height: Pixels,
     history: jolt_ui::popup_menu::ContextMenu,
+    /// The frame it is in, whose project's recent texts it adds to.
+    project: gpui::WindowId,
     editor: WeakEntity<Editor>,
     search: Entity<TextField>,
     replace: Entity<TextField>,
@@ -165,13 +221,22 @@ pub struct SearchBar {
     /// Where the filter button was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     more_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    /// Where the fields were last painted: their histories show under them.
+    areas: [std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>; 2],
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SearchBarEvent> for SearchBar {}
 
 impl SearchBar {
-    pub fn new(editor: WeakEntity<Editor>, replace_mode: bool, text: &str, options: SearchOptions, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        editor: WeakEntity<Editor>,
+        replace_mode: bool,
+        text: &str,
+        options: SearchOptions,
+        project: gpui::WindowId,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.set_multiline(cx);
@@ -205,6 +270,7 @@ impl SearchBar {
             shown_height: px(0.),
             text_widths: [0.; 2],
             text_cap: f32::MAX,
+            project,
             editor,
             search,
             replace,
@@ -217,6 +283,7 @@ impl SearchBar {
             replace_buttons: std::array::from_fn(|_| cx.focus_handle()),
             filter_button: Default::default(),
             more_button: Default::default(),
+            areas: Default::default(),
             _subscriptions: subscriptions,
         };
         bar.shown_height = bar.height(cx);
@@ -330,6 +397,11 @@ impl SearchBar {
     /// The text and the options searched for.
     pub(crate) fn query(&self, cx: &App) -> (String, SearchOptions) {
         (self.search.read(cx).text().to_owned(), self.options)
+    }
+
+    /// The replacement (`FindModel.getStringToReplace`).
+    pub(crate) fn replacement(&self, cx: &App) -> String {
+        self.replace.read(cx).text().to_owned()
     }
 
     /// Find or Replace from the editor while the bar is open (`FindUtil.configureFindModel`): the editor has said
@@ -512,10 +584,16 @@ impl SearchBar {
         jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
     }
 
+    fn show_history(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let field = if index == 0 { self.search.clone() } else { self.replace.clone() };
+        let area = self.areas[index].get();
+        FindHistory::show(self, |this| &mut this.history, self.project, index, field, area, window, cx);
+    }
+
     pub(crate) fn remember(&self, cx: &mut App) {
-        FindHistory::remember(0, self.search.read(cx).text().to_owned(), cx);
+        FindHistory::remember(self.project, 0, self.search.read(cx).text().to_owned(), cx);
         if self.replace_mode {
-            FindHistory::remember(1, self.replace.read(cx).text().to_owned(), cx);
+            FindHistory::remember(self.project, 1, self.replace.read(cx).text().to_owned(), cx);
         }
     }
 
@@ -586,6 +664,7 @@ impl SearchBar {
             "EditorStartNewLine" | "EditorUp" | "FindPrevious" => self.step(false, cx),
             IN_SELECTION => self.toggle_in_selection(cx),
             "EditorEscape" => cx.emit(SearchBarEvent::Close),
+            SHOW_HISTORY if in_replace || self.search.read(cx).is_focused(window) => self.show_history(in_replace.into(), window, cx),
             SHOW_FILTER_POPUP => self.show_filter_popup(window, cx),
             // In the replace mode Replace's shortcut is Search In Selection's.
             "Replace" if self.replace_mode => self.toggle_in_selection(cx),
@@ -674,11 +753,13 @@ fn scroll_to_results(cx: &App) -> bool {
 pub const KEY_CONTEXT: &str = "SearchReplace";
 pub const FIELD_KEY_CONTEXT: &str = "SearchReplace > Editor";
 /// The keymap actions whose shortcuts its toolbar registers on it.
-pub const ACTIONS: [&str; 6] = [SHOW_FILTER_POPUP, IN_SELECTION, ADD_MATCH, REMOVE_MATCH, SELECT_ALL_MATCHES, "ShowIntentionActions"];
+pub const ACTIONS: [&str; 7] =
+    [SHOW_HISTORY, SHOW_FILTER_POPUP, IN_SELECTION, ADD_MATCH, REMOVE_MATCH, SELECT_ALL_MATCHES, "ShowIntentionActions"];
 const ADD_MATCH: &str = "SelectNextOccurrence";
 const REMOVE_MATCH: &str = "UnselectPreviousOccurrence";
 const SELECT_ALL_MATCHES: &str = "SelectAllOccurrences";
 const SCROLL_TO_RESULTS: &str = "ToggleScrollToResultsDuringTypingAction";
+const SHOW_HISTORY: &str = "ShowSearchHistory";
 const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
 /// `ToggleFindInSelectionAction`'s id.
 const IN_SELECTION: &str = "ToggleFindInSelection";
@@ -912,10 +993,7 @@ impl Render for SearchBar {
                 window,
                 cx,
             );
-            let history = history.on_click(cx.listener(move |this, _, window, cx| {
-                let field = if index == 0 { this.search.clone() } else { this.replace.clone() };
-                FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
-            }));
+            let history = history.on_click(cx.listener(move |this, _, window, cx| this.show_history(index, window, cx)));
             // `ClearAction`: its hovered icon while the pointer is on it.
             let clear = (!text.is_empty()).then(|| {
                 let hovered = self.clear_hovered[index];
@@ -959,6 +1037,7 @@ impl Render for SearchBar {
                 new_line,
             )
             .rows(rows[index])
+            .place(self.areas[index].clone())
             .clear(clear);
             if index == 0 {
                 // `ToggleMatchCase` (FindBundle's `find.case.sensitive`, not the popup's

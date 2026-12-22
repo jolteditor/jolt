@@ -1408,11 +1408,24 @@ impl Editor {
         match self.selected_text().filter(|text| !text.is_empty()) {
             Some(text) if text.contains('\n') && replace => (String::new(), true),
             Some(text) if text.chars().count() > MAX_SELECTION_LENGTH => (last, false),
-            // `StringUtil.escapeToRegexp` writes line breaks out.
-            Some(text) if regex => (regex::escape(&text).replace('\n', "\\n"), false),
+            Some(text) if regex => (crate::search::escape_to_regexp(&text), false),
             Some(text) => (text, false),
             None => (last, false),
         }
+    }
+
+    /// `FindInProjectUtil.initStringToFindFromDataContext`: the text a search in files starts from,
+    /// the selection (of the `focused` editor), escaped for a regular expression, else the open
+    /// find bar's query, and the bar's replacement.
+    pub fn text_to_find(&self, focused: bool, regex: bool, cx: &App) -> Option<(String, Option<String>)> {
+        /// `initStringToFindWithSelection`: a longer selection isn't taken.
+        const MAX_LENGTH: usize = 10_000;
+        if let Some(text) = self.selected_text().filter(|text| focused && !text.is_empty()) {
+            let text = Some(text).filter(|text| text.encode_utf16().count() < MAX_LENGTH)?;
+            return Some((if regex { crate::search::escape_to_regexp(&text) } else { text }, None));
+        }
+        let bar = self.search_bar.as_ref()?.read(cx);
+        Some((bar.query(cx).0, Some(bar.replacement(cx))))
     }
 
     /// `SearchResults.updateCursor`: the match holding the caret, its end included; else the
@@ -1463,7 +1476,8 @@ impl Editor {
         let (text, in_selection) = self.configure_search(replace, settings.options.regex, settings.text);
         self.set_search_in_selection(in_selection);
         let editor = cx.weak_entity();
-        let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, settings.options, cx));
+        let project = window.window_handle().window_id();
+        let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, settings.options, project, cx));
         self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
             SearchBarEvent::Close => this.close_search(window, cx),
         }));

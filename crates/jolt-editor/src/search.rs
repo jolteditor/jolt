@@ -70,6 +70,11 @@ impl SearchContext {
     }
 }
 
+/// `StringUtil.escapeToRegexp`, which writes line breaks out.
+pub(crate) fn escape_to_regexp(text: &str) -> String {
+    regex::escape(text).replace('\n', "\\n")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SearchOptions {
     pub case_sensitive: bool,

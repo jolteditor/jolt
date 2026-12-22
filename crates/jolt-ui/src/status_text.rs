@@ -13,7 +13,7 @@ use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, Shared
 
 use crate::colored_text::{IPAD_LEFT, TEXT_BORDER};
 use crate::current_theme::window as window_theme;
-use crate::text_metrics::java_string_width;
+use crate::text_metrics::java_text_width;
 use crate::{ActiveTheme, FontMetrics};
 
 /// `SimpleColoredComponent`'s `ipad` (1, 2) and its empty 1 pixel border on every side.
@@ -35,7 +35,7 @@ pub fn bounds(owner: Size<f32>, text_width: f32, font_height: i32, above_center:
 pub fn preferred_width(text: &str, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
-    let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+    let width = java_text_width(text, &font, theme.ui_font_size, window);
     (IPAD_LEFT as i32 * 2 + BORDER * 2) as f32 + width.ceil()
 }
 
@@ -95,9 +95,7 @@ pub fn status_lines(lines: Vec<StatusLine>, owner: Size<f32>, above_center: bool
     // Each fragment's width, and the line's (`SimpleColoredComponent.computeTextWidth`).
     let widths: Vec<Vec<f32>> = lines
         .iter()
-        .map(|line| {
-            line.fragments.iter().map(|fragment| f32::from(java_string_width(&fragment.text, &font, theme.ui_font_size, window))).collect()
-        })
+        .map(|line| line.fragments.iter().map(|fragment| java_text_width(&fragment.text, &font, theme.ui_font_size, window)).collect())
         .collect();
     // Each line's `SimpleColoredComponent` size, then the column's.
     let line_width = |text_width: f32| (IPAD_LEFT as i32 * 2 + BORDER * 2) + text_width.ceil() as i32;

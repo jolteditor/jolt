@@ -461,7 +461,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   hint above and below, by the windows' contents only (the screen was locked). Replace in a selection,
   Include, Replace Error and the More popup's actions in Jolt only. The fields' size with one to four
   lines, a long line and in the replace mode. The match limit's link (hovered, clicked), the counts, bad and
-  vague patterns, empty matches and the replace buttons' focus ring; the Tab order in Jolt only; the keys in the fields and dragging their bars in Jolt only.
+  vague patterns, empty matches and the replace buttons' focus ring; the Tab order, the keys in the
+  fields and dragging their bars in Jolt only.
 - **Missing:**
   - More's Open Results in Find Window does nothing.
   - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
@@ -658,7 +659,15 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The Scope scope (`PredefinedSearchScopeProviderImpl`): All Places (ignored files too), Project
     Files, without git-ignored ones, tracked by Git, Recently Viewed, Open Files, the module, Current
     File, All Changed Files, and only the uncommitted lines of all files or the current one.
-  - The scope chosen last is selected again.
+  - Kept from one run to the next, as `FindSettings` keeps them: Match case, Words and Regex (the find
+    bar's own apart), Recursive, the file mask and the recent masks, the scope and Open results in new
+    tab. The other options, the folder and the texts last until the project closes.
+  - Each project's recent searches, replacements and folders (`FindInProjectRecents`, 300 each).
+  - It opens on the editor's selection (escaped with Regex on), else the open find bar's texts, else
+    the last search.
+  - ⇧⌘F and ⇧⌘R in the popup turn it into the other one; for a pinned popup, in the frame too.
+  - The history lists (`Utils.showCompletionPopup`) and Show Search History's shortcut, shared with the
+    find bar: 15 rows and a half, up to 200 wider than the field, longer texts cut off.
   - The module and scope lists (`ComboBoxPopup`): a window below the box, which keeps the focus; 10
     rows and a half, scrolling; speed search, red with Nothing to show when nothing matches; arrows,
     Home, End, page keys, Enter, Escape, Space; a click outside or on the box closes them.
@@ -710,6 +719,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     and the popup's shadows on screen not checked.
   - Several lines and a long line in the search field: its size, the results, and the hint naming Find
     Next's and Previous's keys. The replace field's in Jolt only.
+  - The history lists: short, long, scrolling and with a two-line text, their places in the bar and the
+    popup. The empty list, choosing from one and a restart in Jolt only.
   - The filter button: its tooltip, popup, icon with the dot, and Nothing found's options. The
     matches themselves in Jolt only (the reference has no lexer for Rust).
 - **Differs:**
@@ -732,9 +743,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
     Hierarchy, and each changelist's.
-  - The scope chosen last is forgotten on quit.
   - The module and scope lists near the screen's edge: not moved to fit.
-  - Recent directories and searches are shared by all projects and forgotten on quit.
   - The Directory combo box's list is drawn inside its window, so a wide one moves left to fit.
   - The File mask and Open results in new tab mnemonics.
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
@@ -742,6 +751,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
   - Open in Find Window and Open results in new tab do nothing.
   - In a file too large for highlighting, the filter finds no comments or strings.
+  - The history lists' type-to-select (`BasicListUI`).
+  - ⇧⌘F and ⇧⌘R in the popup ignore the preview's selection.
   - Custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).
