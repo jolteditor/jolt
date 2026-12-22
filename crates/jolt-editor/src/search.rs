@@ -59,21 +59,50 @@ impl Search {
             .collect()
     }
 
-    /// The replacement for the match at `start..end` (characters): the replace text, with `$1`
-    /// style groups expanded for a regular expression.
-    pub fn replacement(&self, document: &Document, start: usize, end: usize, replace: &str) -> String {
-        let matched = document.text(start, end);
-        let replacement = match self.regex.captures(&matched).filter(|_| self.options.regex) {
-            Some(captures) => {
-                let mut out = String::new();
-                captures.expand(replace, &mut out);
-                out
-            }
-            None => replace.to_owned(),
+    pub fn options(&self) -> SearchOptions {
+        self.options
+    }
+
+    /// `FindPopupPanel.getValidationInfo`: a regular expression that matches the empty string,
+    /// unless it looks for a line's start or end.
+    pub fn matches_empty(&self, query: &str) -> bool {
+        self.options.regex && self.regex.find("").is_some() && !query.ends_with('$') && !query.starts_with('^')
+    }
+
+    /// What is wrong with a replace text, if anything.
+    pub fn validate_replacement(&self, replace: &str) -> Result<(), String> {
+        if self.options.regex { crate::replacement::validate(&self.regex, replace) } else { Ok(()) }
+    }
+
+    /// The replacements of matches in `document`.
+    pub fn replacer<'a>(&'a self, document: &'a Document) -> Replacer<'a> {
+        let text = if self.options.regex { document.contents() } else { String::new() };
+        Replacer { search: self, document, text }
+    }
+}
+
+/// What matches in a document are replaced by.
+pub struct Replacer<'a> {
+    search: &'a Search,
+    document: &'a Document,
+    /// The document's text, for a regular expression.
+    text: String,
+}
+
+impl Replacer<'_> {
+    /// `FindManagerBase.getStringToReplace` for the match at `start..end` (characters): the replace
+    /// text, by [`crate::replacement`]'s rules for a regular expression; none when it isn't found
+    /// there any more, an error when the text is malformed.
+    pub fn replacement(&self, start: usize, end: usize, replace: &str) -> Result<Option<String>, String> {
+        let options = self.search.options;
+        let replacement = if options.regex {
+            let Some(captures) = self.search.regex.captures_at(&self.text, self.document.char_to_byte(start)) else { return Ok(None) };
+            crate::replacement::create_replacement(&self.search.regex, &captures, replace)?
+        } else {
+            replace.to_owned()
         };
-        // `FindManagerBase.getStringToReplace`: `ide.find.word.based.preserve.case` is on by
-        // default, so `PreserveCaseUtil.applyCase`.
-        if self.options.preserve_case { apply_case(&matched, &replacement) } else { replacement }
+        // `ide.find.word.based.preserve.case` is on by default, so `PreserveCaseUtil.applyCase`.
+        Ok(Some(if options.preserve_case { apply_case(&self.document.text(start, end), &replacement) } else { replacement }))
     }
 }
 
@@ -216,7 +245,15 @@ mod tests {
     fn regex_replacement_expands_groups() {
         let document = Document::from_text("key = value");
         let search = Search::new(r"(\w+) = (\w+)", SearchOptions { regex: true, ..Default::default() }).unwrap().unwrap();
-        assert_eq!(search.replacement(&document, 0, 11, "$2 = $1"), "value = key");
+        assert_eq!(search.replacer(&document).replacement(0, 11, "$2 = $1"), Ok(Some("value = key".into())));
+    }
+
+    #[test]
+    fn regex_replacement_sees_what_is_around_the_match() {
+        let document = Document::from_text("é scat");
+        let search = Search::new(r"\B(c)at$", SearchOptions { regex: true, ..Default::default() }).unwrap().unwrap();
+        assert_eq!(search.replacer(&document).replacement(3, 6, "$1ub"), Ok(Some("cub".into())));
+        assert!(search.replacer(&document).replacement(3, 6, "$2").is_err());
     }
 
     #[test]

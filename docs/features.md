@@ -419,9 +419,18 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 #### Find and replace
 
-- **Works:** Preserve Case, word by word.
+- **Works:**
+  - Preserve Case, word by word.
+  - Regular expression replacements (`RegExReplacementBuilder`): `$1`, `${name}`, `\n`, `\t`,
+    `\x0041`, `\u`, `\l`, `\U`, `\L`, `\E`; a malformed one shows Replace Error.
+  - With Regex on, a balloon at the current match with its replacement (`LivePreview`).
+  - Exclude and Include. Excluded matches follow edits (`RangeMarkerImpl`).
+  - Replace, Replace All and Exclude are disabled without matches.
+- **Checked:** the balloon's size and place, and the disabled buttons. Exclude, Include and Replace
+  Error in Jolt only.
 - **Missing:**
   - The new line, Filter and More buttons do nothing.
+  - Undoing a Replace All forgets the exclusions between its matches.
   - In Selection, Find All, Select All Occurrences, Find Word at Caret.
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
 
@@ -600,7 +609,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Up, Down, the page keys and Find Next/Previous move the selection from the text fields
     (`ScrollingUtil`). A press on a row gives the focus to the search field.
   - Once Replace has removed every row: Nothing found, and Select item to preview.
-  - Nothing found names the options used, with links to clear them or to search with Regex.
+  - Nothing found names the options used, with links to clear them or to search with Regex. So do a
+    bad pattern and one that matches the empty string.
+  - In the replace state with Regex on, a balloon in the preview with the selected usage's
+    replacement (`UsagePreviewPanel`). It follows scrolling and hides with its match.
+  - A malformed replacement disables Open in Find Window; Replace and Replace All say what is wrong.
   - The Directory scope (`FindPopupDirectoryChooser`): the folder and the recent ones, newest
     first; the "..." button's folder chooser; the Recursive toggle, its tooltip and ⌃⌥Y.
   - The folder comes from where the popup is asked for (`FindInProjectUtil.setDirectoryName`): the
@@ -653,6 +666,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     line; the old rows and the spinning icon while searching; the loading row's icon. Replace's
     separate rows and replacing before the next page in Jolt only. Not checked: a document changing
     while a page loads.
+  - The replacement balloon at 2x: a short, long, two-line, HTML-like and empty replacement, and none
+    for a malformed one. A bad pattern and an empty match. The error alerts in Jolt only.
   - The same names, a long name, the context menu, and the Copy popup for one and two files. The menu's
     and the popup's shadows on screen not checked.
 - **Differs:**
@@ -671,7 +686,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Missing:**
   - Results showing as they are found: they come a page at a time.
   - Scrolling the results by a drag past the list's edge.
-  - The preview's replacement balloon in replace mode, and its boxed usage.
+  - The error popup on the replace field for a malformed replacement (`ComponentValidator`).
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
     Hierarchy, and each changelist's.

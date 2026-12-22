@@ -84,6 +84,10 @@ impl Document {
     }
 
     /// The character index of a byte offset.
+    pub fn char_to_byte(&self, char_index: usize) -> usize {
+        self.rope.char_to_byte(char_index.min(self.rope.len_chars()))
+    }
+
     pub fn byte_to_char(&self, byte: usize) -> usize {
         self.rope.byte_to_char(byte.min(self.rope.len_bytes()))
     }

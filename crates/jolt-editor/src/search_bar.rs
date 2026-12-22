@@ -162,7 +162,10 @@ impl SearchBar {
             cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Changed => this.schedule_search(cx),
             }),
-            cx.subscribe(&replace, |_, _, _: &TextFieldEvent, cx| cx.notify()),
+            cx.subscribe(&replace, |this, _, _: &TextFieldEvent, cx| {
+                this.replace_text_changed(cx);
+                cx.notify();
+            }),
         ];
         Self {
             history: Default::default(),
@@ -196,6 +199,7 @@ impl SearchBar {
     /// `SwitchToFind`/`SwitchToReplace`: changes the mode and focuses the search field.
     pub fn set_mode(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_mode = replace;
+        self.replace_text_changed(cx);
         self.focus_search(window, cx);
         cx.notify();
     }
@@ -252,15 +256,31 @@ impl SearchBar {
         cx.notify();
     }
 
-    fn replace_current(&mut self, cx: &mut Context<Self>) {
+    /// The editor shows what the current match would be replaced by. Later, as the editor itself
+    /// may be opening the bar.
+    pub(crate) fn replace_text_changed(&self, cx: &mut Context<Self>) {
+        let text = self.replace_mode.then(|| self.replace.read(cx).text().to_owned());
+        let editor = self.editor.clone();
+        cx.defer(move |cx| {
+            editor.update(cx, |editor, cx| editor.set_replace_text(text, cx)).ok();
+        });
+    }
+
+    fn replace_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.replace.read(cx).text().to_owned();
-        self.editor.update(cx, |editor, cx| editor.replace_current(&text, cx)).ok();
+        let result = self.editor.update(cx, |editor, cx| editor.replace_current(&text, cx));
+        if let Ok(Err(message)) = result {
+            crate::replacement::show_error(crate::replacement::ERROR_TITLE, message, window, cx);
+        }
         cx.notify();
     }
 
-    fn replace_all(&mut self, cx: &mut Context<Self>) {
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.replace.read(cx).text().to_owned();
-        self.editor.update(cx, |editor, cx| editor.replace_all(&text, cx)).ok();
+        let result = self.editor.update(cx, |editor, cx| editor.replace_all(&text, cx));
+        if let Ok(Err(message)) = result {
+            crate::replacement::show_error(crate::replacement::ERROR_TITLE, message, window, cx);
+        }
         cx.notify();
     }
 
@@ -274,7 +294,7 @@ impl SearchBar {
         let in_replace = self.replace.read(cx).is_focused(window);
         match action.id.as_ref() {
             // `SearchReplaceComponent`: Enter replaces in the replace field.
-            "EditorEnter" if in_replace => self.replace_current(cx),
+            "EditorEnter" if in_replace => self.replace_current(window, cx),
             // `NextOccurrenceAction`/`PrevOccurrenceAction`: Enter and Down, Shift+Enter and Up.
             "EditorEnter" | "EditorDown" | "FindNext" => self.step(true, cx),
             "EditorStartNewLine" | "EditorUp" | "FindPrevious" => self.step(false, cx),
@@ -329,6 +349,8 @@ struct Colors {
     selection: Hsla,
     caret: Hsla,
     button_border: Hsla,
+    button_disabled_border: Hsla,
+    button_disabled_text: Hsla,
     button_text: Hsla,
 }
 
@@ -350,6 +372,8 @@ impl Colors {
             selection: theme.color_or("TextField.selectionBackground", 0x2A4371),
             caret: theme.color_or("TextField.caretForeground", 0xBBBBBB),
             button_border: theme.color_or("Button.startBorderColor", 0x40434A),
+            button_disabled_border: theme.color_or("Button.disabledBorderColor", 0x33353B),
+            button_disabled_text: theme.color_or("Button.disabledText", 0x4C4F56),
             // `ActionToolbarImpl.tweakActionComponentUI`: `ColorUtil.dimmer(JBColor.BLACK)`.
             button_text: dimmer(theme.color_or("Label.foreground", 0xD1D3D9)),
         }
@@ -417,7 +441,14 @@ impl Render for SearchBar {
         let label_width = text_width("9888 results", ui_size, window, cx);
         let find_toolbar = 7. + label_width + 26. * 5. + 7.;
         let button_width = |text: &str| (text_width(text, small_size, window, cx) + 30.).max(74.);
-        let replace_buttons = ["Replace", "Replace All", "Exclude"].map(|text| (text, button_width(text)));
+        // `ReplaceAction`, `ReplaceAllAction` and `ExcludeAction`'s updates.
+        let (has_matches, has_cursor, excluded) = self.editor.upgrade().map_or((false, false, false), |editor| {
+            let editor = editor.read(cx);
+            let (current, count) = editor.search_position().unwrap_or_default();
+            (count > 0, current > 0, editor.current_excluded())
+        });
+        let replace_buttons =
+            ["Replace", "Replace All", if excluded { "Include" } else { "Exclude" }].map(|text| (text, button_width(text)));
         let replace_toolbar: f32 = replace_buttons.iter().map(|(_, width)| width).sum();
         let right_pref = 6. + if self.replace_mode { find_toolbar.max(replace_toolbar) } else { find_toolbar };
 
@@ -604,7 +635,6 @@ impl Render for SearchBar {
                     .child(status),
             )
         });
-        let has_matches = self.editor.upgrade().and_then(|e| e.read(cx).search_position()).is_some_and(|(_, n)| n > 0);
         let mut x = label_x + label_width;
         for (id, path, enabled, forward) in [
             ("previous", "expui/general/up.svg", has_matches, Some(false)),
@@ -656,10 +686,15 @@ impl Render for SearchBar {
             for (index, (text, button_width)) in replace_buttons.into_iter().enumerate() {
                 let text_w = text_width(text, small_size, window, cx);
                 let baseline = metrics.string_y(30);
+                let enabled = if index == 2 { has_cursor } else { has_matches };
                 let button = placed(x, y, button_width, 30.)
                     .id(("replace-button", index))
                     .on_mouse_down(MouseButton::Left, keep_focus)
-                    .child(placed(3., 3., button_width - 6., 24.).rounded(px(4.)).border_1().border_color(colors.button_border))
+                    .child(placed(3., 3., button_width - 6., 24.).rounded(px(4.)).border_1().border_color(if enabled {
+                        colors.button_border
+                    } else {
+                        colors.button_disabled_border
+                    }))
                     .child(
                         div()
                             .absolute()
@@ -669,13 +704,14 @@ impl Render for SearchBar {
                             .line_height(metrics.line_height())
                             .font(jolt_ui::fonts::ui_font(&family))
                             .text_size(small_size)
-                            .text_color(colors.button_text)
+                            .text_color(if enabled { colors.button_text } else { colors.button_disabled_text })
                             .whitespace_nowrap()
                             .child(text),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| match index {
-                        0 => this.replace_current(cx),
-                        1 => this.replace_all(cx),
+                    .on_click(cx.listener(move |this, _, window, cx| match index {
+                        _ if !enabled => {}
+                        0 => this.replace_current(window, cx),
+                        1 => this.replace_all(window, cx),
                         _ => this.exclude(cx),
                     }));
                 right = right.child(button);

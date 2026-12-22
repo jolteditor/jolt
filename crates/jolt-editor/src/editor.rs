@@ -49,6 +49,7 @@ use crate::document::Document;
 use crate::error_stripe::{self, ErrorStripe};
 use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
+use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
 use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
@@ -270,6 +271,8 @@ pub struct Editor {
     redo: Vec<Edit>,
     /// The find bar's search over this editor.
     search: Option<SearchState>,
+    replace_text: Option<String>,
+    replacement_preview: Option<ReplacementPreview>,
     /// The find bar above the text, while open (the editor's header component).
     search_bar: Option<Entity<SearchBar>>,
     _search_bar_events: Option<gpui::Subscription>,
@@ -326,7 +329,8 @@ struct SearchState {
     search: Search,
     matches: Vec<(usize, usize)>,
     current: Option<usize>,
-    /// Matches excluded from replacing (`SearchResults.exclude`), cleared when the text changes.
+    /// Matches excluded from replacing (`SearchResults.exclude`): range markers, so they follow the text's
+    /// changes.
     excluded: Vec<(usize, usize)>,
 }
 
@@ -832,6 +836,8 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             search: None,
+            replace_text: None,
+            replacement_preview: None,
             search_bar: None,
             _search_bar_events: None,
             embedded: None,
@@ -1218,6 +1224,7 @@ impl Editor {
         if select {
             self.select_current_match(cx);
         } else {
+            self.update_replacement_preview(cx);
             cx.notify();
         }
         Ok(count)
@@ -1281,7 +1288,10 @@ impl Editor {
         bar.update(cx, |bar, cx| bar.focus_search(window, cx));
         // The first search leaves the selection alone (`initLivePreview`).
         let error = self.set_search(&text, settings.options, false, cx).err();
-        bar.update(cx, |bar, _| bar.set_error(error));
+        bar.update(cx, |bar, cx| {
+            bar.set_error(error);
+            bar.replace_text_changed(cx);
+        });
         self.search_bar = Some(bar);
         self.header_resized(height, cx);
     }
@@ -1293,6 +1303,7 @@ impl Editor {
         self._search_bar_events = None;
         let height = bar.read(cx).height();
         self.search = None;
+        self.set_replace_text(None, cx);
         window.focus(&self.focus_handle, cx);
         self.header_resized(-height, cx);
     }
@@ -1309,6 +1320,12 @@ impl Editor {
             None => state.excluded.push(current),
         }
         self.search_step(true, cx);
+    }
+
+    /// Whether the current match is left out of replacing (`SearchResults.isExcluded`).
+    pub(crate) fn current_excluded(&self) -> bool {
+        let Some(state) = &self.search else { return false };
+        state.current.and_then(|index| state.matches.get(index)).is_some_and(|range| state.excluded.contains(range))
     }
 
     pub fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -1340,6 +1357,7 @@ impl Editor {
     }
 
     fn select_current_match(&mut self, cx: &mut Context<Self>) {
+        self.update_replacement_preview(cx);
         let Some((start, end)) = self.search.as_ref().and_then(|state| state.matches.get(state.current?).copied()) else {
             cx.notify();
             return;
@@ -1370,24 +1388,91 @@ impl Editor {
     }
 
     /// Replaces the current match and moves to the next one.
-    pub fn replace_current(&mut self, replace: &str, cx: &mut Context<Self>) {
-        let Some(state) = self.search.as_ref() else { return };
-        let Some((start, end)) = state.current.and_then(|index| state.matches.get(index).copied()) else { return };
-        let text = state.search.replacement(&self.document, start, end, replace);
+    /// An error for a malformed replacement.
+    pub fn replace_current(&mut self, replace: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(state) = self.search.as_ref() else { return Ok(()) };
+        let Some((start, end)) = state.current.and_then(|index| state.matches.get(index).copied()) else { return Ok(()) };
+        let Some(text) = state.search.replacer(&self.document).replacement(start, end, replace)? else { return Ok(()) };
         self.edit(start, end, &text, false, cx);
         self.refresh_search(cx);
+        Ok(())
+    }
+
+    /// What the find bar replaces matches by while it is in its replace mode, for the balloon at
+    /// the current one (`LivePreview.showReplacementPreview`).
+    pub(crate) fn set_replace_text(&mut self, replace: Option<String>, cx: &mut Context<Self>) {
+        self.replace_text = replace;
+        self.update_replacement_preview(cx);
+    }
+
+    fn update_replacement_preview(&mut self, cx: &mut Context<Self>) {
+        let preview = self.search.as_ref().zip(self.replace_text.as_ref()).and_then(|(state, replace)| {
+            let (start, end) = state.matches.get(state.current?).copied()?;
+            if !state.search.options().regex {
+                return None;
+            }
+            let text = state.search.replacer(&self.document).replacement(start, end, replace).ok()??;
+            let position = jolt_ui::balloon::Position::Below;
+            (text != *replace).then_some(ReplacementPreview { start, end, text, position, pane_inset: 0. })
+        });
+        self.set_replacement_preview(preview, cx);
+    }
+
+    /// Shows a replacement's balloon at its match.
+    pub fn set_replacement_preview(&mut self, preview: Option<ReplacementPreview>, cx: &mut Context<Self>) {
+        if self.replacement_preview != preview {
+            self.replacement_preview = preview;
+            cx.notify();
+        }
+    }
+
+    /// The replacement's balloon while its match shows (`BalloonPositionTracker`).
+    fn replacement_balloon(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let preview = self.replacement_preview.clone().filter(|preview| preview.end <= self.document.len_chars())?;
+        let metrics = self.metrics(cx);
+        let view = self.projection(cx);
+        // `visualPositionToXY`, in whole pixels.
+        let xy = |offset: usize| {
+            let position = self.position_of(offset);
+            let position = view.as_ref().map_or(position, |p| p.visual(position));
+            let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
+            let x = crate::line_actions::visual_column(&line) as f32 * metrics.space_width;
+            (x.trunc(), (position.line as i32 * metrics.line_height) as f32)
+        };
+        let (start, end) = (xy(preview.start), xy(preview.end));
+        let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, metrics.line_height_px());
+        Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
+            let size = gpui::size(bounds.size.width - gutter, bounds.size.height);
+            if !crate::replacement::inside_visible_area(start, scroll, size, line_height) {
+                return gpui::Empty.into_any_element();
+            }
+            let below = if preview.position == jolt_ui::balloon::Position::Below { line_height } else { px(0.) };
+            let origin = bounds.origin + point(gutter, px(0.)) - scroll;
+            let target = (f32::from(origin.x) + ((start.0 + end.0) / 2.).trunc(), f32::from(origin.y + below) + end.1);
+            crate::replacement::render(&preview, target, window, cx)
+        }))
     }
 
     /// Replaces every match, from the last so earlier ranges stay valid, as one undo step.
-    pub fn replace_all(&mut self, replace: &str, cx: &mut Context<Self>) -> usize {
-        let Some(state) = self.search.as_ref() else { return 0 };
-        let replacements: Vec<(usize, usize, String)> = state
-            .matches
-            .iter()
-            .filter(|range| !state.excluded.contains(range))
-            .map(|&(start, end)| (start, end, state.search.replacement(&self.document, start, end, replace)))
-            .collect();
-        let (Some(&(first, _, _)), Some(&(_, last, _))) = (replacements.first(), replacements.last()) else { return 0 };
+    /// An error for a malformed replacement, with the matches before it replaced (`FindUtil.replace`).
+    pub fn replace_all(&mut self, replace: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(state) = self.search.as_ref() else { return Ok(()) };
+        let replacer = state.search.replacer(&self.document);
+        let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+        let mut result = Ok(());
+        for &(start, end) in state.matches.iter().filter(|range| !state.excluded.contains(range)) {
+            match replacer.replacement(start, end, replace) {
+                Ok(Some(text)) => replacements.push((start, end, text)),
+                Ok(None) => {}
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        drop(replacer);
+        let excluded = ranges_after_replacing(&state.excluded, &replacements);
+        let (Some(&(first, _, _)), Some(&(_, last, _))) = (replacements.first(), replacements.last()) else { return result };
         let original = self.document.text(first, last);
         let mut replaced = original.clone();
         let base = first;
@@ -1396,8 +1481,11 @@ impl Editor {
             replaced.replace_range(from..to, text);
         }
         self.edit(first, last, &replaced, false, cx);
+        if let Some(state) = self.search.as_mut() {
+            state.excluded = excluded;
+        }
         self.refresh_search(cx);
-        replacements.len()
+        result
     }
 
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
@@ -1812,13 +1900,13 @@ impl Editor {
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let inserted_lines = text.matches('\n').count();
-        cx.emit(EditorEvent::DocumentChanged(crate::DocumentChange {
-            start: edit_start,
-            end: edit_end,
-            inserted_lines,
-            range: start..end,
-            inserted: text.chars().count(),
-        }));
+        let change =
+            crate::DocumentChange { start: edit_start, end: edit_end, inserted_lines, range: start..end, inserted: text.chars().count() };
+        if let Some(state) = self.search.as_mut() {
+            // `updateExcluded`.
+            state.excluded = moved_ranges(&state.excluded, &change);
+        }
+        cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
         }
@@ -1836,7 +1924,6 @@ impl Editor {
             let state = self.search.as_mut().expect("still searching");
             state.matches = matches;
             state.current = current;
-            state.excluded.clear();
         }
     }
 
@@ -2467,6 +2554,7 @@ impl Render for Editor {
             .min_h_0()
             .overflow_hidden()
             .children(hint)
+            .children(self.replacement_balloon(cx).map(|balloon| div().absolute().size_full().child(balloon)))
             .on_scroll(cx.listener(Self::on_scroll))
             .key_context("Editor")
             .on_key_down(cx.listener(|this, _, _, cx| {
@@ -2610,6 +2698,26 @@ impl Render for Editor {
         // gutter and text, across the editor's width.
         div().flex().flex_col().size_full().children(self.search_bar.clone()).child(main)
     }
+}
+
+/// The ranges after `change`, without those it leaves nothing of.
+fn moved_ranges(ranges: &[(usize, usize)], change: &crate::DocumentChange) -> Vec<(usize, usize)> {
+    ranges.iter().filter_map(|&(start, end)| crate::apply_change(start..end, change)).map(|range| (range.start, range.end)).collect()
+}
+
+/// The ranges after `replacements`, sorted and apart, are each made in turn.
+fn ranges_after_replacing(ranges: &[(usize, usize)], replacements: &[(usize, usize, String)]) -> Vec<(usize, usize)> {
+    let at = Position { line: 0, column: 0 };
+    replacements.iter().rev().fold(ranges.to_vec(), |ranges, (start, end, text)| {
+        let inserted = text.chars().count();
+        moved_ranges(&ranges, &crate::DocumentChange { start: at, end: at, inserted_lines: 0, range: *start..*end, inserted })
+    })
+}
+
+#[test]
+fn excluded_matches_follow_a_replace_all_around_them() {
+    let replacements = [(0, 3, "a".to_owned()), (8, 11, "longer".to_owned())];
+    assert_eq!(ranges_after_replacing(&[(4, 7), (12, 15)], &replacements), [(2, 5), (13, 16)]);
 }
 
 /// The text viewport and visible selection serve both painting and mouse hit testing.

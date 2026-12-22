@@ -14,6 +14,7 @@ pub mod line_status;
 pub mod markup;
 pub mod metrics;
 mod range_marker;
+pub mod replacement;
 pub mod search;
 mod search_bar;
 mod selection_outline;

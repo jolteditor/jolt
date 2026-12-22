@@ -10,9 +10,8 @@ pub fn size_aware<R: IntoElement>(build: impl FnOnce(Size<Pixels>, &mut Window, 
     with_allocation(move |bounds, window, cx| build(bounds.size, window, cx))
 }
 
-pub(crate) fn with_allocation<R: IntoElement>(
-    build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> R + 'static,
-) -> impl IntoElement {
+/// The same with where the allocation is in the window.
+pub fn with_allocation<R: IntoElement>(build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> R + 'static) -> impl IntoElement {
     SizeAware(Some(move |bounds, window: &mut Window, cx: &mut App| build(bounds, window, cx).into_any_element()))
 }
 
