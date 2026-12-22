@@ -410,6 +410,14 @@ impl Editor {
         self.show_error_description(window, cx);
     }
 
+    /// The worst severity of the problems at `offset`, their ends included.
+    pub(super) fn severity_at(&self, offset: usize) -> Option<Severity> {
+        let at = |diagnostic: &&Diagnostic| {
+            diagnostic.highlighted(&self.document).is_some_and(|range| (range.start..=range.end).contains(&offset))
+        };
+        self.diagnostics.iter().filter(at).map(|diagnostic| diagnostic.severity).max()
+    }
+
     /// `DaemonCodeAnalyzerImpl.findHighlightsByOffset`: the problems at `offset`, their ends
     /// included, that are as bad as the worst there (`ide.tooltip.showAllSeverities` is off), as one
     /// (`HighlightInfo.createComposite`): the first's range and the tooltips, each once.
@@ -417,7 +425,7 @@ impl Editor {
         let at = |diagnostic: &&Diagnostic| {
             diagnostic.highlighted(&self.document).is_some_and(|range| (range.start..=range.end).contains(&offset))
         };
-        let worst = self.diagnostics.iter().filter(at).map(|diagnostic| diagnostic.severity).max()?;
+        let worst = self.severity_at(offset)?;
         let mut found = self.diagnostics.iter().filter(at).filter(|diagnostic| diagnostic.severity == worst);
         let first = found.next()?;
         let mut tooltips = vec![first.tooltip.clone()];

@@ -1168,6 +1168,23 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   `crates/jolt-ui/src/highlight_hover_popup.rs`.
 - **Fork:** keep it.
 
+### A compiler's suggestion can change the wrong place
+
+- **IntelliJ:** makes any edit a server offers (`LspIntentionAction.isAvailable`). rust-analyzer passes
+  on the compiler's suggestions with their places in the files as last saved, without a text version. After
+  unsaved changes above, one is offered at another problem and changes the text there.
+- **Jolt:** already changed: such edits aren't offered while a file they change is unsaved or their
+  problem has moved, `may_be_outdated` in `crates/jolt-lsp/src/code_actions.rs`.
+- **Fork:** keep it; or move the edits along with the text since the last save.
+
+### Context actions are sorted by name
+
+- **IntelliJ:** sorts each group of actions by name (`DefaultIntentionsOrderProvider`), which loses the
+  server's order, the most likely import first.
+- **Jolt:** already changed: the server's order, `entries` in
+  `crates/jolt-workbench/src/editor_area/context_actions.rs`.
+- **Fork:** keep it.
+
 ### Documentation that starts with an empty line has no definition
 
 - **IntelliJ:** takes a code block at the very start of a server's answer for the definition and shows

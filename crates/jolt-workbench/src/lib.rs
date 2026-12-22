@@ -117,6 +117,12 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
+    // `TooltipActionProvider.SHOW_FIXES_KEY`.
+    const SHOW_FIXES_KEY: &str = "tooltips.show.actions.in.key";
+    cx.set_global(jolt_editor::ShowQuickFixes {
+        shown: jolt_settings::AppProperties::get(SHOW_FIXES_KEY).and_then(|value| value.as_bool()).unwrap_or(true),
+        save: |shown| jolt_settings::AppProperties::set(SHOW_FIXES_KEY, shown.into()),
+    });
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
@@ -269,6 +275,44 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
         editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
     }
     Ok(format!("ok {}", diagnostics.len()))
+}
+
+/// For the debug port: makes `spec`, `E:TEXT ;; W:TEXT ;; O:TEXT ...`, what can be done everywhere in
+/// the selected editor of `window`: fixes of errors and warnings, and other actions. Each says so when
+/// done. For `loading`, the answer never comes.
+pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    use jolt_editor::{ActionProvider, ActionRequest, ContextAction, Severity};
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editors = area.read(cx).editors_of(&path);
+    let mut actions = Vec::new();
+    for item in spec.split(" ;; ").filter(|item| !item.trim().is_empty() && *item != "loading") {
+        let (kind, text) = item.split_once(':').ok_or("expected KIND:TEXT")?;
+        let fixes = match kind {
+            "E" => Some(Severity::Error),
+            "W" => Some(Severity::Warning),
+            "O" => None,
+            _ => return Err(format!("not a kind: {kind}")),
+        };
+        let (editor, done) = (editors.first().ok_or("no editor")?.downgrade(), format!("Done: {text}"));
+        let run = std::rc::Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
+            editor.update(cx, |editor, cx| editor.information_hint(done.clone(), cx)).ok();
+        });
+        actions.push(ContextAction { text: text.to_owned().into(), fixes, run });
+    }
+    let loading = spec == "loading";
+    let provider: ActionProvider = std::rc::Rc::new(move |request, cx| {
+        let mut found = actions.clone();
+        if matches!(request, ActionRequest::Fixes(_)) {
+            found.retain(|action| action.fixes.is_some());
+        }
+        Some(if loading { cx.spawn(async |_| std::future::pending().await) } else { gpui::Task::ready(found) })
+    });
+    for editor in editors {
+        editor.update(cx, |editor, _| editor.set_action_provider(Some(provider.clone())));
+    }
+    Ok("ok".into())
 }
 
 /// For the debug port: makes the Markdown in `file` the documentation of everything in the selected

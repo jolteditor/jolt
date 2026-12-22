@@ -1137,6 +1137,7 @@ impl ContextMenu {
         use crate::list_popup::{ListPopup, ListPopupEvent};
         let popup = cx.new(|cx| {
             let list = ListPopup::new(title, entries, cx).with_style(style);
+            let list = if style.speed_search { list.with_speed_search() } else { list };
             if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
         });
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {

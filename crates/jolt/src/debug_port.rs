@@ -397,6 +397,8 @@ impl State {
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the
                 // selected editor, as the reference's `diagnose` does.
                 "diagnose" => return jolt_workbench::debug_diagnose(window, &args.join(" "), cx),
+                // fixes [E:TEXT ;; W:TEXT ;; O:TEXT | loading]: what can be done everywhere in the selected editor.
+                "fixes" => return jolt_workbench::debug_fixes(window, &args.join(" "), cx),
                 // docs [FILE]: the Markdown in FILE is the documentation of everything in the selected editor.
                 "docs" => return jolt_workbench::debug_docs(window, args.first().copied(), cx),
                 "perform" => {

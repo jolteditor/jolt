@@ -7,6 +7,8 @@
 // - platform/lsp-impl/src/impl/documentSync/LspDocumentSyncManager.kt
 // - platform/lsp/src/api/LspClientDescriptor.kt
 // - platform/lsp/src/api/LspCrashPolicy.kt
+// - platform/lsp/src/api/customization/LspIntentionAction.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/ShowIntentionsPass.java (getActionsToShow)
 
 //! A project window's language servers. One starts when a file it supports opens in a trusted
 //! project, and runs until the window closes. The plugins say which servers there are.
@@ -17,10 +19,10 @@ use std::process::Stdio;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task};
-use jolt_editor::{DocumentationProvider, HoverDocumentation};
+use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task, Window};
+use jolt_editor::{ActionProvider, ActionRequest, ContextAction, DocumentationProvider, HoverDocumentation, Severity};
 use jolt_lsp::types::MessageType;
-use jolt_lsp::{Client, Event, Progress, ServerCommand, ServerConfig, State};
+use jolt_lsp::{Action, Client, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
 use jolt_plugins::{Command, Plugin, Project, ServerSource};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
@@ -179,15 +181,25 @@ impl LanguageServers {
             for path in files.filter(|path| !running.open.contains(*path)).cloned().collect::<Vec<_>>() {
                 if let Some(editor) = editors.cached_editor(&path) {
                     running.client.open(&path, language_id(&path).as_str(), editor.read(cx).document().rope());
+                    // Such as one restored after a crash.
+                    if unsaved.contains(&path) {
+                        running.client.mark_unsaved(&path);
+                    }
                     running.open.insert(path);
                 }
             }
         }
         for (path, editor) in new_editors {
+            let (this, file) = (cx.weak_entity(), path.clone());
+            let documentation: DocumentationProvider =
+                Rc::new(move |offset, cx| this.update(cx, |this, cx| this.documentation(&file, offset, cx)).ok().flatten());
             let this = cx.weak_entity();
-            let provider: DocumentationProvider =
-                Rc::new(move |offset, cx| this.update(cx, |this, cx| this.documentation(&path, offset, cx)).ok().flatten());
-            editor.update(cx, |editor, _| editor.set_documentation_provider(Some(provider)));
+            let actions: ActionProvider =
+                Rc::new(move |request, cx| this.update(cx, |this, cx| this.actions(&path, request, cx)).ok().flatten());
+            editor.update(cx, |editor, _| {
+                editor.set_documentation_provider(Some(documentation));
+                editor.set_action_provider(Some(actions));
+            });
         }
         for path in closed_files.iter().chain(&fresh) {
             self.show_diagnostics(path, cx);
@@ -221,6 +233,115 @@ impl LanguageServers {
                 None
             })
         })
+    }
+
+    /// Asks the servers a file is open in for what they can do there (`getActionsToShow`).
+    fn actions(&self, path: &Path, request: ActionRequest, cx: &mut Context<Self>) -> Option<Task<Vec<ContextAction>>> {
+        let mut fixes = Vec::new();
+        let mut others = Vec::new();
+        for running in self.running.iter().filter(|running| running.open.contains(path)) {
+            let (client, run) = (&running.client, running.run);
+            let severity = |diagnostic: &_| crate::diagnostics::editor_diagnostic(Clone::clone(diagnostic)).severity;
+            let ask = |diagnostic: &_| Some((run, severity(diagnostic), client.quick_fixes(path, diagnostic)?));
+            let diagnostics = client.diagnostics(path);
+            let offset = match &request {
+                ActionRequest::Fixes(offset) | ActionRequest::All(offset, _) => *offset,
+            };
+            let (at, elsewhere): (Vec<_>, Vec<_>) =
+                diagnostics.iter().partition(|diagnostic| (diagnostic.range.start..=diagnostic.range.end).contains(&offset));
+            fixes.extend(at.iter().filter_map(|diagnostic| ask(diagnostic)));
+            let ActionRequest::All(_, range) = &request else { continue };
+            // Without an error there, those of the line's other errors.
+            if !at.iter().any(|diagnostic| severity(diagnostic) == Severity::Error)
+                && let Some(text) = client.text(path)
+            {
+                let line = |offset: usize| text.char_to_line(offset.min(text.len_chars()));
+                let near = elsewhere.iter().filter(|found| line(found.range.start) == line(offset) && severity(found) == Severity::Error);
+                fixes.extend(near.filter_map(|diagnostic| ask(diagnostic)));
+            }
+            others.extend(client.intentions(path, range.clone()).map(|asked| (run, asked)));
+        }
+        if fixes.is_empty() && others.is_empty() {
+            return None;
+        }
+        let version = self.version(path);
+        let path = path.to_owned();
+        Some(cx.spawn(async move |this, _| {
+            let mut found: Vec<ContextAction> = Vec::new();
+            let mut add = |run: usize, fixes: Option<Severity>, actions: Vec<Action>| {
+                for action in actions {
+                    // Several diagnostics of one problem have the same fixes.
+                    if found.iter().any(|known| known.text == action.title) {
+                        continue;
+                    }
+                    let (this, path, text) = (this.clone(), path.clone(), action.title.clone().into());
+                    let run = Rc::new(move |window: &mut Window, cx: &mut App| {
+                        this.update(cx, |this, cx| this.run_action(run, action.clone(), &path, version, window, cx)).ok();
+                    });
+                    found.push(ContextAction { text, fixes, run });
+                }
+            };
+            for (run, severity, asked) in fixes {
+                add(run, Some(severity), asked.await);
+            }
+            for (run, asked) in others {
+                add(run, None, asked.await);
+            }
+            found.sort_by_key(|action| std::cmp::Reverse(action.fixes));
+            found
+        }))
+    }
+
+    /// The version of a file's text, which its edits must be for.
+    fn version(&self, path: &Path) -> Option<i32> {
+        self.running.iter().find_map(|running| running.client.version(path))
+    }
+
+    /// Makes the changes of an action offered for `version` of the text of `path`, then runs its
+    /// command (`LspIntentionAction.invoke`).
+    fn run_action(&mut self, run: usize, action: Action, path: &Path, version: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(running) = self.running.iter().find(|running| running.run == run) else { return };
+        let (client, title, path) = (running.client.clone(), action.title.clone(), path.to_owned());
+        let resolved = client.resolve_action(action);
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = resolved.await;
+            let applied = this.update_in(cx, |this, window, cx| {
+                let (changes, command) = resolved?;
+                if this.version(&path) != version {
+                    return Err("the text has changed meanwhile".to_owned());
+                }
+                this.make_changes(run, changes, window, cx)?;
+                Ok(command)
+            });
+            let result = match applied {
+                Ok(Ok(Some(command))) => client.execute_command(command).await.map_err(|error| error.to_string()),
+                Ok(Ok(None)) | Err(_) => Ok(()),
+                Ok(Err(error)) => Err(error),
+            };
+            if let Err(error) = result {
+                log::warn!("{client}: cannot do \"{title}\": {error}");
+                this.update(cx, |this, cx| {
+                    if let Some(editor) = this.editors.read(cx).cached_editor(&path) {
+                        editor.update(cx, |editor, cx| editor.information_hint(format!("Cannot do this: {error}"), cx));
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Changes files as a server says, all of them or none (`applyWorkspaceEdit`).
+    fn make_changes(&self, run: usize, changes: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let client = self.running.iter().find(|running| running.run == run).map(|running| &running.client);
+        for change in &changes {
+            if let FileChange::Edit { path, version: Some(version), .. } = change
+                && client.and_then(|client| client.version(path)).is_some_and(|current| current != *version)
+            {
+                return Err("the text has changed meanwhile".into());
+            }
+        }
+        self.editors.update(cx, |editors, cx| editors.make_changes(changes, window, cx))
     }
 
     /// `isSupportedFile`, for any server: a file of the project that isn't excluded, nor too large.
@@ -322,6 +443,20 @@ impl LanguageServers {
             }
             Event::StateChanged(_) => {}
             Event::Diagnostics(path) => self.show_diagnostics(&path, cx),
+            Event::ApplyEdit(request, edit) => {
+                let (this, window) = (cx.weak_entity(), self.window);
+                cx.defer(move |cx| {
+                    let answered = window.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            let result = jolt_lsp::file_changes(edit).and_then(|changes| this.make_changes(run, changes, window, cx));
+                            if let Some(running) = this.running.iter().find(|running| running.run == run) {
+                                running.client.edit_applied(request, result);
+                            }
+                        })
+                    });
+                    drop(answered);
+                });
+            }
             Event::Progress(token, progress) => self.progressed(index, token, progress, cx),
             Event::Message(kind, message) => {
                 // `createNotification`.

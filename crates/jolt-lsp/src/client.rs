@@ -97,7 +97,14 @@ pub enum Event {
     Progress(String, Option<Progress>),
     /// A message for the user (`window/showMessage`).
     Message(MessageType, String),
+    /// The server asks to change files (`workspace/applyEdit`): answer with
+    /// [`Client::edit_applied`].
+    ApplyEdit(EditRequest, WorkspaceEdit),
 }
+
+/// Which request to answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditRequest(Value);
 
 /// Told what happens, on one of the client's threads.
 pub type Handler = Box<dyn Fn(Event) + Send + Sync>;
@@ -270,7 +277,10 @@ impl Client {
     /// Tells the server that an open file was saved (`didSave`), if it asked for that.
     pub fn save(&self, path: &Path) {
         let Some(uri) = uri_of(path) else { return };
-        let shared = self.lock();
+        let mut shared = self.lock();
+        if let Some(document) = shared.documents.get_mut(path) {
+            document.saved_version = Some(document.version);
+        }
         let (Some(include_text), Some(document)) = (shared.save_includes_text(), shared.documents.get(path)) else { return };
         let text = include_text.then(|| document.text.to_string());
         let params = DidSaveTextDocumentParams { text_document: TextDocumentIdentifier::new(uri), text };
@@ -322,6 +332,34 @@ impl Client {
             let range = hover.range.and_then(|range| to_range(text, range)).filter(|range| !range.is_empty()).unwrap_or(offset..offset);
             (!documentation.is_empty()).then_some(Hover { range, documentation })
         })
+    }
+
+    /// An open file's text as the server knows it.
+    pub fn text(&self, path: &Path) -> Option<Rope> {
+        self.lock().documents.get(path).map(|document| document.text.clone())
+    }
+
+    /// The version of an open file's text (`getDocumentVersion`).
+    pub fn version(&self, path: &Path) -> Option<i32> {
+        self.lock().documents.get(path).map(|document| document.version)
+    }
+
+    /// Whether an open file has changed since it was last saved.
+    pub(crate) fn is_unsaved(&self, path: &Path) -> bool {
+        self.lock().documents.get(path).is_some_and(|document| Some(document.version) != document.saved_version)
+    }
+
+    /// Tells that an open file's text isn't the file's on disk, which a server may have read.
+    pub fn mark_unsaved(&self, path: &Path) {
+        if let Some(document) = self.lock().documents.get_mut(path) {
+            document.saved_version = None;
+        }
+    }
+
+    /// Tells the server whether its edit was made, or why not.
+    pub fn edit_applied(&self, request: EditRequest, result: Result<(), String>) {
+        let answer = ApplyWorkspaceEditResponse { applied: result.is_ok(), failure_reason: result.err(), failed_change: None };
+        self.lock().send(json!({"jsonrpc": "2.0", "id": request.0, "result": to_value(answer)}));
     }
 
     /// Stops the server in the background: asks it to, and kills it if it doesn't.
@@ -505,6 +543,13 @@ impl Client {
         let method = message.get("method").and_then(Value::as_str).map(str::to_string);
         let params = message.get_mut("params").map(Value::take).unwrap_or_default();
         match (method, id) {
+            (Some(method), Some(id)) if method == request::ApplyWorkspaceEdit::METHOD => {
+                let request = EditRequest(id);
+                match from_value::<ApplyWorkspaceEditParams>(params) {
+                    Ok(params) => self.emit(Event::ApplyEdit(request, params.edit)),
+                    Err(error) => self.edit_applied(request, Err(error.to_string())),
+                }
+            }
             (Some(method), Some(id)) => {
                 let answer = match self.answer(&method, params) {
                     Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -734,6 +779,13 @@ fn client_capabilities() -> ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
             configuration: Some(true),
             workspace_folders: Some(true),
+            apply_edit: Some(true),
+            workspace_edit: Some(WorkspaceEditClientCapabilities {
+                document_changes: Some(true),
+                resource_operations: Some(vec![ResourceOperationKind::Create]),
+                failure_handling: Some(FailureHandlingKind::Abort),
+                ..WorkspaceEditClientCapabilities::default()
+            }),
             ..WorkspaceClientCapabilities::default()
         }),
         text_document: Some(TextDocumentClientCapabilities {
@@ -753,6 +805,29 @@ fn client_capabilities() -> ClientCapabilities {
             hover: Some(HoverClientCapabilities {
                 dynamic_registration: Some(false),
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+            }),
+            code_action: Some(CodeActionClientCapabilities {
+                dynamic_registration: Some(false),
+                code_action_literal_support: Some(CodeActionLiteralSupport {
+                    code_action_kind: CodeActionKindLiteralSupport {
+                        value_set: [
+                            CodeActionKind::EMPTY,
+                            CodeActionKind::QUICKFIX,
+                            CodeActionKind::REFACTOR,
+                            CodeActionKind::REFACTOR_EXTRACT,
+                            CodeActionKind::REFACTOR_INLINE,
+                            CodeActionKind::REFACTOR_REWRITE,
+                            CodeActionKind::SOURCE,
+                        ]
+                        .map(|kind| kind.as_str().to_string())
+                        .to_vec(),
+                    },
+                }),
+                is_preferred_support: Some(true),
+                disabled_support: Some(true),
+                data_support: Some(true),
+                resolve_support: Some(CodeActionCapabilityResolveSupport { properties: vec!["edit".into(), "command".into()] }),
+                honors_change_annotations: Some(false),
             }),
             ..TextDocumentClientCapabilities::default()
         }),
@@ -850,6 +925,62 @@ mod tests {
         let request = server.read();
         server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": null}));
         assert_eq!(block_on(hover), None);
+    }
+
+    #[test]
+    fn fixes_for_an_older_text_are_left_out() {
+        let (client, mut server) = start();
+        server.initialize(json!({"textDocumentSync": 2, "codeActionProvider": {"codeActionKinds": ["quickfix"], "resolveProvider": true}}));
+        let path = Path::new("/project/a.rs");
+        client.open(path, "rust", &Rope::from_str("ab cd"));
+        server.read();
+        assert!(client.intentions(path, 0..0).is_none());
+        let range = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 5}});
+        let publish = |server: &mut Server, range: &Value| {
+            let params = json!({"uri": "file:///project/a.rs", "diagnostics": [{"range": range, "message": "m"}]});
+            server.write(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params}));
+            assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        };
+        publish(&mut server, &range);
+        let ask = |server: &mut Server| {
+            let found = client.quick_fixes(path, &client.diagnostics(path)[0]).unwrap();
+            let request = server.read();
+            assert_eq!(request["params"]["context"]["only"], json!(["quickfix"]));
+            let edits = json!([{"range": range, "newText": ""}]);
+            let versioned = json!([{"textDocument": {"uri": "file:///project/a.rs", "version": client.version(path)}, "edits": edits}]);
+            let result = json!([
+                {"title": "compiler", "edit": {"changes": {"file:///project/a.rs": edits}}},
+                {"title": "versioned", "edit": {"documentChanges": versioned}},
+                {"title": "resolved later", "data": 1},
+            ]);
+            server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
+            (block_on(found).into_iter().map(|action| action.title).collect::<Vec<_>>(), request["params"]["range"].clone())
+        };
+        assert_eq!(ask(&mut server).0, ["compiler", "versioned", "resolved later"]);
+        client.change(path, 0..0, "x");
+        server.read();
+        let moved = json!({"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 6}});
+        assert_eq!(ask(&mut server), (vec!["versioned".into(), "resolved later".into()], moved.clone()));
+        // Saved, but the compiler hasn't looked at it yet.
+        client.save(path);
+        server.read();
+        assert_eq!(ask(&mut server).0, ["versioned", "resolved later"]);
+        publish(&mut server, &moved);
+        assert_eq!(ask(&mut server).0.len(), 3);
+        client.mark_unsaved(path);
+        assert_eq!(ask(&mut server).0.len(), 2);
+    }
+
+    #[test]
+    fn a_server_may_ask_to_change_files() {
+        let (client, mut server) = started(json!(2));
+        let ask = |edit: Value| json!({"jsonrpc": "2.0", "id": "a", "method": "workspace/applyEdit", "params": {"edit": edit}});
+        server.write(ask(json!({"changes": {}})));
+        let Event::ApplyEdit(request, edit) = server.event() else { panic!("no edit") };
+        assert_eq!(edit.changes, Some(HashMap::new()));
+        client.edit_applied(request, Err("no".into()));
+        let answer = server.read();
+        assert_eq!((&answer["id"], &answer["result"]), (&json!("a"), &json!({"applied": false, "failureReason": "no"})));
     }
 
     #[test]

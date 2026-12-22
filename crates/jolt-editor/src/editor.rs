@@ -30,6 +30,7 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
@@ -267,6 +268,7 @@ pub struct Editor {
     /// The hint showing, the character offset it is for, and what hides it on a key.
     hint: Option<(EditorHint, usize, gpui::Subscription)>,
     hover: hover_popup::HoverPopups,
+    action_provider: Option<context_actions::ActionProvider>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -911,6 +913,7 @@ impl Editor {
             column_mode: false,
             hint: None,
             hover: Default::default(),
+            action_provider: None,
             focus_handle,
             scroll: Point::default(),
             caret: Position::default(),
@@ -1997,12 +2000,18 @@ impl Editor {
         let caret = view.as_ref().map_or(self.caret, |p| p.visual(self.caret));
         let visual =
             crate::line_actions::visual_column(&view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(caret.line, 0, caret.column));
-        let x = width + px(visual as f32 * metrics.space_width) - self.scroll.x;
+        // `visualPositionToXY`, in whole pixels.
+        let x = width + px((visual as f32 * metrics.space_width).trunc()) - self.scroll.x;
         let y = metrics.line_height_px() * (caret.line + 1) as f32 - self.scroll.y;
         if x < width || x >= bounds.size.width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
             return bounds.origin + point(width + (bounds.size.width - width) / 3., bounds.size.height / 2.);
         }
         bounds.origin + point(x, y)
+    }
+
+    /// The place in the window of the top of the line whose bottom is at [`Self::popup_position`].
+    pub fn popup_line_top(&self, cx: &App) -> Pixels {
+        self.popup_position(cx).y - self.metrics(cx).line_height_px()
     }
 
     /// `HintManager.showInformationHint`: above the caret.

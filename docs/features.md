@@ -996,13 +996,46 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
 | Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
 | Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
-| Completion and quick fixes | Code insight in the editor | Todo | Through LSP |
+| Completion | Code insight in the editor | Todo | Through LSP |
+| Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
 | Reformat Code | Formatting a file or selection | Todo | LSP formatting |
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
+
+#### Quick fixes and context actions
+
+`code_actions.rs` in `jolt-lsp`, `editor/context_actions.rs` and `editor/hover_popup.rs` in
+`jolt-editor`, `editor_area/context_actions.rs` and `language_servers.rs` in `jolt-workbench`.
+
+- **Works:**
+  - A problem's popup shows its first fix as a link (⌥⇧⏎) and "More actions..." (⌥⏎), or
+    "Loading actions..." while the server takes long. Its ⋮ menu hides and shows them, which is kept.
+  - Show Context Actions (⌥⏎): the fixes at the caret, or else those of the line's first errors, then
+    the server's other actions, with bulbs, a line between the groups and speed search. ⌥⏎ again
+    chooses the selected one.
+  - The changes: text in open and closed files, new files, the server's own commands and the edits they
+    ask for (`workspace/applyEdit`). All or none are made, only in the project, and not if the text has
+    changed meanwhile. A file's changes are one undo step.
+- **Differs, on purpose:**
+  - Actions keep the server's order, where IntelliJ sorts them by name.
+  - The compiler's own suggestions are left out while the file has unsaved changes: they would change
+    the wrong place (see `docs/fork-candidates.md`).
+  - A failure shows a hint; IntelliJ does nothing.
+- **Missing:**
+  - The light bulb in the editor and the preview beside the list ("Press F1 to toggle preview").
+  - Renaming and deleting files, snippets (placeholders to fill in after a fix).
+  - Undoing a change of several files at once; undo doesn't remove a new file.
+  - Files changed without a tab stay unsaved until Save All, as with Replace in Files.
+  - An action's submenu (settings of an intention, assigning a shortcut), actions for the whole file.
+- **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
+  against the reference with the same made-up fixes: the same places, sizes and pixels but for text
+  smoothing, dark, and the row in light. With rust-analyzer: importing, generating a function, making
+  a module's file, undo.
+- **Not checked:** the list in light against the reference, a fix too long for the popup, a list near the
+  screen's bottom, a server's command, changes of several files, Windows and Linux.
 
 #### Errors in the editor
 
@@ -1034,9 +1067,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The columns of a table that is too wide shrink a little differently.
 - **Missing:**
   - What IntelliJ's own languages (Java) add to the popup, to be filled from the server:
-    - The first quick fix as a link with ⌥⇧⏎, and "More actions..." with ⌥⏎ (`textDocument/codeAction`).
     - A mismatched type as a table, "Required type" and "Provided".
-    - The ⋮ button's menu (Show Quick Fixes, Show Inspection Description).
+    - An inspection's description (Show Inspection Description in the ⋮ menu is disabled).
   - Selecting and copying the popup's text, its context menu, moving and resizing it.
   - Documentation's ⋮ menu (tool window, font size, showing on hover), its keys (arrows, Page Up and
     Down), Ctrl+wheel for the font size, links to other symbols, images; Quick Documentation (F1).
@@ -1044,7 +1076,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The widget's popup (counts, highlighting level, Compact View) and its click (Problems view).
   - The stripe's tooltips, preview, clicks on a mark and context menu.
   - A hint when there is nothing to go to; the pale counts while a server is working.
-  - Typos (IntelliJ's spelling checker), quick fixes.
+  - Typos (IntelliJ's spelling checker).
 - **Checked:** against the reference with the same made-up problems, dark and light: waves,
   strikeouts, backgrounds, stripe marks, widget at rest, hovered and pressed, F2 with and without
   errors, scrolling to a far one. The wave was also compared on the screen, as the inspection port's
@@ -1246,7 +1278,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server, except documentation: completion, navigation, quick fixes and so on.
+  - Everything that asks a server, except documentation and quick fixes: completion, navigation and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the
@@ -1254,8 +1286,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - A server that was installed outside Jolt is found only after the project is reopened.
   - Git doesn't use the login shell's environment yet.
   - Pulled diagnostics (`textDocument/diagnostic`); published ones only.
-  - Capabilities registered later (`client/registerCapability`), watched files, and edits by the
-    server (`workspace/applyEdit`). Jolt doesn't announce them, so servers don't rely on them.
+  - Capabilities registered later (`client/registerCapability`) and watched files. Jolt doesn't announce them, so servers don't rely on them.
   - Settings a server asks for (`workspace/configuration`): always answered with none.
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
   - Sockets instead of standard streams, the server log view.

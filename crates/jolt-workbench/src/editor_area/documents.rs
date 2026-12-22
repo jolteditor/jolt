@@ -7,6 +7,7 @@
 
 use super::*;
 use jolt_editor::{Document, DocumentChange};
+use jolt_lsp::FileChange;
 use std::sync::Arc;
 
 impl EditorArea {
@@ -191,6 +192,60 @@ impl EditorArea {
                 editor.select_range(start, start + source.chars().count(), cx);
             }
         });
+    }
+
+    /// Makes a language server's changes in the files' documents, all or none of them, and only to
+    /// files of the project; each file's are one undoable edit.
+    pub(crate) fn make_changes(&mut self, changes: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let mut created = Vec::new();
+        let edits = self.prepared_changes(changes, &mut created, window, cx);
+        if edits.is_err() {
+            for path in created {
+                // Only a file made just now, and still empty.
+                std::fs::remove_file(&path).unwrap_or_else(|error| log::warn!("{}: {error}", path.display()));
+            }
+        }
+        for (editor, edits) in edits? {
+            editor.update(cx, |editor, cx| editor.replace_ranges(&edits, cx));
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// Makes the new files, and finds what to replace in which document.
+    #[allow(clippy::type_complexity)]
+    fn prepared_changes(
+        &mut self,
+        changes: Vec<FileChange>,
+        created: &mut Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<(Entity<Editor>, Vec<(std::ops::Range<usize>, String)>)>, String> {
+        let mut by_file: Vec<(PathBuf, Vec<_>)> = Vec::new();
+        for change in changes {
+            let (FileChange::Edit { path, .. } | FileChange::Create(path)) = &change;
+            if !path.starts_with(&self.root) || path.components().any(|part| part == std::path::Component::ParentDir) {
+                return Err(format!("{} is not in the project", path.display()));
+            }
+            match change {
+                FileChange::Create(path) => {
+                    let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::File::create_new(&path));
+                    made.map_err(|error| format!("{}: {error}", path.display()))?;
+                    created.push(path);
+                }
+                FileChange::Edit { path, edits, .. } => match by_file.iter_mut().find(|(known, _)| *known == path) {
+                    Some((_, known)) => known.extend(edits),
+                    None => by_file.push((path, edits)),
+                },
+            }
+        }
+        let mut found = Vec::new();
+        for (path, edits) in by_file {
+            let editor = self.document_editor(&path, None, window, cx).ok_or_else(|| format!("cannot open {}", path.display()))?;
+            let edits = jolt_lsp::text_edits(editor.read(cx).document().rope(), &edits);
+            found.push((editor, edits.ok_or_else(|| format!("the changes don't fit {}", path.display()))?));
+        }
+        Ok(found)
     }
 
     /// Makes Replace in Files' replacements in the files' documents, their editors left as they

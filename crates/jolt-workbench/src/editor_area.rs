@@ -28,6 +28,7 @@
 //! The editor area: editor tabs over the open file's editor.
 
 mod analysis_ignore_banner;
+mod context_actions;
 mod documents;
 mod file_dialogs;
 mod files;
@@ -1240,41 +1241,25 @@ impl EditorArea {
                     cx.open_url(&url);
                 }
             }
-            "Generate" | "ShowIntentionActions" => {
-                use jolt_ui::list_popup::{self, ListEntry, ListItem};
+            "Generate" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
-                let editor = editor.clone();
                 let position = editor.read(cx).popup_position(cx);
-                let (title, entries) = if action.id == "Generate" {
-                    // GenerateGroup has no applicable generators in a plain text editor.
-                    (Some("Generate".into()), list_popup::empty_menu())
-                } else if editor.read(cx).has_selection() {
-                    (None, vec![ListEntry::Item(ListItem::new("ScratchFromSelection", "Create new scratch file from selection"))])
-                } else {
-                    editor.update(cx, |editor, cx| editor.information_hint("No context actions available at this location", cx));
-                    return;
-                };
-                let path = tab.path.clone();
+                // GenerateGroup has no applicable generators in a plain text editor.
+                let entries = jolt_ui::list_popup::empty_menu();
                 ContextMenu::show_list(
                     self,
                     |this| &mut this.context_menu,
-                    title,
+                    Some("Generate".into()),
                     entries,
                     position,
-                    move |this, id, window, cx| {
-                        if id == "ScratchFromSelection"
-                            && let Some(text) = editor.read(cx).selected_text()
-                        {
-                            match crate::editor_actions::create_scratch(&path, &text) {
-                                Ok(file) => this.open(file, window, cx),
-                                Err(error) => editor
-                                    .update(cx, |editor, cx| editor.information_hint(format!("Cannot create scratch file: {error}"), cx)),
-                            }
-                        }
-                    },
+                    |_, _, _, _| {},
                     window,
                     cx,
                 );
+            }
+            "ShowIntentionActions" => {
+                let TabContent::Editor(editor) = &tab.content else { return };
+                self.show_context_actions(editor.clone(), tab.path.clone(), window, cx);
             }
             "CopyReference" => {
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };

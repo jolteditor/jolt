@@ -15,14 +15,16 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render,
-    SharedString, Styled, Window, div, point, px, size,
+    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render,
+    SharedString, Styled, Window, WindowHandle, div, point, px, size,
 };
 
 use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, OpenLink, PaneScroll, PlacedPane};
 use crate::html::{self, HtmlStyle};
+use crate::hyperlink_label::HyperlinkLabel;
+use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
+use crate::popup_menu::{self, ActionShortcuts};
 use crate::popup_window::{self, PopupCornerType};
-use crate::unported::Unported as _;
 use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -32,15 +34,31 @@ pub const BORDER_LINE: &str = "<hr size=1 noshade>";
 /// to read. Jolt wraps them where its documentation popup wraps text
 /// (`DocumentationHtmlUtil.docPopupPreferredMaxWidth`).
 const MAX_WIDTH: f32 = 500.;
-/// `LineTooltipRenderer.createLayoutingPanel`: `CONTENT_PADDING` at the left, and the other sides
-/// of a message without a quick fix.
+/// `LineTooltipRenderer.createLayoutingPanel`: `CONTENT_PADDING` at the left, the right side, and above
+/// and below.
 const LEFT: f32 = 20.;
 const RIGHT: f32 = 12.;
 const PADDING_Y: f32 = 10.;
+/// Below a message whose quick fix shows without a background, and below several.
+const BOTTOM_OVER_FIX: f32 = 3.;
+const BOTTOM_OVER_FIX_SEPARATED: f32 = 8.;
+/// `DaemonTooltipWithActionRenderer.addActionsRow`: the space above the quick fix, below it, and there
+/// when it has a background; then after a link, around its shortcut, and before the second link and
+/// after its shortcut.
+const FIX_TOP: f32 = 5.;
+const FIX_BOTTOM: f32 = 10.;
+const FIX_BOTTOM_HIGHLIGHTED: f32 = 4.;
+const LINK_RIGHT: f32 = 4.;
+const SHORTCUT_LEFT: f32 = 4.;
+const SHORTCUT_RIGHT: f32 = 12.;
+const MORE_LEFT: f32 = 12.;
+const MORE_SHORTCUT_RIGHT: f32 = 20.;
+/// `CombinedPopupLayout.MAX_POPUP_WIDTH`, which a long quick fix can take.
+const MAX_FIX_WIDTH: f32 = 950.;
 /// `colorizeSeparators`: the margin and padding around a line between problems, and the line.
 const SEPARATOR_GAP: f32 = 6.;
 const SEPARATOR: f32 = 1.;
-/// `DaemonTooltipWithActionRenderer`: a message with a link has a menu button beside it, its size and
+/// `DaemonTooltipWithActionRenderer`: a message with a link or a quick fix has a menu button beside it, its size and
 /// the space left of it, and right of it and above (`settingsButtonPadding`).
 const MENU_BUTTON: f32 = 20.;
 const MENU_BUTTON_LEFT: f32 = 7.;
@@ -58,11 +76,39 @@ struct Message {
     text_width: f32,
     height: f32,
     menu: bool,
+    row: Option<FixRow>,
+}
+
+/// The row with a quick fix under a message, laid out.
+struct FixRow {
+    /// None while it is being looked for.
+    fix: Option<SharedString>,
+    fix_width: f32,
+    shortcut: SharedString,
+    more_shortcut: SharedString,
+    /// Where the first shortcut, the second link and its shortcut are.
+    places: [f32; 3],
+    width: f32,
+    height: f32,
+    highlighted: bool,
+    font_size: Pixels,
+}
+
+/// The quick fix of a problem.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fix {
+    /// The server hasn't answered yet.
+    Loading,
+    Found(SharedString),
 }
 
 pub struct HighlightHoverPopup {
     message: Option<Message>,
     documentation: Option<(PlacedPane, PaneScroll)>,
+    has_fix: bool,
+    shows_fix: bool,
+    /// The menu of its button while it shows.
+    menu: Option<(Entity<ListPopup>, PopupWindow)>,
     on_event: OnEvent,
 }
 
@@ -74,6 +120,9 @@ pub type Highlight = fn(Option<&str>, &str, &App) -> Vec<CodeSpan>;
 pub struct Contents<'a> {
     /// A problem's message, HTML.
     pub message: Option<&'a str>,
+    /// The message's first quick fix, and whether to show it.
+    pub fix: Option<&'a Fix>,
+    pub shows_fix: bool,
     /// Documentation, and what colors its code.
     pub documentation: Option<(&'a Documentation, Highlight)>,
 }
@@ -83,12 +132,18 @@ pub struct Contents<'a> {
 pub enum PopupEvent {
     Pressed,
     LinkOpened,
+    /// Runs the quick fix (`TooltipAction.execute`).
+    RunFix,
+    /// Shows all actions there (`TooltipAction.showAllActions`).
+    ShowActions,
+    /// Shows quick fixes from now on, or doesn't.
+    ShowFixes(bool),
 }
 
 pub type OnEvent = Rc<dyn Fn(PopupEvent, &mut App)>;
 
 struct Slot {
-    window: Option<AnyWindowHandle>,
+    window: Option<WindowHandle<HighlightHoverPopup>>,
     closed: bool,
 }
 
@@ -100,6 +155,18 @@ pub struct ShownPopup {
 }
 
 impl ShownPopup {
+    /// Gives a key to the popup's menu if it shows (`IdePopupManager`); whether it took it.
+    pub fn key(&self, keystroke: &gpui::Keystroke, cx: &mut App) -> bool {
+        let window = self.slot.borrow().window;
+        let taken = window.map(|window| {
+            window.update(cx, |this, window, cx| {
+                let list = this.menu.as_ref().map(|(list, _)| list.clone());
+                list.is_some_and(|list| list.update(cx, |list, cx| list.key(keystroke, window, cx)))
+            })
+        });
+        taken.is_some_and(|taken| taken.unwrap_or(false))
+    }
+
     pub fn close(self, cx: &mut App) {
         let window = {
             let mut slot = self.slot.borrow_mut();
@@ -112,7 +179,42 @@ impl ShownPopup {
     }
 }
 
-fn layout(message: &str, window: &Window, cx: &App) -> Message {
+/// `getActionFont`: a tooltip's, smaller on macOS and Linux.
+fn fix_font_size(cx: &App) -> Pixels {
+    cx.theme().ui_font_size - if cfg!(target_os = "windows") { px(0.) } else { px(1.) }
+}
+
+/// `addActionsRow`.
+fn layout_row(fix: &Fix, highlighted: bool, window: &Window, cx: &App) -> FixRow {
+    let theme = cx.theme();
+    let font_size = fix_font_size(cx);
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let label = |text: &str| f32::from(crate::text_metrics::java_string_width(text, &font, font_size, window));
+    let line = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx).height as f32;
+    let height = FIX_TOP + line + if highlighted { FIX_BOTTOM_HIGHLIGHTED } else { FIX_BOTTOM };
+    let row = FixRow {
+        fix: None,
+        fix_width: 0.,
+        shortcut: popup_menu::mac_shortcut_text(&[(false, true, true, false, "enter")]).into(),
+        more_shortcut: ActionShortcuts::text(SHOW_ACTIONS, cx).unwrap_or_default(),
+        places: [0.; 3],
+        width: LEFT + label(LOADING) + LINK_RIGHT,
+        height,
+        highlighted,
+        font_size,
+    };
+    let Fix::Found(text) = fix else { return row };
+    let link = |text: &str| HyperlinkLabel::width_with(text, font_size, 0., window, cx);
+    let after_fix = LINK_RIGHT + SHORTCUT_LEFT;
+    let rest = [label(&row.shortcut) + SHORTCUT_RIGHT + MORE_LEFT, link(MORE_ACTIONS) + LINK_RIGHT + SHORTCUT_LEFT];
+    let end = label(&row.more_shortcut) + MORE_SHORTCUT_RIGHT;
+    let fix_width = link(text).min(MAX_FIX_WIDTH - LEFT - after_fix - rest[0] - rest[1] - end);
+    let shortcut = LEFT + fix_width + after_fix;
+    let places = [shortcut, shortcut + rest[0], shortcut + rest[0] + rest[1]];
+    FixRow { fix: Some(text.clone()), fix_width, places, width: places[2] + end, ..row }
+}
+
+fn layout(message: &str, fix: Option<&Fix>, shows_fix: bool, highlighted: bool, window: &Window, cx: &App) -> Message {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let style = HtmlStyle {
@@ -139,7 +241,13 @@ fn layout(message: &str, window: &Window, cx: &App) -> Message {
         .flat_map(|block| wrapped_text::layout(&block.runs, f32::MAX, font_size, false, window, cx))
         .map(|line| line_width(&line))
         .fold(0., f32::max);
-    let menu = blocks.iter().any(|block| block.links.iter().any(Option::is_some));
+    let menu = fix.is_some() || blocks.iter().any(|block| block.links.iter().any(Option::is_some));
+    let row = fix.filter(|_| shows_fix).map(|fix| layout_row(fix, highlighted, window, cx));
+    let bottom = match &row {
+        Some(row) if !row.highlighted && blocks.len() > 1 => BOTTOM_OVER_FIX_SEPARATED,
+        Some(row) if !row.highlighted => BOTTOM_OVER_FIX,
+        _ => PADDING_Y,
+    };
     let text_width = widest.ceil().min(MAX_WIDTH - LEFT - RIGHT - side_width(menu));
     let mut y = 0.;
     for (index, block) in blocks.iter_mut().enumerate() {
@@ -150,13 +258,33 @@ fn layout(message: &str, window: &Window, cx: &App) -> Message {
         y += wrapped_text::height(&wrapped_text::layout(&block.runs, text_width, font_size, true, window, cx));
     }
     let line = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx).line_height();
-    Message { blocks, text_width, height: y.max(f32::from(line)) + 2. * PADDING_Y, menu }
+    Message { blocks, text_width, height: PADDING_Y + y.max(f32::from(line)) + bottom, menu, row }
 }
 
 impl Message {
     fn width(&self) -> f32 {
-        self.text_width + LEFT + RIGHT + side_width(self.menu)
+        let row = self.row.as_ref().map_or(0., |row| row.width);
+        (self.text_width + LEFT + RIGHT + side_width(self.menu)).max(row)
     }
+
+    /// With its quick fix.
+    fn full_height(&self) -> f32 {
+        self.height + self.row.as_ref().map_or(0., |row| row.height)
+    }
+}
+
+/// The texts and the shortcut of `DaemonBundle` and `IdeActions`.
+const MORE_ACTIONS: &str = "More actions\u{2026}";
+const LOADING: &str = "Loading actions\u{2026}";
+const SHOW_FIXES: &str = "Show Quick-Fixes";
+const SHOW_DESCRIPTION: &str = "Show Inspection Description";
+pub const SHOW_ACTIONS: &str = "ShowIntentionActions";
+const SHOW_ERROR_DESCRIPTION: &str = "ShowErrorDescription";
+
+/// `UIUtil.getToolTipActionBackground`.
+fn action_background(cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    theme.color_or("ToolTip.Actions.background", if theme.is_dark() { 0x43474A } else { 0xEBEBEB })
 }
 
 /// The line over documentation under a message (`DocumentationPopupUI.jointHover`).
@@ -164,11 +292,12 @@ const JOINT_BORDER: f32 = 1.;
 
 /// Lays out the parts one over the other, as wide as the wider (`CombinedPopupLayout`).
 fn combined(contents: &Contents, window: &Window, cx: &App) -> (Option<Message>, Option<PlacedPane>, gpui::Size<f32>) {
-    let message = contents.message.map(|message| layout(message, window, cx));
-    let theme = cx.theme();
+    let message = contents.message.map(|message| {
+        // `EditorHoverInfo`: the quick fix has a background where no documentation follows.
+        layout(message, contents.fix, contents.shows_fix, contents.documentation.is_none(), window, cx)
+    });
     let background = match message {
-        // `UIUtil.getToolTipActionBackground`.
-        Some(_) => theme.color_or("ToolTip.Actions.background", if theme.is_dark() { 0x43474A } else { 0xEBEBEB }),
+        Some(_) => action_background(cx),
         None => documentation_pane::background(cx),
     };
     let pane = contents.documentation.map(|(documentation, highlighter)| {
@@ -176,7 +305,7 @@ fn combined(contents: &Contents, window: &Window, cx: &App) -> (Option<Message>,
     });
     let width = message.as_ref().map_or(0., Message::width).max(pane.as_ref().map_or(0., DocumentationPane::preferred_width));
     let pane = pane.map(|pane| pane.place(width, window, cx));
-    let message_height = message.as_ref().map_or(0., |message| message.height);
+    let message_height = message.as_ref().map_or(0., Message::full_height);
     let joint = if message.is_some() && pane.is_some() { JOINT_BORDER } else { 0. };
     let height = message_height + joint + pane.as_ref().map_or(0., |pane| pane.height);
     (message, pane, size(width, height))
@@ -222,12 +351,16 @@ pub fn show(
         window_background: gpui::WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
+    let (has_fix, shows_fix) = (contents.fix.is_some(), contents.shows_fix);
     let slot = Rc::new(RefCell::new(Slot { window: None, closed: false }));
     let task = cx.open_window(options, move |window, cx| {
         popup_window::configure(window, PopupCornerType::RoundedWindow, popup_window::root_border(cx), cx);
         popup_window::make_unfocusable(window);
         let documentation = pane.map(|pane| (pane, PaneScroll::new(cx)));
-        cx.new(|_| HighlightHoverPopup { message, documentation, on_event })
+        cx.new(|cx| {
+            cx.on_release(|this: &mut HighlightHoverPopup, cx| this.close_menu(cx)).detach();
+            HighlightHoverPopup { message, documentation, has_fix, shows_fix, menu: None, on_event }
+        })
     });
     let shown = slot.clone();
     cx.spawn(async move |cx| {
@@ -235,7 +368,7 @@ pub fn show(
         if shown.borrow().closed {
             cx.update(|cx| drop(window.update(cx, |_, window, _| window.remove_window())));
         } else {
-            shown.borrow_mut().window = Some(window.into());
+            shown.borrow_mut().window = Some(window);
         }
     })
     .detach();
@@ -243,7 +376,73 @@ pub fn show(
 }
 
 impl HighlightHoverPopup {
-    fn render_message(&self, message: &Message, open: &OpenLink, cx: &App) -> gpui::Div {
+    fn close_menu(&mut self, cx: &mut App) {
+        if let Some((list, _)) = self.menu.take() {
+            list.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
+        }
+    }
+
+    /// `SettingsActionGroup`'s popup, under its button. The focus stays
+    /// where it is, and the keys come through [`ShownPopup::key`].
+    fn show_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let toggle = |id: &'static str, text, on, enabled| {
+            let item = ListItem::new(id, text).enabled(enabled);
+            if on { item.checked() } else { item }
+        };
+        // Servers have no inspection descriptions.
+        let description = toggle(SHOW_ERROR_DESCRIPTION, SHOW_DESCRIPTION, false, false);
+        let entries = vec![
+            ListEntry::Item(toggle(SHOW_FIXES, SHOW_FIXES, self.shows_fix, self.has_fix)),
+            ListEntry::Item(ListItem { shortcut: ActionShortcuts::text(SHOW_ERROR_DESCRIPTION, cx), ..description }),
+        ];
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let this = cx.weak_entity();
+        let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
+            let update = this.update(cx, |this, cx| {
+                this.menu = None;
+                cx.notify();
+                (chosen.as_deref() == Some(SHOW_FIXES)).then(|| (this.on_event.clone(), !this.shows_fix))
+            });
+            if let Ok(Some((on_event, shows))) = update {
+                on_event(PopupEvent::ShowFixes(shows), cx);
+            }
+        };
+        let shown = PopupWindow::open_unfocused(list.clone(), window.bounds().origin + at, window, on_close, cx);
+        self.menu = Some((list, shown));
+    }
+
+    fn render_row(&self, row: &FixRow, cx: &App) -> gpui::Div {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, row.font_size, gpui::FontWeight::NORMAL, cx);
+        let hint_color = theme.color_or("ToolTip.Actions.infoForeground", if theme.is_dark() { 0x919191 } else { 0x99A4AD });
+        let label = |text: SharedString, x: f32| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(FIX_TOP) + metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .font(crate::fonts::ui_font(&theme.ui_font_family))
+                .text_size(row.font_size)
+                .text_color(hint_color)
+                .child(text)
+        };
+        let link = |id: &'static str, text: SharedString, x: f32, event: PopupEvent| {
+            let on_event = self.on_event.clone();
+            let link = HyperlinkLabel::new(id, text).font_size(row.font_size).text_offset(0.);
+            div().absolute().left(px(x)).top(px(FIX_TOP)).child(link.on_click(move |_, _, cx| on_event(event, cx)))
+        };
+        let content = div().relative().w_full().h(px(row.height)).when(row.highlighted, |content| content.bg(action_background(cx)));
+        let Some(fix) = row.fix.clone() else { return content.child(label(LOADING.into(), LEFT)) };
+        let [shortcut, more, more_shortcut] = row.places;
+        content
+            .child(link("fix", fix, LEFT, PopupEvent::RunFix).w(px(row.fix_width)).overflow_hidden())
+            .child(label(row.shortcut.clone(), shortcut))
+            .child(link("more-actions", MORE_ACTIONS.into(), more, PopupEvent::ShowActions))
+            .child(label(row.more_shortcut.clone(), more_shortcut))
+    }
+
+    fn render_message(&self, message: &Message, open: &OpenLink, cx: &Context<Self>) -> gpui::Div {
         let theme = cx.theme();
         let (font_size, separator) =
             (theme.ui_font_size, theme.color_or("ToolTip.separatorColor", if theme.is_dark() { 0x545658 } else { 0xD1D1D1 }));
@@ -264,14 +463,21 @@ impl HighlightHoverPopup {
                 })
             }));
         let menu = message.menu.then(|| {
-            // Its menu: quick fixes, and an inspection's description, which a server's problem has not.
             let button = crate::ActionButton::new("tooltip-settings", "expui/general/moreVertical.svg").size(px(MENU_BUTTON));
-            div().absolute().top(px(MENU_BUTTON_PADDING)).right(px(MENU_BUTTON_PADDING)).size(px(MENU_BUTTON)).child(button).unported()
+            let this = cx.weak_entity();
+            let button = button.on_click_bounds(move |bounds, window, cx| {
+                // `AbstractPopup.defaultPointUnderneathOf`.
+                let at = point(bounds.left() + px(2.), bounds.bottom());
+                this.update(cx, |this, cx| this.show_menu(at, window, cx)).ok();
+            });
+            div().absolute().top(px(MENU_BUTTON_PADDING)).right(px(MENU_BUTTON_PADDING)).size(px(MENU_BUTTON)).child(button)
         });
         // `HintHint.Status.Info`.
         let background =
             theme.color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 });
-        div().relative().w_full().h(px(message.height)).bg(background).child(content).children(menu)
+        let row =
+            message.row.as_ref().map(|row| div().absolute().left_0().top(px(message.height)).w_full().child(self.render_row(row, cx)));
+        div().relative().w_full().h(px(message.full_height())).bg(background).child(content).children(row).children(menu)
     }
 }
 
@@ -291,7 +497,11 @@ impl Render for HighlightHoverPopup {
         let documentation = self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, cx));
         let content = div().relative().size_full().flex().flex_col().children(message).children(line).children(documentation);
         let on_event = self.on_event.clone();
-        let pressed = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| on_event(PopupEvent::Pressed, cx);
+        let this = cx.weak_entity();
+        let pressed = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.close_menu(cx)).ok();
+            on_event(PopupEvent::Pressed, cx);
+        };
         div()
             .size_full()
             .relative()

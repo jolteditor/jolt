@@ -317,6 +317,11 @@ pub struct ListStyle {
     /// field. Its rows are a `listCellRenderer`'s: only a row with an icon keeps room for it, and a text is
     /// as wide as its `TextLayout`, rounded up (`SimpleColoredComponent`).
     pub combo_box: bool,
+    /// Typing filters the items ([`ListPopup::with_speed_search`]).
+    pub speed_search: bool,
+    /// The action whose shortcut also chooses the selected item (`IntentionHintComponent`'s
+    /// `activateSelectedElement`).
+    pub choosing_action: Option<&'static str>,
     /// A key context of the popup's own besides `ListPopup`, where its owner binds keymap actions
     /// it registers on the popup (`registerCustomShortcutSet` on its content).
     pub key_context: Option<&'static str>,
@@ -1016,6 +1021,12 @@ impl ListPopup {
     /// Handles a key, its own or one its owner keeps the focus for (`PopupDispatcher`); whether it
     /// took it.
     pub fn key(&mut self, keystroke: &gpui::Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.style.choosing_action.is_some_and(|id| crate::popup_menu::ActionKeystrokes::matches(id, keystroke, cx)) {
+            if let Some(index) = self.selected {
+                self.choose(index, cx);
+            }
+            return true;
+        }
         // `SpeedSearch.processKeyEvent`: a typed character extends the pattern, Backspace
         // shortens it, and Escape clears it before it closes the popup (`goBack`).
         if self.speed_search.is_some() {
@@ -1550,7 +1561,12 @@ impl Render for ListPopup {
                         }))
                         .children(item.shortcut.clone().map(|shortcut| {
                             let shortcut_width = f32::from(java_string_width(&shortcut, &font, font_size, window));
-                            let color = if selected { selected_shortcut_color } else { shortcut_color };
+                            // A disabled label's color (`myShortcutLabel.setEnabled`).
+                            let color = match (item.enabled, selected) {
+                                (false, _) => disabled,
+                                (true, true) => selected_shortcut_color,
+                                (true, false) => shortcut_color,
+                            };
                             text(shortcut, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut_width, color)
                         }))
                         // `myNextStepLabel`: the arrow at the content's end, which a row with a

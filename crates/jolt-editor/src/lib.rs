@@ -23,6 +23,7 @@ pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
+pub use editor::context_actions::{ActionProvider, ActionRequest, ContextAction, ShowQuickFixes};
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};

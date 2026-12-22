@@ -25,12 +25,14 @@ pub struct Highlighting<T> {
 pub(crate) struct OpenDocument {
     pub text: Rope,
     pub version: i32,
+    /// The version last saved, if any.
+    pub saved_version: Option<i32>,
     pub diagnostics: Vec<Highlighting<Diagnostic>>,
 }
 
 impl OpenDocument {
     pub fn new(text: Rope) -> Self {
-        Self { text, version: 0, diagnostics: Vec::new() }
+        Self { text, version: 0, saved_version: Some(0), diagnostics: Vec::new() }
     }
 
     /// Replaces `range` with `text`, and returns the change to send.

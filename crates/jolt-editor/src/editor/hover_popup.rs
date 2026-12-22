@@ -9,18 +9,20 @@
 //! what is there.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jolt_ui::documentation_pane::Documentation;
-use jolt_ui::highlight_hover_popup::{self, Contents, MouseMovementTracker, PopupEvent, ShownPopup};
+use jolt_ui::highlight_hover_popup::{self, Contents, Fix, MouseMovementTracker, PopupEvent, SHOW_ACTIONS, ShownPopup};
+use jolt_ui::popup_menu::ActionKeystrokes;
 
+use super::context_actions::{ContextAction, ShowQuickFixes};
 use super::*;
 
 /// `EditorSettingsExternalizable.TOOLTIPS_DELAY_RANGE`'s initial value.
 const TOOLTIPS_DELAY: Duration = Duration::from_millis(500);
 /// How long the mouse rests before the documentation is asked for, within that delay.
 const REQUEST_DELAY: Duration = Duration::from_millis(100);
-/// How long a problem's message then waits for the documentation (`DEFAULT_UI_RESPONSE_TIMEOUT`).
+/// How long a problem's message then waits for the documentation and its quick fix (`DEFAULT_UI_RESPONSE_TIMEOUT`).
 const DOCUMENTATION_WAIT: Duration = Duration::from_millis(300);
 
 /// The documentation of the text in `range`.
@@ -55,9 +57,47 @@ struct Pending {
 
 type Problem = (Range<usize>, SharedString);
 
+/// The first quick fix of the problem shown.
+#[derive(Default)]
+enum FirstFix {
+    #[default]
+    None,
+    Loading(gpui::Task<Option<ContextAction>>),
+    Found(ContextAction),
+}
+
+impl FirstFix {
+    fn of(found: Option<ContextAction>) -> Self {
+        found.map_or(Self::None, Self::Found)
+    }
+
+    /// Waits for it, but not for long.
+    async fn within(asked: Option<gpui::Task<Option<ContextAction>>>, wait: Duration, executor: &gpui::BackgroundExecutor) -> Self {
+        let Some(mut asked) = asked else { return Self::None };
+        match gpui::FutureExt::with_timeout(&mut asked, wait, executor).await {
+            Ok(found) => Self::of(found),
+            Err(_) => Self::Loading(asked),
+        }
+    }
+}
+
+/// What a popup is for.
+struct Hover {
+    offset: usize,
+    documentation: Option<HoverDocumentation>,
+    fix: FirstFix,
+    /// Moving the mouse leaves it.
+    keep: bool,
+}
+
 /// `HoverPopupContext` with its popup.
 struct Current {
     popup: ShownPopup,
+    offset: usize,
+    documentation: Option<HoverDocumentation>,
+    fix: Option<ContextAction>,
+    /// Shows the fix once it is found.
+    _loading: Option<gpui::Task<()>>,
     problem: Option<Problem>,
     /// The text it is for.
     element: Range<usize>,
@@ -112,18 +152,17 @@ impl Editor {
             let executor = cx.background_executor().clone();
             executor.timer(REQUEST_DELAY).await;
             let asked = cx.update(|_, cx| provider.and_then(|provider| provider(offset, cx))).ok().flatten();
+            let fix = this.update(cx, |this, cx| this.first_fix(offset, cx)).ok().flatten();
             executor.timer(TOOLTIPS_DELAY - REQUEST_DELAY).await;
-            let show = |documentation, cx: &mut gpui::AsyncWindowContext| {
-                this.update_in(cx, |this, window, cx| this.show_hover(offset, documentation, false, window, cx)).ok();
+            let waiting = Instant::now();
+            let documentation = match asked {
+                Some(asked) if problem.is_none() => asked.await,
+                Some(asked) => gpui::FutureExt::with_timeout(asked, DOCUMENTATION_WAIT, &executor).await.ok().flatten(),
+                None => None,
             };
-            let Some(asked) = asked else { return show(None, cx) };
-            if problem.is_none() {
-                return show(asked.await, cx);
-            }
-            match gpui::FutureExt::with_timeout(asked, DOCUMENTATION_WAIT, &executor).await {
-                Ok(documentation) => show(documentation, cx),
-                Err(_) => show(None, cx),
-            }
+            let fix = FirstFix::within(fix, DOCUMENTATION_WAIT.saturating_sub(waiting.elapsed()), &executor).await;
+            let hover = Hover { offset, documentation, fix, keep: false };
+            this.update_in(cx, |this, window, cx| this.show_hover(hover, window, cx)).ok();
         });
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| drop(this.update(cx, |this, _| this.hover.pending = None)));
@@ -194,17 +233,10 @@ impl Editor {
         left + x_for_column(document, position.line, position.column, &metrics, font, size, window)
     }
 
-    /// `showInfoTooltip`: shows the problem at `offset` and the documentation, `keep`ing them as the
-    /// mouse moves.
-    fn show_hover(
-        &mut self,
-        offset: usize,
-        documentation: Option<HoverDocumentation>,
-        keep: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// `showInfoTooltip`: shows the problem at an offset, its quick fix and the documentation.
+    fn show_hover(&mut self, hover: Hover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
+        let Hover { offset, documentation, fix, keep } = hover;
         let problem = self.problem_at(offset);
         if problem.is_none() && documentation.is_none() {
             return;
@@ -228,17 +260,21 @@ impl Editor {
             at = point(left + (bounds.right() - left) / 3., bounds.origin.y + bounds.size.height / 2.);
         }
         let this = cx.weak_entity();
+        let owner = window.window_handle();
         let on_event = Rc::new(move |event, cx: &mut App| {
-            let update = this.update(cx, |this, cx| match (event, &mut this.hover.current) {
-                // `myKeepPopupOnMouseMove`.
-                (PopupEvent::Pressed, Some(current)) => current.keep = true,
-                (PopupEvent::Pressed, None) => {}
-                (PopupEvent::LinkOpened, _) => this.close_hover(cx),
-            });
-            update.ok();
+            let this = this.clone();
+            // Once the popup's own window is done with the event.
+            cx.defer(move |cx| drop(owner.update(cx, |_, window, cx| this.update(cx, |this, cx| this.on_popup_event(event, window, cx)))));
         });
+        let shown_fix = match &fix {
+            FirstFix::None => None,
+            FirstFix::Loading(_) => Some(Fix::Loading),
+            FirstFix::Found(action) => Some(Fix::Found(action.text.clone())),
+        };
         let contents = Contents {
             message: problem.as_ref().map(|problem| problem.1.as_ref()),
+            fix: shown_fix.as_ref(),
+            shows_fix: ShowQuickFixes::get(cx),
             documentation: documentation
                 .as_ref()
                 .map(|found| (&found.documentation, highlighting::code_spans as highlight_hover_popup::Highlight)),
@@ -247,7 +283,18 @@ impl Editor {
         self.hover.tracker.reset();
         // Any key (`MyActionListener`, `beforeEditorTyping`, Escape) and another window taking the focus.
         let this = cx.weak_entity();
-        let keys = cx.intercept_keystrokes(move |_, _, cx| drop(this.update(cx, |this, cx| this.close_hover(cx))));
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = this.update(cx, |this, cx| {
+                let handled = window.window_handle() == owner && this.on_popup_key(&event.keystroke, window, cx);
+                if !handled {
+                    this.close_hover(cx);
+                }
+                handled
+            });
+            if handled.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_hover(cx);
@@ -258,8 +305,104 @@ impl Editor {
                 current.popup.close(cx);
             }
         });
-        self.hover.current = Some(Current { popup, problem, element, keep, scroll: self.scroll, _closing: vec![keys, activation, blur] });
+        let (fix, loading) = match fix {
+            FirstFix::None => (None, None),
+            FirstFix::Found(action) => (Some(action), None),
+            FirstFix::Loading(asked) => {
+                let show = cx.spawn_in(window, async move |this, cx| {
+                    let found = asked.await;
+                    // The popup owns this task: what replaces the popup starts once it is done.
+                    this.update_in(cx, |_, window, cx| {
+                        cx.defer_in(window, |this, window, cx| this.reload_hover(FirstFix::of(found), window, cx));
+                    })
+                    .ok();
+                });
+                (None, Some(show))
+            }
+        };
+        self.hover.current = Some(Current {
+            popup,
+            offset,
+            documentation,
+            fix,
+            _loading: loading,
+            problem,
+            element,
+            keep,
+            scroll: self.scroll,
+            _closing: vec![keys, activation, blur],
+        });
         cx.notify();
+    }
+
+    /// `TooltipReloader.reload`: shows the popup anew with this fix.
+    fn reload_hover(&mut self, fix: FirstFix, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Current { popup, offset, documentation, keep, .. }) = self.hover.current.take() {
+            self.show_hover(Hover { offset, documentation, fix, keep }, window, cx);
+            popup.close(cx);
+        }
+    }
+
+    fn on_popup_event(&mut self, event: PopupEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // `myKeepPopupOnMouseMove`.
+            PopupEvent::Pressed => {
+                if let Some(current) = &mut self.hover.current {
+                    current.keep = true;
+                }
+            }
+            PopupEvent::LinkOpened => self.close_hover(cx),
+            PopupEvent::RunFix => self.run_first_fix(window, cx),
+            PopupEvent::ShowActions => self.show_actions_of_problem(window, cx),
+            PopupEvent::ShowFixes(shown) => {
+                ShowQuickFixes::set(shown, cx);
+                let Some(current) = &mut self.hover.current else { return };
+                let (offset, fix) = (current.offset, current.fix.take());
+                let fix = match fix {
+                    Some(fix) => FirstFix::Found(fix),
+                    None => self.first_fix(offset, cx).map_or(FirstFix::None, FirstFix::Loading),
+                };
+                self.reload_hover(fix, window, cx);
+            }
+        }
+    }
+
+    /// The keys of the popup's menu, and its shortcuts while it shows a quick fix
+    /// (`runActionCustomShortcutSet`); whether `key` was one.
+    fn on_popup_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.hover.current.as_ref().is_some_and(|current| current.popup.key(key, cx)) {
+            return true;
+        }
+        if !ShowQuickFixes::get(cx) || self.hover.current.as_ref().is_none_or(|current| current.fix.is_none()) {
+            return false;
+        }
+        let alt_shift = gpui::Modifiers { alt: true, shift: true, ..Default::default() };
+        if key.key == "enter" && key.modifiers == alt_shift {
+            self.run_first_fix(window, cx);
+            true
+        } else if ActionKeystrokes::matches(SHOW_ACTIONS, key, cx) {
+            self.show_actions_of_problem(window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn run_first_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.hover.current.take() else { return };
+        current.popup.close(cx);
+        let (Some((range, _)), Some(fix)) = (current.problem, current.fix) else { return };
+        self.go_to_problem(&range, cx);
+        // It may change this editor.
+        window.defer(cx, move |window, cx| (fix.run)(window, cx));
+    }
+
+    fn show_actions_of_problem(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.hover.current.take() else { return };
+        current.popup.close(cx);
+        if let Some((range, _)) = current.problem {
+            self.show_all_actions(&range, window, cx);
+        }
     }
 
     /// `HoverPopupContext.getPopupPosition`: at the offset, on the problem's last line, or on the line
@@ -283,7 +426,16 @@ impl Editor {
     /// `ShowErrorDescriptionAction`: the problem at the caret.
     pub(super) fn show_error_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.pending = None;
-        self.show_hover(self.caret_offset(), None, true, window, cx);
+        let offset = self.caret_offset();
+        let hover = move |fix| Hover { offset, documentation: None, fix, keep: true };
+        let Some(asked) = self.first_fix(offset, cx) else { return self.show_hover(hover(FirstFix::None), window, cx) };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let fix = FirstFix::within(Some(asked), DOCUMENTATION_WAIT, &cx.background_executor().clone()).await;
+            this.update_in(cx, |this, window, cx| this.show_hover(hover(fix), window, cx)).ok();
+        });
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |_, _, cx| drop(this.update(cx, |this, _| this.hover.pending = None)));
+        self.hover.pending = Some(Pending { element: offset..offset, _task: task, _keys: keys });
     }
 
     /// `closeHint`.
