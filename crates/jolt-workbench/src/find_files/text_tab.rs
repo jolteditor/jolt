@@ -84,7 +84,7 @@ impl SearchSource {
     pub fn list(&self, scope: usize) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
         let (files, root) = (self.files(scope), self.root.clone());
         move || {
-            let mut list = files.list(&root);
+            let mut list = files.list(&root, &root);
             list.sort();
             list.dedup();
             list

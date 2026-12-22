@@ -315,7 +315,10 @@ enum Files {
 }
 
 impl Files {
-    fn list(&self, root: &std::path::Path) -> Vec<PathBuf> {
+    /// `project` is the project's folder, whose excluded folders are in no scope (IntelliJ doesn't
+    /// index them), but for a directory scope in one.
+    fn list(&self, root: &std::path::Path, project: &std::path::Path) -> Vec<PathBuf> {
+        let excluded = || crate::project_view::exclusions(project);
         match self {
             Self::These(files) => return files.clone(),
             Self::ChangedLines(Some(file)) => return vec![file.clone()],
@@ -326,16 +329,17 @@ impl Files {
                 return files.filter(|file| file.starts_with(root) && file.is_file()).collect();
             }
             Self::Tracked => {
-                return crate::search_everywhere::tracked_files(root).into_iter().map(|path| root.join(path)).collect();
+                let excluded = excluded();
+                let files = crate::search_everywhere::tracked_files(root).into_iter().map(|path| root.join(path));
+                return files.filter(|path| !excluded.is_excluded(path, false)).collect();
             }
             Self::Everything => {
                 // The walk leaves hidden folders out, and the project's files may be in one.
                 let hidden = |path: &String| path.split('/').any(|part| part.starts_with('.'));
-                // Excluded folders are in no scope: IntelliJ doesn't index them.
-                let excluded = crate::project_view::excluded(root);
-                let mut files = crate::parallel::walk_files(root, &excluded);
+                let excluded = excluded();
+                let mut files = crate::parallel::walk_files(root, Some(&excluded));
                 let project = crate::search_everywhere::project_files(root).into_iter().filter(hidden).map(|path| root.join(path));
-                files.extend(project.filter(|path| !is_excluded(path, &excluded)));
+                files.extend(project.filter(|path| !excluded.is_excluded(path, false)));
                 return files;
             }
             _ => {}
@@ -349,9 +353,9 @@ impl Files {
             files = crate::search_everywhere::folder_files(root);
         }
         let mut files: Vec<PathBuf> = files.into_iter().map(|path| root.join(path)).collect();
-        if *self == Self::Project {
-            let excluded = crate::project_view::excluded(root);
-            files.retain(|path| !is_excluded(path, &excluded));
+        let excluded = excluded();
+        if !excluded.is_excluded(root, true) {
+            files.retain(|path| !excluded.is_excluded(path, false));
         }
         files
     }
@@ -364,10 +368,6 @@ impl Files {
             _ => listed.iter().any(|file| file == path),
         }
     }
-}
-
-fn is_excluded(path: &std::path::Path, excluded: &[PathBuf]) -> bool {
-    excluded.iter().any(|folder| path.starts_with(folder))
 }
 
 /// The lines of the file at `path` that differ from the last commit's, or none for a file Git
@@ -476,7 +476,7 @@ struct FileScan {
 
 impl FileScan {
     fn new(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, mask: &str) -> Self {
-        let mut scope = files.list(root);
+        let mut scope = files.list(root, project);
         scope.sort();
         scope.dedup();
         Self::over(root, project, open, files, &scope, mask)
@@ -485,7 +485,9 @@ impl FileScan {
     /// The scan of `scope`, the files of `files`, sorted and each once.
     fn over(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, scope: &[PathBuf], mask: &str) -> Self {
         let mut seen = std::collections::HashSet::new();
-        let first = open.iter().filter(|path| files.takes_open(path, root, scope) && seen.insert(*path)).cloned();
+        let excluded = matches!(files, Files::Project | Files::Everything).then(|| crate::project_view::exclusions(project));
+        let excluded = |path: &std::path::Path| excluded.as_ref().is_some_and(|excluded| excluded.is_excluded(path, false));
+        let first = open.iter().filter(|path| files.takes_open(path, root, scope) && !excluded(path) && seen.insert(*path)).cloned();
         let mut paths: Vec<PathBuf> = first.collect();
         paths.extend(scope.iter().filter(|path| !seen.contains(path)).cloned());
         let all = paths.clone();

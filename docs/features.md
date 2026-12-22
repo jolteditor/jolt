@@ -68,6 +68,26 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     islands only when the theme asks for them.
   - View > Appearance > Theme lists only the two Islands themes.
 
+#### Excluded folders
+
+- **Works:**
+  - What a `.analysisignore` file names, in any folder, or IntelliJ's default lines (`target`,
+    `node_modules`, `.venv`...) in a project without one, and the modules' `excludeFolder`s.
+  - No search looks in them, All Places included. The Directory scope does, for a folder in one.
+  - Mark Directory As, Mark File As: Excluded adds a line, and a new file gets the defaults first,
+    with the balloon. Cancel Exclusion selects the line, or takes out the `excludeFolder`.
+  - The Project view: the folder's icon, the mark on a file's, the rows' color, Excluded Files in
+    the options menu.
+- **Missing:**
+  - The settings page Default Exclusions; Cancel Exclusion is marked for a default line.
+  - Excluded for the project's own folder (it goes in the module's file).
+  - The banner over a `.analysisignore`, its highlighting, and the defaults for one made empty.
+  - The color of Non-Project Files on editor tabs and files outside the project.
+  - A change made outside Jolt shows once the Project view is refreshed.
+- **Checked** (against the reference build, dark): the menus' entries, the icons and the rows'
+  color. Cancelling and the new file's text in Jolt only.
+- **Differs:** names are compared regardless of case on macOS and Windows; IntelliJ asks the volume.
+
 #### Actions, menus and keymaps
 
 - **Works:**
@@ -85,7 +105,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     copied". Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
-  - Add to .gitignore, Mark Directory As and Checkout Revision are listed but marked.
+  - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu: no Recent Projects, Tool Windows or Status Bar Widgets groups, and no File > New.
   - Main menu shows actions IntelliJ hides there (Quick Documentation, Switcher fallbacks, Copy
     Paths, Copy as Plain or Rich Text, Extract/Introduce) and keeps texts `update` would change
@@ -611,7 +631,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search
-    ends. Jolt has no index, so listing the folder takes seconds when it holds millions of files.
+    ends. Jolt has no index, so listing a folder of millions of files takes seconds.
   - The file icons, as elsewhere.
 - **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
   history list against the reference, tooltips' texts and places.

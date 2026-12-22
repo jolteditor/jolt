@@ -10,6 +10,7 @@
 // - java/java-impl/src/com/intellij/ide/projectView/impl/nodes/PackageViewProjectNode.java
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/GroupByTypeComparator.java
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/nodes/PsiFileNode.kt
+// - platform/lang-impl/src/com/intellij/ide/projectView/actions/UnmarkRootAction.java
 
 use super::*;
 
@@ -55,7 +56,7 @@ pub(crate) enum Sort {
 pub(super) struct Model {
     pub pane: Pane,
     pub sources: Vec<(PathBuf, bool)>,
-    pub excluded: Vec<PathBuf>,
+    pub exclusions: std::sync::Arc<Exclusions>,
     pub paths: HashSet<PathBuf>,
     pub sort: Sort,
     pub mix_folders: bool,
@@ -67,34 +68,68 @@ pub(super) struct Model {
     pub rules: presentation::Rules,
 }
 
+/// The folder in the project a `sourceFolder` or an `excludeFolder` names.
+fn folder_of(node: &roxmltree::Node, root: &Path, dir: &Path) -> Option<PathBuf> {
+    let url = node.attribute("url")?.strip_prefix("file://")?;
+    // `PathMacroUtil.getModuleDir`: a module's file in `.idea` belongs to the folder around it.
+    let dir = if dir.file_name().is_some_and(|name| name == ".idea") { dir.parent()? } else { dir };
+    let path = PathBuf::from(url.replace("$MODULE_DIR$", &dir.to_string_lossy()).replace("$PROJECT_DIR$", &root.to_string_lossy()));
+    path.canonicalize().ok().filter(|path| path.starts_with(root))
+}
+
+/// The files that describe the project's modules.
+fn module_files(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = [root.to_owned(), root.join(".idea")].into_iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten());
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|file| file.extension().is_some_and(|ext| ext == "iml"))
+}
+
+/// `UnmarkRootAction.modifyRoots`: takes the folder's `excludeFolder` out of its module's file.
+pub(crate) fn remove_exclude_folder(root: &Path, folder: &Path) -> std::io::Result<()> {
+    for file in module_files(root) {
+        let xml = std::fs::read_to_string(&file)?;
+        if let Some(without) = without_exclude_folder(&xml, root, file.parent().unwrap(), folder) {
+            return std::fs::write(&file, without);
+        }
+    }
+    Ok(())
+}
+
+fn without_exclude_folder(xml: &str, root: &Path, dir: &Path, folder: &Path) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let node = doc.descendants().find(|n| n.has_tag_name("excludeFolder") && folder_of(n, root, dir).as_deref() == Some(folder))?;
+    let range = node.range();
+    // With its line's indent.
+    let before = xml[..range.start].trim_end();
+    let after = &xml[range.end..];
+    // An element left empty closes itself, as IntelliJ writes it.
+    match (before.strip_suffix('>'), after.trim_start().strip_prefix("</content>")) {
+        (Some(open), Some(rest)) if node.prev_sibling_element().is_none() => Some(format!("{open} />{rest}")),
+        _ => Some(format!("{before}{after}")),
+    }
+}
+
 impl Model {
     // ProjectProductionScope and TestsScope use indexed source roots. Until Jolt
     // has a module index, read local sourceFolder and excludeFolder declarations.
     pub fn read(root: &Path) -> Self {
         let mut model = Self::default();
-        for dir in [root.to_owned(), root.join(".idea")] {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let file = entry.path();
-                if file.extension().is_none_or(|ext| ext != "iml") || !entry.file_type().is_ok_and(|t| t.is_file()) {
-                    continue;
-                }
-                let Ok(xml) = std::fs::read_to_string(&file) else { continue };
-                model.add_module(root, file.parent().unwrap(), &xml);
-            }
+        let mut excluded = Vec::new();
+        for file in module_files(root) {
+            let Ok(xml) = std::fs::read_to_string(&file) else { continue };
+            model.add_module(root, file.parent().unwrap(), &xml, &mut excluded);
         }
+        model.exclusions = Exclusions::new(root, excluded).into();
         model
     }
-    fn add_module(&mut self, root: &Path, dir: &Path, xml: &str) {
+    fn add_module(&mut self, root: &Path, dir: &Path, xml: &str, excluded: &mut Vec<PathBuf>) {
         let Ok(doc) = roxmltree::Document::parse(xml) else { return };
         for n in doc.descendants().filter(|n| n.has_tag_name("sourceFolder") || n.has_tag_name("excludeFolder")) {
-            let Some(url) = n.attribute("url").and_then(|s| s.strip_prefix("file://")) else { continue };
-            let path = PathBuf::from(url.replace("$MODULE_DIR$", &dir.to_string_lossy()).replace("$PROJECT_DIR$", &root.to_string_lossy()));
-            let Ok(path) = path.canonicalize() else { continue };
-            if !path.starts_with(root) {
-                continue;
-            }
+            let Some(path) = folder_of(&n, root, dir) else { continue };
             if n.has_tag_name("excludeFolder") {
-                self.excluded.push(path)
+                excluded.push(path)
             } else {
                 self.sources.push((path, n.attribute("isTestSource") == Some("true") || n.attribute("type") == Some("java-test-resource")))
             }
@@ -102,7 +137,7 @@ impl Model {
     }
     pub fn accepts(&self, path: &Path, dir: bool) -> bool {
         if (self.hide_excluded || !matches!(self.pane, Pane::Project | Pane::Open | Pane::Changed | Pane::Scratches))
-            && self.excluded.iter().any(|e| path.starts_with(e))
+            && self.exclusions.is_excluded(path, dir)
         {
             return false;
         }
@@ -196,5 +231,20 @@ mod tests {
         assert!(m.accepts(Path::new("/p/src"), true));
         assert!(m.accepts(Path::new("/p/src/test/file"), false));
         assert!(!m.accepts(Path::new("/p/src/lib"), false));
+    }
+
+    #[test]
+    fn cancelling_takes_the_exclude_folder_out() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("jolt-iml-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let exclude = "      <excludeFolder url=\"file://$MODULE_DIR$/out\" />\n";
+        let content = |inside: &str| format!("<module>\n    <content url=\"file://$MODULE_DIR$\">\n{inside}    </content>\n</module>");
+        let source = "      <sourceFolder url=\"file://$MODULE_DIR$/src\" />\n";
+        let without = |inside: String| without_exclude_folder(&content(&inside), &root, &root, &root.join("out"));
+        assert_eq!(without(format!("{source}{exclude}")).unwrap(), content(source));
+        assert_eq!(without(exclude.into()).unwrap(), "<module>\n    <content url=\"file://$MODULE_DIR$\" />\n</module>");
+        assert_eq!(without(source.into()), None);
+        assert!(without_exclude_folder(&content(exclude), &root, &root.join(".idea"), &root.join("out")).is_some());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+use crate::analysis_ignore::{Exclusions, FILE_NAME, Rules};
 
 /// The items a thread takes at a time, between looks at whether the work is cancelled.
 const BATCH: usize = 64;
@@ -40,15 +42,16 @@ pub(crate) fn filter_map<T: Sync, R: Send>(items: &[T], cancel: &AtomicBool, f: 
     found.into_iter().map(|(_, found)| found).collect()
 }
 
-/// The files under `root`, sorted; hidden files and folders, links and the folders and files in
-/// `excluded` are left out.
-pub(crate) fn walk_files(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
+/// The files under `root`, sorted; hidden files and folders, links and what `exclusions` exclude
+/// are left out.
+pub(crate) fn walk_files(root: &Path, exclusions: Option<&Exclusions>) -> Vec<PathBuf> {
     /// The folders to read, and how many are being read, which may add some.
-    struct Queue {
-        folders: Vec<PathBuf>,
+    struct Queue<'a> {
+        /// With the rules of the folders they are in.
+        folders: Vec<(PathBuf, Option<Arc<Rules<'a>>>)>,
         reading: usize,
     }
-    let queue = Mutex::new(Queue { folders: vec![root.to_path_buf()], reading: 0 });
+    let queue = Mutex::new(Queue { folders: vec![(root.to_path_buf(), None)], reading: 0 });
     let changed = Condvar::new();
     let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let next = || {
@@ -66,18 +69,23 @@ pub(crate) fn walk_files(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
     };
     let work = || {
         let mut files = Vec::new();
-        while let Some(folder) = next() {
+        while let Some((folder, above)) = next() {
             let mut folders = Vec::new();
-            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let entries: Vec<_> = std::fs::read_dir(&folder).into_iter().flatten().flatten().collect();
+            let rules = exclusions.map(|exclusions| {
+                let has_file = || entries.iter().any(|entry| entry.file_name() == FILE_NAME);
+                Arc::new(above.map_or_else(|| exclusions.rules(&folder), |above| above.below(&folder, has_file())))
+            });
+            for entry in entries {
                 if entry.file_name().as_encoded_bytes().starts_with(b".") {
                     continue;
                 }
                 let Ok(kind) = entry.file_type() else { continue };
                 let path = entry.path();
-                if kind.is_symlink() || excluded.contains(&path) {
+                if kind.is_symlink() || rules.as_ref().is_some_and(|rules| rules.exclude(&path, kind.is_dir())) {
                     continue;
                 }
-                if kind.is_dir() { folders.push(path) } else { files.push(path) }
+                if kind.is_dir() { folders.push((path, rules.clone())) } else { files.push(path) }
             }
             let mut queue = lock();
             queue.folders.append(&mut folders);
@@ -119,8 +127,13 @@ mod tests {
         for file in ["one", "a/two", "a/b/c/three", ".four", ".hidden/five"] {
             std::fs::write(root.join(file), "").unwrap();
         }
-        assert_eq!(walk_files(&root, &[]), ["a/b/c/three", "a/two", "one"].map(|file| root.join(file)));
-        assert_eq!(walk_files(&root, &[root.join("a/b"), root.join("one")]), [root.join("a/two")]);
+        assert_eq!(walk_files(&root, None), ["a/b/c/three", "a/two", "one"].map(|file| root.join(file)));
+        let exclusions = Exclusions::new(&root, vec![root.join("a/b"), root.join("one")]);
+        assert_eq!(walk_files(&root, Some(&exclusions)), [root.join("a/two")]);
+        // A folder's own file adds to the ones above it.
+        std::fs::write(root.join("a/b/.analysisignore"), "/c/three\n").unwrap();
+        std::fs::write(root.join(".analysisignore"), "/a/two\n").unwrap();
+        assert_eq!(walk_files(&root, Some(&Exclusions::new(&root, Vec::new()))), [root.join("one")]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

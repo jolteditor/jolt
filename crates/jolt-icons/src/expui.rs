@@ -70,6 +70,7 @@ icons! {
         MODULE_8X8 = "expui/nodes/module8x8.svg",
         SOURCE_ROOT = "expui/nodes/sourceRoot.svg",
         EXCLUDE_ROOT = "expui/nodes/excludeRoot.svg",
+        EXCLUDED_FROM_COMPILE = "nodes/excludedFromCompile.svg",
     }
     file_types {
         TEXT = "expui/fileTypes/text.svg",

@@ -25,6 +25,7 @@
 //! between the stripes. With the Islands theme every area is a rounded "island" on the window
 //! background.
 
+use crate::analysis_ignore::Cancel;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -2151,6 +2152,7 @@ impl Workbench {
             is_project_root: false,
             active_editor: None,
             selection: Vec::new(),
+            exclusion: Default::default(),
         };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
@@ -2178,6 +2180,11 @@ impl Workbench {
         let staging = crate::VcsSettings::get(cx).staging_area;
         let mut context = FileContext::read(&path, annotated, staging);
         context.is_project_root = path == self.root;
+        let exclusions = crate::project_view::exclusions(&self.root);
+        context.exclusion = context_menus::Exclusion {
+            excluded: exclusions.is_excluded(&path, context.is_directory),
+            cancel: exclusions.cancel(&path, context.is_directory),
+        };
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
         let mut entries = context_menus::project_view_menu(&context, cx);
         self.present_fetch(&mut entries, cx);
@@ -2442,6 +2449,56 @@ impl Workbench {
         true
     }
 
+    /// `MarkExcludeRootAction`: a line for each selected file in the nearest `.analysisignore`.
+    fn mark_excluded(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.project_view.read(cx).selection(cx);
+        let paths = if selection.iter().any(|selected| selected == path) { selection } else { vec![path.to_owned()] };
+        for path in paths {
+            let exclusions = crate::project_view::exclusions(&self.root);
+            let Some((file, line)) = exclusions.line_for(&path, path.is_dir()) else {
+                log::warn!("{} can't be named in {}", path.display(), crate::analysis_ignore::FILE_NAME);
+                continue;
+            };
+            let edited =
+                self.editors.update(cx, |editors, cx| editors.rewrite(&file, |text| exclusions.appended(&file, text, &line), window, cx));
+            match edited {
+                Ok(true) => {
+                    let text = format!("Copied the default exclusions to {}.", crate::analysis_ignore::FILE_NAME);
+                    notify(
+                        window,
+                        Notification::new("Analysis ignore", "", text, jolt_ui::notification_balloon::NotificationType::Information),
+                        cx,
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => log::error!("cannot write {}: {error}", file.display()),
+            }
+        }
+        self.exclusions_changed(cx);
+    }
+
+    /// `UnmarkRootAction`: the module's folder is no longer excluded, or the line that excludes the
+    /// file is shown, selected, to be edited.
+    fn cancel_exclusion(&mut self, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
+        match &context.exclusion.cancel {
+            Some(Cancel::Module) => {
+                if let Err(error) = crate::project_view::remove_exclude_folder(&self.root, &context.path) {
+                    log::error!("cannot include {}: {error}", context.path.display());
+                }
+                self.exclusions_changed(cx);
+            }
+            Some(Cancel::Line(file, source)) => {
+                self.editors.update(cx, |editors, cx| editors.show_exclusion(file, source, window, cx));
+            }
+            Some(Cancel::Default(_)) | None => {}
+        }
+    }
+
+    fn exclusions_changed(&mut self, cx: &mut Context<Self>) {
+        self.project_view.update(cx, |view, cx| view.refresh(cx));
+        self.commit_view.update(cx, |view, cx| view.refresh(cx));
+    }
+
     /// Runs a file action from a popup menu.
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_operation(id, &context.path, window, cx) || self.perform_vcs_action(id, window, cx) {
@@ -2452,6 +2509,8 @@ impl Workbench {
                 self.editors.update(cx, |ed, cx| ed.find_in(Some(context.path.clone()), id == "ReplaceInPath", window, cx))
             }
             "OpenInRightSplit" => self.editors.update(cx, |area, cx| area.open_in_right_split(context.path.clone(), None, window, cx)),
+            "MarkExcludeRoot" => self.mark_excluded(&context.path, window, cx),
+            "UnmarkRoot" => self.cancel_exclusion(context, window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {

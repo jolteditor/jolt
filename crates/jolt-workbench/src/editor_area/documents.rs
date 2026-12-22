@@ -152,6 +152,47 @@ impl EditorArea {
         }
     }
 
+    /// Writes the file's text made anew from the text so far, none for a missing file, through its
+    /// document if it has one, saved at once. The second value of `text` is handed back.
+    pub(crate) fn rewrite(
+        &mut self,
+        path: &Path,
+        text: impl FnOnce(Option<&str>) -> (String, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<bool> {
+        if let Some(editor) = self.cached_editor(path) {
+            let doc = editor.read(cx).document().clone();
+            let before = doc.contents();
+            let (text, flag) = text(Some(&before));
+            // Added text leaves the caret where it is.
+            let (start, text) = text.strip_prefix(&*before).map_or((0, &*text), |added| (doc.len_chars(), added));
+            editor.update(cx, |editor, cx| editor.replace_text(start, doc.len_chars(), text, cx));
+            // Once the document has told of its change.
+            let path = path.to_owned();
+            cx.defer_in(window, move |this, window, cx| _ = this.save_document(&path, window, cx));
+            return Ok(flag);
+        }
+        let before = path.is_file().then(|| std::fs::read_to_string(path)).transpose()?;
+        let (text, flag) = text(before.as_deref());
+        std::fs::write(path, text)?;
+        Ok(flag)
+    }
+
+    /// `showLine`: opens the file with its line of `source` selected.
+    pub(crate) fn show_exclusion(&mut self, file: &Path, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_to(file.to_owned(), 0, true, window, cx);
+        let Some(editor) = self.cached_editor(file) else { return };
+        editor.update(cx, |editor, cx| {
+            let text = editor.document().contents();
+            if let Some(at) = crate::analysis_ignore::line_offset(&text, source) {
+                let start = text[..at].chars().count();
+                editor.move_caret_and_center(start, cx);
+                editor.select_range(start, start + source.chars().count(), cx);
+            }
+        });
+    }
+
     /// Makes Replace in Files' replacements in the files' documents, their editors left as they
     /// are and none opened (`ReplaceInProjectManager.replaceUsage`: `document.replaceString`).
     pub(crate) fn replace_in_files(&mut self, changes: &[crate::find_files::FileChange], window: &mut Window, cx: &mut Context<Self>) {

@@ -163,6 +163,8 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
 #[derive(IntoElement, Clone)]
 pub struct ColoredCell {
     icon: Option<SharedString>,
+    /// Drawn over the icon (`IconLayerProvider`).
+    icon_layer: Option<SharedString>,
     fragments: Vec<Fragment>,
     height: f32,
     /// `myIpad`'s left and right insets.
@@ -171,12 +173,18 @@ pub struct ColoredCell {
 
 impl ColoredCell {
     pub fn new(height: f32) -> Self {
-        Self { icon: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT) }
+        Self { icon: None, icon_layer: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT) }
     }
 
     /// `setIpad`: the room at the left and the right.
     pub fn ipad(mut self, left: f32, right: f32) -> Self {
         self.ipad = (left, right);
+        self
+    }
+
+    /// A mark over the icon (`IconLayerProvider.getLayerIcon`), as large as it.
+    pub fn icon_layer(mut self, path: impl Into<SharedString>) -> Self {
+        self.icon_layer = Some(path.into());
         self
     }
 
@@ -310,7 +318,12 @@ impl RenderOnce for ColoredCell {
         div()
             .relative()
             .size_full()
-            .when_some(self.icon, |cell, path| cell.child(div().absolute().left(px(self.ipad.0)).top(px(icon_y)).child(icon(path))))
+            .children(
+                self.icon
+                    .into_iter()
+                    .chain(self.icon_layer)
+                    .map(|path| div().absolute().left(px(self.ipad.0)).top(px(icon_y)).child(icon(path))),
+            )
             .child(place(fragments(first_pass, window, cx)))
             .children(highlights)
             .children(second_pass.map(|second| place(fragments(second, window, cx))))

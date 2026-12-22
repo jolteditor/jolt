@@ -13,6 +13,8 @@
 //! The Project tool window: a tree of the project's files.
 
 mod nesting_dialog;
+pub(crate) use scope::remove_exclude_folder;
+
 mod options;
 mod presentation;
 use presentation::Presentation;
@@ -26,6 +28,7 @@ pub(crate) use scope::{Pane, Sort};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::analysis_ignore::Exclusions;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
 use jolt_ui::ActiveTheme;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -72,9 +75,9 @@ impl Focusable for ProjectView {
     }
 }
 
-/// The project's excluded folders and files (`excludeFolder` in its modules' files).
-pub(crate) fn excluded(root: &Path) -> Vec<PathBuf> {
-    Model::read(root).excluded
+/// What the project excludes, read again.
+pub(crate) fn exclusions(root: &Path) -> std::sync::Arc<Exclusions> {
+    Model::read(root).exclusions
 }
 
 impl ProjectView {
@@ -103,6 +106,15 @@ impl ProjectView {
             tree.set_search_text(move |p| names.borrow().name(p));
             let nesting = rows.clone();
             tree.set_actionable_branches(move |p| nesting.borrow().files_with_children.contains(p));
+            // The file color of the scope Non-Project Files, which excluded files are in
+            // (`NonProjectFilesScope.getDefaultColorName`, `FileColorManagerImpl.ourDefaultColors`).
+            let excluded = rows.clone();
+            tree.set_row_background(move |path, cx| {
+                let rows = excluded.borrow();
+                let theme = cx.theme();
+                let color = || theme.color_or("FileColor.Yellow", if theme.is_dark() { 0x4F4B41 } else { 0xFFFFE4 });
+                rows.exclusions.is_excluded(path, path.is_dir()).then(color)
+            });
             let rows = rows.clone();
             let root = root.clone();
             tree.set_cell_width(move |row, window, cx| {
@@ -423,6 +435,9 @@ impl ProjectView {
     /// The tree's structure: the project's folder, and the children of the expanded folders.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.expansion = None;
+        // The files that name exclusions may have changed.
+        self.model.exclusions = exclusions(&self.root);
+        let exclusions = self.model.exclusions.clone();
         self.tree.update(cx, |tree, cx| {
             let root = self.tree_root();
             let empty = match self.pane() {
@@ -442,6 +457,7 @@ impl ProjectView {
                 expanded.insert(parent.clone());
             }
             let compacted = selected.and_then(|p| rows.compacted.get(&p).cloned());
+            rows.exclusions = exclusions;
             *self.rows.borrow_mut() = rows;
             if &expanded != tree.expanded() {
                 tree.set_expanded_set(expanded, cx);
@@ -484,10 +500,14 @@ fn project_cell(
         rows.name(&row.id)
     };
     let file = row.leaf || rows.files_with_children.contains(&row.id);
+    let excluded = height != 0. && !is_root && rows.exclusions.is_excluded(&row.id, !file);
     let node_icon = if row.id.as_os_str().is_empty() {
         "expui/fileTypes/scratches.svg"
     } else if is_root {
         nodes::MODULE
+    } else if !file && excluded {
+        // `SourceRootIconProvider.getIconIfExcluded`.
+        nodes::EXCLUDE_ROOT
     } else if !file {
         nodes::FOLDER
     } else if height == 0. {
@@ -497,7 +517,11 @@ fn project_cell(
     } else {
         file_icon_for(&row.id)
     };
-    let cell = ColoredCell::new(height).icon(node_icon);
+    let mut cell = ColoredCell::new(height).icon(node_icon);
+    // `calcFileLayerIcon`: a mark on an excluded file, unless its folder shows it.
+    if excluded && file && !row.id.parent().is_some_and(|parent| rows.exclusions.is_excluded(parent, true)) {
+        cell = cell.icon_layer(nodes::EXCLUDED_FROM_COMPILE);
+    }
     if is_root {
         cell.append(Fragment::bold(name, foreground)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
     } else {
@@ -592,7 +616,7 @@ pub fn file_icon(name: &str) -> &'static str {
     let extension = lower.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     match (lower.as_str(), extension) {
         // Ignore files have the "ignored" file type; Cargo.lock is TOML.
-        (".gitignore" | ".ignore" | ".dockerignore", _) => file_types::IGNORED,
+        (".gitignore" | ".ignore" | ".dockerignore" | ".analysisignore", _) => file_types::IGNORED,
         ("cargo.lock", _) | (_, "toml") => file_types::TOML,
         (_, "md") => file_types::MARKDOWN,
         (_, "json") => file_types::JSON,

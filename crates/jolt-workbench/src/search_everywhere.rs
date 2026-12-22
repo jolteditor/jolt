@@ -1352,7 +1352,7 @@ pub(crate) fn tracked_files(root: &std::path::Path) -> Vec<String> {
 
 /// Every file under `root` but those in hidden folders.
 pub(crate) fn folder_files(root: &std::path::Path) -> Vec<String> {
-    let files = crate::parallel::walk_files(root, &[]);
+    let files = crate::parallel::walk_files(root, None);
     files.iter().filter_map(|path| path.strip_prefix(root).ok()).map(|path| path.to_string_lossy().replace('\\', "/")).collect()
 }
 

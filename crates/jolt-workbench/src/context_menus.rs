@@ -29,6 +29,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::analysis_ignore::Cancel;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
 use jolt_ui::input_popup::InputMessage;
@@ -48,6 +49,15 @@ pub(crate) struct FileContext {
     pub active_editor: Option<PathBuf>,
     /// All the selected files (`VIRTUAL_FILE_ARRAY`) when there are more than `path`.
     pub selection: Vec<PathBuf>,
+    /// What excludes the file, in the Project view.
+    pub exclusion: Exclusion,
+}
+
+/// `MarkRootActionBase.RootsSelection`, of what is excluded.
+#[derive(Clone, Default)]
+pub(crate) struct Exclusion {
+    pub excluded: bool,
+    pub cancel: Option<Cancel>,
 }
 
 /// The file's repository and its state there.
@@ -98,7 +108,16 @@ impl FileContext {
                 relative,
             }
         });
-        Self { path: path.to_path_buf(), is_directory, vcs, annotated, is_project_root: false, active_editor: None, selection: Vec::new() }
+        Self {
+            path: path.to_path_buf(),
+            is_directory,
+            vcs,
+            annotated,
+            is_project_root: false,
+            active_editor: None,
+            selection: Vec::new(),
+            exclusion: Default::default(),
+        }
     }
 
     fn is_file(&self) -> bool {
@@ -216,18 +235,31 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "MarkRootGroup" => {
             item.text = if file { "Mark File As" } else { "Mark Directory As" }.into();
             let mut roots: Vec<(&str, &str)> = Vec::new();
-            if !file {
+            // No source root for a module's own excluded folder (`mySelectedExcludeRoots`).
+            if !file && context.exclusion.cancel != Some(Cancel::Module) {
                 roots.extend([
                     ("MarkSourceRootAction", "Sources Root"),
                     ("MarkSourceRootAction", "Test Sources Root"),
                     ("MarkSourceRootAction", "Resources Root"),
                     ("MarkSourceRootAction", "Test Resources Root"),
+                    ("MarkGeneratedSourceRoot", "Generated Sources Root"),
                 ]);
             }
-            roots.push(("MarkExcludeRoot", "Excluded"));
+            if context.exclusion.cancel.is_some() {
+                roots.push(("UnmarkRoot", "Cancel Exclusion"));
+            } else if !context.exclusion.excluded {
+                roots.push(("MarkExcludeRoot", "Excluded"));
+            }
+            if roots.is_empty() {
+                return false;
+            }
             item.submenu = Some(roots.into_iter().map(|(id, text)| MenuEntry::Item(MenuItem::new(id, text))).collect());
         }
-        "MarkSourceRootAction" | "MarkExcludeRoot" => {
+        // The project's own folder goes in the module's file, which Jolt doesn't write.
+        "MarkExcludeRoot" if !context.is_project_root => item.set_enabled(true),
+        // The default lines are edited on a settings page that isn't ported.
+        "UnmarkRoot" if !matches!(context.exclusion.cancel, Some(Cancel::Default(_))) => item.set_enabled(true),
+        "MarkSourceRootAction" | "MarkGeneratedSourceRoot" | "MarkExcludeRoot" | "UnmarkRoot" => {
             item.enabled = false;
             item.unported = true;
         }

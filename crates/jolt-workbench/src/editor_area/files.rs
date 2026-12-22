@@ -20,7 +20,7 @@ use storage::{Failure, FileState, Journal};
 use super::file_dialogs;
 
 /// How a save of a document went.
-enum SaveOutcome {
+pub(super) enum SaveOutcome {
     Saved,
     /// The save didn't happen: a conflict or the file's deletion stopped it (`SaveVetoException`).
     Vetoed,
@@ -195,7 +195,7 @@ impl EditorArea {
     /// queued conflict vetoes the save (`maySaveDocument`). The write replaces only the content
     /// the document was read from, or that Keep Memory Changes kept it over; another content
     /// there is a conflict too.
-    fn save_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
+    pub(super) fn save_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
         let Some(tab) = self.entry(path) else { return SaveOutcome::Saved };
         if !tab.dirty() {
             return SaveOutcome::Saved;

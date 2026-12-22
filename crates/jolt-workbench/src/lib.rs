@@ -1,5 +1,6 @@
 //! The IDE frame: the window of an open project.
 
+mod analysis_ignore;
 mod annotate;
 mod branch_actions;
 mod branches_popup;

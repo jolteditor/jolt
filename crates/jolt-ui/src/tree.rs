@@ -330,6 +330,8 @@ pub struct Tree<T: TreeId> {
     /// (`getToggleClickCount` -1, `ChangesTreeHandlers`).
     double_click_any_row: bool,
     smart_expander: bool,
+    /// A row's own background, under the selection (`Tree.getFileColorFor`).
+    row_background: Option<Rc<RowBackground<T>>>,
     empty_text: Option<SharedString>,
     /// Origin for popups shown at the selection.
     origin: Point<Pixels>,
@@ -372,6 +374,7 @@ struct MeasuredTree {
     widest: (usize, f32),
 }
 
+type RowBackground<T> = dyn Fn(&T, &App) -> Option<gpui::Hsla>;
 type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
 
 pub struct TreeDrop<T>(pub T, pub T);
@@ -455,6 +458,7 @@ impl<T: TreeId> Tree<T> {
             single_click_dirs: false,
             double_click_any_row: false,
             smart_expander: false,
+            row_background: None,
             empty_text: None,
             origin: Point::default(),
             renderer: Rc::new(renderer),
@@ -534,6 +538,11 @@ impl<T: TreeId> Tree<T> {
             self.measured = Some(MeasuredTree { family: theme.ui_font_family.clone(), size: theme.ui_font_size, widest });
         }
         Some(widest)
+    }
+
+    /// `Tree.setFileColorsEnabled`: colors for whole rows, under the selection.
+    pub fn set_row_background(&mut self, background: impl Fn(&T, &App) -> Option<gpui::Hsla> + 'static) {
+        self.row_background = Some(Rc::new(background));
     }
 
     /// Replaces the renderer, as an owner does once it can hand the renderer itself.
@@ -1613,6 +1622,7 @@ impl<T: TreeId> Tree<T> {
             .h(px(height))
             .w_full()
             .when_some(self.content_width, |row, width| row.min_w(px(width)))
+            .when_some(self.row_background.as_ref().and_then(|color| color(&row.id, cx)), |row, color| row.bg(color))
             .when_some(background, |row_element, background| match self.style {
                 // The rounded selection from the tree's sides less the offset, or from the control or
                 // renderer where that starts further left (`left = min(x + offset, insets.left +
