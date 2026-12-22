@@ -35,6 +35,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::FutureExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -245,6 +246,10 @@ struct Info {
     action: bool,
 }
 
+/// A scope's files, listed once while the popup shows: a search that is cancelled doesn't take the
+/// listing with it.
+type Listing = futures::future::Shared<Task<Arc<Vec<PathBuf>>>>;
+
 pub(crate) struct SearchEverywhere {
     tabs: Vec<Tab>,
     selected: usize,
@@ -254,7 +259,11 @@ pub(crate) struct SearchEverywhere {
     source: SearchSource,
     model: FindModel,
     /// The scopes' files, once listed.
-    lists: HashMap<usize, Arc<Vec<PathBuf>>>,
+    lists: HashMap<usize, Listing>,
+    /// Whether the field shows that a search runs (`HintHelper.setSearchInProgress`): until it has
+    /// results, or has none.
+    in_progress: bool,
+    progress_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     results: Rc<RefCell<Results>>,
     table: Entity<Table>,
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
@@ -357,6 +366,8 @@ impl SearchEverywhere {
             results,
             table,
             loading_icon: cx.new(|_| Default::default()),
+            in_progress: false,
+            progress_icon: cx.new(|_| Default::default()),
             search: None,
             cancel: Arc::default(),
             completed: true,
@@ -414,6 +425,7 @@ impl SearchEverywhere {
         self.search = None;
         self.scan = None;
         let query = self.query(cx);
+        self.in_progress = !query.is_empty();
         if query.is_empty() {
             self.completed = true;
             self.set_loading_row(false, cx);
@@ -429,9 +441,12 @@ impl SearchEverywhere {
         } else {
             Vec::new()
         };
-        let files = matches!(tab, ALL | FILES).then(|| match self.lists.get(&scope) {
-            Some(list) => Ok(list.clone()),
-            None => Err(self.source.list(scope)),
+        let listing = matches!(tab, ALL | FILES | TEXT).then(|| {
+            let list = || {
+                let list = self.source.list(scope);
+                cx.background_spawn(async move { Arc::new(list()) }).shared()
+            };
+            self.lists.entry(scope).or_insert_with(list).clone()
         });
         self.model.set_query(query.clone());
         let job = (tab == TEXT).then(|| self.source.text_job(&self.model, scope)).flatten();
@@ -439,25 +454,18 @@ impl SearchEverywhere {
         let cancel = self.cancel.clone();
         let pattern = query.clone();
         let found = cx.background_spawn(async move {
-            let mut listed = None;
-            let files = files.map(|list| {
-                let list = list.unwrap_or_else(|list| {
-                    let list = Arc::new(list());
-                    listed = Some(list.clone());
-                    list
-                });
-                files::search(&pattern, &root, &list)
-            });
-            let mut scan = job.map(crate::find_files::TextJob::start);
+            let list: Arc<Vec<PathBuf>> = match listing {
+                Some(listing) => listing.await,
+                None => Default::default(),
+            };
+            let files = if matches!(tab, ALL | FILES) { files::search(&pattern, &root, &list, &cancel) } else { Vec::new() };
+            let mut scan = job.map(|job| job.start(&list));
             let text = scan.as_mut().map(|scan| scan.page(TEXT_PAGE, &[], &cancel));
-            (listed, files.unwrap_or_default(), text.unwrap_or_default(), scan)
+            (files, text.unwrap_or_default(), scan)
         });
         self.search = Some(cx.spawn(async move |this, cx| {
-            let (listed, files, text, scan) = found.await;
+            let (files, text, scan) = found.await;
             this.update(cx, |this, cx| {
-                if let Some(list) = listed {
-                    this.lists.insert(scope, list);
-                }
                 let mut rows: Vec<Row> = files.into_iter().map(Row::File).collect();
                 rows.extend(found_actions.into_iter().map(Row::Action));
                 // By weight; of one weight, the files first (`SePlatformProviderPriorities`).
@@ -477,9 +485,13 @@ impl SearchEverywhere {
         let filter = self.filter();
         if rows.is_empty() && searches && filter.auto_toggle && filter.scope == PROJECT_FILES {
             filter.scope = ALL_PLACES;
-            filter.last_not_found = Some(query);
+            filter.last_not_found = Some(query.clone());
+            // IntelliJ leaves the rows before until the wider search ends, which its indexes make
+            // short. Without them it can take long, and those rows don't match.
+            self.set_rows(Vec::new(), query, cx);
             return self.search(cx);
         }
+        self.in_progress = false;
         self.scan = scan.filter(|scan| !scan.exhausted());
         self.completed = self.scan.is_none();
         self.set_loading_row(self.scan.is_some(), cx);
@@ -1184,6 +1196,9 @@ impl SearchEverywhere {
             }
             _ => {}
         }
+        if self.in_progress {
+            extensions.push(Extension::view(self.progress_icon.clone()));
+        }
         div().flex_none().w_full().h(px(Self::field_row_height())).px(px(FIELD_WRAPPER_X)).py(px(FIELD_WRAPPER_Y)).bg(background).child(
             SearchFieldWithExtension::new("")
                 .editor(self.field.clone())
@@ -1337,27 +1352,8 @@ pub(crate) fn tracked_files(root: &std::path::Path) -> Vec<String> {
 
 /// Every file under `root` but those in hidden folders.
 pub(crate) fn folder_files(root: &std::path::Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                stack.push(path);
-            } else if let Ok(relative) = path.strip_prefix(root) {
-                files.push(relative.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    files
+    let files = crate::parallel::walk_files(root, &[]);
+    files.iter().filter_map(|path| path.strip_prefix(root).ok()).map(|path| path.to_string_lossy().replace('\\', "/")).collect()
 }
 
 impl Render for SearchEverywhere {

@@ -45,6 +45,8 @@ pub struct Extension {
     pub unported: bool,
     /// A toggle action's button (`ExtendableTextField`'s right actions), on or off.
     pub toggle: Option<Toggle>,
+    /// A view drawn as its icon, in place of `icon`: an animated one.
+    pub view: Option<gpui::AnyView>,
 }
 
 /// A toggle in the field, with its tooltip.
@@ -78,6 +80,7 @@ impl Extension {
             text_icon: None,
             unported: false,
             toggle: None,
+            view: None,
         }
     }
 
@@ -95,6 +98,7 @@ impl Extension {
             text_icon: None,
             unported: false,
             toggle: None,
+            view: None,
         }
     }
 
@@ -113,6 +117,7 @@ impl Extension {
             text_icon: None,
             unported: false,
             toggle: None,
+            view: None,
         }
     }
 
@@ -141,7 +146,13 @@ impl Extension {
             text_icon: Some((icon, size)),
             unported: false,
             toggle: None,
+            view: None,
         }
+    }
+
+    /// A view the size of an icon after the text, such as a spinning icon.
+    pub fn view(view: impl Into<gpui::AnyView>) -> Self {
+        Self { focusable: false, view: Some(view.into()), ..Self::button("") }
     }
 
     /// `IconHolder.setIcon`: the icon, its inset and a focusable extension's focus border, across.
@@ -273,6 +284,10 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
     };
     if let Some((text, _)) = &extension.text_icon {
         return Some(div().absolute().left(px(holder.icon_x)).top(px(holder.icon_y)).child(text.clone()).into_any_element());
+    }
+    if let Some(view) = &extension.view {
+        let icon = div().absolute().left(px(holder.icon_x)).top(px(holder.icon_y)).size(px(ICON_SIZE)).child(view.clone());
+        return Some(icon.into_any_element());
     }
     let icon = extension.icon.clone()?;
     if let Some(toggle) = &extension.toggle {

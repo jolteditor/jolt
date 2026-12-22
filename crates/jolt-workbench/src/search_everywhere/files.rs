@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
 
 use jolt_ui::name_matcher::MatcherBuilder;
 
@@ -44,7 +45,7 @@ pub(super) fn line_and_column(pattern: &str) -> Option<(usize, usize)> {
 /// `GotoFileItemProvider.filterElementsWithWeights`: the files whose names match the pattern's
 /// last part and whose folders match what is before it, the best first; an existing path that the
 /// pattern spells out comes before them.
-pub(super) fn search(pattern: &str, root: &Path, files: &[PathBuf]) -> Vec<FileItem> {
+pub(super) fn search(pattern: &str, root: &Path, files: &[PathBuf], cancel: &AtomicBool) -> Vec<FileItem> {
     let pattern = pattern.trim();
     let complete = pattern.strip_prefix('.').filter(|rest| rest.starts_with(['/', '\\'])).unwrap_or(pattern);
     let sanitized = transformed(complete).replace('\\', "/");
@@ -65,40 +66,41 @@ pub(super) fn search(pattern: &str, root: &Path, files: &[PathBuf]) -> Vec<FileI
         stem: String,
         nesting: usize,
     }
-    let mut found: Vec<Found> = files
-        .iter()
-        .filter_map(|path| {
-            let name = path.file_name()?.to_string_lossy();
-            let fragments = matcher.matching_fragments(&name)?;
-            let degree = matcher.matching_degree(&name);
-            let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-            let parent = format!("{}/", relative.rsplit_once('/').map_or("", |(parent, _)| parent));
-            // `matchQualifiers`.
-            let weight = match &qualifier {
-                None => degree,
-                Some(qualifier) => {
-                    let exact = if relative.ends_with(sanitized) { EXACT_MATCH_DEGREE } else { 0 };
-                    match qualifier.matching_fragments(&parent) {
-                        Some(fragments) => {
-                            let gap = fragments.last().map_or(0, |last| parent.chars().count() - last.end) as i32;
-                            qualifier.matching_degree(&parent) - gap + exact
-                        }
-                        None if exact > 0 => exact,
-                        None => return None,
+    let mandatory = mandatory_letters(name_pattern);
+    let mut found: Vec<Found> = crate::parallel::filter_map(files, cancel, |_, path| {
+        let name = path.file_name()?.to_string_lossy();
+        if !may_match(&mandatory, &name) {
+            return None;
+        }
+        let fragments = matcher.matching_fragments(&name)?;
+        let degree = matcher.matching_degree(&name);
+        let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let parent = format!("{}/", relative.rsplit_once('/').map_or("", |(parent, _)| parent));
+        // `matchQualifiers`.
+        let weight = match &qualifier {
+            None => degree,
+            Some(qualifier) => {
+                let exact = if relative.ends_with(sanitized) { EXACT_MATCH_DEGREE } else { 0 };
+                match qualifier.matching_fragments(&parent) {
+                    Some(fragments) => {
+                        let gap = fragments.last().map_or(0, |last| parent.chars().count() - last.end) as i32;
+                        qualifier.matching_degree(&parent) - gap + exact
                     }
+                    None if exact > 0 => exact,
+                    None => return None,
                 }
-            };
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-            Some(Found {
-                prefix: name.starts_with(name_pattern),
-                start: matcher.is_start_match(&name),
-                degree,
-                stem,
-                nesting: parent.matches('/').count(),
-                item: FileItem { path: path.clone(), name: name.into_owned(), weight, fragments },
-            })
+            }
+        };
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        Some(Found {
+            prefix: name.starts_with(name_pattern),
+            start: matcher.is_start_match(&name),
+            degree,
+            stem,
+            nesting: parent.matches('/').count(),
+            item: FileItem { path: path.clone(), name: name.into_owned(), weight, fragments },
         })
-        .collect();
+    });
     found.sort_by(|a, b| {
         // `matchingDegreeComparator`: names starting with the pattern are alike.
         let degrees = || if a.prefix && b.prefix { std::cmp::Ordering::Equal } else { b.start.cmp(&a.start).then(b.degree.cmp(&a.degree)) };
@@ -119,6 +121,30 @@ pub(super) fn search(pattern: &str, root: &Path, files: &[PathBuf]) -> Vec<FileI
         items.insert(0, FileItem { path, name, weight: EXACT_MATCH_DEGREE, fragments });
     }
     items
+}
+
+/// The characters every name that matches has, in order, in lowercase: all but the wildcard and the
+/// separator, which match nothing in particular. None for a pattern with others than ASCII ones,
+/// which may match by the keyboard's layout.
+fn mandatory_letters(pattern: &str) -> Vec<u8> {
+    if !pattern.is_ascii() {
+        return Vec::new();
+    }
+    pattern.bytes().filter(|byte| !matches!(byte, b'*' | b' ')).map(|byte| byte.to_ascii_lowercase()).collect()
+}
+
+/// A quick look that leaves out the most names before the matcher's thorough one.
+fn may_match(mandatory: &[u8], name: &str) -> bool {
+    let mut rest = mandatory.iter().peekable();
+    if name.is_ascii() {
+        for byte in name.bytes() {
+            if rest.next_if(|wanted| **wanted == byte.to_ascii_lowercase()).is_some() && rest.peek().is_none() {
+                return true;
+            }
+        }
+        return rest.peek().is_none();
+    }
+    true
 }
 
 /// `findFileSystemItemByAbsolutePath`: the file at an absolute path, or one from the user's home
@@ -142,7 +168,7 @@ mod tests {
 
     fn names(pattern: &str) -> Vec<String> {
         let files = ["src/long.rs", "src/a/long.rs", "docs/lo.md", "src/hello.rs", "Cargo.toml"].map(|file| Path::new("/p").join(file));
-        let found = search(pattern, Path::new("/p"), &files);
+        let found = search(pattern, Path::new("/p"), &files, &AtomicBool::new(false));
         found.iter().map(|item| item.path.strip_prefix("/p").unwrap().display().to_string()).collect()
     }
 

@@ -31,6 +31,7 @@ mod main_toolbar;
 mod merge_dialog;
 mod multiline_popup;
 mod new_branch_dialog;
+mod parallel;
 mod project_view;
 mod project_widget;
 mod pull_dialog;

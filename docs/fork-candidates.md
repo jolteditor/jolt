@@ -1026,3 +1026,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `crates/jolt-workbench/src/search_everywhere/history.rs` removes the oldest instead. This
   is not reproduced.
 - **Fork:** nothing to do.
+
+### Search Everywhere's Actions tab says nothing when nothing matches
+
+- **IntelliJ:** `SeEmptyResultInfoProvider.getEmptyResultInfo` says "Nothing found." only on All and
+  Text. On Actions with the disabled ones included it has nothing to offer, so the list stays blank.
+- **Jolt:** `empty_lines` in `crates/jolt-workbench/src/search_everywhere.rs` does the same.
+- **Fork:** say "Nothing found." on every tab.

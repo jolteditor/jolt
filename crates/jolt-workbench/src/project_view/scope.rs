@@ -55,7 +55,7 @@ pub(crate) enum Sort {
 pub(super) struct Model {
     pub pane: Pane,
     pub sources: Vec<(PathBuf, bool)>,
-    excluded: Vec<PathBuf>,
+    pub excluded: Vec<PathBuf>,
     pub paths: HashSet<PathBuf>,
     pub sort: Sort,
     pub mix_folders: bool,

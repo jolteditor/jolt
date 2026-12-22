@@ -36,7 +36,7 @@ use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
 pub(crate) use in_project::{FindRequest, follow_change};
 use search_state::SearchState;
-pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextJob, TextScan, recent_masks};
+pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextScan, recent_masks};
 use validation::{FileMask, Part, track};
 
 pub(crate) type Buffers = HashMap<PathBuf, Arc<Document>>;
@@ -330,9 +330,13 @@ impl Files {
             }
             Self::Everything => {
                 // The walk leaves hidden folders out, and the project's files may be in one.
-                let mut files = crate::search_everywhere::project_files(root);
-                files.extend(crate::search_everywhere::folder_files(root));
-                return files.into_iter().map(|path| root.join(path)).collect();
+                let hidden = |path: &String| path.split('/').any(|part| part.starts_with('.'));
+                // Excluded folders are in no scope: IntelliJ doesn't index them.
+                let excluded = crate::project_view::excluded(root);
+                let mut files = crate::parallel::walk_files(root, &excluded);
+                let project = crate::search_everywhere::project_files(root).into_iter().filter(hidden).map(|path| root.join(path));
+                files.extend(project.filter(|path| !is_excluded(path, &excluded)));
+                return files;
             }
             _ => {}
         }
@@ -344,7 +348,12 @@ impl Files {
         if files.is_empty() && *self == Self::Subdirectories {
             files = crate::search_everywhere::folder_files(root);
         }
-        files.into_iter().map(|path| root.join(path)).collect()
+        let mut files: Vec<PathBuf> = files.into_iter().map(|path| root.join(path)).collect();
+        if *self == Self::Project {
+            let excluded = crate::project_view::excluded(root);
+            files.retain(|path| !is_excluded(path, &excluded));
+        }
+        files
     }
 
     /// Whether an open file under the folder is searched, whatever `list` finds (a new file too).
@@ -355,6 +364,10 @@ impl Files {
             _ => listed.iter().any(|file| file == path),
         }
     }
+}
+
+fn is_excluded(path: &std::path::Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|folder| path.starts_with(folder))
 }
 
 /// The lines of the file at `path` that differ from the last commit's, or none for a file Git
@@ -456,16 +469,25 @@ struct FileScan {
     next: usize,
     taken: usize,
     stamp: u64,
+    /// How far the files have been looked at for whether they match at all, and those that do.
+    checked: usize,
+    matching: std::collections::VecDeque<usize>,
 }
 
 impl FileScan {
     fn new(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, mask: &str) -> Self {
         let mut scope = files.list(root);
-        scope.sort_unstable();
-        let mut paths: Vec<PathBuf> = open.iter().filter(|path| files.takes_open(path, root, &scope)).cloned().collect();
-        paths.extend(scope);
+        scope.sort();
+        scope.dedup();
+        Self::over(root, project, open, files, &scope, mask)
+    }
+
+    /// The scan of `scope`, the files of `files`, sorted and each once.
+    fn over(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, scope: &[PathBuf], mask: &str) -> Self {
         let mut seen = std::collections::HashSet::new();
-        paths.retain(|path| seen.insert(path.clone()));
+        let first = open.iter().filter(|path| files.takes_open(path, root, scope) && seen.insert(*path)).cloned();
+        let mut paths: Vec<PathBuf> = first.collect();
+        paths.extend(scope.iter().filter(|path| !seen.contains(path)).cloned());
         let all = paths.clone();
         let mask = FileMask::new(mask);
         paths.retain(|path| mask.takes(&path.file_name().unwrap_or_default().to_string_lossy()));
@@ -478,6 +500,34 @@ impl FileScan {
             next: 0,
             taken: 0,
             stamp: 0,
+            checked: 0,
+            matching: Default::default(),
+        }
+    }
+
+    /// Goes on to the next file with a match, looking at many at once.
+    fn skip_unmatched(&mut self, buffers: &Buffers, search: &Search, cancel: &AtomicBool) {
+        const FILES: usize = 512;
+        while self.next < self.paths.len() && !cancel.load(Ordering::Relaxed) {
+            while self.matching.front().is_some_and(|index| *index < self.next) {
+                self.matching.pop_front();
+            }
+            if let Some(index) = self.matching.front() {
+                self.next = *index;
+                return;
+            }
+            self.next = self.next.max(self.checked);
+            let end = self.paths.len().min(self.next + FILES);
+            let matches = |index: usize, path: &PathBuf| {
+                let doc = load(path, buffers)?;
+                (!search.find_all(&doc, 1).is_empty()).then_some(self.next + index)
+            };
+            let matching = crate::parallel::filter_map(&self.paths[self.next..end], cancel, matches);
+            // A look that was cut short tells nothing.
+            if !cancel.load(Ordering::Relaxed) {
+                self.matching = matching.into();
+                self.checked = end;
+            }
         }
     }
 
@@ -501,6 +551,12 @@ impl FileScan {
     ) {
         let mut count = 0;
         while count < limit && !cancel.load(Ordering::Relaxed) {
+            if let Some(search) = search.filter(|_| self.taken == 0) {
+                self.skip_unmatched(buffers, search, cancel);
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
             let Some(path) = self.paths.get(self.next) else { break };
             let Some(doc) = load(path, buffers) else {
                 (self.next, self.taken) = (self.next + 1, 0);

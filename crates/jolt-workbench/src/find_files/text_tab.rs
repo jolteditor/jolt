@@ -85,7 +85,7 @@ impl SearchSource {
         let (files, root) = (self.files(scope), self.root.clone());
         move || {
             let mut list = files.list(&root);
-            list.sort_unstable();
+            list.sort();
             list.dedup();
             list
         }
@@ -129,9 +129,9 @@ fn options(model: &FindModel) -> SearchOptions {
 }
 
 impl TextJob {
-    /// Lists the files to search.
-    pub fn start(self) -> TextScan {
-        let scan = FileScan::new(&self.root, &self.root, &self.open, self.files, &self.mask);
+    /// The search through the scope's files, as `SearchSource::list` lists them.
+    pub fn start(self, list: &[PathBuf]) -> TextScan {
+        let scan = FileScan::over(&self.root, &self.root, &self.open, self.files, list, &self.mask);
         TextScan { scan, search: self.search, buffers: self.buffers }
     }
 }
@@ -200,7 +200,7 @@ mod tests {
             recursive: true,
         };
         let cancel = AtomicBool::new(false);
-        let mut scan = source.text_job(&model, PROJECT_FILES).unwrap().start();
+        let mut scan = source.text_job(&model, PROJECT_FILES).unwrap().start(&source.list(PROJECT_FILES)());
         let first = scan.page(3, &[], &cancel);
         // The two matches of a line are one row.
         assert_eq!(first.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 2]);
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(rest.len(), 1);
         assert!(scan.exhausted());
         model.set_file_mask(Some("*.md".into()));
-        assert_eq!(source.text_job(&model, PROJECT_FILES).unwrap().start().page(9, &[], &cancel).len(), 1);
+        assert_eq!(source.text_job(&model, PROJECT_FILES).unwrap().start(&source.list(PROJECT_FILES)()).page(9, &[], &cancel).len(), 1);
         model.set_query(String::new());
         assert!(source.text_job(&model, PROJECT_FILES).is_none());
         std::fs::remove_dir_all(root).unwrap();

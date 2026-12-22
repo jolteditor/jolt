@@ -586,7 +586,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 - **Works:**
   - Files, Actions and Text, and All with the first two; the search runs in the background and
-    keeps the old results until the new ones come.
+    keeps the old results until the new ones come. A spinning icon in the field shows it runs
+    (`HintHelper.setSearchInProgress`).
   - Files: names, folders before them, a line (`name:12`), several selected and opened at once.
   - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
   - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled, Open in
@@ -609,6 +610,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   the All, Files, Actions and Text tabs, dark; the scope list and its place.
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
+  - Turning to All Places clears the old results at once; IntelliJ keeps them until that search
+    ends. Jolt has no index, so listing the folder takes seconds when it holds millions of files.
   - The file icons, as elsewhere.
 - **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
   history list against the reference, tooltips' texts and places.
@@ -762,16 +765,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The filter button: its tooltip, popup, icon with the dot, and Nothing found's options. The
     matches themselves in Jolt only (the reference has no lexer for Rust).
 - **Differs:**
-  - Project Files leaves out git-ignored files, as In Project does. IntelliJ leaves out only
-    excluded folders.
+  - Project Files leaves out git-ignored files, as In Project does, besides excluded folders.
+    IntelliJ leaves out only those.
   - Match boxes' rounded corners are antialiased differently (see Strokes snap to pixels).
   - The "..." button opens the system's folder chooser, where IntelliJ forces its own. It doesn't
     start at the current folder, and the popup isn't blocked meanwhile.
   - A usage's indent is always left out. IntelliJ shows it in files it has no lexer for.
   - Opening several usages of one open file: Jolt ends on the first, highlighted, as the source
     reads. IntelliJ was seen to end on the last, with no highlight; why isn't known.
-  - Files are searched one by one, by path. IntelliJ goes through them in parallel, in an order that
-    varies, so a big project may be faster there (not measured).
+  - Files are looked at many at once, as in IntelliJ, but the matches come by path. IntelliJ's order
+    varies.
   - Each page goes on where the last ended. IntelliJ searches from the start again.
   - Opening several files: Jolt adds the tabs in the order opened, IntelliJ was seen to add them in
     the list's order.

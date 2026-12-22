@@ -72,6 +72,11 @@ impl Focusable for ProjectView {
     }
 }
 
+/// The project's excluded folders and files (`excludeFolder` in its modules' files).
+pub(crate) fn excluded(root: &Path) -> Vec<PathBuf> {
+    Model::read(root).excluded
+}
+
 impl ProjectView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
