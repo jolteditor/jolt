@@ -31,6 +31,11 @@ const fn text(name: &'static str, icon: &'static str, extensions: &'static [&'st
 }
 
 impl FileType {
+    /// `isBinary`.
+    pub fn is_binary(&self) -> bool {
+        self.binary
+    }
+
     const fn shown_as(mut self, display_name: &'static str) -> Self {
         self.display_name = display_name;
         self

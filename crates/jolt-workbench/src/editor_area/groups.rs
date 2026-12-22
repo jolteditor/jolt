@@ -490,6 +490,21 @@ impl EditorArea {
         let shows = |n: usize| self.tabs.iter().any(|tab| tab.path == path && tab.in_side(n));
         let target = self.groups.layout.right_split_target(side, shows);
         let dest = target.unwrap_or_else(|| self.groups.add(side, false, false));
+        self.open_in_side(dest, path, offset, window, cx);
+    }
+
+    /// Opens `paths` in one right split, the first being the one it is created for
+    /// (`OpenInRightSplitAction.openInRightSplit`).
+    pub(crate) fn open_all_in_right_split(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut paths = paths.into_iter();
+        let Some(first) = paths.next() else { return };
+        self.open_in_right_split(first, None, window, cx);
+        for path in paths {
+            self.open_in_side(self.side(), path, None, window, cx);
+        }
+    }
+
+    fn open_in_side(&mut self, dest: usize, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let after = self.selected(dest).or(self.active);
         let index = self.open_tab(dest, after, path, false, window, cx);
         self.tabs[index].mirror(dest, window, cx);

@@ -72,6 +72,27 @@ impl FindRequest {
         }
     }
 
+    /// A search that makes usages of whole files, those [`Self::in_files`] gives it (`UsageInfo(psi)`).
+    pub fn whole_files(project: PathBuf, cx: &App) -> Self {
+        let model = FindModel { query: None, ..FindModel::new(cx) };
+        Self {
+            model,
+            files: Files::These(Vec::new()),
+            folder: project.clone(),
+            project,
+            scope: String::new(),
+            replace: false,
+            search: None,
+            mask: String::new(),
+            asks: false,
+            project_files: true,
+        }
+    }
+
+    pub fn in_files(self, paths: Vec<PathBuf>) -> Self {
+        Self { files: Files::These(paths), ..self }
+    }
+
     pub fn query(&self) -> &str {
         self.model.query.as_deref().unwrap_or_default()
     }
@@ -159,16 +180,17 @@ impl FindRequest {
                     kind: UsageKind::Unclassified,
                     snippet: hit.snippet,
                     merged_snippet: None,
+                    whole_file: self.search.is_none(),
                     excluded: false,
                 })
                 .collect();
-            if self.search.is_some() {
-                doc.parse(Some(PARSE_BUDGET));
-                for usage in &mut usages {
-                    usage.kind = kind_of(doc, usage.range.clone());
-                }
-                merge_snippets(doc, &mut usages);
+            doc.parse(Some(PARSE_BUDGET));
+            for usage in &mut usages {
+                // `ChunkExtractor.processTokens` looks no further than the first line.
+                let line_end = doc.char_index(usage.line, doc.line_len(usage.line)).max(usage.range.start);
+                usage.kind = kind_of(doc, usage.range.start..usage.range.end.min(line_end));
             }
+            merge_snippets(doc, &mut usages);
             report(usages);
         });
         scan.finds_in_skipped(buffers, self.search.as_deref(), cancel)

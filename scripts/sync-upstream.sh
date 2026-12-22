@@ -100,7 +100,7 @@ echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc
 # menus show: each field's New UI icon (the first path its class loads) with its _dark variant,
 # and the map from the field to the icon in crates/jolt-icons/action-icons.txt.
 action_icons="$root/crates/jolt-icons/action-icons.txt"
-action_icon_list="$(grep -rhoE 'icon="[A-Za-z0-9_.]+"' "$actions_dst" | sed 's/^icon="//; s/"$//' | sort -u \
+action_icon_list="$(grep -rhoE 'icon="[A-Za-z0-9_.]+"' "$actions_dst" | sed 's/^icon="//; s/"$//; s/^com\.intellij\.icons\.//' | sort -u \
   | python3 -c '
 import re, subprocess, sys
 upstream = sys.argv[1]

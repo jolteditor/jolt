@@ -1088,3 +1088,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   appear, and keeps it, with an empty space, when they go. Only the ones it opens with widen it.
 - **Jolt:** `Follow::Minimum` in `crates/jolt-ui/src/dialog.rs`.
 - **Fork:** follow the preferred size, or always keep room for the conflicts.
+
+### The Find window's filters do nothing for text results
+
+- **IntelliJ:** `UsageViewImpl.addFilteringFromExtensionPoints` adds the read, write, generated code and
+  comments filters to Search Everywhere's results, though its text and file results are never of those
+  kinds, so the buttons change nothing.
+- **Jolt:** `crates/jolt-workbench/src/usage_view/filters.rs`.
+- **Fork:** let the comments filter hide the results found in comments, and leave the others out.

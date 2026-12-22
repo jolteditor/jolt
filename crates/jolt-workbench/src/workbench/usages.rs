@@ -14,7 +14,7 @@ use jolt_ui::tool_window_balloon::{BalloonLink, MessageType};
 
 use super::*;
 use crate::find_files::FindRequest;
-use crate::usage_view::{UsageView, ViewSettings};
+use crate::usage_view::{UsageSearch, UsageView, ViewSettings};
 
 fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
     ActionTexts::message(bundle, key, args, cx).unwrap_or_default()
@@ -138,6 +138,10 @@ impl Workbench {
             UsageViewEvent::OpenInRightSplit(path, offset) => {
                 self.editors.update(cx, |editors, cx| editors.open_in_right_split(path, Some(offset), window, cx))
             }
+            UsageViewEvent::OpenAllInRightSplit(paths) => {
+                self.editors.update(cx, |editors, cx| editors.open_all_in_right_split(paths, window, cx))
+            }
+            UsageViewEvent::SelectFolder(folder) => self.select_in_project(&folder, window, cx),
             UsageViewEvent::Replace(changes) => {
                 self.editors.update(cx, |editors, cx| editors.replace_in_files(&changes, window, cx));
             }
@@ -175,7 +179,7 @@ impl Workbench {
                     let mut request = request.clone();
                     request.project_files = true;
                     let new_tab = crate::find_files::opens_new_tab(cx);
-                    views.update(cx, |views, cx| views.find(request, new_tab, cx)).ok();
+                    views.update(cx, |views, cx| views.find(UsageSearch::Find(request), new_tab, cx)).ok();
                 }),
             });
         }
@@ -194,7 +198,7 @@ impl Workbench {
     }
 
     /// The header's tabs, one for each search.
-    pub(super) fn usage_tabs(&self, active: bool, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn usage_tabs(&self, active: bool, cx: &Context<Self>) -> gpui::Div {
         let views = self.usage_views.read(cx);
         let (count, selected) = (views.tabs().len(), views.selected_index());
         let tab = |(index, tab): (usize, &crate::usage_view::contents::UsageTab)| {
@@ -238,7 +242,35 @@ impl Workbench {
                 )
                 .into_any_element()
         };
-        views.tabs().iter().enumerate().map(tab).collect()
+        let tabs = views.tabs().iter().enumerate().map(tab).collect();
+        self.usage_tab_strip.render(tabs, Some(selected), cx)
+    }
+
+    /// `TabContentLayout.showMorePopup`: the tabs that don't fit, by their whole titles.
+    pub(super) fn show_hidden_usage_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupWindow};
+        let views = self.usage_views.read(cx);
+        let hidden = self.usage_tab_strip.hidden();
+        let tabs = hidden.into_iter().filter_map(|index| Some((index, views.tabs().get(index)?)));
+        let entries = tabs.map(|(index, tab)| ListEntry::Item(ListItem::new(index.to_string(), tab.title.clone()))).collect();
+        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_speed_search());
+        let origin = window.bounds().origin + self.usage_tab_strip.popup_origin();
+        let (views, main) = (self.usage_views.downgrade(), window.window_handle());
+        let chosen = move |id: Option<SharedString>, cx: &mut App| {
+            let Some(index) = id.and_then(|id| id.parse().ok()) else { return };
+            main.update(cx, |_, window, cx| {
+                views
+                    .update(cx, |views, cx| {
+                        views.select(index, cx);
+                        if let Some(handle) = views.focus_handle(cx) {
+                            handle.focus(window, cx);
+                        }
+                    })
+                    .ok();
+            })
+            .ok();
+        };
+        self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, chosen, cx));
     }
 
     /// A tab's own actions (`ContentManagerImpl`, `TabbedContentAction`, `PinToolwindowTabAction`).

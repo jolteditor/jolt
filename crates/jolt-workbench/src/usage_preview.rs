@@ -27,6 +27,8 @@ const ADDITIONAL_SYNTAX: i32 = 3100;
 pub(crate) enum Previewed {
     #[default]
     Nothing,
+    /// Nothing has been selected yet to preview: the panel's own empty text.
+    NotYet,
     /// Something that can't be previewed.
     Unavailable,
     /// Usages in several files.
@@ -107,6 +109,11 @@ impl UsagePreview {
     }
 
     /// The preview of `SePopupContentPane.createUsagePreviewPanel`, whose editors are renderers.
+    /// A panel that waits for the first selection.
+    pub fn before_selection(area: WeakEntity<EditorArea>) -> Self {
+        Self { previewed: Previewed::NotYet, ..Self::new(area) }
+    }
+
     pub fn renderer(area: WeakEntity<EditorArea>) -> Self {
         Self { renderer: true, ..Self::new(area) }
     }
@@ -312,6 +319,7 @@ impl Render for UsagePreview {
             // secondary text.
             other => {
                 let lines: &[&'static str] = match other {
+                    Previewed::NotYet => &[jolt_ui::status_text::NOTHING_TO_SHOW],
                     Previewed::Several => &["Several files selected.", "Select occurrences from one file to preview."],
                     Previewed::Unavailable => &["There is no preview for the selected item"],
                     _ => &["Select item to preview"],

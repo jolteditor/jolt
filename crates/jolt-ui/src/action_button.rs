@@ -60,7 +60,7 @@ pub struct ActionButton {
     radius: Option<Pixels>,
     hover_background: Option<Hsla>,
     pressed_background: Option<Hsla>,
-    selected: Option<(Hsla, Hsla)>,
+    selected: Option<(Hsla, Option<Hsla>)>,
     /// A selected button's backgrounds while hovered and pressed, where its look has them.
     selected_states: Option<(Hsla, Hsla)>,
     pushed: Option<(Hsla, Hsla)>,
@@ -159,9 +159,10 @@ impl ActionButton {
         self
     }
 
-    /// Shows the button as selected: a `background` fill with the icon stroked in `foreground`.
-    pub fn selected(mut self, selected: bool, background: Hsla, foreground: Hsla) -> Self {
-        self.selected = selected.then_some((background, foreground));
+    /// Shows the button as selected: a `background` fill, with the icon stroked in `foreground`
+    /// where there is one. A toolbar's toggle keeps its icon's colors.
+    pub fn selected(mut self, selected: bool, background: Hsla, foreground: impl Into<Option<Hsla>>) -> Self {
+        self.selected = selected.then_some((background, foreground.into()));
         self
     }
 
@@ -319,7 +320,9 @@ impl ActionButton {
                     look =
                         look.group_hover(group.clone(), move |style| style.bg(hovered)).group_active(group, move |style| style.bg(pressed));
                 }
-                icon = icon.stroke(foreground);
+                if let Some(foreground) = foreground {
+                    icon = icon.stroke(foreground);
+                }
             }
             (None, Some((background, border))) => {
                 look = look.bg(background).border_1().border_color(border);

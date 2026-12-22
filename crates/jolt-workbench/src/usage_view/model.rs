@@ -62,14 +62,16 @@ pub(crate) struct Usage {
     pub snippet: Snippet,
     /// The line's text with all its usages marked, for the first of several on a line.
     pub merged_snippet: Option<Snippet>,
+    /// A file found itself, not a text in it: its row has the file's icon (`computeIcon`).
+    pub whole_file: bool,
     pub excluded: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum NodeId {
-    /// "Targets", and what was searched for under it.
+    /// The targets' node, and a target under it.
     Targets,
-    Target,
+    Target(usize),
     Group(u32),
     /// A row of usages, by the first one's id.
     Usage(usize),
@@ -101,12 +103,33 @@ pub(crate) struct GroupNode {
     pub text: String,
 }
 
+/// Something found that has no text to be a usage (`PsiElement2UsageTargetAdapter`).
+#[derive(Clone, Debug)]
+pub(crate) struct Target {
+    pub path: Arc<PathBuf>,
+    pub name: String,
+    pub location: Option<String>,
+    pub folder: bool,
+    pub icon: &'static str,
+}
+
+/// What is under the targets' node.
+#[derive(Debug, Default)]
+pub(crate) enum Targets {
+    /// The text searched for (`StringUsageTarget`), which can't be navigated to.
+    #[default]
+    Search,
+    /// Results; without any there is no such node (`addTargetNodes`).
+    Found(Vec<Target>),
+}
+
 /// The usages and their tree.
 #[derive(Default)]
 pub(crate) struct UsageModel {
     root: PathBuf,
     /// "Found occurrences in {scope}".
     found_text: String,
+    targets: Targets,
     /// In their order: by file path, then place.
     usages: Vec<Usage>,
     next_id: usize,
@@ -119,8 +142,22 @@ pub(crate) struct UsageModel {
 }
 
 impl UsageModel {
-    pub fn new(root: PathBuf, found_text: String) -> Self {
-        Self { root, found_text, ..Self::default() }
+    pub fn new(root: PathBuf, found_text: String, targets: Targets) -> Self {
+        Self { root, found_text, targets, ..Self::default() }
+    }
+
+    pub fn add_targets(&mut self, more: Vec<Target>) {
+        if let Targets::Found(targets) = &mut self.targets {
+            targets.extend(more);
+        }
+    }
+
+    /// The targets found.
+    pub fn targets(&self) -> &[Target] {
+        match &self.targets {
+            Targets::Search => &[],
+            Targets::Found(targets) => targets,
+        }
     }
 
     pub fn add(&mut self, usages: impl IntoIterator<Item = Usage>) {
@@ -300,8 +337,13 @@ impl UsageModel {
 
     pub fn roots(&self) -> Vec<TreeNode<NodeId>> {
         // `addTargetNodes`: the targets first.
-        let targets = TreeNode::branch(NodeId::Targets, vec![TreeNode::leaf(NodeId::Target)]);
-        std::iter::once(targets).chain(self.top.iter().map(|id| self.node(*id))).collect()
+        let count = match &self.targets {
+            Targets::Search => 1,
+            Targets::Found(targets) => targets.len(),
+        };
+        let targets = (0..count).map(|index| TreeNode::leaf(NodeId::Target(index))).collect();
+        let targets = (count > 0).then(|| TreeNode::branch(NodeId::Targets, targets));
+        targets.into_iter().chain(self.top.iter().map(|id| self.node(*id))).collect()
     }
 
     fn node(&self, id: NodeId) -> TreeNode<NodeId> {
@@ -320,7 +362,7 @@ impl UsageModel {
         let mut parent = match node {
             NodeId::Usage(id) => self.rows.get(&id).map(|(_, group)| *group),
             NodeId::Group(id) => self.groups.get(&id).and_then(|group| group.parent),
-            NodeId::Target => return vec![NodeId::Targets],
+            NodeId::Target(_) => return vec![NodeId::Targets],
             NodeId::Targets => None,
         };
         let mut ancestors = Vec::new();
@@ -364,10 +406,11 @@ impl UsageModel {
         self.all_rows().first().copied()
     }
 
-    /// The row after, or before, `node` in the tree's order that isn't excluded
-    /// (`UsageNodeTreeOccurenceNavigator`).
-    pub fn beside(&self, node: Option<NodeId>, forward: bool) -> Option<usize> {
-        let mut order = Vec::new();
+    /// The usage that isn't excluded, or the target found, after or before `node` in the tree's order
+    /// (`OccurenceNavigatorSupport`: a leaf that can be navigated to).
+    pub fn beside(&self, node: Option<NodeId>, forward: bool) -> Option<NodeId> {
+        let mut order = vec![NodeId::Targets];
+        order.extend((0..self.targets().len()).map(NodeId::Target));
         fn preorder(model: &UsageModel, nodes: &[NodeId], order: &mut Vec<NodeId>) {
             for node in nodes {
                 order.push(*node);
@@ -378,11 +421,17 @@ impl UsageModel {
         }
         preorder(self, &self.top, &mut order);
         let at = node.and_then(|node| order.iter().position(|other| *other == node));
-        let row = |node: &NodeId| match node {
-            NodeId::Usage(id) if !self.is_excluded(*node) => Some(*id),
-            _ => None,
+        let occurrence = |node: &&NodeId| match node {
+            NodeId::Usage(_) => !self.is_excluded(**node),
+            NodeId::Target(_) => true,
+            _ => false,
         };
-        if forward { order[at.map_or(0, |at| at + 1)..].iter().find_map(row) } else { order[..at.unwrap_or(0)].iter().rev().find_map(row) }
+        let found = if forward {
+            order[at.map_or(0, |at| at + 1)..].iter().find(occurrence)
+        } else {
+            order[..at.unwrap_or(0)].iter().rev().find(occurrence)
+        };
+        found.copied()
     }
 
     /// Excludes, or includes, the rows (`ExcludeActionHandler`).
@@ -435,12 +484,13 @@ mod tests {
             kind,
             snippet: Vec::new(),
             merged_snippet: None,
+            whole_file: false,
             excluded: false,
         }
     }
 
     fn model(settings: &ViewSettings, merge: bool) -> UsageModel {
-        let mut model = UsageModel::new("/p".into(), "Found occurrences in Project".into());
+        let mut model = UsageModel::new("/p".into(), "Found occurrences in Project".into(), Targets::Search);
         model.add([
             usage("src/b.rs", 3, 30, UsageKind::Unclassified),
             usage("src/b.rs", 1, 10, UsageKind::Unclassified),
@@ -540,8 +590,8 @@ mod tests {
         model.set_excluded(&model.rows_under([file]), true);
         assert!(model.is_excluded(file) && model.is_excluded(NodeId::Usage(rows[2])));
         assert!(!model.is_excluded(model.ancestors(file)[0]));
-        assert_eq!(model.beside(Some(NodeId::Usage(rows[0])), true), Some(rows[3]));
-        assert_eq!(model.beside(Some(NodeId::Usage(rows[3])), false), Some(rows[0]));
+        assert_eq!(model.beside(Some(NodeId::Usage(rows[0])), true), Some(NodeId::Usage(rows[3])));
+        assert_eq!(model.beside(Some(NodeId::Usage(rows[3])), false), Some(NodeId::Usage(rows[0])));
         assert_eq!(model.beside(Some(NodeId::Usage(rows[4])), true), None);
         // The ids stay as the tree is made again.
         let removed = model.row(rows[1]).iter().map(|usage| usage.id).collect();

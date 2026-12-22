@@ -10,7 +10,9 @@
 //! a preview of the selected ones, and for a replace the buttons that make it.
 
 pub(crate) mod contents;
+mod filters;
 pub(crate) mod model;
+mod search;
 mod settings;
 
 use std::collections::HashSet;
@@ -36,7 +38,9 @@ use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction, action
 use crate::editor_area::EditorArea;
 use crate::find_files::{Buffers, FileChange, FindRequest, Place, changes, follow_change};
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
-use model::{Group, NodeId, Usage, UsageModel};
+use filters::{FILTERS, Filters};
+use model::{Group, NodeId, Target, Usage, UsageModel};
+pub(crate) use search::UsageSearch;
 pub(crate) use settings::ViewSettings;
 
 /// `Tree`'s insets in a tool window in the New UI (`UsageViewImpl`'s `MyTree`, `JBUI.Borders.empty(4, 12)`).
@@ -60,7 +64,8 @@ const THIN_SPACE: &str = " \u{2009}";
 const TOOLBAR: Option<&str> = Some("UsageViewToolbar");
 const POPUP: &str = "UsageViewPopup";
 /// The actions with shortcuts registered on the view.
-const OWN_SHORTCUTS: [&str; 10] = [
+const OWN_SHORTCUTS: [&str; 15] = [
+    "OpenInRightSplit",
     "UsageView.Rerun",
     "UsageView.Exclude",
     "UsageView.Include",
@@ -71,6 +76,10 @@ const OWN_SHORTCUTS: [&str; 10] = [
     "UsageGrouping.FlattenModules",
     "UsageGrouping.Scope",
     "UsageGrouping.UsageType",
+    FILTERS[0],
+    FILTERS[1],
+    FILTERS[2],
+    FILTERS[3],
 ];
 /// `MergeSameLineUsagesAction`, which has no id of its own.
 const MERGE_SAME_LINE: &str = "MergeSameLineUsages";
@@ -93,6 +102,10 @@ pub(crate) enum UsageViewEvent {
     /// Navigate to a usage: its file and place, and whether the editor takes the focus.
     Open(PathBuf, usize, bool),
     OpenInRightSplit(PathBuf, usize),
+    /// Asks to open files in one right split.
+    OpenAllInRightSplit(Vec<PathBuf>),
+    /// Select a folder in the Project tool window (`PsiDirectory.navigate`).
+    SelectFolder(PathBuf),
     Replace(Vec<FileChange>),
     /// The replacements were made and no usage is left (`close`).
     Done,
@@ -100,7 +113,8 @@ pub(crate) enum UsageViewEvent {
 
 pub(crate) struct UsageView {
     root: PathBuf,
-    request: FindRequest,
+    search: UsageSearch,
+    filters: Filters,
     area: WeakEntity<EditorArea>,
     model: UsageModel,
     tree: Entity<Tree<NodeId>>,
@@ -130,7 +144,7 @@ fn find_message(key: &str, args: &[&str], cx: &App) -> SharedString {
 }
 
 impl UsageView {
-    pub fn new(root: PathBuf, request: FindRequest, area: WeakEntity<EditorArea>, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, search: UsageSearch, area: WeakEntity<EditorArea>, cx: &mut Context<Self>) -> Self {
         let view = cx.weak_entity();
         let layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
         let tree = cx.new(|cx| {
@@ -141,6 +155,8 @@ impl UsageView {
             };
             let mut tree = Tree::new(layout, renderer, cx).smart_expander(true);
             tree.set_multiple_selection(true);
+            // Search Everywhere shows a search without results too.
+            tree.set_empty_text(Some(jolt_ui::status_text::NOTHING_TO_SHOW.into()), cx);
             tree.set_cell_width(move |row, window, cx| {
                 width_view.upgrade().map_or(0., |view| view.read(cx).text_cell(row.id, 0., cx).preferred_width(window, cx))
             });
@@ -164,12 +180,12 @@ impl UsageView {
         })
         .detach();
         cx.observe_global::<ViewSettings>(|this, cx| this.settings_changed(cx)).detach();
-        let found = request.found_text(cx);
         Self {
-            model: UsageModel::new(root.clone(), found),
+            model: UsageModel::new(root.clone(), search.found_text(cx), search.targets()),
             root,
-            request,
-            preview: cx.new(|_| UsagePreview::new(area.clone())),
+            search,
+            filters: Filters::load(),
+            preview: cx.new(|_| UsagePreview::before_selection(area.clone())),
             area,
             tree,
             focus_handle: cx.focus_handle(),
@@ -184,8 +200,8 @@ impl UsageView {
         }
     }
 
-    pub fn request(&self) -> &FindRequest {
-        &self.request
+    pub fn searches_for(&self) -> &UsageSearch {
+        &self.search
     }
 
     pub fn is_searching(&self) -> bool {
@@ -200,7 +216,7 @@ impl UsageView {
     /// `MergeSameLineUsagesAction`'s setting, which a replace has no use for
     /// (`setMergeDupLinesAvailable`).
     fn merges(&self) -> bool {
-        !self.request.replace && self.settings.filter_duplicated_line
+        !self.search.replaces() && self.settings.filter_duplicated_line
     }
 
     /// Runs the search (`SearchForUsagesRunnable`), or runs it again (`refreshUsages`): what shows
@@ -210,32 +226,43 @@ impl UsageView {
         self.cancel = Arc::default();
         self.searching = true;
         cx.notify();
-        let (request, cancel, buffers) = (self.request.clone(), self.cancel.clone(), self.buffers(cx));
-        let asks = request.asks;
+        let (search, cancel, buffers) = (self.search.clone(), self.cancel.clone(), self.buffers(cx));
+        let asks = search.find().is_none_or(|request| request.asks);
+        // Search Everywhere asks once the limit is reached, Find in Files once it is passed.
+        let unasked = RESULTS_LIMIT - usize::from(search.find().is_none());
         let open = self.area.upgrade().map(|area| area.read(cx).open_text_files(cx)).unwrap_or_default();
         // The search waits while its results are not taken, as while the user is asked about them.
-        let (sender, found) = async_channel::bounded::<Vec<Usage>>(64);
+        let (sender, found) = async_channel::bounded::<(Vec<Usage>, Vec<Target>)>(64);
         self.job = Some(cx.spawn(async move |this, cx| {
             let search = cx.background_spawn(async move {
-                request.run(&open, &buffers, &cancel, |usages| {
-                    if sender.send_blocking(usages).is_err() {
+                let report = |usages: Vec<Usage>, targets: Vec<Target>| {
+                    if !(usages.is_empty() && targets.is_empty()) && sender.send_blocking((usages, targets)).is_err() {
                         cancel.store(true, Ordering::Relaxed);
                     }
-                })
+                };
+                match search {
+                    UsageSearch::Find(request) => request.run(&open, &buffers, &cancel, |usages| report(usages, Vec::new())),
+                    UsageSearch::Everywhere(results) => {
+                        results.run(&open, &buffers, &cancel, report).await;
+                        false
+                    }
+                }
             });
             let (mut count, mut asked) = (0, !asks);
-            while let Ok(mut usages) = found.recv().await {
-                while let Ok(more) = found.try_recv() {
+            while let Ok((mut usages, mut targets)) = found.recv().await {
+                while let Ok((more, others)) = found.try_recv() {
                     usages.extend(more);
+                    targets.extend(others);
                 }
                 let first = count == 0;
-                if !asked && count + usages.len() > RESULTS_LIMIT {
+                count += targets.len();
+                if !asked && count + usages.len() > unasked {
                     asked = true;
-                    let rest = usages.split_off(RESULTS_LIMIT - count);
+                    let rest = usages.split_off(RESULTS_LIMIT.saturating_sub(count).min(usages.len()));
                     count += usages.len();
                     let (sender, answer) = async_channel::bounded(1);
                     let shown = this.update(cx, |this, cx| {
-                        this.add(usages, first, cx);
+                        this.add(usages, targets, first, cx);
                         this.go_on = Some(sender);
                         cx.emit(UsageViewEvent::TooMany);
                     });
@@ -243,14 +270,14 @@ impl UsageView {
                         break;
                     }
                     count += rest.len();
-                    if this.update(cx, |this, cx| this.add(rest, false, cx)).is_err() {
+                    if this.update(cx, |this, cx| this.add(rest, Vec::new(), false, cx)).is_err() {
                         return;
                     }
                     continue;
                 }
                 count += usages.len();
                 let started = std::time::Instant::now();
-                if this.update(cx, |this, cx| this.add(usages, first, cx)).is_err() {
+                if this.update(cx, |this, cx| this.add(usages, targets, first, cx)).is_err() {
                     return;
                 }
                 // No more than half the time on updates.
@@ -276,10 +303,10 @@ impl UsageView {
         self.searching = false;
     }
 
-    /// The usages found since the last ones; `first` ones take the place of an earlier search's.
-    fn add(&mut self, usages: Vec<Usage>, first: bool, cx: &mut Context<Self>) {
+    /// What was found since the last time; the `first` ones take the place of an earlier search's.
+    fn add(&mut self, usages: Vec<Usage>, targets: Vec<Target>, first: bool, cx: &mut Context<Self>) {
         if first {
-            self.model = UsageModel::new(self.root.clone(), self.request.found_text(cx));
+            self.model = UsageModel::new(self.root.clone(), self.search.found_text(cx), self.search.targets());
             self.user_selected = false;
             self.own_selection = None;
             self.tree.update(cx, |tree, cx| {
@@ -288,6 +315,7 @@ impl UsageView {
             });
         }
         self.model.add(usages);
+        self.model.add_targets(targets);
         self.rebuild(cx);
         if first {
             self.expand_after_reset(cx);
@@ -303,10 +331,13 @@ impl UsageView {
             if self.settings.expanded && count < EXPAND_LIMIT {
                 self.expand_all(cx);
             }
-            if !self.user_selected
-                && let Some(row) = self.model.first_row()
-            {
-                self.select_row(row, cx);
+            if self.user_selected {
+            } else if self.model.is_empty() {
+                // The tree's first node, which nothing takes the selection from.
+                self.own_selection = Some(NodeId::Targets);
+                self.tree.update(cx, |tree, cx| tree.select(Some(NodeId::Targets), cx));
+            } else if let Some(row) = self.model.first_row() {
+                self.select_node(NodeId::Usage(row), cx);
                 // A view that has just opened had nothing visible yet.
                 if std::mem::take(&mut self.opened) {
                     self.tree.update(cx, |tree, cx| tree.select_path_centered(NodeId::Usage(row), cx));
@@ -383,8 +414,7 @@ impl UsageView {
         cx.notify();
     }
 
-    fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        let node = NodeId::Usage(row);
+    fn select_node(&mut self, node: NodeId, cx: &mut Context<Self>) {
         self.own_selection = Some(node);
         let ancestors = self.model.ancestors(node);
         self.tree.update(cx, |tree, cx| {
@@ -394,11 +424,15 @@ impl UsageView {
     }
 
     fn selection_changed(&mut self, lead: Option<NodeId>, cx: &mut Context<Self>) {
-        if lead.is_some() && lead != self.own_selection {
+        let own = lead == self.own_selection;
+        if lead.is_some() && !own {
             self.user_selected = true;
         }
         self.own_selection = None;
-        self.update_preview(cx);
+        // The targets' node selected at first isn't the user's choice: nothing is previewed yet.
+        if !(own && lead == Some(NodeId::Targets)) {
+            self.update_preview(cx);
+        }
         cx.notify();
     }
 
@@ -413,7 +447,7 @@ impl UsageView {
     }
 
     fn shows_preview(&self) -> bool {
-        if self.request.replace { self.settings.replace_preview_usages } else { self.settings.preview_usages }
+        if self.search.replaces() { self.settings.replace_preview_usages } else { self.settings.preview_usages }
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {
@@ -423,8 +457,10 @@ impl UsageView {
         let previewed = Previewed::new(usages.map(|usage| (usage.path.clone(), (usage.range.start, usage.range.end))));
         let buffers = self.buffers(cx);
         // `setupViewPresentation`: what the selected usage becomes, for a regular expression.
-        let replacement = self.request.search().filter(|search| self.request.replace && search.options().regex);
-        let replacement = replacement.map(|search| Replacement { search: search.clone(), text: self.request.replacement().to_owned() });
+        let replacement = self.search.find().filter(|request| request.replace).and_then(|request| {
+            let search = request.search().filter(|search| search.options().regex)?;
+            Some(Replacement { search: search.clone(), text: request.replacement().to_owned() })
+        });
         self.preview.update(cx, |preview, cx| {
             preview.set_replacement(replacement, cx);
             preview.show(previewed, buffers, cx);
@@ -432,12 +468,28 @@ impl UsageView {
     }
 
     fn open(&mut self, node: NodeId, focus: bool, cx: &mut Context<Self>) {
-        if let Some((path, offset)) = self.place(node) {
+        if let Some(folder) = self.target(node).filter(|target| target.folder) {
+            cx.emit(UsageViewEvent::SelectFolder((*folder.path).clone()));
+        } else if let Some((path, offset)) = self.place(node) {
             cx.emit(UsageViewEvent::Open(path, offset, focus));
         }
     }
 
-    /// What a node navigates to (`Node`'s navigatable): a usage's place, or a file's start.
+    fn target(&self, node: NodeId) -> Option<&Target> {
+        if let NodeId::Target(index) = node { self.model.targets().get(index) } else { None }
+    }
+
+    /// The files of the selected nodes and those under them, the lead's first
+    /// (`CommonDataKeys.VIRTUAL_FILE_ARRAY`).
+    fn selected_files(&self, cx: &App) -> Vec<Arc<PathBuf>> {
+        let targets = self.selection(cx).into_iter().filter_map(|node| self.target(node)).filter(|target| !target.folder);
+        let targets = targets.map(|target| target.path.clone());
+        let usages = self.selected_rows(cx).into_iter().filter_map(|row| Some(self.model.row(row).first()?.path.clone()));
+        let mut seen = HashSet::new();
+        targets.chain(usages).filter(|path| seen.insert(path.clone())).collect()
+    }
+
+    /// What a node navigates to (`Node`'s navigatable): a usage's place, or a file's start or a target.
     fn place(&self, node: NodeId) -> Option<(PathBuf, usize)> {
         match node {
             NodeId::Usage(id) => self.model.row(id).first().map(|usage| ((*usage.path).clone(), usage.range.start)),
@@ -445,7 +497,8 @@ impl UsageView {
                 Group::File(path) => Some(((**path).clone(), 0)),
                 _ => None,
             },
-            _ => None,
+            NodeId::Target(_) => self.target(node).map(|target| ((*target.path).clone(), 0)),
+            NodeId::Targets => None,
         }
     }
 
@@ -455,9 +508,9 @@ impl UsageView {
 
     /// Next and Previous Occurrence: selects the usage and navigates to it.
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
-        let Some(row) = self.model.beside(self.lead(cx), forward) else { return false };
-        self.select_row(row, cx);
-        self.open(NodeId::Usage(row), !self.request.replace, cx);
+        let Some(node) = self.model.beside(self.lead(cx), forward) else { return false };
+        self.select_node(node, cx);
+        self.open(node, !self.search.replaces(), cx);
         true
     }
 
@@ -493,7 +546,7 @@ impl UsageView {
         self.model.set_excluded(&rows, excluded);
         let after = rows.last().map(|row| NodeId::Usage(*row));
         if excluded && let Some(next) = self.model.beside(after, true) {
-            self.select_row(next, cx);
+            self.select_node(next, cx);
         }
         self.tree.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -510,7 +563,7 @@ impl UsageView {
         self.model.remove(&ids);
         self.rebuild(cx);
         match next {
-            Some(next) => self.select_row(next, cx),
+            Some(next) => self.select_node(NodeId::Usage(next), cx),
             None => self.tree.update(cx, |tree, cx| tree.select(None, cx)),
         }
     }
@@ -528,7 +581,8 @@ impl UsageView {
     /// The usages of `rows` replaced (`replaceUsages`): those with a malformed replacement are
     /// excluded and stay; the view closes once none is left. Returns how many were replaced.
     pub fn replace(&mut self, rows: &[usize], cx: &mut Context<Self>) -> usize {
-        let Some(search) = self.request.search().cloned() else { return 0 };
+        let Some(request) = self.search.find().cloned() else { return 0 };
+        let Some(search) = request.search() else { return 0 };
         let rows: Vec<usize> = rows.iter().copied().filter(|row| !self.model.is_excluded(NodeId::Usage(*row))).collect();
         let buffers = self.buffers(cx);
         let usage_of = |row: &usize| self.model.row(*row).first().cloned();
@@ -538,7 +592,7 @@ impl UsageView {
         let made = loop {
             let places: Vec<_> =
                 usages.iter().map(|(_, usage)| Place { path: usage.path.clone(), range: usage.range.clone(), stamp: None }).collect();
-            match changes(&places, &buffers, &search, self.request.replacement()) {
+            match changes(&places, &buffers, search, request.replacement()) {
                 (made, Ok(())) => break made,
                 (_, Err((index, _))) => malformed.push(usages.remove(index).0),
             }
@@ -566,8 +620,9 @@ impl UsageView {
             self.replace(&rows, cx);
             return;
         }
+        let Some(request) = self.search.find() else { return };
         let this = cx.weak_entity();
-        let (find, with) = (self.request.query(), self.request.replacement());
+        let (find, with) = (request.query(), request.replacement());
         crate::find_files::confirm_replace_all(&rows.len().to_string(), find, &files.len().to_string(), with, window, cx, move |cx| {
             this.update(cx, |this, cx| this.replace(&rows, cx)).ok();
         });
@@ -578,7 +633,7 @@ impl UsageView {
     fn own_shortcut(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let modifiers = stroke.modifiers;
         let only = |modifier: bool| modifier && modifiers.number_of_modifiers() == 1;
-        if self.request.replace && stroke.key == "enter" && modifiers.alt && !modifiers.control && !modifiers.platform {
+        if self.search.replaces() && stroke.key == "enter" && modifiers.alt && !modifiers.control && !modifiers.platform {
             return self.perform(if modifiers.shift { "replace-all" } else { "replace-selected" }, window, cx);
         }
         // The preview's editor has its own.
@@ -596,7 +651,8 @@ impl UsageView {
     pub fn perform(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let toggle = |cx: &mut Context<Self>, change: fn(&mut ViewSettings)| ViewSettings::update(cx, change);
         match id {
-            "UsageView.Rerun" | "Rerun" => self.search(cx),
+            // `canPerformReRun`: the results of Search Everywhere have no search to run again.
+            "UsageView.Rerun" | "Rerun" if self.search.find().is_some() => self.search(cx),
             "NextOccurence" => return self.step(true, cx),
             "PreviousOccurence" => return self.step(false, cx),
             "UsageView.Exclude" | "$Delete" => self.exclude(true, cx),
@@ -619,10 +675,15 @@ impl UsageView {
                 Some(node) if self.place(node).is_some() => self.open(node, true, cx),
                 _ => return false,
             },
-            "OpenInRightSplit" => match self.lead(cx).and_then(|node| self.place(node)) {
-                Some((path, offset)) => cx.emit(UsageViewEvent::OpenInRightSplit(path, offset)),
-                None => return false,
-            },
+            "OpenInRightSplit" => {
+                let lead = self.lead(cx).and_then(|node| self.place(node));
+                let files = self.selected_files(cx);
+                match lead {
+                    _ if files.is_empty() => return false,
+                    Some((path, offset)) => cx.emit(UsageViewEvent::OpenInRightSplit(path, offset)),
+                    None => cx.emit(UsageViewEvent::OpenAllInRightSplit(files.iter().map(|path| (**path).clone()).collect())),
+                }
+            }
             "ExpandAll" => {
                 self.expand_all(cx);
                 toggle(cx, |settings| settings.expanded = true);
@@ -646,21 +707,27 @@ impl UsageView {
                 settings.directory_structure = !settings.directory_structure;
                 settings.package &= !settings.directory_structure;
             }),
-            MERGE_SAME_LINE if !self.request.replace => {
+            filter if FILTERS.contains(&filter) && self.search.find().is_none() => {
+                self.filters.toggle(filter);
+                cx.notify();
+            }
+            MERGE_SAME_LINE if !self.search.replaces() => {
                 toggle(cx, |settings| settings.filter_duplicated_line = !settings.filter_duplicated_line)
             }
-            "ReplaceInPath" if self.request.replace => cx.emit(UsageViewEvent::Settings(self.request.clone())),
-            "FindInPath" if !self.request.replace => cx.emit(UsageViewEvent::Settings(self.request.clone())),
+            "ReplaceInPath" | "FindInPath" => match self.search.find() {
+                Some(request) if request.replace == (id == "ReplaceInPath") => cx.emit(UsageViewEvent::Settings(request.clone())),
+                _ => return false,
+            },
             "preview" => {
-                let replace = self.request.replace;
+                let replace = self.search.replaces();
                 ViewSettings::update(cx, |settings| {
                     let setting = if replace { &mut settings.replace_preview_usages } else { &mut settings.preview_usages };
                     *setting = !*setting;
                 });
                 self.update_preview(cx);
             }
-            "replace-all" if self.request.replace => self.replace_all(window, cx),
-            "replace-selected" if self.request.replace && !self.searching => {
+            "replace-all" if self.search.replaces() => self.replace_all(window, cx),
+            "replace-selected" if self.search.replaces() && !self.searching => {
                 let rows = self.selected_rows(cx);
                 self.replace(&rows, cx);
             }
@@ -701,7 +768,7 @@ impl UsageView {
             ListEntry::Item(item("UsageGrouping.Scope", text("action.group.by.test.production"), settings.scope)),
             ListEntry::Item(item("UsageGrouping.UsageType", text("action.group.by.usage.type"), settings.usage_type)),
         ];
-        if !self.request.replace {
+        if !self.search.replaces() {
             entries.push(ListEntry::Separator);
             let mut merge = item(MERGE_SAME_LINE, text("action.merge.same.line"), settings.filter_duplicated_line);
             // The action's own shortcut, Control+L.
@@ -721,10 +788,21 @@ impl UsageView {
         let rows = self.selected_rows(cx);
         let any = |excluded: bool| rows.iter().any(|row| self.model.is_excluded(NodeId::Usage(*row)) == excluded);
         let navigates = self.lead(cx).is_some_and(|node| self.place(node).is_some());
+        let files = !self.selected_files(cx).is_empty();
         jolt_ui::popup_menu::present(ActionGroups::entries_at("UsageView.Popup", POPUP, cx), &|item: &mut MenuItem| {
             match item.id.as_ref() {
-                "UsageView.Rerun" => item.set_enabled(true),
-                "EditSource" | "OpenInRightSplit" => item.set_enabled(navigates),
+                "UsageView.Rerun" => {
+                    item.set_enabled(true);
+                    return self.search.find().is_some();
+                }
+                "EditSource" => {
+                    item.set_enabled(navigates);
+                    return navigates;
+                }
+                "OpenInRightSplit" => {
+                    item.set_enabled(files);
+                    return files;
+                }
                 "UsageView.Exclude" => {
                     item.set_enabled(any(false));
                     return any(false);
@@ -749,8 +827,14 @@ impl UsageView {
         let cell = ColoredCell::new(row_height);
         let excluded = self.model.is_excluded(id);
         match id {
-            NodeId::Targets => cell.append(Fragment::bold(message("node.targets", &[], cx), foreground)),
-            NodeId::Target => cell.icon("expui/general/search.svg").append(Fragment::new(self.request.target_text(cx), foreground)),
+            NodeId::Targets => cell.append(Fragment::bold(self.targets_text(cx), foreground)),
+            NodeId::Target(_) => match self.target(id) {
+                Some(target) => {
+                    let location = target.location.iter().map(|location| Fragment::new(format!(" {location}"), grey));
+                    cell.icon(target.icon).append(Fragment::new(target.name.clone(), foreground)).append_all(location)
+                }
+                None => cell.icon("expui/general/search.svg").append(Fragment::new(self.target_text(id, cx), foreground)),
+            },
             NodeId::Group(id) => {
                 let Some(node) = self.model.group(id) else { return cell };
                 // The groups right under the root are bold (`GroupNode`'s `REGULAR_BOLD`).
@@ -773,6 +857,7 @@ impl UsageView {
                 let row = self.model.row(id);
                 let Some(usage) = row.first() else { return cell };
                 let snippet = usage.merged_snippet.as_ref().filter(|_| row.len() > 1).unwrap_or(&usage.snippet);
+                let cell = if usage.whole_file { cell.icon(crate::project_view::file_icon_for(&usage.path)) } else { cell };
                 let line = Fragment::new(format!("{} ", usage.line + 1), grey).strikeout(excluded);
                 cell.append(line).append_all(snippet.iter().map(|(text, matched)| {
                     let fragment =
@@ -800,10 +885,29 @@ impl UsageView {
     /// A node's text as copying takes it (`Node.getNodeText`).
     fn copied_text(&self, id: NodeId, cx: &App) -> String {
         match id {
-            NodeId::Targets => message("node.targets", &[], cx).to_string(),
-            NodeId::Target => self.request.target_text(cx),
+            NodeId::Targets => self.targets_text(cx),
+            NodeId::Target(_) => self.target_text(id, cx),
             NodeId::Group(id) => self.model.group(id).map(|node| node.text.clone()).unwrap_or_default(),
             NodeId::Usage(_) => self.text_cell(id, 0., cx).main_text(usize::MAX),
+        }
+    }
+
+    /// `UsageViewPresentation.getTargetsNodeText`.
+    fn targets_text(&self, cx: &App) -> String {
+        match &self.search {
+            UsageSearch::Find(_) => message("node.targets", &[], cx).to_string(),
+            UsageSearch::Everywhere(_) => {
+                ActionTexts::message("messages.IdeBundle", "searcheverywhere.found.targets.title", &[], cx).unwrap_or_default().to_string()
+            }
+        }
+    }
+
+    /// A target's name, or what was searched for.
+    fn target_text(&self, id: NodeId, cx: &App) -> String {
+        match (self.target(id), self.search.find()) {
+            (Some(target), _) => target.name.clone(),
+            (None, Some(request)) => request.target_text(cx),
+            (None, None) => String::new(),
         }
     }
 
@@ -815,19 +919,26 @@ impl UsageView {
                 this.update(cx, |this, cx| this.perform(id, window, cx)).ok();
             }
         };
-        let settings_action = if self.request.replace { "ReplaceInPath" } else { "FindInPath" };
+        let find = self.search.find();
+        // `ConfigurableUsageTarget.getShortcut`: a file's or folder's settings are those of Find Usages.
+        let settings_action = match find {
+            Some(request) if request.replace => "ReplaceInPath",
+            Some(_) => "FindInPath",
+            None => "ShowSettingsAndFindUsages",
+        };
         let lead = self.lead(cx);
         let popup = this.clone();
         let theme = cx.theme();
         let pressed = theme.color_or("ActionButton.pressedBackground", 0x4E5157);
-        let foreground = window_theme::foreground(theme);
-        ActionToolbar::new("usage-view-toolbar")
-            .vertical()
-            .button(
+        let mut toolbar = ActionToolbar::new("usage-view-toolbar").vertical();
+        if find.is_some() {
+            toolbar = toolbar.button(
                 ActionButton::new("usages-rerun", "expui/general/refresh.svg")
                     .action("UsageView.Rerun", TOOLBAR)
                     .on_click(action("UsageView.Rerun")),
-            )
+            );
+        }
+        toolbar = toolbar
             .button(
                 ActionButton::new("usages-previous", "expui/general/up.svg")
                     .action("PreviousOccurence", TOOLBAR)
@@ -840,29 +951,45 @@ impl UsageView {
                     .disabled(self.model.beside(lead, true).is_none())
                     .on_click(action("NextOccurence")),
             )
-            .separator()
-            .button(
-                ActionButton::new("usages-settings", "expui/general/settings.svg")
-                    // `ActionButton.updateToolTipText`: no description, not being a
-                    // `TooltipDescriptionProvider`.
-                    .help(
-                        HelpTooltip::new(message("action.text.usage.view.settings", &[], cx))
-                            .shortcut(ActionShortcuts::text(settings_action, cx)),
-                    )
-                    .on_click(action(settings_action)),
-            )
-            .separator()
-            .button(
-                ActionButton::new("usages-group-by", "expui/general/show.svg")
-                    .help(HelpTooltip::new(message("action.group.by.title", &[], cx)))
-                    .dropdown(true)
-                    .on_click_bounds(move |bounds, _, cx| {
-                        // `ActionButton.showActionGroupPopup`, under a vertical toolbar's button
-                        // too (`showUnderneathOf`: 2 in from its left).
-                        let position = gpui::point(bounds.left() + px(2.), bounds.bottom());
-                        popup.update(cx, |_, cx| cx.emit(UsageViewEvent::GroupBy(position))).ok();
-                    }),
-            )
+            .separator();
+        // `canShowSettings`: while there is a target.
+        if find.is_some() || !self.model.targets().is_empty() {
+            let settings = ActionButton::new("usages-settings", "expui/general/settings.svg")
+                // `ActionButton.updateToolTipText`: no description, not being a
+                // `TooltipDescriptionProvider`.
+                .help(
+                    HelpTooltip::new(message("action.text.usage.view.settings", &[], cx))
+                        .shortcut(ActionShortcuts::text(settings_action, cx)),
+                );
+            // Find Usages needs a language server.
+            let settings = if find.is_some() { settings.on_click(action(settings_action)) } else { settings.unported() };
+            toolbar = toolbar.button(settings).separator();
+        }
+        toolbar = toolbar.button(
+            ActionButton::new("usages-group-by", "expui/general/show.svg")
+                .help(HelpTooltip::new(message("action.group.by.title", &[], cx)))
+                .dropdown(true)
+                .on_click_bounds(move |bounds, _, cx| {
+                    // `ActionButton.showActionGroupPopup`, under a vertical toolbar's button
+                    // too (`showUnderneathOf`: 2 in from its left).
+                    let position = gpui::point(bounds.left() + px(2.), bounds.bottom());
+                    popup.update(cx, |_, cx| cx.emit(UsageViewEvent::GroupBy(position))).ok();
+                }),
+        );
+        // `addFilteringFromExtensionPoints`: for code usages, which a text search's are not.
+        if find.is_none() {
+            for (id, (icon, size)) in FILTERS.into_iter().zip(filters::ICONS) {
+                let icon = jolt_icons::action_icon(icon).unwrap_or_default();
+                toolbar = toolbar.button(
+                    ActionButton::new(id, icon)
+                        .icon_size(px(size))
+                        .action(id, TOOLBAR)
+                        .selected(self.filters.shows(id), pressed, None)
+                        .on_click(action(id)),
+                );
+            }
+        }
+        toolbar
             .button(ActionButton::new("usages-expand", general::EXPAND_ALL).action("ExpandAll", TOOLBAR).on_click(action("ExpandAll")))
             .button(
                 ActionButton::new("usages-collapse", general::COLLAPSE_ALL).action("CollapseAll", TOOLBAR).on_click(action("CollapseAll")),
@@ -871,7 +998,7 @@ impl UsageView {
             .button(
                 ActionButton::new("usages-preview", "expui/general/previewVertically.svg")
                     .help(HelpTooltip::new(message("preview.usages.action.text", &[], cx)))
-                    .selected(self.shows_preview(), pressed, foreground)
+                    .selected(self.shows_preview(), pressed, None)
                     .on_click(action("preview")),
             )
     }
@@ -971,7 +1098,7 @@ impl Render for UsageView {
                     .flex()
                     .flex_col()
                     .child(div().flex_1().min_h_0().child(content))
-                    .when(self.request.replace, |d| d.child(self.buttons(cx))),
+                    .when(self.search.replaces(), |d| d.child(self.buttons(cx))),
             )
     }
 }

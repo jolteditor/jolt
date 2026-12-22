@@ -115,6 +115,7 @@ pub struct Workbench {
     tool_window_balloon: Entity<ToolWindowBalloon>,
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
+    usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     stripe_bounds: StripeBounds,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
     fetching: bool,
@@ -443,7 +444,7 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
             crate::editor_area::EditorAreaEvent::ShowUsages(request) => {
                 let new_tab = crate::find_files::opens_new_tab(cx);
-                this.usage_views.update(cx, |views, cx| views.find(request.clone(), new_tab, cx));
+                this.usage_views.update(cx, |views, cx| views.find(crate::usage_view::UsageSearch::Find(request.clone()), new_tab, cx));
             }
             crate::editor_area::EditorAreaEvent::DocumentChanged(path, editor, change) => {
                 let views: Vec<_> = this.usage_views.read(cx).views().cloned().collect();
@@ -513,6 +514,7 @@ impl Workbench {
             notifications,
             tool_window_balloon,
             usage_views,
+            usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             stripe_bounds,
             fetching: false,
             _subscriptions: vec![
@@ -791,19 +793,23 @@ impl Workbench {
                     None => editors.open(path, window, cx),
                 }
             }),
-            Choice::Select(folder) => {
-                self.show_tool_window("Project", window, cx);
-                self.project_view.update(cx, |view, cx| view.select(&folder, cx));
-            }
+            Choice::Select(folder) => self.select_in_project(&folder, window, cx),
             Choice::AssignShortcut(id) => jolt_settings::keymap::assign_shortcut(&id, window, cx),
             Choice::Perform(id) => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
             Choice::FindInFiles(query) => self.editors.update(cx, |editors, cx| editors.find_text(query, window, cx)),
-            Choice::ShowUsages(request) => {
-                self.editors.update(cx, |_, cx| cx.emit(crate::editor_area::EditorAreaEvent::ShowUsages(request)))
+            // `UsageViewPresentation.isOpenInNewTab` is on.
+            Choice::ShowResults(results) => {
+                self.usage_views.update(cx, |views, cx| views.find(crate::usage_view::UsageSearch::Everywhere(results), true, cx))
             }
             Choice::Options(model) => self.editors.update(cx, |editors, _| editors.take_find_options(&model)),
         }
         cx.notify();
+    }
+
+    /// `PsiDirectory.navigate`: selects the folder in the Project tool window.
+    fn select_in_project(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tool_window("Project", window, cx);
+        self.project_view.update(cx, |view, cx| view.select(folder, cx));
     }
 
     /// Where a popup under a toolbar button shows, on the screen
@@ -3787,7 +3793,7 @@ impl Workbench {
                                     .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
                             )
                     })
-                    .when(id == layout::FIND, |header| header.children(self.usage_tabs(active, cx))),
+                    .when(id == layout::FIND, |header| header.child(self.usage_tabs(active, cx))),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.
@@ -3863,6 +3869,14 @@ impl Workbench {
                                     this.activate(layout::PROJECT, window, cx);
                                     this.project_view.update(cx, |view, cx| view.collapse(cx))
                                 })),
+                        )
+                    })
+                    // `TabListAction`, while tabs don't fit.
+                    .when(id == layout::FIND && !self.usage_tab_strip.hidden().is_empty(), |toolbar| {
+                        toolbar.child(
+                            ActionButton::new("usage-tab-list", general::CHEVRON_DOWN_LARGE)
+                                .action("TabList", Some(TOOLWINDOW_TITLE))
+                                .on_click(cx.listener(|this, _, window, cx| this.show_hidden_usage_tabs(window, cx))),
                         )
                     })
                     // `ToolWindowHeader`'s common actions: `DockToolWindowAction` while floating.

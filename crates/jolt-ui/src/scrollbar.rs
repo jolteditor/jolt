@@ -750,6 +750,20 @@ pub struct TabsScrollBar {
     vertical: bool,
 }
 impl TabsScrollBar {
+    pub const THICKNESS: Pixels = px(5.);
+
+    pub fn bar(&self) -> &Entity<Scrollbar> {
+        &self.bar
+    }
+
+    /// Shows the bar, or lets it fade away.
+    pub fn toggle(bar: &Entity<Scrollbar>, on: bool, cx: &mut App) {
+        bar.update(cx, |this, cx| {
+            this.animate(Which::Track, on, cx);
+            this.animate(Which::Thumb, on, cx);
+        })
+    }
+
     pub fn new(handle: &ScrollHandle, vertical: bool, cx: &mut App) -> Self {
         let bar = if vertical { for_handle(handle, cx) } else { for_handle_horizontal(handle, cx) };
         bar.update(cx, |bar, _| bar.tabs = true);
@@ -770,7 +784,7 @@ impl TabsScrollBar {
         let range = bar.read(cx).range();
         let handle = handle.clone();
         let vertical = self.vertical;
-        let thickness = px(5.); // TabsScrollBar.THICKNESS
+        let thickness = Self::THICKNESS;
         let track = div()
             .absolute()
             .child(
@@ -800,13 +814,7 @@ impl TabsScrollBar {
             .child(bar.clone());
         let track =
             if vertical { track.top(end).right_0().bottom_0().w(thickness) } else { track.left_0().bottom_0().right(end).h(thickness) };
-        row.on_hover(move |on, _, cx| {
-            bar.update(cx, |this, cx| {
-                this.animate(Which::Track, *on, cx);
-                this.animate(Which::Thumb, *on, cx);
-            })
-        })
-        .child(track)
+        row.on_hover(move |on, _, cx| Self::toggle(&bar, *on, cx)).child(track)
     }
 }
 

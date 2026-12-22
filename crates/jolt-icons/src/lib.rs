@@ -41,7 +41,7 @@ pub fn action_icon(reference: &str) -> Option<&'static str> {
     MAP.get_or_init(|| {
         include_str!("../action-icons.txt").lines().filter(|line| !line.starts_with('#')).filter_map(|line| line.split_once('=')).collect()
     })
-    .get(reference)
+    .get(reference.strip_prefix("com.intellij.icons.").unwrap_or(reference))
     .copied()
 }
 

@@ -13,7 +13,7 @@ use gpui::{
     div, prelude::*,
 };
 
-use super::{UsageView, UsageViewEvent};
+use super::{UsageSearch, UsageView, UsageViewEvent};
 use crate::editor_area::EditorArea;
 use crate::find_files::FindRequest;
 
@@ -65,32 +65,40 @@ impl UsageViews {
     }
 
     /// `startFindInProject`: the search gets its tab with the first usage found.
-    pub fn find(&mut self, request: FindRequest, new_tab: bool, cx: &mut Context<Self>) {
-        let title = request.tab_text(cx).into();
+    pub fn find(&mut self, search: UsageSearch, new_tab: bool, cx: &mut Context<Self>) {
+        let title = search.tab_text(cx).into();
         let (root, area) = (self.root.clone(), self.area.clone());
-        let view = cx.new(|cx| UsageView::new(root, request, area, cx));
+        let view = cx.new(|cx| UsageView::new(root, search, area, cx));
         let events = cx.subscribe(&view, Self::view_event);
         view.update(cx, |view, cx| view.search(cx));
         self.starting.push((UsageTab { view, title, pinned: false, _events: events }, new_tab));
     }
 
     fn view_event(&mut self, view: Entity<UsageView>, event: &UsageViewEvent, cx: &mut Context<Self>) {
+        let request = view.read(cx).searches_for().find().cloned();
         match event {
             UsageViewEvent::Found => {
-                if let Some(index) = self.starting.iter().position(|(tab, _)| tab.view == view) {
-                    let (tab, new_tab) = self.starting.remove(index);
-                    self.add(tab, new_tab, cx);
-                }
+                self.add_started(&view, cx);
                 cx.emit(UsageViewsEvent::Show(false));
             }
-            UsageViewEvent::Finished(0, skipped) => {
-                self.starting.retain(|(tab, _)| tab.view != view);
-                cx.emit(UsageViewsEvent::Notify { request: view.read(cx).request().clone(), nothing: true, skipped: *skipped });
-            }
-            UsageViewEvent::Finished(_, skipped) => {
-                cx.emit(UsageViewsEvent::Show(true));
-                if *skipped {
-                    cx.emit(UsageViewsEvent::Notify { request: view.read(cx).request().clone(), nothing: false, skipped: true });
+            UsageViewEvent::Finished(count, skipped) => {
+                let nothing = *count == 0;
+                match request {
+                    // `showUsages`: Search Everywhere shows its view whatever was found.
+                    None => {
+                        self.add_started(&view, cx);
+                        cx.emit(UsageViewsEvent::Show(true));
+                    }
+                    Some(request) => {
+                        if nothing {
+                            self.starting.retain(|(tab, _)| tab.view != view);
+                        } else {
+                            cx.emit(UsageViewsEvent::Show(true));
+                        }
+                        if nothing || *skipped {
+                            cx.emit(UsageViewsEvent::Notify { request, nothing, skipped: *skipped });
+                        }
+                    }
                 }
             }
             UsageViewEvent::Done => {
@@ -101,6 +109,14 @@ impl UsageViews {
             event => cx.emit(UsageViewsEvent::View(view, event.clone())),
         }
         cx.notify();
+    }
+
+    /// Gives a search that had none its tab.
+    fn add_started(&mut self, view: &Entity<UsageView>, cx: &mut Context<Self>) {
+        if let Some(index) = self.starting.iter().position(|(tab, _)| tab.view == *view) {
+            let (tab, new_tab) = self.starting.remove(index);
+            self.add(tab, new_tab, cx);
+        }
     }
 
     /// `addContent`: a new tab, or one in the place of the selected tab, or else of the last one

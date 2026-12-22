@@ -630,8 +630,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The project's configuration files (`.idea`, `*.iml`) are found by name in All Places only, and
     never by their text.
   - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
-  - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled, Open in
-    Find Window.
+  - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled.
+  - Open in Find Window on All, Files and Text: every result in a tab "Matches for 'x' in [Files]".
   - The scope chooser (⌥P, ⌥C), Include non-project items, and turning to All Places by itself
     when the project has nothing.
   - Keys: Up, Down (round), Shift with them, Page Up and Down, Tab, Shift+Tab, Enter, Shift+Enter
@@ -648,9 +648,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     mouse selects and scrolls.
 - **Missing:**
   - Classes and Symbols (through LSP) return nothing.
-  - Filter on Classes and Symbols, and Open in Find Window on Files and All (marked).
-  - Open in Find Window on Text should list the results in a tab "Matches for 'x' in [Text]"; it runs
-    Find in Files' search instead.
+  - Filter and Open in Find Window on Classes and Symbols (marked).
   - Folders without any file in them aren't found.
   - The Filter list has no "Auto-detected by content", and one type for each language Jolt highlights.
   - The preview's right-click menu (IntelliJ's has only a disabled Cut and Paste), and the
@@ -680,6 +678,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search
     ends. Jolt has no index, so listing a folder of millions of files takes seconds.
   - The file icons, as elsewhere.
+  - Open in Find Window shows the results as they come; IntelliJ shows a progress dialog first. The
+    tab's title names Jolt's sources only (IntelliJ adds "Non-indexable files", "Recent Files"...).
 - **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
   history list against the reference, tooltips' texts and places.
 
@@ -872,6 +872,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Rerun, Settings, Next and Previous Occurrence (from the editor too), Preview Source.
   - Exclude, Include, Remove, Jump to Source, Open in Right Split, Copy.
   - Tabs: close, close others (Alt click too), close all, pin, next and previous.
+  - Tabs that don't fit: the selected one scrolls into view, the wheel and a thin bar scroll them, the
+    cut edges fade, and a button lists the hidden ones.
+  - Search Everywhere's results: folders under "Unsorted results" (opening one selects it in the
+    Project tool window), whole files, text; the filter buttons for read and write access,
+    generated code and comments.
   - Replace: Replace All, which asks when it changes several files, and Replace for the selected ones.
   - Results follow edits. More than 1000 results ask first. Nothing found shows a balloon.
   - Results in the project's configuration files (`.idea`, `*.iml`, `*.ipr`, `*.iws`) are left out, and
@@ -882,6 +887,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Progress in the status bar and on the tab, and "Occurrence N of M" and the count of replaced
     results there.
   - A middle or Shift click on the header doesn't hide the tool window.
+  - Search Everywhere's results: the Settings button (marked, it opens Find Usages' options) and the
+    Imports filter, which only language plugins add.
+  - Open in Right Split by an Alt double click, and ⇧⏎ for it in the Project view.
+  - The tab overflow in the other tool windows' headers; dragging tabs.
 - **Checked against IntelliJ:**
   - Dark and light: the header, one and two tabs, toolbar, tree, struck-out results, preview, the
     replace buttons and the nothing found balloon.
@@ -889,13 +898,19 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Dark: the find bar's results, the toolbar's tooltips (texts' widths and places), the Group By
     popup's place on screen.
   - By entries: the tree's menu, the tab's menu and Group By.
-- **Not checked:** the menus' places on screen, a pinned tab's icon and the too many results dialog.
+  - Search Everywhere's results: the tree, the toolbar and the tree's menus, dark; the tree and toolbar,
+    light. The tab overflow, dark: the row, its bar while hovered, the hidden tabs' popup and its place.
+- **Not checked:** the menus' places on screen, a pinned tab's icon, the too many results dialog, and the
+  tab overflow in light.
   Dragging the splitter works, in Jolt only.
 - **Differs:**
   - The first result is a few pixels off (4 in a new view, 15 for the find bar's results). Jolt
     scrolls as `TreeUtil.showRowCentered` does for the finished tree; IntelliJ's scroll ends
     earlier, which isn't explained yet.
   - IntelliJ's Java plugin calls Group by Directory "Package".
+  - Results in strings and comments are grouped as such in every language Jolt highlights, and lines lose
+    their indentation; IntelliJ does neither for languages it only knows from TextMate.
+  - The project's folder as a result has the module icon; IntelliJ's has a mark of the product.
 
 #### Recent files and locations
 

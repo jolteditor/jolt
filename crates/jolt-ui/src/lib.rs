@@ -16,6 +16,7 @@ pub mod color_util;
 pub mod colored_text;
 pub mod combo_box;
 pub mod content_tab;
+pub mod content_tab_strip;
 pub mod current_theme;
 pub mod darcula;
 pub mod date_picker;

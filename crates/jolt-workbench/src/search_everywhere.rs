@@ -26,6 +26,7 @@
 mod actions;
 mod files;
 mod filter;
+mod find_window;
 mod history;
 mod rows;
 mod shortener;
@@ -62,6 +63,7 @@ use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, Searc
 use crate::usage_preview::{Previewed, UsagePreview, WHOLE_FILE};
 use files::Listed;
 use filter::{Hidden, OpenFilter};
+pub(crate) use find_window::TabResults;
 use history::HistoryIterator;
 use rows::Row;
 
@@ -222,7 +224,7 @@ pub(crate) enum Choice {
     /// Find in Files for this text.
     FindInFiles(String),
     /// The results in the Find tool window.
-    ShowUsages(FindRequest),
+    ShowResults(TabResults),
     /// The search in files' options were changed.
     Options(FindModel),
 }
@@ -471,31 +473,15 @@ impl SearchEverywhere {
         self.completed = false;
         let tab = self.tab_id();
         let (scope, everywhere) = (self.filters[self.selected].scope, self.filters[self.selected].everywhere());
-        // The All tab searches the sources its filter leaves in.
-        let searches = |source: &str| tab == source || (tab == ALL && !self.hidden.sources.contains(source));
-        let (find_files, find_text) = (searches(FILES), searches(TEXT));
-        let found_actions = if searches(ACTIONS) {
+        let (find_files, find_text) = (self.searches(FILES), self.searches(TEXT));
+        let found_actions = if self.searches(ACTIONS) {
             // "Include non-project items" shows disabled actions too, on All.
             actions::search(&query, everywhere, cx)
         } else {
             Vec::new()
         };
         let root = self.source.root().to_owned();
-        let listing = (find_files || find_text).then(|| {
-            let list = || {
-                let list = self.source.list(scope);
-                let root = root.clone();
-                // The scopes of single files don't hold their folders.
-                let folders = matches!(scope, PROJECT_FILES | ALL_PLACES);
-                cx.background_spawn(async move {
-                    let files = list();
-                    let listed = if folders { Listed::with_folders(files, &root) } else { Listed { files, ..Default::default() } };
-                    Arc::new(Listed { project_files: scope == ALL_PLACES, ..listed })
-                })
-                .shared()
-            };
-            self.lists.entry(scope).or_insert_with(list).clone()
-        });
+        let listing = (find_files || find_text).then(|| self.listing(scope, cx));
         self.model.set_query(query.clone());
         let job = find_text
             .then(|| {
@@ -779,15 +765,55 @@ impl SearchEverywhere {
         self.choose(Choice::FindInFiles(query), cx);
     }
 
-    /// `openInFindToolWindow`, for the Text tab.
+    /// Whether the tab's search goes through a source: on All, those its filter leaves in.
+    fn searches(&self, source: &str) -> bool {
+        self.tab_id() == source || (self.tab_id() == ALL && !self.hidden.sources.contains(source))
+    }
+
+    /// `openInFindToolWindow`: all the results of the tab's sources that can be shown there, which
+    /// actions can't (`canBeShownInFindResults`).
     fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_id() != TEXT || self.query(cx).is_empty() {
+        let query = self.query(cx);
+        if self.tab_id() == ACTIONS || query.is_empty() {
             return;
         }
-        self.model.set_query(self.query(cx));
-        let request = self.source.request(&self.model, self.filters[self.selected].scope);
+        let scope = self.filters[self.selected].scope;
+        let root = self.source.root().to_owned();
+        let mut results = TabResults { query, sources: Vec::new(), root: root.clone(), files: None, text: None };
+        if self.searches(FILES) {
+            results.sources.push(ide_message("search.everywhere.group.name.files", cx).into());
+            results.files = Some(find_window::FileResults {
+                listing: self.listing(scope, cx),
+                hidden: self.hidden.file_types.clone(),
+                usages: FindRequest::whole_files(root, cx),
+            });
+        }
+        if self.searches(TEXT) {
+            results.sources.push(find_message("search.everywhere.group.name", cx).into());
+            self.model.set_query(results.query.clone());
+            let model = if self.tab_id() == ALL { self.model.plain() } else { self.model.clone() };
+            // Not for an expression that isn't valid.
+            results.text = Some(self.source.request(&model, scope)).filter(|request| request.search().is_some());
+        }
         self.close(window, cx);
-        self.choose(Choice::ShowUsages(request), cx);
+        self.choose(Choice::ShowResults(results), cx);
+    }
+
+    /// The scope's files, listed in the background once.
+    fn listing(&mut self, scope: usize, cx: &App) -> Listing {
+        let list = || {
+            let list = self.source.list(scope);
+            let root = self.source.root().to_owned();
+            // The scopes of single files don't hold their folders.
+            let folders = matches!(scope, PROJECT_FILES | ALL_PLACES);
+            cx.background_spawn(async move {
+                let files = list();
+                let listed = if folders { Listed::with_folders(files, &root) } else { Listed { files, ..Default::default() } };
+                Arc::new(Listed { project_files: scope == ALL_PLACES, ..listed })
+            })
+            .shared()
+        };
+        self.lists.entry(scope).or_insert_with(list).clone()
     }
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1285,8 +1311,9 @@ impl SearchEverywhere {
         let find = ActionButton::new("se-find", "expui/general/openInToolWindow.svg")
             .help(HelpTooltip::new(ide_message("show.in.find.window.button.name", cx)));
         let find = match tab {
-            TEXT => find.on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
+            ALL | FILES | TEXT => find.on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
             ACTIONS => find.disabled(true),
+            // Classes and Symbols find nothing yet.
             _ => find.unported(),
         };
         button(find, None);
@@ -1656,6 +1683,10 @@ fn message(bundle: &str, key: &str, cx: &App) -> String {
 
 fn ide_message(key: &str, cx: &App) -> String {
     message("messages.IdeBundle", key, cx)
+}
+
+fn ide_message_with(key: &str, args: &[&str], cx: &App) -> String {
+    ActionTexts::message("messages.IdeBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
 }
 
 fn find_message(key: &str, cx: &App) -> String {
