@@ -73,6 +73,7 @@ mod theme;
 pub mod uniform_list;
 pub mod unported;
 pub mod validation_popup;
+pub mod window_mouse;
 pub mod words;
 pub mod wrapped_text;
 

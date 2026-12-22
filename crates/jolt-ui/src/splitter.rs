@@ -44,7 +44,11 @@ pub struct Splitter {
     divider_color: Option<Hsla>,
     /// `OnePixelSplitter.setBlindZone`: the line's ends left unpainted, in its direction.
     blind_zone: (f32, f32),
+    on_moved: Option<MovedHandler>,
 }
+
+/// Takes the proportion the divider was left at.
+type MovedHandler = std::rc::Rc<dyn Fn(f32, &mut App)>;
 
 impl Splitter {
     /// A splitter laying `first` and `second` out side by side, or one over the other when
@@ -61,7 +65,14 @@ impl Splitter {
             divider: None,
             divider_color: None,
             blind_zone: (0., 0.),
+            on_moved: None,
         }
+    }
+
+    /// Runs once the divider has been moved, to remember its proportion (`saveProportion`).
+    pub fn on_moved(mut self, on_moved: impl Fn(f32, &mut App) + 'static) -> Self {
+        self.on_moved = Some(std::rc::Rc::new(on_moved));
+        self
     }
 
     /// The line in `color` (`getDivider().setBackground`).
@@ -181,6 +192,7 @@ impl RenderOnce for Splitter {
                 (px(first_size - MOUSE_ZONE + 1.), px(2. * MOUSE_ZONE - 1. + divider_size))
             };
             let pressed = state.clone();
+            let (centered, moved_to) = (self.on_moved.clone(), self.on_moved);
             let zone = div()
                 .id(self.id.clone())
                 .absolute()
@@ -195,6 +207,11 @@ impl RenderOnce for Splitter {
                         }
                         cx.notify();
                     });
+                    if event.click_count == 2
+                        && let Some(on_moved) = &centered
+                    {
+                        on_moved(0.5, cx);
+                    }
                     window.refresh();
                 });
             let zone = if vertical {
@@ -228,6 +245,9 @@ impl RenderOnce for Splitter {
                         window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble {
                                 released.update(cx, |state, _| state.dragging = false);
+                                if let (Some(on_moved), Some(proportion)) = (&moved_to, released.read(cx).proportion) {
+                                    on_moved(proportion, cx);
+                                }
                                 window.refresh();
                             }
                         });

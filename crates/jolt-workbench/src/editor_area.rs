@@ -1946,9 +1946,9 @@ impl EditorArea {
             // Replace leaves the popup open; everything else closes it.
             let stays = matches!(event, FindEvent::Replace(_, false));
             if !stays && let Some((_, handle)) = this.find_files.take() {
-                cx.defer(move |cx| {
-                    handle.update(cx, |_, window, _| window.remove_window()).ok();
-                });
+                // Deferred: the popup's window may be handling the event that closes it.
+                let root = this.root.clone();
+                window.defer(cx, move |window, cx| crate::find_files::close(&root, handle, window, cx));
             }
             match event {
                 FindEvent::Replace(changes, closes) => {
@@ -1970,7 +1970,7 @@ impl EditorArea {
         })
         .detach();
         if let Some((_, handle)) = self.find_files.take() {
-            handle.update(cx, |_, window, _| window.remove_window()).ok();
+            crate::find_files::close(&self.root, handle, window, cx);
         }
         let task = crate::find_files::show(popup.clone(), window, cx);
         cx.spawn(async move |this, cx| {

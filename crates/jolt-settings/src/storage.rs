@@ -189,16 +189,8 @@ impl ProjectProperties {
         Some(config_dir()?.join("projects").join(format!("{name}.{hash:016x}.json")))
     }
 
-    fn read(root: &std::path::Path) -> Map<String, Value> {
-        let Some(path) = Self::path(root) else { return Map::new() };
-        match std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
-            Some(Value::Object(map)) => map,
-            _ => Map::new(),
-        }
-    }
-
     pub fn get(root: &std::path::Path, key: &str) -> Option<Value> {
-        Self::read(root).remove(key)
+        read_properties(&Self::path(root)?).remove(key)
     }
 
     /// `getInt`.
@@ -207,14 +199,45 @@ impl ProjectProperties {
     }
 
     pub fn set(root: &std::path::Path, key: &str, value: Value) {
-        let Some(path) = Self::path(root) else { return };
-        let mut map = Self::read(root);
-        map.insert(key.to_owned(), value);
-        let text = serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default();
-        let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text));
-        if let Err(error) = result {
-            log::error!("cannot save the project's properties to {}: {error}", path.display());
+        if let Some(path) = Self::path(root) {
+            set_property(&path, key, value);
         }
+    }
+}
+
+/// The application's properties (`PropertiesComponent.getInstance()`), shared by all projects.
+pub struct AppProperties;
+
+impl AppProperties {
+    fn path() -> Option<PathBuf> {
+        Some(config_dir()?.join("properties.json"))
+    }
+
+    pub fn get(key: &str) -> Option<Value> {
+        read_properties(&Self::path()?).remove(key)
+    }
+
+    pub fn set(key: &str, value: Value) {
+        if let Some(path) = Self::path() {
+            set_property(&path, key, value);
+        }
+    }
+}
+
+fn read_properties(path: &std::path::Path) -> Map<String, Value> {
+    match std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+fn set_property(path: &std::path::Path, key: &str, value: Value) {
+    let mut map = read_properties(path);
+    map.insert(key.to_owned(), value);
+    let text = serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default();
+    let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
+    if let Err(error) = result {
+        log::error!("cannot save the properties to {}: {error}", path.display());
     }
 }
 

@@ -594,6 +594,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The module and scope lists (`ComboBoxPopup`): a window below the box, which keeps the focus; 10
     rows and a half, scrolling; speed search, red with Nothing to show when nothing matches; arrows,
     Home, End, page keys, Enter, Escape, Space; a click outside or on the box closes them.
+  - Moving the window by any part no control takes (`WindowMoveListener`), and resizing it by its
+    edges and corners (`WindowResizeListenerEx`), no smaller than four results and the preview's title.
+  - Its place and size are remembered per project and screen (`WindowStateServiceImpl`), another
+    project starting from the last one's (`DimensionService`); the splitter's position too.
   - The bottom panel: Open results in new tab, the ⌘⏎ hint (`MacKeymapUtil.RETURN`) and Open in
     Find Window, centered by MigLayout's rounding.
 - **Checked:** against the reference at 649×558:
@@ -606,6 +610,12 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The emptied results after Replace, with an option used.
   - The Directory scope: its controls, a folder that isn't there, nothing found without
     subdirectories and the link that turns them on.
+  - The window's first size and place, its smallest size in both states, and 1000×800.
+  - Moving, every edge and corner, the cursors and remembering across a restart, in Jolt with
+    simulated drags. Not checked: a real mouse (the display was locked), Windows (not compiled),
+    Linux (only `jolt-ui` compiled).
+  - Differs: Replace in Files opened after a Find window at its smallest is as small as it can be;
+    IntelliJ makes it 630 tall.
   - The Scope scope: its controls, a name cut off, an icon in the box; its list at the top, at the
     end, searched, with nothing found, and the module's list.
   - Not checked: the lists' shadow and order on screen (the display was locked).
@@ -634,7 +644,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The File mask and Open results in new tab mnemonics; multiline text (the New Line button).
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
-  - The window can't be moved or resized by its edges, and its size and place aren't remembered.
+  - Moving on Wayland is up to the window manager, and the place isn't restored there.
   - Open in Find Window, the filter button (search context) and Open results in new tab do nothing.
   - Custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded

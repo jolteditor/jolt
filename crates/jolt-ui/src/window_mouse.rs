@@ -1,0 +1,408 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ui/WindowMouseListenerSupport.kt
+// - platform/platform-impl/src/com/intellij/ui/WindowMouseListener.java
+// - platform/platform-impl/src/com/intellij/ui/WindowMoveListener.java
+// - platform/platform-impl/src/com/intellij/ui/WindowResizeListener.java
+// - platform/platform-impl/src/com/intellij/ui/WindowResizeListenerEx.kt
+
+//! Moving and resizing an undecorated window by its content (`WindowMoveListener`,
+//! `WindowResizeListenerEx`): a drag on a part nothing else takes moves it, and one from a zone
+//! along its edges resizes it, no smaller than its minimum size.
+
+use gpui::{
+    App, Bounds, Context, CursorStyle, DispatchPhase, Entity, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ResizeEdge, Size, Styled, Window, canvas, point, px, size,
+};
+
+/// `WindowResizeListenerEx.defaultZone`: `popup.resize.zone.macos`, and that of Windows and X11.
+const ZONE: f32 = if cfg!(target_os = "macos") { 8. } else { 4. };
+
+/// Moves or resizes a window with the mouse; the view owning the window keeps one.
+#[derive(Default)]
+pub struct WindowMouse {
+    session: Option<Session>,
+}
+
+/// `WindowListenerSession`.
+#[derive(Clone, Copy)]
+struct Session {
+    /// The edge resized, or none while the window moves.
+    edge: Option<ResizeEdge>,
+    /// Where the mouse went down and the window's bounds then, both on the screen.
+    location: Point<f32>,
+    bounds: Bounds<f32>,
+}
+
+impl WindowMouse {
+    /// A press on a part of the window nothing else took: a drag from it moves the window
+    /// (`WindowMoveListener.installTo`).
+    pub fn press_to_move(&mut self, event: &MouseDownEvent, window: &Window, _: &mut Context<Self>) {
+        self.start(None, event.position, window);
+    }
+
+    fn start(&mut self, edge: Option<ResizeEdge>, position: Point<Pixels>, window: &Window) {
+        self.session = platform::bounds(window).map(|bounds| Session { edge, location: on_screen(bounds, position), bounds });
+    }
+
+    /// `handleDragEvent`.
+    fn drag(&mut self, position: Point<Pixels>, minimum: Size<f32>, window: &Window, cx: &App) {
+        let Some(session) = self.session else { return };
+        if session.edge.is_none() && platform::move_with_mouse(window) {
+            self.session = None;
+            return;
+        }
+        let Some(current) = platform::bounds(window) else { return };
+        let delta = on_screen(current, position) - session.location;
+        let bounds = updated_bounds(session.bounds, session.edge, delta, minimum);
+        if bounds != current {
+            platform::set_bounds(window, bounds, cx);
+        }
+    }
+}
+
+/// `Window.setMinimumSize`: makes a window smaller than `minimum` that large, its top left staying.
+pub fn grow_to(minimum: Size<f32>, window: &mut Window, cx: &App) {
+    let size = window.viewport_size().map(f32::from);
+    if size.width >= minimum.width && size.height >= minimum.height {
+        return;
+    }
+    let size = size.max(&minimum);
+    match platform::bounds(window) {
+        Some(bounds) => platform::set_bounds(window, Bounds::new(bounds.origin, size), cx),
+        None => window.resize(size.map(px)),
+    }
+}
+
+/// The zones along the window's edges, over its content (`IdeGlassPane.addMousePreprocessor`), and
+/// the drags `mouse` has started. Goes last in the window's root, which must be positioned.
+pub fn resize_zones(mouse: &Entity<WindowMouse>, minimum: Size<f32>) -> impl IntoElement {
+    let mouse = mouse.clone();
+    canvas(
+        |bounds, window, _| {
+            zones(size(f32::from(bounds.size.width), f32::from(bounds.size.height)))
+                .map(|(zone, edge)| (window.insert_hitbox(zone.map(px) + bounds.origin, gpui::HitboxBehavior::Normal), edge))
+        },
+        move |bounds, zones, window, cx| {
+            for (hitbox, edge) in &zones {
+                window.set_cursor_style(cursor(*edge), hitbox);
+            }
+            if let Some(edge) = mouse.read(cx).session.and_then(|session| session.edge) {
+                // `IdeGlassPaneUtil.overrideCursorInAllWindows`.
+                window.set_window_cursor_style(cursor(edge));
+            }
+            // The glass pane sees the mouse before the content does.
+            let pressed = mouse.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let position = event.position - bounds.origin;
+                let size = size(f32::from(bounds.size.width), f32::from(bounds.size.height));
+                pressed.update(cx, |mouse, _| mouse.session = None);
+                let Some(edge) = edge_at(point(f32::from(position.x), f32::from(position.y)), size) else { return };
+                cx.stop_propagation();
+                window.prevent_default();
+                if platform::resize_with_mouse(window, edge) {
+                    return;
+                }
+                pressed.update(cx, |mouse, _| mouse.start(Some(edge), event.position, window));
+                window.refresh();
+            });
+            let dragged = mouse.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && dragged.read(cx).session.is_some() {
+                    cx.stop_propagation();
+                    if event.pressed_button.is_some() {
+                        dragged.update(cx, |mouse, cx| mouse.drag(event.position, minimum, window, cx));
+                    } else {
+                        // The release went elsewhere.
+                        dragged.update(cx, |mouse, _| mouse.session = None);
+                    }
+                }
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && mouse.update(cx, |mouse, _| mouse.session.take().is_some()) {
+                    window.refresh();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn on_screen(window: Bounds<f32>, position: Point<Pixels>) -> Point<f32> {
+    window.origin + position.map(f32::from)
+}
+
+/// `WindowMouseListenerSupport.getResizeCursor`: an edge within the zone, and a corner along twice
+/// its length.
+fn edge_at(position: Point<f32>, size: Size<f32>) -> Option<ResizeEdge> {
+    let (left, top) = (position.x, position.y);
+    let (right, bottom) = (size.width - left, size.height - top);
+    if left < 0. || top < 0. || right < 0. || bottom < 0. {
+        return None;
+    }
+    if top < ZONE {
+        return Some(if left < 2. * ZONE {
+            ResizeEdge::TopLeft
+        } else if right < 2. * ZONE {
+            ResizeEdge::TopRight
+        } else {
+            ResizeEdge::Top
+        });
+    }
+    if bottom < ZONE {
+        return Some(if left < 2. * ZONE {
+            ResizeEdge::BottomLeft
+        } else if right < 2. * ZONE {
+            ResizeEdge::BottomRight
+        } else {
+            ResizeEdge::Bottom
+        });
+    }
+    if left < ZONE {
+        return Some(if top < 2. * ZONE {
+            ResizeEdge::TopLeft
+        } else if bottom < 2. * ZONE {
+            ResizeEdge::BottomLeft
+        } else {
+            ResizeEdge::Left
+        });
+    }
+    if right < ZONE {
+        return Some(if top < 2. * ZONE {
+            ResizeEdge::TopRight
+        } else if bottom < 2. * ZONE {
+            ResizeEdge::BottomRight
+        } else {
+            ResizeEdge::Right
+        });
+    }
+    None
+}
+
+/// [`edge_at`]'s areas, for the cursor.
+fn zones(size: Size<f32>) -> [(Bounds<f32>, ResizeEdge); 12] {
+    let (z, w, h) = (ZONE, size.width, size.height);
+    let area = |x, y, width: f32, height: f32| Bounds::new(point(x, y), gpui::size(width.max(0.), height.max(0.)));
+    [
+        (area(0., 0., 2. * z, z), ResizeEdge::TopLeft),
+        (area(2. * z, 0., w - 4. * z, z), ResizeEdge::Top),
+        (area(w - 2. * z, 0., 2. * z, z), ResizeEdge::TopRight),
+        (area(0., h - z, 2. * z, z), ResizeEdge::BottomLeft),
+        (area(2. * z, h - z, w - 4. * z, z), ResizeEdge::Bottom),
+        (area(w - 2. * z, h - z, 2. * z, z), ResizeEdge::BottomRight),
+        (area(0., z, z, z), ResizeEdge::TopLeft),
+        (area(0., 2. * z, z, h - 4. * z), ResizeEdge::Left),
+        (area(0., h - 2. * z, z, z), ResizeEdge::BottomLeft),
+        (area(w - z, z, z, z), ResizeEdge::TopRight),
+        (area(w - z, 2. * z, z, h - 4. * z), ResizeEdge::Right),
+        (area(w - z, h - 2. * z, z, z), ResizeEdge::BottomRight),
+    ]
+}
+
+fn cursor(edge: ResizeEdge) -> CursorStyle {
+    match edge {
+        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+/// `WindowMoveListener.updateBounds` and `WindowResizeListener.updateBounds`: `bounds` with the
+/// mouse `delta` away from where it went down.
+fn updated_bounds(mut bounds: Bounds<f32>, edge: Option<ResizeEdge>, delta: Point<f32>, minimum: Size<f32>) -> Bounds<f32> {
+    use ResizeEdge::*;
+    let Some(edge) = edge else {
+        bounds.origin += delta;
+        return bounds;
+    };
+    // `fixMinSize`.
+    let grown = |delta: f32, value: f32, minimum: f32| delta.max(minimum - value);
+    match edge {
+        TopRight | Right | BottomRight => bounds.size.width += grown(delta.x, bounds.size.width, minimum.width),
+        TopLeft | Left | BottomLeft => {
+            let by = grown(-delta.x, bounds.size.width, minimum.width);
+            bounds.origin.x -= by;
+            bounds.size.width += by;
+        }
+        Top | Bottom => {}
+    }
+    match edge {
+        BottomLeft | Bottom | BottomRight => bounds.size.height += grown(delta.y, bounds.size.height, minimum.height),
+        TopLeft | Top | TopRight => {
+            let by = grown(-delta.y, bounds.size.height, minimum.height);
+            bounds.origin.y -= by;
+            bounds.size.height += by;
+        }
+        Left | Right => {}
+    }
+    bounds
+}
+
+/// The window's bounds on the screen, from the top down, in its own coordinates' scale.
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use objc2::{class, msg_send, runtime::AnyObject};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    pub(super) fn bounds(window: &Window) -> Option<Bounds<f32>> {
+        let frame = crate::drag_image::native_window(window)?.frame();
+        // AppKit's y goes up: a window's top, negated, goes down.
+        let top = -(frame.origin.y + frame.size.height);
+        Some(Bounds::new(point(frame.origin.x as f32, top as f32), size(frame.size.width as f32, frame.size.height as f32)))
+    }
+
+    pub(super) fn set_bounds(window: &Window, bounds: Bounds<f32>, cx: &App) {
+        let Some(native) = crate::drag_image::native_window(window) else { return };
+        // AppKit calls back into GPUI, which must have let go of the window.
+        cx.foreground_executor()
+            .spawn(async move {
+                let size = NSSize::new(bounds.size.width.into(), bounds.size.height.into());
+                let origin = NSPoint::new(bounds.origin.x.into(), -f64::from(bounds.origin.y) - size.height);
+                native.setFrame_display(NSRect::new(origin, size), true);
+            })
+            .detach();
+    }
+
+    /// `JBR.getWindowMove().startMovingTogetherWithMouse`: the system moves the window, which it can
+    /// for a drag of its own making.
+    pub(super) fn move_with_mouse(window: &Window) -> bool {
+        /// `NSEventTypeLeftMouseDragged`.
+        const LEFT_MOUSE_DRAGGED: usize = 6;
+        // SAFETY: the application's current event, on the AppKit main thread.
+        let dragged = unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let event: *mut AnyObject = msg_send![app, currentEvent];
+            !event.is_null() && {
+                let kind: usize = msg_send![event, type];
+                kind == LEFT_MOUSE_DRAGGED
+            }
+        };
+        if dragged {
+            window.start_window_move();
+        }
+        dragged
+    }
+
+    pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge) -> bool {
+        false
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::*;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    pub(super) fn bounds(window: &Window) -> Option<Bounds<f32>> {
+        let hwnd = crate::drag_image::native_window(window)?;
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: the HWND is borrowed from the live window and rect is writable.
+        let ok = unsafe { GetWindowRect(hwnd as _, &mut rect) };
+        let scale = window.scale_factor();
+        let scaled = |value: i32| value as f32 / scale;
+        (ok != 0).then(|| {
+            Bounds::new(point(scaled(rect.left), scaled(rect.top)), size(scaled(rect.right - rect.left), scaled(rect.bottom - rect.top)))
+        })
+    }
+
+    pub(super) fn set_bounds(window: &Window, bounds: Bounds<f32>, cx: &App) {
+        let Some(hwnd) = crate::drag_image::native_window(window) else { return };
+        let scale = window.scale_factor();
+        let scaled = move |value: f32| (value * scale).round() as i32;
+        // The window's procedure calls back into GPUI, which must have let go of the window.
+        cx.foreground_executor()
+            .spawn(async move {
+                // SAFETY: the HWND is checked, as the window may have closed since.
+                unsafe {
+                    if IsWindow(hwnd as _) != 0 {
+                        SetWindowPos(
+                            hwnd as _,
+                            std::ptr::null_mut(),
+                            scaled(bounds.origin.x),
+                            scaled(bounds.origin.y),
+                            scaled(bounds.size.width),
+                            scaled(bounds.size.height),
+                            SWP_NOACTIVATE | SWP_NOZORDER,
+                        );
+                    }
+                }
+            })
+            .detach();
+    }
+
+    pub(super) fn move_with_mouse(_: &Window) -> bool {
+        false
+    }
+
+    pub(super) fn resize_with_mouse(_: &Window, _: ResizeEdge) -> bool {
+        false
+    }
+}
+
+/// On Linux the window manager does both, no smaller than the window's minimum size.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+mod platform {
+    use super::*;
+
+    pub(super) fn bounds(window: &Window) -> Option<Bounds<f32>> {
+        Some(window.bounds().map(f32::from))
+    }
+
+    pub(super) fn set_bounds(_: &Window, _: Bounds<f32>, _: &App) {}
+
+    pub(super) fn move_with_mouse(window: &Window) -> bool {
+        window.start_window_move();
+        true
+    }
+
+    pub(super) fn resize_with_mouse(window: &Window, edge: ResizeEdge) -> bool {
+        window.start_window_resize(edge);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edges_and_their_corners() {
+        let window = size(600., 400.);
+        let at = |x, y| edge_at(point(x, y), window);
+        assert_eq!(at(300., 200.), None);
+        assert_eq!(at(300., ZONE - 1.), Some(ResizeEdge::Top));
+        assert_eq!(at(2. * ZONE - 1., 1.), Some(ResizeEdge::TopLeft));
+        assert_eq!(at(1., 2. * ZONE - 1.), Some(ResizeEdge::TopLeft));
+        assert_eq!(at(1., 2. * ZONE), Some(ResizeEdge::Left));
+        assert_eq!(at(599., 399.), Some(ResizeEdge::BottomRight));
+        assert_eq!(at(599., 200.), Some(ResizeEdge::Right));
+        assert_eq!(at(-1., 200.), None);
+        // The cursor's areas are the same.
+        for x in (0..600).map(|x| x as f32 + 0.5) {
+            for y in [0.5, ZONE + 0.5, 2. * ZONE + 0.5, 200., 400. - 2. * ZONE + 0.5, 400. - ZONE + 0.5] {
+                let zone = zones(window).into_iter().find(|(zone, _)| zone.contains(&point(x, y)));
+                assert_eq!(zone.map(|(_, edge)| edge), at(x, y), "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn drags_change_the_bounds() {
+        let start = Bounds::new(point(100., 100.), size(600., 400.));
+        let minimum = size(500., 300.);
+        let drag = |edge, x, y| updated_bounds(start, edge, point(x, y), minimum);
+        assert_eq!(drag(None, 10., -20.), Bounds::new(point(110., 80.), start.size));
+        assert_eq!(drag(Some(ResizeEdge::BottomRight), 10., 20.), Bounds::new(start.origin, size(610., 420.)));
+        assert_eq!(drag(Some(ResizeEdge::TopLeft), 10., 20.), Bounds::new(point(110., 120.), size(590., 380.)));
+        // No smaller than the minimum, the opposite edge staying where it is.
+        assert_eq!(drag(Some(ResizeEdge::TopLeft), 300., 300.), Bounds::new(point(200., 200.), minimum));
+        assert_eq!(drag(Some(ResizeEdge::Right), -300., 50.), Bounds::new(start.origin, size(500., 400.)));
+    }
+}

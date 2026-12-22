@@ -519,7 +519,7 @@ struct Edges {
 }
 
 /// `ScreenUtil.moveToFit`: `rect` moved inside `container`, its right and bottom edges first.
-fn move_to_fit(rect: &mut Bounds<Pixels>, container: Bounds<Pixels>) {
+pub fn move_to_fit(rect: &mut Bounds<Pixels>, container: Bounds<Pixels>) {
     if rect.right() > container.right() {
         rect.origin.x = container.right() - rect.size.width;
     }

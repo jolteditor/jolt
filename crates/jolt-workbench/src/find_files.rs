@@ -5,6 +5,7 @@
 // - platform/lang-impl/src/com/intellij/find/impl/FindPopupScopeUIImpl.java
 // - platform/lang-impl/src/com/intellij/find/replaceInProject/ReplaceInProjectManager.java
 // - platform/lang-impl/src/com/intellij/find/impl/FindInProjectUtil.java
+// - platform/platform-impl/src/com/intellij/openapi/ui/impl/DialogWrapperPeerImpl.java (show, validate)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Focusable as _, Window, div, prelude::*, px};
@@ -110,6 +111,9 @@ fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
         _ => None,
     }
 }
+
+const SERVICE_KEY: &str = "find.popup";
+const SPLITTER_SERVICE_KEY: &str = "find.popup.splitter";
 
 /// `FindHistory`'s list of the directories searched (`FindInProjectSettings.getRecentDirectories`).
 pub(crate) const RECENT_DIRECTORIES: usize = 2;
@@ -495,6 +499,11 @@ pub(super) struct FindFiles {
     directory: Entity<jolt_ui::combo_box::ComboBox>,
     module: Entity<jolt_ui::combo_box::ComboBox>,
     custom_scope: Entity<jolt_ui::combo_box::ComboBox>,
+    /// Moves and resizes the window, no smaller than `minimum` (`dialogWindow.setMinimumSize`).
+    mouse: Entity<jolt_ui::window_mouse::WindowMouse>,
+    minimum: gpui::Size<f32>,
+    /// The results' share of the splitter (`loadProportion`).
+    proportion: f32,
     /// The scope chooser's scopes.
     scopes: Vec<NamedScope>,
     scope: Scope,
@@ -682,6 +691,9 @@ impl FindFiles {
             module,
             custom_scope,
             scopes,
+            mouse: cx.new(|_| Default::default()),
+            minimum: Default::default(),
+            proportion: jolt_settings::AppProperties::get(SPLITTER_SERVICE_KEY).and_then(|value| value.as_f64()).unwrap_or(0.33) as f32,
             scope: if directory_root.is_some() { Scope::Directory } else { Scope::Project },
             recursive: true,
             choosing: false,
@@ -1114,7 +1126,13 @@ impl FindFiles {
             .flex()
             .flex_col()
             .child(div().pt(px(top)).pl(px(left)).pb(px(bottom)).pr(px(right)).h(px(top + height + bottom)).child(title))
-            .child(div().flex_1().min_h_0().bg(editor_background).children(self.preview_editor.as_ref().map(|(_, editor)| editor.clone())))
+            .child(
+                held(div())
+                    .flex_1()
+                    .min_h_0()
+                    .bg(editor_background)
+                    .children(self.preview_editor.as_ref().map(|(_, editor)| editor.clone())),
+            )
             .into_any_element()
     }
 
@@ -1497,7 +1515,7 @@ impl FindFiles {
     /// The results (`myPreviewSplitter`, vertical at a third): the table in its scroll pane (an
     /// empty border of 4 at its bottom) over the preview, which shows once there are results.
     fn results(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let table = div().size_full().pb(px(RESULTS_BOTTOM)).child(self.table.clone());
+        let table = held(div()).size_full().pb(px(RESULTS_BOTTOM)).child(self.table.clone());
         if !self.has_results {
             return table.into_any_element();
         }
@@ -1508,11 +1526,20 @@ impl FindFiles {
         // (`setBlindZone` with `ComplexPopup.textFieldBorderInsets`).
         let theme = cx.theme();
         let insets = theme.insets("ComplexPopup.TextField.borderInsets", jolt_theme::Insets::new(0, 12, 0, 12));
-        Splitter::new("find-preview-splitter", true, 0.33, rows, pane)
+        Splitter::new("find-preview-splitter", true, self.proportion, rows, pane)
+            .minimum_sizes(results_minimum(true, cx), preview_minimum(cx))
+            // `setSplitterProportionKey`.
+            .on_moved(|proportion, _| jolt_settings::AppProperties::set(SPLITTER_SERVICE_KEY, proportion.into()))
             .divider_color(theme.color_or("Separator.separatorColor", 0x515151))
             .blind_zone(f32::from(insets.left), f32::from(insets.right))
             .into_any_element()
     }
+}
+
+/// Keeps a press on a component from moving the window (`WindowMoveListener` gets only what no
+/// component takes).
+fn held(div: gpui::Div) -> gpui::Div {
+    div.on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
 
 /// FindBundle `find.directory.not.found.error`.
@@ -1657,11 +1684,11 @@ impl FindFiles {
                     .top(px(((row_height - LOADING_ICON) / 2.).floor()))
                     .size(px(LOADING_ICON)),
             )
-            .child(div().absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
+            .child(held(div()).absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
                 CheckBox::new("find-mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
             ))
             .child(
-                div()
+                held(div())
                     .absolute()
                     .left(px(mask_x))
                     .top(px(baseline - jolt_ui::form_layout::FIELD_BASELINE as f32))
@@ -1669,14 +1696,14 @@ impl FindFiles {
                     .child(self.mask.clone()),
             )
             .child(
-                div()
+                held(div())
                     .absolute()
                     .left(px(filter_x))
                     .top(px(button_y))
                     // `ActionButton`s at `DEFAULT_MINIMUM_BUTTON_SIZE`.
                     .child(ActionButton::new("find-filter", "expui/general/filter.svg").size(px(button)).unported()),
             )
-            .child(div().absolute().left(px(pin_x)).top(px(button_y)).child(
+            .child(held(div()).absolute().left(px(pin_x)).top(px(button_y)).child(
                 ActionButton::new("find-pin", "expui/general/pin.svg").size(px(button)).on_click(cx.listener(|this, _, _, cx| {
                     this.pinned = !this.pinned;
                     cx.notify();
@@ -1720,10 +1747,41 @@ const TOOLBAR_INSETS: f32 = 3.;
 const LOADING_ICON_ROOM: f32 = 24.;
 const TOP_OFFSET: f32 = 135.;
 
+/// The results' scroll pane's minimum height (`getPreferredScrollableViewportSize`:
+/// `1 + getRowHeight() * 4`), the rows' height without any being the label font's.
+fn results_minimum(rows: bool, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let row = if rows {
+        f32::from(jolt_ui::current_theme::list::row_height(theme))
+    } else {
+        jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).height as f32
+    };
+    1. + row * 4.
+}
+
+/// The preview's minimum height: its title's, the editor having none.
+fn preview_minimum(cx: &App) -> f32 {
+    let [top, _, bottom, _] = PREVIEW_TITLE_INSETS;
+    top + jolt_ui::colored_text::ColoredCell::preferred_height(cx) + bottom
+}
+
 impl FindFiles {
-    /// The panel's preferred size (`MigLayout`): its rows' widest and their heights, the
-    /// results' scroll pane at the table's preferred viewport (`1 + getRowHeight() * 4`).
-    pub(super) fn preferred_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+    /// The panel's preferred size as `showUI` finds it: the table is empty and the scope toolbar
+    /// has no buttons yet.
+    fn unshown_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+        self.panel_size(0., false, true, window, cx)
+    }
+
+    /// The dialog's minimum size (`DialogRootPane.validate`), its border of 1 included.
+    /// `previewed` is whether the preview shows.
+    fn minimum_size(&self, previewed: bool, window: &Window, cx: &App) -> gpui::Size<f32> {
+        let toolbar = Self::scope_toolbar_width(window, cx);
+        self.panel_size(toolbar, !self.hits.is_empty(), previewed, window, cx) + gpui::size(2., 2.)
+    }
+
+    /// The panel's size (`MigLayout`): its rows' widest and their heights, with the results'
+    /// splitter at its minimum. `toolbar` is the scope toolbar's width.
+    fn panel_size(&self, toolbar: f32, rows: bool, previewed: bool, window: &Window, cx: &App) -> gpui::Size<f32> {
         use jolt_ui::{button::Button, checkbox::CheckBox, form_layout::DEFAULT_GAP, form_layout::SMALL_GAP};
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
@@ -1762,7 +1820,6 @@ impl FindFiles {
                 + 2. * wrap_x;
         let search_height = 2. * wrap_y + jolt_ui::search_text_area::SearchTextArea::height(frame, style);
         let scopes = scopes_insets(cx);
-        let toolbar = Self::scope_toolbar_width(window, cx);
         let cards = (DIRECTORY_COMBO_WIDTH + FIXED_SIZE_BUTTON + RECURSIVE_TOOLBAR)
             .max(SCOPE_COMBO_WIDTH)
             .max(SCOPE_COMBO_WIDTH + FIXED_SIZE_BUTTON);
@@ -1779,7 +1836,11 @@ impl FindFiles {
             bottom_width += gap + Button::width("Replace All", window, cx) + gap + Button::width(&replace_selected_text(0), window, cx);
         }
         let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::HEIGHT;
-        let results = 1. + jolt_ui::table::Table::row_height(cx) * 4. + RESULTS_BOTTOM;
+        let mut results = results_minimum(rows, cx);
+        if previewed {
+            // `Splitter.getMinimumSize`: and the divider and the preview.
+            results += 1. + preview_minimum(cx);
+        }
         gpui::size(
             header_width.max(search_width).max(scopes_width).max(bottom_width),
             // The replace area's wrapper, the area hidden in the find state.
@@ -1798,20 +1859,36 @@ impl FindFiles {
 /// icon's room by 1.15 and twice as tall by 1.5, the panel centered across the frame 135 pixels
 /// from its top; it closes when its window loses the focus, unless pinned (`closeIfPossible`).
 pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) -> gpui::Task<Option<gpui::AnyWindowHandle>> {
-    let preferred = popup.read(cx).preferred_size(parent, cx);
-    let minimum = gpui::size(preferred.width + LOADING_ICON_ROOM, preferred.height * 2.);
-    let size = gpui::size((minimum.width * 1.15).trunc(), (minimum.height * 1.5).trunc());
-    let frame = parent.bounds();
-    let x = ((f32::from(frame.size.width) - preferred.width) / 2.).trunc();
-    let origin = frame.origin + gpui::point(px(x), px(TOP_OFFSET));
+    let preferred = popup.read(cx).unshown_size(parent, cx);
+    let minimum = popup.read(cx).minimum_size(true, parent, cx);
+    popup.update(cx, |popup, _| popup.minimum = minimum);
+    let (display, mut bounds) = match jolt_settings::window_state::restore(&popup.read(cx).root, SERVICE_KEY, parent, cx) {
+        Some((display, bounds)) => (Some(display), bounds),
+        None => {
+            let size = gpui::size(((preferred.width + LOADING_ICON_ROOM) * 1.15).trunc(), (preferred.height * 2. * 1.5).trunc());
+            let frame = parent.bounds();
+            let x = ((f32::from(frame.size.width) - preferred.width) / 2.).trunc();
+            let display = parent.display(cx).map(|display| display.id());
+            (display, gpui::Bounds::new(frame.origin + gpui::point(px(x), px(TOP_OFFSET)), size.map(px)))
+        }
+    };
+    // `DialogWrapperPeerImpl.MyDialog.show`: no smaller than its minimum size, on the screen.
+    bounds.size = bounds.size.max(&minimum.map(px));
+    if let Some(screen) = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display()) {
+        let screen = screen.visible_bounds();
+        jolt_ui::help_tooltip::move_to_fit(&mut bounds, screen);
+        bounds.size = bounds.size.min(&screen.size);
+    }
     let options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        display_id: display,
         titlebar: None,
         focus: true,
         // A dialog the frame owns: a normal window, which the frame's activation orders above it.
         kind: gpui::WindowKind::Normal,
         is_movable: false,
-        is_resizable: false,
+        // The window manager resizes it on Linux (`window_mouse`).
+        is_resizable: cfg!(target_os = "linux"),
         is_minimizable: false,
         window_background: gpui::WindowBackgroundAppearance::Transparent,
         window_min_size: Some(gpui::size(px(minimum.width), px(minimum.height))),
@@ -1855,6 +1932,17 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
     cx.spawn(async move |_| task.await.ok().map(Into::into))
 }
 
+/// Closes the popup's window, whose frame is `frame`, remembering its place and size
+/// (`saveSettings`).
+pub(super) fn close(root: &std::path::Path, handle: gpui::AnyWindowHandle, frame: &Window, cx: &mut App) {
+    handle
+        .update(cx, |_, window, cx| {
+            jolt_settings::window_state::store(root, SERVICE_KEY, window, frame, cx);
+            window.remove_window();
+        })
+        .ok();
+}
+
 impl Render for FindFiles {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use jolt_ui::{button::Button, checkbox::CheckBox};
@@ -1874,6 +1962,12 @@ impl Render for FindFiles {
                     })
                     .ok();
             });
+        }
+        // `DialogRootPane.validate` follows the content's minimum size.
+        let minimum = self.minimum_size(self.has_results, window, cx);
+        if minimum != self.minimum {
+            self.minimum = minimum;
+            window.defer(cx, move |window, cx| jolt_ui::window_mouse::grow_to(minimum, window, cx));
         }
         let results = self.results(cx);
         let theme = cx.theme();
@@ -1951,9 +2045,9 @@ impl Render for FindFiles {
             .h(px(f32::from(scope_insets.top + scope_insets.bottom) + jolt_ui::combo_box::HEIGHT))
             // `RowBuilder`'s cells are `VerticalAlign.CENTER` in a `GridLayout`: offset by half the
             // room left, in whole pixels.
-            .child(div().flex().flex_none().self_start().mt(px(toolbar_top)).children(toggles))
+            .child(held(div()).flex().flex_none().self_start().mt(px(toolbar_top)).children(toggles))
             .child(div().w(px(SCOPES_GAP)).flex_none())
-            .child(div().flex_1().min_w_0().children(details));
+            .child(div().flex_1().min_w_0().flex().children(details.map(|details| held(div()).child(details))));
         // The bottom panel (`MigLayout`): the check box, the navigation hint, glue, the OK hint and
         // the buttons, each `BUTTON_GAP_LEFT` less its insets after what precedes it.
         let bottom = bottom_insets(cx);
@@ -1976,7 +2070,7 @@ impl Render for FindFiles {
             .pl(bottom.left)
             .pr(bottom.right)
             .bg(theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C))
-            .child(centered(jolt_ui::checkbox::HEIGHT).child(
+            .child(held(centered(jolt_ui::checkbox::HEIGHT)).child(
                 CheckBox::new("find-new-tab", "Open results in new tab", self.new_tab).on_toggle({
                     let this = cx.weak_entity();
                     move |on, _, cx| {
@@ -1993,15 +2087,17 @@ impl Render for FindFiles {
                 div().flex_none().self_start().mt(hint_top).line_height(metrics.line_height()).text_color(disabled).child(ok_hint_text()),
             )
             .child(div().w(px(gap)))
-            .child(Button::new("find-open-window", "Open in Find Window").enabled(valid).unported())
+            .child(held(div()).child(Button::new("find-open-window", "Open in Find Window").enabled(valid).unported()))
             .when_some(replace_all, |d, replace_all| {
                 // `myReplaceSelectedButton`, the root pane's default button in the replace state.
-                d.child(div().w(px(gap))).child(replace_all).child(div().w(px(gap))).child(
-                    Button::new("replace-one", replace_selected_text(usize::from(has_hits)))
-                        .focus_handle(self.replace_button.clone())
-                        .default_button(true)
-                        .enabled(has_hits)
-                        .on_click(cx.listener(|this, _, _, cx| this.replace_selected(cx))),
+                d.child(div().w(px(gap))).child(held(div()).child(replace_all)).child(div().w(px(gap))).child(
+                    held(div()).child(
+                        Button::new("replace-one", replace_selected_text(usize::from(has_hits)))
+                            .focus_handle(self.replace_button.clone())
+                            .default_button(true)
+                            .enabled(has_hits)
+                            .on_click(cx.listener(|this, _, _, cx| this.replace_selected(cx))),
+                    ),
                 )
             });
         div()
@@ -2017,14 +2113,20 @@ impl Render for FindFiles {
             .on_action(cx.listener(Self::perform))
             .capture_key_down(cx.listener(Self::key_down))
             .capture_action(cx.listener(Self::shortcut_action))
+            .relative()
+            // `new WindowMoveListener(this).installTo(header.panel).installTo(this)`.
+            .on_any_mouse_down(cx.listener(|this, event, window, cx| {
+                this.mouse.update(cx, |mouse, cx| mouse.press_to_move(event, window, cx));
+            }))
             .child(header)
-            .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).child(field))
+            .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).child(held(div()).child(field)))
             // The replace area's wrapper, its border alone while the area is hidden.
-            .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).children(replace_field))
+            .child(div().flex_none().px(px(wrap_x)).py(px(wrap_y)).children(replace_field.map(|field| held(div()).child(field))))
             .child(scopes)
             .child(div().flex_1().min_h_0().child(results))
             .child(footer)
             .children(self.history.render(window))
+            .child(jolt_ui::window_mouse::resize_zones(&self.mouse, self.minimum))
             .children(blocker)
     }
 }

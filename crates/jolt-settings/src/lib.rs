@@ -14,6 +14,7 @@ mod spotlight;
 mod storage;
 mod text;
 mod theme_sync;
+pub mod window_state;
 
 use std::path::PathBuf;
 
@@ -23,7 +24,7 @@ use gpui::{
 
 pub use dialog::SettingsDialog;
 pub use pages::GitOptions;
-pub use storage::{DoNotAsk, PreviewTabs, ProjectProperties, TreePresentation, config_dir, save, saved_theme};
+pub use storage::{AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, TreePresentation, config_dir, save, saved_theme};
 pub use theme_sync::ThemeSync;
 
 /// The open Settings window, if any: `ShowSettings` brings it forward rather than opening another.

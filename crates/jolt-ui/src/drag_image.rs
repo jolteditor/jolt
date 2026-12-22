@@ -251,6 +251,17 @@ impl DragWindow {
     }
 }
 
+/// The window's `NSWindow`, or its `HWND` on Windows.
+#[cfg(target_os = "macos")]
+pub(crate) fn native_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    Platform::view(window)?.window()
+}
+#[cfg(target_os = "windows")]
+pub(crate) fn native_window(window: &Window) -> Option<isize> {
+    let RawWindowHandle::Win32(handle) = raw(window)? else { return None };
+    Some(handle.hwnd.get())
+}
+
 /// Rounds a window's corners to `radius` as JBR's `RoundedCornersManager` does for a popup
 /// (`WindowRoundedCornersManager.setRoundedCorners`): the window's view clipped to it.
 pub(crate) fn round_corners(window: &Window, radius: f32) {
