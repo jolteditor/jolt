@@ -29,10 +29,9 @@ const COLUMNS_MEDIUM: usize = 25;
 /// `GeneralSettings`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneralOptions {
-    /// `autoSaveIfInactive`. IntelliJ's default is off. On here, as language servers check only what
-    /// is saved.
+    /// `autoSaveIfInactive`.
     pub save_when_idle: bool,
-    /// `inactiveTimeout`, in seconds: 15 in IntelliJ.
+    /// `inactiveTimeout`, in seconds.
     pub idle_seconds: u64,
     /// `autoSaveFiles`.
     pub save_on_deactivation: bool,
@@ -42,7 +41,7 @@ pub struct GeneralOptions {
 
 impl Default for GeneralOptions {
     fn default() -> Self {
-        Self { save_when_idle: true, idle_seconds: 1, save_on_deactivation: true, sync_on_activation: true }
+        Self { save_when_idle: false, idle_seconds: 15, save_on_deactivation: true, sync_on_activation: true }
     }
 }
 
@@ -282,7 +281,7 @@ mod tests {
 
     #[test]
     fn options_are_kept_and_fitted() {
-        let options = GeneralOptions { save_when_idle: false, idle_seconds: 20, save_on_deactivation: false, sync_on_activation: false };
+        let options = GeneralOptions { save_when_idle: true, idle_seconds: 20, save_on_deactivation: false, sync_on_activation: false };
         assert_eq!(GeneralOptions::load(&options.json()), options);
         assert_eq!(GeneralOptions::load(&Value::Null), GeneralOptions::default());
         assert_eq!(GeneralOptions::load(&json!({"inactiveTimeout": 0})).idle_seconds, 1);

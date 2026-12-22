@@ -20,6 +20,33 @@ menu bar's unported items end with "(unported)".
 Notes are short bullets: **Works** (what is done), **Missing** (gaps), **Checked** (compared with
 the reference build) and **Differs** (known differences that aren't gaps to fill).
 
+## Languages
+
+What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
+which a plugin in `plugins/` names.
+
+| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion, navigation, rename, formatting |
+|---|---|---|---|---|---|---|
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Todo |
+| Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo |
+| Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo |
+| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No |
+| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No |
+| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No |
+
+- **Rust:**
+  - While typing: the errors rust-analyzer finds itself, such as syntax errors.
+  - Only after a save: what `cargo check` finds, such as borrow checker errors and most warnings. It
+    reads the files on the disk. Those already shown move along with unsaved edits.
+  - Accepted for now. Saving when idle ([Autosave](#autosave)) shows them sooner, at the cost of writing
+    half-finished code. Checking unsaved text in a folder of links to the project's files worked in a
+    trial with `cargo check` alone; it isn't built.
+- **Go:** gopls checks unsaved text itself, so it should not have Rust's limit. Not tried in Jolt.
+- **Python:** the type checker isn't chosen. Ruff and Pyright check unsaved text too. Not tried in Jolt.
+
+More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
+[Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
+
 ## Platform
 
 `intellij-community/platform`, Apache 2.0.
@@ -1031,8 +1058,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Renaming and deleting files, snippets (placeholders to fill in after a fix).
   - Undoing a change of several files at once; undo doesn't remove a new file.
   - Files changed without a tab stay unsaved until Save All, as with Replace in Files.
-  - New compiler problems before a save: `cargo check` reads the files on the disk ([Autosave](#autosave)
-    saves after a second).
+  - Rust's new compiler problems before a save (see [Languages](#languages)).
   - A compiler's suggestion whose old place is past the end of the shortened text.
   - An action's submenu (settings of an intention, assigning a shortcut), actions for the whole file.
 - **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
@@ -1236,13 +1262,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 `autosave.rs` in `jolt-workbench`.
 
-- **Works:** files are saved once nothing was typed or clicked for a while, and when another
-  application is used. Both can be turned off in System Settings.
-- **Differs, on purpose:**
-  - Saving when idle is on, after 1 second; in IntelliJ it is off, and 15 seconds. Compilers and
-    language servers check saved files, so their problems show while working.
-  - After a save has failed, that file waits for an explicit save or another application, where
-    IntelliJ shows the error again at each pause. So does a text an input method is still composing.
+- **Works:** files are saved when another application is used and, if turned on, once nothing was typed
+  or clicked for a while (off, and 15 seconds, as in IntelliJ). Both are in System Settings.
+- **Differs, on purpose:** after a save has failed, that file waits for an explicit save or another
+  application, where IntelliJ shows the error again at each pause. A text that an input method is still
+  composing waits too.
 - **Checked:** saving after a pause and not before, problems from `cargo check` showing without an
   explicit save, a file that can't be written; the page's pixels, dark and light.
 - **Not checked:** input methods, Windows and Linux.
