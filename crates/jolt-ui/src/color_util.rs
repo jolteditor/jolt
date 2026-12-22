@@ -55,6 +55,69 @@ pub fn alpha_blending(foreground: Hsla, background: Hsla) -> Hsla {
     ])
 }
 
+/// `Color.RGBtoHSB`: hue, saturation and brightness.
+fn to_hsb(color: Hsla) -> [f32; 3] {
+    let [r, g, b, _] = bytes(color).map(|v| v as f32);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    if max == min {
+        return [0., 0., max / 255.];
+    }
+    let part = |v: f32| (max - v) / (max - min);
+    let hue = if r == max {
+        part(b) - part(g)
+    } else if g == max {
+        2. + part(r) - part(b)
+    } else {
+        4. + part(g) - part(r)
+    } / 6.;
+    [hue.rem_euclid(1.), (max - min) / max, max / 255.]
+}
+
+/// `Color.getHSBColor`.
+fn from_hsb([hue, saturation, brightness]: [f32; 3]) -> Hsla {
+    let sector = hue.rem_euclid(1.) * 6.;
+    let f = sector.fract();
+    let p = brightness * (1. - saturation);
+    let q = brightness * (1. - saturation * f);
+    let t = brightness * (1. - saturation * (1. - f));
+    let (r, g, b) = match sector as i32 {
+        0 => (brightness, t, p),
+        1 => (q, brightness, p),
+        2 => (p, brightness, t),
+        3 => (p, q, brightness),
+        4 => (t, p, brightness),
+        _ => (brightness, p, q),
+    };
+    from_bytes([r, g, b, 1.].map(|v| (v * 255. + 0.5) as i32))
+}
+
+/// `ColorUtil.tuneSaturationEspeciallyGrey` for one step: a color's saturation times `factor`; black and
+/// white tones, which have none, become greyer.
+pub fn tune_saturation_especially_grey(color: Hsla, factor: f32) -> Hsla {
+    let [r, g, b, _] = bytes(color);
+    let mut hsb = to_hsb(color);
+    if r == g && g == b {
+        let shift = match g {
+            ..=64 => 1. - factor,
+            192.. => factor - 1.,
+            _ => return color,
+        };
+        hsb[2] = (hsb[2] + shift / 1.5).clamp(0., 1.);
+    } else {
+        hsb[1] = (hsb[1] * factor).clamp(0., 1.);
+    }
+    from_hsb(hsb)
+}
+
+/// `foreground` over `background` at `opacity` percent, rounded down
+/// (`JBHtmlPaneStyleSheetRulesProvider.mixColors`).
+pub fn mix_percent(background: Hsla, foreground: Hsla, opacity: i32) -> Hsla {
+    let opacity = opacity.clamp(0, 100);
+    let (a, b) = (bytes(background), bytes(foreground));
+    let channel = |i: usize| ((100 - opacity) * a[i] + opacity * b[i]) / 100;
+    from_bytes([channel(0), channel(1), channel(2), 255])
+}
+
 /// `ColorUtil.dimmer`: each channel four fifths of the way from white.
 pub fn dimmer(color: Hsla) -> Hsla {
     let rgb = color.to_rgb();
@@ -65,6 +128,17 @@ pub fn dimmer(color: Hsla) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturation_is_tuned_as_java_does() {
+        let color = |rgb: u32| Hsla::from(gpui::rgb(rgb));
+        let tuned = |rgb| u32::from(tune_saturation_especially_grey(color(rgb), 0.65).to_rgb()) >> 8;
+        assert_eq!(tuned(0xFF0000), 0xFF5959);
+        assert_eq!(tuned(0x000000), 0x3C3C3C);
+        assert_eq!(tuned(0x808080), 0x808080);
+        assert_eq!(tuned(0xFFFFFF), 0xC4C4C4);
+        assert_eq!(u32::from(mix_percent(color(0x27282B), color(0x73767C), 26).to_rgb()) >> 8, 0x3A3C40);
+    }
 
     #[test]
     fn blend_rounds_the_root_mean_square_per_channel_and_discards_alpha() {

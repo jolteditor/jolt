@@ -33,7 +33,7 @@ mod carets;
 pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
-mod hover_popup;
+pub(crate) mod hover_popup;
 mod projection;
 use std::cell::Cell;
 use std::rc::Rc;

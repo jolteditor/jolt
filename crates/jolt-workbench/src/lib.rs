@@ -271,6 +271,32 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
     Ok(format!("ok {}", diagnostics.len()))
 }
 
+/// For the debug port: makes the Markdown in `file` the documentation of everything in the selected
+/// editor of `window`, as a server would answer it; without a file there is none.
+pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {
+    use jolt_lsp::types::{HoverContents, MarkupContent, MarkupKind};
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let provider = match file {
+        None => None,
+        Some(file) => {
+            let value = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+            let contents = HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value });
+            let documentation = language_servers::shown_documentation(jolt_lsp::Documentation::new(contents));
+            let provider: jolt_editor::DocumentationProvider = std::rc::Rc::new(move |offset, _| {
+                let documentation = documentation.clone();
+                Some(gpui::Task::ready(Some(jolt_editor::HoverDocumentation { range: offset..offset, documentation })))
+            });
+            Some(provider)
+        }
+    };
+    for editor in area.read(cx).editors_of(&path) {
+        editor.update(cx, |editor, _| editor.set_documentation_provider(provider.clone()));
+    }
+    Ok("ok".into())
+}
+
 /// For the debug port: starts, changes or ends a background task of `window`'s project that does
 /// nothing, from `ID|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION` or `ID` alone, then says what the status
 /// bar has. Cancelling it leaves it stopping until it is ended.

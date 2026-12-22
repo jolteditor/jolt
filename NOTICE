@@ -36,3 +36,8 @@ Copyright (c) Max Brunsfeld, Maxim Sokolov, Ika, the tree-sitter-grammars contri
 They are licensed under the MIT License (see each package). The Markdown rules come from
 nvim-treesitter (https://github.com/nvim-treesitter/nvim-treesitter), licensed under the Apache
 License, Version 2.0.
+
+Markdown in documentation is read with pulldown-cmark (https://github.com/pulldown-cmark/pulldown-cmark),
+a Cargo dependency of crates/jolt-ui.
+Copyright 2015 Google Inc. All rights reserved.
+It is licensed under the MIT License.

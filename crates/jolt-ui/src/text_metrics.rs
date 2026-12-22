@@ -108,6 +108,14 @@ impl FontMetrics {
         px(((self.exact_ascent + self.exact_descent) * 2.).floor() / 2.)
     }
 
+    /// The top and the line height of a gpui text line with its baseline at `baseline`. The top is a
+    /// whole pixel: gpui rounds it to the screen's pixels, which moves the text of some fonts off its
+    /// baseline when it is not.
+    pub fn whole_line(&self, baseline: i32) -> (Pixels, Pixels) {
+        // gpui puts the baseline at `top + (line_height - ascent - descent) / 2 + ascent`.
+        (px((baseline - self.ascent) as f32), px(2. * self.ascent as f32 - self.exact_ascent + self.exact_descent))
+    }
+
     /// The top of a gpui text line of [`Self::line_height`] whose baseline is at `baseline`.
     /// gpui puts the baseline at `top + (line_height - ascent - descent) / 2 + ascent`.
     pub fn top_for_baseline(&self, baseline: i32) -> Pixels {

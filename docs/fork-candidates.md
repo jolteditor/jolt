@@ -1167,3 +1167,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** already changed: messages wrap at 500, `MAX_WIDTH` in
   `crates/jolt-ui/src/highlight_hover_popup.rs`.
 - **Fork:** keep it.
+
+### Documentation that starts with an empty line has no definition
+
+- **IntelliJ:** takes a code block at the very start of a server's answer for the definition and shows
+  it without a box over a line (`LspDocumentationData.parseLeadingCodeFence`). rust-analyzer's answers
+  start with an empty line, so its module path and signature are two boxes in the description.
+- **Jolt:** `leading_code_fence` in `crates/jolt-lsp/src/documentation.rs`.
+- **Fork:** show the signature as the definition, with the module path small over it.
+
+### Documentation's lengths are 1.3 times what its style says
+
+- **IntelliJ:** Swing takes a CSS `px` for 1.3 pixels, so 4 is 5 and 10 is 13, while text sizes and
+  lengths without a unit stay; the ⋮ button covers the text under it.
+- **Jolt:** `css` in `crates/jolt-ui/src/documentation_pane.rs`.
+- **Fork:** plain lengths, and room for the button.

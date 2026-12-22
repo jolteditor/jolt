@@ -51,7 +51,7 @@ fn errors_come_and_go() {
     let hover = futures::executor::block_on(client.hover(&path, offset).unwrap()).unwrap();
     println!("{hover:?}");
     assert_eq!(text[hover.range].iter().collect::<String>(), "count");
-    assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
+    assert!(hover.documentation.description.contains("let count: u32"));
 
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");

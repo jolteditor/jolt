@@ -1007,7 +1007,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 #### Errors in the editor
 
 `editor/diagnostics.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
-`jolt-workbench`, `text_effect.rs` and `highlight_hover_popup.rs` in `jolt-ui`.
+`jolt-workbench`, `text_effect.rs`, `highlight_hover_popup.rs` and `documentation_pane.rs` in `jolt-ui`.
 
 - **Works:**
   - Errors, warnings and weak warnings with the color scheme's effects, text colors and backgrounds;
@@ -1019,14 +1019,26 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The message in a popup: when hovering a problem, going to one, and by Error Description (⌃F1).
     Several problems at one place, links; it stays while the mouse moves to it or after a press in it,
     and closes on keys, scrolling, presses elsewhere and another window taking the focus.
+  - The server's documentation under the message, or on its own when hovering code without a problem:
+    the definition, Markdown (headings, lists, quotes, tables, code, links) with colored code, scrolled
+    with the wheel when it is long.
 - **Differs, on purpose:** a long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
+  Documentation's code has tree-sitter's colors, so a long signature can be a few pixels wider.
+- **Differs:**
+  - No "Fetching..." when the server is slow: documentation on its own shows once it is there, and a
+    message shows without it after 0.3 s.
+  - Another word in the same problem opens the popup anew, where IntelliJ changes it in place.
+  - A code block in a list stays in its item, where IntelliJ moves it out. HTML tags are left out.
+  - The columns of a table that is too wide shrink a little differently.
 - **Missing:**
   - What IntelliJ's own languages (Java) add to the popup, to be filled from the server:
     - The first quick fix as a link with ⌥⇧⏎, and "More actions..." with ⌥⏎ (`textDocument/codeAction`).
-    - The symbol's documentation under the message, also without a problem (`textDocument/hover`).
     - A mismatched type as a table, "Required type" and "Provided".
     - The ⋮ button's menu (Show Quick Fixes, Show Inspection Description).
-  - Selecting and copying the popup's text, scrolling it, resizing it.
+  - Selecting and copying the popup's text, its context menu, moving and resizing it.
+  - Documentation's ⋮ menu (tool window, font size, showing on hover), its keys (arrows, Page Up and
+    Down), Ctrl+wheel for the font size, links to other symbols, images; Quick Documentation (F1).
+  - The setting "Show quick documentation on hover".
   - The widget's popup (counts, highlighting level, Compact View) and its click (Problems view).
   - The stripe's tooltips, preview, clicks on a mark and context menu.
   - A hint when there is nothing to go to; the pale counts while a server is working.
@@ -1036,7 +1048,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   errors, scrolling to a far one. The wave was also compared on the screen, as the inspection port's
   `vcapture` repeats its last row. With rust-analyzer: errors appear, move and go. The popup's place,
   size and pixels, dark and light; most ways it closes or stays; over the line near the screen's
-  bottom.
+  bottom. Documentation: the same Markdown in both, dark and light, alone and under a message, long,
+  scrolled, on the screen; then rust-analyzer's own.
 - **Not checked:** other color schemes (High contrast's bold lines, dotted lines), 1x screens, the
   small icon's place against the reference, split editors; following a popup's link, closing it as
   another window takes the focus, its place at the screen's right edge.
@@ -1230,8 +1243,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server: completion, navigation, quick fixes and so on. The client can ask
-    for documentation (`Client::hover`), but nothing shows it yet.
+  - Everything that asks a server, except documentation: completion, navigation, quick fixes and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A server that was installed outside Jolt is found only after the project is reopened.

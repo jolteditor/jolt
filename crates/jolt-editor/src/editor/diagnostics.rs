@@ -407,7 +407,7 @@ impl Editor {
         self.restart_blink(cx);
         cx.notify();
         // `error.navigation.show.tooltip`: all the problems at the caret, not only the one gone to.
-        self.show_info_tooltip(self.caret_offset(), true, window, cx);
+        self.show_error_description(window, cx);
     }
 
     /// `DaemonCodeAnalyzerImpl.findHighlightsByOffset`: the problems at `offset`, their ends

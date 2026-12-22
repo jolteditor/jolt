@@ -7,7 +7,8 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/DaemonTooltipWithActionRenderer.kt
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java (guessBestPopupLocation)
 
-//! The popup with a problem's message over the editor: a window that leaves the focus where it is.
+//! The popup with a problem's message over the editor, the documentation of what is there under it,
+//! or that alone: a window that leaves the focus where it is.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,6 +19,7 @@ use gpui::{
     SharedString, Styled, Window, div, point, px, size,
 };
 
+use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, OpenLink, PaneScroll, PlacedPane};
 use crate::html::{self, HtmlStyle};
 use crate::popup_window::{self, PopupCornerType};
 use crate::unported::Unported as _;
@@ -50,11 +52,30 @@ struct Block {
     top: f32,
 }
 
-pub struct HighlightHoverPopup {
+/// A problem's message laid out.
+struct Message {
     blocks: Vec<Block>,
     text_width: f32,
+    height: f32,
     menu: bool,
+}
+
+pub struct HighlightHoverPopup {
+    message: Option<Message>,
+    documentation: Option<(PlacedPane, PaneScroll)>,
     on_event: OnEvent,
+}
+
+/// Colors code in a language that a text names.
+pub type Highlight = fn(Option<&str>, &str, &App) -> Vec<CodeSpan>;
+
+/// What the popup shows.
+#[derive(Default)]
+pub struct Contents<'a> {
+    /// A problem's message, HTML.
+    pub message: Option<&'a str>,
+    /// Documentation, and what colors its code.
+    pub documentation: Option<(&'a Documentation, Highlight)>,
 }
 
 /// What the user did in the popup.
@@ -91,8 +112,7 @@ impl ShownPopup {
     }
 }
 
-/// The message's blocks, the text's width and the content's height, and whether it has the menu button.
-fn layout(message: &str, window: &Window, cx: &App) -> (Vec<Block>, f32, f32, bool) {
+fn layout(message: &str, window: &Window, cx: &App) -> Message {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let style = HtmlStyle {
@@ -130,7 +150,36 @@ fn layout(message: &str, window: &Window, cx: &App) -> (Vec<Block>, f32, f32, bo
         y += wrapped_text::height(&wrapped_text::layout(&block.runs, text_width, font_size, true, window, cx));
     }
     let line = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx).line_height();
-    (blocks, text_width, y.max(f32::from(line)) + 2. * PADDING_Y, menu)
+    Message { blocks, text_width, height: y.max(f32::from(line)) + 2. * PADDING_Y, menu }
+}
+
+impl Message {
+    fn width(&self) -> f32 {
+        self.text_width + LEFT + RIGHT + side_width(self.menu)
+    }
+}
+
+/// The line over documentation under a message (`DocumentationPopupUI.jointHover`).
+const JOINT_BORDER: f32 = 1.;
+
+/// Lays out the parts one over the other, as wide as the wider (`CombinedPopupLayout`).
+fn combined(contents: &Contents, window: &Window, cx: &App) -> (Option<Message>, Option<PlacedPane>, gpui::Size<f32>) {
+    let message = contents.message.map(|message| layout(message, window, cx));
+    let theme = cx.theme();
+    let background = match message {
+        // `UIUtil.getToolTipActionBackground`.
+        Some(_) => theme.color_or("ToolTip.Actions.background", if theme.is_dark() { 0x43474A } else { 0xEBEBEB }),
+        None => documentation_pane::background(cx),
+    };
+    let pane = contents.documentation.map(|(documentation, highlighter)| {
+        DocumentationPane::new(documentation, background, &|language, code| highlighter(language, code, cx), window, cx)
+    });
+    let width = message.as_ref().map_or(0., Message::width).max(pane.as_ref().map_or(0., DocumentationPane::preferred_width));
+    let pane = pane.map(|pane| pane.place(width, window, cx));
+    let message_height = message.as_ref().map_or(0., |message| message.height);
+    let joint = if message.is_some() && pane.is_some() { JOINT_BORDER } else { 0. };
+    let height = message_height + joint + pane.as_ref().map_or(0., |pane| pane.height);
+    (message, pane, size(width, height))
 }
 
 /// `TooltipLayoutingPanel.getSideComponentWidth`.
@@ -138,14 +187,21 @@ fn side_width(menu: bool) -> f32 {
     if menu { MENU_BUTTON_LEFT + MENU_BUTTON + MENU_BUTTON_PADDING } else { 0. }
 }
 
-/// Shows `message`, HTML, under the line `line_height` high whose bottom is at `at` in `parent`, or
+/// Shows `contents` under the line `line_height` high whose bottom is at `at` in `parent`, or
 /// over it where the popup would leave the screen (`getLocationAboveEditorLineIfPopupIsClippedAtTheBottom`).
 /// `on_event` is told what the user does in it.
-pub fn show(message: &str, at: Point<Pixels>, line_height: Pixels, on_event: OnEvent, parent: &mut Window, cx: &mut App) -> ShownPopup {
-    let (blocks, text_width, height, menu) = layout(message, parent, cx);
+pub fn show(
+    contents: &Contents,
+    at: Point<Pixels>,
+    line_height: Pixels,
+    on_event: OnEvent,
+    parent: &mut Window,
+    cx: &mut App,
+) -> ShownPopup {
+    let (message, pane, content) = combined(contents, parent, cx);
     let border = popup_window::default_content_border(cx);
     let inset = 2. * popup_window::border_inset(border);
-    let window_size = size(text_width + LEFT + RIGHT + side_width(menu) + inset, height + inset);
+    let window_size = size(content.width + inset, content.height + inset);
     let mut origin = parent.bounds().origin + at;
     if let Some(display) = parent.display(cx) {
         let above = origin.y - line_height - px(window_size.height);
@@ -170,7 +226,8 @@ pub fn show(message: &str, at: Point<Pixels>, line_height: Pixels, on_event: OnE
     let task = cx.open_window(options, move |window, cx| {
         popup_window::configure(window, PopupCornerType::RoundedWindow, popup_window::root_border(cx), cx);
         popup_window::make_unfocusable(window);
-        cx.new(|_| HighlightHoverPopup { blocks, text_width, menu, on_event })
+        let documentation = pane.map(|pane| (pane, PaneScroll::new(cx)));
+        cx.new(|_| HighlightHoverPopup { message, documentation, on_event })
     });
     let shown = slot.clone();
     cx.spawn(async move |cx| {
@@ -185,41 +242,59 @@ pub fn show(message: &str, at: Point<Pixels>, line_height: Pixels, on_event: OnE
     ShownPopup { slot, bounds }
 }
 
-impl Render for HighlightHoverPopup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl HighlightHoverPopup {
+    fn render_message(&self, message: &Message, open: &OpenLink, cx: &App) -> gpui::Div {
         let theme = cx.theme();
         let (font_size, separator) =
             (theme.ui_font_size, theme.color_or("ToolTip.separatorColor", if theme.is_dark() { 0x545658 } else { 0xD1D1D1 }));
-        // `HintHint.Status.Info`.
-        let background =
-            theme.color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 });
-        let content = div().absolute().left(px(LEFT)).top(px(PADDING_Y)).children(self.blocks.iter().enumerate().map(|(index, block)| {
-            let on_event = self.on_event.clone();
-            let text = WrappedText::new(block.runs.clone(), self.text_width, font_size).break_words().links(
-                block.links.clone(),
-                Rc::new(move |link, _, cx| {
-                    cx.open_url(link);
-                    on_event(PopupEvent::LinkOpened, cx);
-                }),
-            );
-            div().absolute().left_0().top(px(block.top)).child(text).when(index > 0, |block| {
-                let line =
-                    div().absolute().left_0().top(px(-SEPARATOR_GAP - SEPARATOR)).w(px(self.text_width)).h(px(SEPARATOR)).bg(separator);
-                block.child(line)
-            })
-        }));
-        let menu = self.menu.then(|| {
+        let content =
+            div().absolute().left(px(LEFT)).top(px(PADDING_Y)).children(message.blocks.iter().enumerate().map(|(index, block)| {
+                let text = WrappedText::new(block.runs.clone(), message.text_width, font_size)
+                    .break_words()
+                    .links(block.links.clone(), open.clone());
+                div().absolute().left_0().top(px(block.top)).child(text).when(index > 0, |block| {
+                    let line = div()
+                        .absolute()
+                        .left_0()
+                        .top(px(-SEPARATOR_GAP - SEPARATOR))
+                        .w(px(message.text_width))
+                        .h(px(SEPARATOR))
+                        .bg(separator);
+                    block.child(line)
+                })
+            }));
+        let menu = message.menu.then(|| {
             // Its menu: quick fixes, and an inspection's description, which a server's problem has not.
             let button = crate::ActionButton::new("tooltip-settings", "expui/general/moreVertical.svg").size(px(MENU_BUTTON));
             div().absolute().top(px(MENU_BUTTON_PADDING)).right(px(MENU_BUTTON_PADDING)).size(px(MENU_BUTTON)).child(button).unported()
         });
-        let content = div().relative().size_full().child(content).children(menu);
+        // `HintHint.Status.Info`.
+        let background =
+            theme.color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 });
+        div().relative().w_full().h(px(message.height)).bg(background).child(content).children(menu)
+    }
+}
+
+impl Render for HighlightHoverPopup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on_event = self.on_event.clone();
+        let open_in_browser: OpenLink = Rc::new(move |link, _, cx| {
+            // `BrowserUtil.isAbsoluteURL`'s and mail's; the others lead to places in the documentation.
+            if ["http:", "https:", "mailto:", "ftp:"].iter().any(|scheme| link.starts_with(scheme)) {
+                cx.open_url(link);
+                on_event(PopupEvent::LinkOpened, cx);
+            }
+        });
+        let message = self.message.as_ref().map(|message| self.render_message(message, &open_in_browser, cx));
+        let separator = cx.theme().color_or("ToolTip.separatorColor", if cx.theme().is_dark() { 0x545658 } else { 0xD1D1D1 });
+        let line = (message.is_some() && self.documentation.is_some()).then(|| div().w_full().h(px(JOINT_BORDER)).bg(separator));
+        let documentation = self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, cx));
+        let content = div().relative().size_full().flex().flex_col().children(message).children(line).children(documentation);
         let on_event = self.on_event.clone();
         let pressed = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| on_event(PopupEvent::Pressed, cx);
         div()
             .size_full()
             .relative()
-            .bg(background)
             .capture_any_mouse_down(pressed)
             .child(popup_window::bordered(popup_window::default_content_border(cx), content))
     }

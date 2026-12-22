@@ -900,6 +900,18 @@ pub fn scroll_pane(
 /// the bar the scrolled range as it paints, and keeps a shown thumb shown while the pointer moves
 /// over it.
 pub fn vertical_pane(content: impl IntoElement, handle: &ScrollHandle, scrollbar: &Entity<Scrollbar>, cx: &App) -> gpui::Div {
+    vertical_pane_over_corner(content, handle, scrollbar, px(0.), cx)
+}
+
+/// [`vertical_pane`] with the bar ending `corner` above the bottom, where a component is in the
+/// corner (`CornerAwareScrollPaneLayout`).
+pub fn vertical_pane_over_corner(
+    content: impl IntoElement,
+    handle: &ScrollHandle,
+    scrollbar: &Entity<Scrollbar>,
+    corner: Pixels,
+    cx: &App,
+) -> gpui::Div {
     let range = scrollbar.read(cx).range();
     let handle = handle.clone();
     let bar = scrollbar.clone();
@@ -920,7 +932,7 @@ pub fn vertical_pane(content: impl IntoElement, handle: &ScrollHandle, scrollbar
             .left_0()
             .size_full(),
         )
-        .child(overlay(scrollbar, Axis::Vertical, false))
+        .child(overlay(scrollbar, Axis::Vertical, false).bottom(corner))
 }
 
 /// `GradientViewport.paintGradient` for a view as wide as its viewport: over the top and the bottom

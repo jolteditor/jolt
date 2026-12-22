@@ -38,6 +38,7 @@ platform/icons/src/expui/general/chevronRight.svg
 platform/icons/src/expui/general/add.svg
 platform/icons/src/expui/general/dropdown.svg
 platform/icons/src/expui/general/moreVertical.svg
+platform/icons/src/expui/ide/externalLink.svg
 platform/icons/src/expui/general/moreVertical_stroke.svg
 platform/icons/src/expui/general/hide.svg
 platform/icons/src/expui/general/locate.svg

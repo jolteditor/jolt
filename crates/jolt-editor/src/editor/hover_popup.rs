@@ -5,33 +5,62 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (createEditorMouseEvent)
 // - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (getVisibleBestPopupLocation)
 
-//! The message of the problem under the mouse, or at the caret, in a popup.
+//! A popup with the message of the problem under the mouse, or at the caret, and the documentation of
+//! what is there.
 
 use std::ops::Range;
 use std::time::Duration;
 
-use jolt_ui::highlight_hover_popup::{self, MouseMovementTracker, PopupEvent, ShownPopup};
+use jolt_ui::documentation_pane::Documentation;
+use jolt_ui::highlight_hover_popup::{self, Contents, MouseMovementTracker, PopupEvent, ShownPopup};
 
 use super::*;
 
 /// `EditorSettingsExternalizable.TOOLTIPS_DELAY_RANGE`'s initial value.
 const TOOLTIPS_DELAY: Duration = Duration::from_millis(500);
+/// How long the mouse rests before the documentation is asked for, within that delay.
+const REQUEST_DELAY: Duration = Duration::from_millis(100);
+/// How long a problem's message then waits for the documentation (`DEFAULT_UI_RESPONSE_TIMEOUT`).
+const DOCUMENTATION_WAIT: Duration = Duration::from_millis(300);
+
+/// The documentation of the text in `range`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoverDocumentation {
+    pub range: Range<usize>,
+    pub documentation: Documentation,
+}
+
+/// Finds the documentation of what is at an offset, if there is anyone to ask.
+pub type DocumentationProvider = Rc<dyn Fn(usize, &mut App) -> Option<gpui::Task<Option<HoverDocumentation>>>>;
 
 /// The popup shown and the one to come.
 #[derive(Default)]
 pub(super) struct HoverPopups {
     current: Option<Current>,
     /// The popup shows after a while on the problem (`myAlarm`).
-    pending: Option<gpui::Task<()>>,
+    pending: Option<Pending>,
+    provider: Option<DocumentationProvider>,
     tracker: MouseMovementTracker,
     /// The mouse has just come into the editor, perhaps as a popup over it closed (`mySkipNextMovement`).
     skip_next_movement: bool,
 }
 
+struct Pending {
+    /// The text it is for.
+    element: Range<usize>,
+    _task: gpui::Task<()>,
+    /// Any key stops it.
+    _keys: gpui::Subscription,
+}
+
+type Problem = (Range<usize>, SharedString);
+
 /// `HoverPopupContext` with its popup.
 struct Current {
     popup: ShownPopup,
-    problem: (Range<usize>, SharedString),
+    problem: Option<Problem>,
+    /// The text it is for.
+    element: Range<usize>,
     /// Moving the mouse leaves it (`keepPopupOnMouseMove`).
     keep: bool,
     /// Where the view was: scrolling closes it (`MyVisibleAreaListener`).
@@ -42,30 +71,89 @@ struct Current {
 impl Editor {
     /// `handleMouseMoved`.
     pub(super) fn on_hover_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.hover.pending = None;
         if std::mem::take(&mut self.hover.skip_next_movement) || self.hover.current.as_ref().is_some_and(|current| current.keep) {
+            self.hover.pending = None;
             return;
         }
         // `getCurrentHintBounds`, with a tolerance around it.
         let tolerance = px((self.metrics(cx).line_height / 3) as f32);
         let target = self.hover.current.as_ref().map(|current| current.popup.bounds.dilate(tolerance));
         if self.hover.tracker.is_moving_towards(window.bounds().origin + event.position, target) {
+            self.hover.pending = None;
             return;
         }
         // `isPopupDisabled`: another app, or a popup, has the focus.
-        let problem = Some(event)
+        let offset = Some(event)
             .filter(|event| window.is_window_active() && event.pressed_button.is_none() && !event.modifiers.modified())
-            .and_then(|event| self.offset_under(event.position, window, cx))
-            .and_then(|offset| Some((offset, self.problem_at(offset)?)));
-        let Some((offset, problem)) = problem else { return self.close_hover(cx) };
-        if self.hover.current.as_ref().is_some_and(|current| current.problem == problem) {
+            .and_then(|event| self.offset_under(event.position, window, cx));
+        let Some(offset) = offset else { return self.close_hover(cx) };
+        let (problem, element) = (self.problem_at(offset), self.hovered_word(offset));
+        let provider = self.hover.provider.clone().filter(|_| element.is_some());
+        if problem.is_none() && provider.is_none() {
+            return self.close_hover(cx);
+        }
+        let element = element.unwrap_or(offset..offset);
+        if let Some(current) = &self.hover.current {
+            if current.problem == problem && (current.element.start..=current.element.end).contains(&offset) {
+                self.hover.pending = None;
+                return;
+            }
+            // Another place in the same problem changes the popup, and another problem closes it
+            // (`HoverPopupContext.Relation`).
+            if problem.is_none() || current.problem != problem {
+                self.close_popup(cx);
+            }
+        }
+        if self.hover.pending.as_ref().is_some_and(|pending| pending.element == element && !element.is_empty() && provider.is_some()) {
+            // IntelliJ waits from the last movement on; moving within a word needs no new request.
             return;
         }
-        self.close_hover(cx);
-        self.hover.pending = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(TOOLTIPS_DELAY).await;
-            this.update_in(cx, |this, window, cx| this.show_info_tooltip(offset, false, window, cx)).ok();
-        }));
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            executor.timer(REQUEST_DELAY).await;
+            let asked = cx.update(|_, cx| provider.and_then(|provider| provider(offset, cx))).ok().flatten();
+            executor.timer(TOOLTIPS_DELAY - REQUEST_DELAY).await;
+            let show = |documentation, cx: &mut gpui::AsyncWindowContext| {
+                this.update_in(cx, |this, window, cx| this.show_hover(offset, documentation, false, window, cx)).ok();
+            };
+            let Some(asked) = asked else { return show(None, cx) };
+            if problem.is_none() {
+                return show(asked.await, cx);
+            }
+            match gpui::FutureExt::with_timeout(asked, DOCUMENTATION_WAIT, &executor).await {
+                Ok(documentation) => show(documentation, cx),
+                Err(_) => show(None, cx),
+            }
+        });
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |_, _, cx| drop(this.update(cx, |this, _| this.hover.pending = None)));
+        self.hover.pending = Some(Pending { element, _task: task, _keys: keys });
+    }
+
+    /// Asks `provider` for the documentation of what the mouse is over.
+    pub fn set_documentation_provider(&mut self, provider: Option<DocumentationProvider>) {
+        self.hover.provider = provider;
+    }
+
+    /// The word at `offset`, or the character that isn't a space.
+    fn hovered_word(&self, offset: usize) -> Option<Range<usize>> {
+        let position = self.position_of(offset);
+        let line: Vec<char> = self.document.line(position.line).chars().collect();
+        let is_word = |index: usize| line.get(index).is_some_and(|c| c.is_alphanumeric() || *c == '_');
+        let column = position.column;
+        let (mut start, mut end) = (column, column);
+        while start > 0 && is_word(start - 1) {
+            start -= 1;
+        }
+        while is_word(end) {
+            end += 1;
+        }
+        if start == end {
+            let shown = |index: usize| line.get(index).is_some_and(|c| !c.is_whitespace());
+            start = if shown(column) { column } else { column.checked_sub(1).filter(|before| shown(*before))? };
+            end = start + 1;
+        }
+        Some(offset - column + start..offset - column + end)
     }
 
     /// The mouse came into the editor or left it (`MyEditorMouseEventListener`).
@@ -106,11 +194,30 @@ impl Editor {
         left + x_for_column(document, position.line, position.column, &metrics, font, size, window)
     }
 
-    /// `showInfoTooltip`: shows the problem at `offset`, `keep`ing it as the mouse moves.
-    pub(super) fn show_info_tooltip(&mut self, offset: usize, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_hover(cx);
-        let Some(problem) = self.problem_at(offset) else { return };
-        let (x, line) = self.problem_position(offset, problem.0.end, window, cx);
+    /// `showInfoTooltip`: shows the problem at `offset` and the documentation, `keep`ing them as the
+    /// mouse moves.
+    fn show_hover(
+        &mut self,
+        offset: usize,
+        documentation: Option<HoverDocumentation>,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_popup(cx);
+        let problem = self.problem_at(offset);
+        if problem.is_none() && documentation.is_none() {
+            return;
+        }
+        let found = documentation.as_ref().map(|found| found.range.clone()).filter(|range| !range.is_empty());
+        let element = found.or_else(|| self.hovered_word(offset)).unwrap_or(offset..offset);
+        // `HoverPopupContext.getPopupPosition`: without a problem, at the element's start on the line.
+        let (target, end) = match &problem {
+            Some(problem) => (offset, problem.0.end),
+            None if self.position_of(element.start).line == self.position_of(offset).line => (element.start, element.start),
+            None => (offset, offset),
+        };
+        let (x, line) = self.problem_position(target, end, window, cx);
         let (bounds, _) = self.painted.get();
         let line_height = self.metrics(cx).line_height_px();
         let top = bounds.origin.y + line_height * line as f32 - self.scroll.y;
@@ -130,7 +237,13 @@ impl Editor {
             });
             update.ok();
         });
-        let popup = highlight_hover_popup::show(&problem.1, at, line_height, on_event, window, cx);
+        let contents = Contents {
+            message: problem.as_ref().map(|problem| problem.1.as_ref()),
+            documentation: documentation
+                .as_ref()
+                .map(|found| (&found.documentation, highlighting::code_spans as highlight_hover_popup::Highlight)),
+        };
+        let popup = highlight_hover_popup::show(&contents, at, line_height, on_event, window, cx);
         self.hover.tracker.reset();
         // Any key (`MyActionListener`, `beforeEditorTyping`, Escape) and another window taking the focus.
         let this = cx.weak_entity();
@@ -145,7 +258,7 @@ impl Editor {
                 current.popup.close(cx);
             }
         });
-        self.hover.current = Some(Current { popup, problem, keep, scroll: self.scroll, _closing: vec![keys, activation, blur] });
+        self.hover.current = Some(Current { popup, problem, element, keep, scroll: self.scroll, _closing: vec![keys, activation, blur] });
         cx.notify();
     }
 
@@ -169,12 +282,17 @@ impl Editor {
 
     /// `ShowErrorDescriptionAction`: the problem at the caret.
     pub(super) fn show_error_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_info_tooltip(self.caret_offset(), true, window, cx);
+        self.hover.pending = None;
+        self.show_hover(self.caret_offset(), None, true, window, cx);
     }
 
     /// `closeHint`.
     pub(super) fn close_hover(&mut self, cx: &mut Context<Self>) {
         self.hover.pending = None;
+        self.close_popup(cx);
+    }
+
+    fn close_popup(&mut self, cx: &mut Context<Self>) {
         if let Some(current) = self.hover.current.take() {
             current.popup.close(cx);
         }

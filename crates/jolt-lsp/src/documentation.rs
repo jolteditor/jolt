@@ -51,9 +51,9 @@ fn markup_content(contents: HoverContents) -> MarkupContent {
 }
 
 /// `parseLeadingCodeFence`: the language and the code of a closed fence that opens the text, and the
-/// text after it. IntelliJ wants the fence at the very start; rust-analyzer puts an empty line first.
+/// text after it. The fence is at the very start: rust-analyzer's answers, which begin with an empty
+/// line, are all description.
 fn leading_code_fence(contents: &str) -> Option<(Option<String>, String, &str)> {
-    let contents = contents.trim_start_matches('\n');
     let ticks = contents.bytes().take_while(|byte| *byte == b'`').count();
     if ticks < 3 {
         return None;
@@ -134,9 +134,9 @@ mod tests {
     }
 
     #[test]
-    fn rust_analyzers_empty_first_line_is_skipped() {
-        let data = markdown("\n```rust\nraprobe\n```\n\n```rust\nfn add(a: u32) -> u32\n```\n\n---\n\nAdds.");
-        assert_eq!(parts(&data), (Some("raprobe"), Some("rust"), "\n\n```rust\nfn add(a: u32) -> u32\n```\n\n---\n\nAdds."));
+    fn a_fence_after_an_empty_line_is_no_definition() {
+        let text = "\n```rust\nraprobe\n```\n\n```rust\nfn add(a: u32) -> u32\n```\n\n---\n\nAdds.";
+        assert_eq!(parts(&markdown(text)), (None, None, text));
     }
 
     #[test]

@@ -147,10 +147,12 @@ impl Language {
         LANGUAGES.iter().find(|language| language.extensions.contains(&extension.as_str()))
     }
 
-    /// The language an embedding text names.
-    pub(crate) fn named(name: &str) -> Option<&'static Self> {
+    /// The language an embedding text names, by its name or a file extension
+    /// (`QuickDocHighlightingHelper.guessLanguage`).
+    pub fn named(name: &str) -> Option<&'static Self> {
         let name = name.to_ascii_lowercase();
-        LANGUAGES.iter().find(|language| language.name == name || language.aliases.contains(&name.as_str()))
+        let named = LANGUAGES.iter().find(|language| language.name == name || language.aliases.contains(&name.as_str()));
+        named.or_else(|| LANGUAGES.iter().find(|language| language.extensions.contains(&name.as_str())))
     }
 
     /// Whether the rules are compiled, which can take longer than a frame.

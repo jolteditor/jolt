@@ -29,6 +29,7 @@
 //! - `nswindow`: the native window's class, level and whether it hides while the application is
 //!   inactive.
 //! - `diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]`: shows made-up problems in the selected editor.
+//! - `docs [FILE]`: makes the Markdown in FILE the documentation of everything in the selected editor.
 //! - `progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]`: starts or changes a made-up background
 //!   task, ends it, or lists the project's tasks.
 //! - `buttons`: the frames of the macOS window buttons (close, minimize, zoom) in window points
@@ -396,6 +397,8 @@ impl State {
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the
                 // selected editor, as the reference's `diagnose` does.
                 "diagnose" => return jolt_workbench::debug_diagnose(window, &args.join(" "), cx),
+                // docs [FILE]: the Markdown in FILE is the documentation of everything in the selected editor.
+                "docs" => return jolt_workbench::debug_docs(window, args.first().copied(), cx),
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

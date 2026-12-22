@@ -14,17 +14,26 @@ use gpui::{
 
 use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
 
+/// The text of a run that is an icon.
+pub const ICON: &str = "\u{FFFC}";
+
 /// A span of text in one font and color.
 #[derive(Clone)]
 pub struct Run {
     pub text: SharedString,
     pub font: Font,
     pub color: Hsla,
+    /// Its font size where it isn't the text's.
+    pub size: Option<Pixels>,
+    /// The space beside, and above and below, each of its pieces (`InlineViewEx`'s padding and margin).
+    pub padding: (f32, f32),
+    /// The width of the icon it stands for, its text being [`ICON`].
+    pub icon: Option<f32>,
 }
 
 impl Run {
     pub fn new(text: impl Into<SharedString>, font: Font, color: Hsla) -> Self {
-        Self { text: text.into(), font, color }
+        Self { text: text.into(), font, color, size: None, padding: (0., 0.), icon: None }
     }
 }
 
@@ -35,7 +44,10 @@ pub struct Piece {
     pub font: Font,
     pub color: Hsla,
     pub x: f32,
-    run: usize,
+    /// Its width, padding included.
+    pub width: f32,
+    /// The index of its run.
+    pub run: usize,
 }
 
 #[derive(Clone)]
@@ -51,7 +63,6 @@ pub struct Line {
 struct UnitPart {
     run: usize,
     text: String,
-    width: f32,
 }
 
 /// What wrapping keeps together: the text from one break opportunity to the next, a word and
@@ -65,7 +76,24 @@ struct Unit {
 
 /// Lays `runs` out in `width`, at `size`, breaking words longer than a line when `break_words`.
 pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window: &impl TextSource, cx: &App) -> Vec<Line> {
-    let measure = |text: &str, font: &Font| f32::from(java_string_width(text, font, size, window));
+    layout_spaced(runs, width, size, break_words, None, window, cx)
+}
+
+/// [`layout`] with the lines at least `line_height` times as tall as the first run's font, the space
+/// halved above and below in whole pixels (`ParagraphViewEx`, CSS's `line-height`).
+pub fn layout_spaced(
+    runs: &[Run],
+    width: f32,
+    size: Pixels,
+    break_words: bool,
+    line_height: Option<f32>,
+    window: &impl TextSource,
+    cx: &App,
+) -> Vec<Line> {
+    let measure = |text: &str, run: &Run| match run.icon {
+        Some(width) => width,
+        None => f32::from(java_string_width(text, &run.font, run.size.unwrap_or(size), window)),
+    };
     // Break opportunities as the JDK's line `BreakIterator` finds them; a newline breaks the line.
     let mut units: Vec<Unit> = Vec::new();
     let mut unit = Unit { parts: Vec::new(), width: 0., breaks: false };
@@ -74,9 +102,9 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
         let mut part = String::new();
         let flush_part = |part: &mut String, unit: &mut Unit| {
             if !part.is_empty() {
-                let width = measure(part, &run.font);
+                let width = measure(part, run);
                 unit.width += width;
-                unit.parts.push(UnitPart { run: index, text: std::mem::take(part), width });
+                unit.parts.push(UnitPart { run: index, text: std::mem::take(part) });
             }
         };
         for ch in run.text.chars() {
@@ -107,55 +135,66 @@ pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window:
     let mut x = 0.;
     let finish = |pieces: &mut Vec<Piece>, x: &mut f32, lines: &mut Vec<Line>| {
         let top = lines.last().map_or(0., |line| line.top + line.height);
-        let fonts: Vec<&Font> = if pieces.is_empty() {
-            runs.first().map(|run| &run.font).into_iter().collect()
-        } else {
-            pieces.iter().map(|piece| &piece.font).collect()
-        };
+        let shown: Vec<&Run> =
+            if pieces.is_empty() { runs.first().into_iter().collect() } else { pieces.iter().map(|piece| &runs[piece.run]).collect() };
         let (mut ascent, mut descent) = (0i32, 0i32);
-        for font in fonts {
-            let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
-            ascent = ascent.max(metrics.ascent);
-            descent = descent.max(metrics.height - metrics.ascent);
+        for run in shown.into_iter().filter(|run| run.icon.is_none()) {
+            let metrics = FontMetrics::new(&run.font.family, run.size.unwrap_or(size), run.font.weight, cx);
+            let space = run.padding.1 as i32;
+            ascent = ascent.max(metrics.ascent + space);
+            descent = descent.max(metrics.height - metrics.ascent + space);
+        }
+        if let Some((factor, first)) = line_height.zip(runs.first()) {
+            let font = FontMetrics::new(&first.font.family, size, first.font.weight, cx).height as f32;
+            let space = (factor * font - (ascent + descent) as f32).max(0.) as i32 / 2;
+            (ascent, descent) = (ascent + space, descent + space);
         }
         lines.push(Line { pieces: std::mem::take(pieces), top, ascent: ascent as f32, height: (ascent + descent) as f32 });
         *x = 0.;
     };
-    let place = |part: &UnitPart, text: String, width: f32, x: &mut f32, pieces: &mut Vec<Piece>| {
+    let place = |part: &UnitPart, text: String, x: &mut f32, pieces: &mut Vec<Piece>| {
         let run = &runs[part.run];
         // A run's text on a line is one view (`GlyphView`), measured as a whole.
         if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run) {
             last.text = format!("{}{text}", last.text).into();
-            *x = last.x + measure(&last.text, &run.font);
+            last.width = measure(&last.text, run) + 2. * run.padding.0;
+            *x = last.x + last.width;
             return;
         }
-        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, run: part.run });
+        let width = measure(&text, run) + 2. * run.padding.0;
+        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run });
         *x += width;
     };
+    // The padding that parts bring to a line where their runs have no piece yet.
+    let padding = |parts: &[UnitPart], pieces: &[Piece]| {
+        let mut last = pieces.last().map(|piece| piece.run);
+        let new = parts.iter().filter(|part| last.replace(part.run) != Some(part.run));
+        new.map(|part| 2. * runs[part.run].padding.0).sum::<f32>()
+    };
     for unit in units {
-        if x > 0. && x + unit.width > width {
+        if x > 0. && x + unit.width + padding(&unit.parts, &pieces) > width {
             finish(&mut pieces, &mut x, &mut lines);
         }
-        if x == 0. && unit.width > width && break_words {
+        if x == 0. && unit.width + padding(&unit.parts, &pieces) > width && break_words {
             // A unit longer than the line: as many characters as fit on each line.
             for part in &unit.parts {
-                let font = &runs[part.run].font;
+                let run = &runs[part.run];
                 let mut text = String::new();
                 for ch in part.text.chars() {
                     let candidate = format!("{text}{ch}");
-                    if x + measure(&candidate, font) > width && (x > 0. || !text.is_empty()) {
-                        let text_width = measure(&text, font);
-                        place(part, std::mem::take(&mut text), text_width, &mut x, &mut pieces);
+                    if x + measure(&candidate, run) + 2. * run.padding.0 > width && (x > 0. || !text.is_empty()) {
+                        if !text.is_empty() {
+                            place(part, std::mem::take(&mut text), &mut x, &mut pieces);
+                        }
                         finish(&mut pieces, &mut x, &mut lines);
                     }
                     text.push(ch);
                 }
-                let text_width = measure(&text, font);
-                place(part, text, text_width, &mut x, &mut pieces);
+                place(part, text, &mut x, &mut pieces);
             }
         } else {
             for part in &unit.parts {
-                place(part, part.text.clone(), part.width, &mut x, &mut pieces);
+                place(part, part.text.clone(), &mut x, &mut pieces);
             }
         }
         if unit.breaks {
@@ -351,23 +390,15 @@ impl RenderOnce for WrappedText {
         let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(size);
         for (line_index, line) in lines.into_iter().enumerate() {
             for piece in line.pieces {
-                let metrics = FontMetrics::new(&piece.font.family, size, piece.font.weight, cx);
                 let baseline = (line.top + line.ascent) as i32;
-                let content = div()
-                    .absolute()
-                    .left(px(piece.x))
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .font(piece.font)
-                    .text_color(piece.color)
-                    .child(piece.text);
-                let link = self.links.get(piece.run).cloned().flatten().zip(self.open.clone());
+                let run = piece.run;
+                let content = text_at(piece.text, piece.font, piece.color, size, piece.x, baseline, cx);
+                let link = self.links.get(run).cloned().flatten().zip(self.open.clone());
                 text = match link {
                     None => text.child(content),
                     Some((link, open)) => text.child(
                         content
-                            .id(("link", piece.run * 1000 + line_index))
+                            .id(("link", run * 1000 + line_index))
                             .cursor_pointer()
                             .hover(|style| style.underline())
                             .on_click(move |_, window, cx| open(&link, window, cx)),
@@ -377,6 +408,21 @@ impl RenderOnce for WrappedText {
         }
         text
     }
+}
+
+/// Text on one line whose baseline is at `baseline`.
+pub fn text_at(text: SharedString, font: Font, color: Hsla, size: Pixels, x: f32, baseline: i32, cx: &App) -> gpui::Div {
+    let (top, line_height) = FontMetrics::new(&font.family, size, font.weight, cx).whole_line(baseline);
+    div()
+        .absolute()
+        .left(px(x))
+        .top(top)
+        .line_height(line_height)
+        .whitespace_nowrap()
+        .text_size(size)
+        .font(font)
+        .text_color(color)
+        .child(text)
 }
 
 #[cfg(test)]

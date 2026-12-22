@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui::{FontStyle, FontWeight, UnderlineStyle};
 use jolt_theme::{EffectType, FontStyle as SchemeFontStyle, TextAttributes};
+use jolt_ui::documentation_pane::CodeSpan;
 
 use super::*;
 
@@ -56,6 +57,29 @@ fn default_attributes(key: &str) -> Option<&'static TextAttributes> {
         "MARKDOWN_ITALIC" => Some(&ITALIC),
         _ => None,
     }
+}
+
+/// The colors of some code shown outside an editor, in a language that a text names.
+pub(super) fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan> {
+    let Some(language) = language.and_then(jolt_syntax::Language::named) else { return Vec::new() };
+    let (syntax, rope) = (jolt_syntax::Syntax::new(language), ropey::Rope::from_str(code));
+    if !syntax.parse(&rope, None) {
+        return Vec::new();
+    }
+    let theme = cx.theme();
+    let plain = jolt_ui::current_theme::editor::foreground(theme);
+    let look = |span: jolt_syntax::Span| {
+        let attributes = span.keys.iter().find_map(|key| theme.scheme_attributes(key).or_else(|| default_attributes(key)))?;
+        Some(CodeSpan {
+            range: span.range,
+            // Text in the editor's own color is as if not highlighted.
+            color: attributes.foreground.map(hsla).filter(|color| *color != plain),
+            bold: matches!(attributes.font_style, SchemeFontStyle::Bold | SchemeFontStyle::BoldItalic),
+            italic: matches!(attributes.font_style, SchemeFontStyle::Italic | SchemeFontStyle::BoldItalic),
+        })
+    };
+    let shown = |span: &CodeSpan| span.color.is_some() || span.bold || span.italic;
+    syntax.highlights(&rope, 0..rope.len_bytes()).into_iter().filter_map(look).filter(shown).collect()
 }
 
 /// `styles` with the text in `ranges` in `color`: a highlighter's foreground goes over the

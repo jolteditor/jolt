@@ -17,7 +17,8 @@ use std::process::Stdio;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity};
+use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task};
+use jolt_editor::{DocumentationProvider, HoverDocumentation};
 use jolt_lsp::types::MessageType;
 use jolt_lsp::{Client, Event, Progress, ServerCommand, ServerConfig, State};
 use jolt_plugins::{Command, Plugin, ServerSource};
@@ -159,6 +160,8 @@ impl LanguageServers {
         let shown: Vec<_> = wanted.iter().flat_map(|path| editors.editors_of(path).into_iter().map(move |editor| (path, editor))).collect();
         let fresh: HashSet<PathBuf> =
             shown.iter().filter(|(_, editor)| !self.shown.contains(&editor.entity_id())).map(|(path, _)| (*path).clone()).collect();
+        let new_editors = shown.iter().filter(|(_, editor)| !self.shown.contains(&editor.entity_id()));
+        let new_editors: Vec<_> = new_editors.map(|(path, editor)| ((*path).clone(), editor.clone())).collect();
         self.shown = shown.iter().map(|(_, editor)| editor.entity_id()).collect();
         let mut missing = Vec::new();
         for server in &self.servers {
@@ -180,6 +183,12 @@ impl LanguageServers {
                 }
             }
         }
+        for (path, editor) in new_editors {
+            let this = cx.weak_entity();
+            let provider: DocumentationProvider =
+                Rc::new(move |offset, cx| this.update(cx, |this, cx| this.documentation(&path, offset, cx)).ok().flatten());
+            editor.update(cx, |editor, _| editor.set_documentation_provider(Some(provider)));
+        }
         for path in closed_files.iter().chain(&fresh) {
             self.show_diagnostics(path, cx);
         }
@@ -195,6 +204,23 @@ impl LanguageServers {
         for editor in self.editors.read(cx).editors_of(path) {
             editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
         }
+    }
+
+    /// Asks the servers a file is open in for the documentation of what is at `offset`
+    /// (`LspDocumentationTargetProvider`): the first with any has it.
+    fn documentation(&self, path: &Path, offset: usize, cx: &mut Context<Self>) -> Option<Task<Option<HoverDocumentation>>> {
+        let running = self.running.iter().filter(|running| running.open.contains(path));
+        let asked: Vec<_> = running.filter_map(|running| running.client.hover(path, offset)).collect();
+        (!asked.is_empty()).then(|| {
+            cx.background_spawn(async move {
+                for hover in asked {
+                    if let Some(hover) = hover.await {
+                        return Some(HoverDocumentation { range: hover.range, documentation: shown_documentation(hover.documentation) });
+                    }
+                }
+                None
+            })
+        })
     }
 
     /// `isSupportedFile`, for any server: a file of the project that isn't excluded, nor too large.
@@ -444,6 +470,12 @@ impl LanguageServers {
             running.client.save(path);
         }
     }
+}
+
+/// A server's documentation for the pane that shows it.
+pub fn shown_documentation(found: jolt_lsp::Documentation) -> jolt_ui::documentation_pane::Documentation {
+    let jolt_lsp::Documentation { definition, language, description, markdown } = found;
+    jolt_ui::documentation_pane::Documentation { definition, language, description, markdown }
 }
 
 /// `crashBudgetAllows`: counts a crash, and says whether there were few enough lately.

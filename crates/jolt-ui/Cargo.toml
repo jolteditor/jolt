@@ -16,6 +16,7 @@ jolt-icons.workspace = true
 jolt-theme.workspace = true
 log.workspace = true
 smallvec = "1"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
