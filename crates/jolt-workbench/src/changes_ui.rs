@@ -94,15 +94,4 @@ pub(crate) fn legend_fragments(counts: LegendCounts, available: Option<f32>, win
     texts
 }
 
-/// `"%,d"`: a count with thousands separators.
-pub(crate) fn format_int(count: usize) -> String {
-    let digits = count.to_string();
-    let mut text = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
+pub(crate) use jolt_ui::strings::format_int;

@@ -448,6 +448,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - More popup: Add Selection for Next Occurrence (⌃G), Unselect Occurrence (⌃⇧G), Select All
     Occurrences (⌃⌘G, ⌥Enter), Scroll to Results During Typing.
   - Past the last match a hint says so, and the next step goes on from the other end.
+  - From 10,000 matches on only the current one is highlighted; "Click to highlight" shows them all.
+    Stepping and Replace All take every match.
+  - Empty matches (`^`, `x*`) count and show as a bar; "Vague pattern" for a pattern of nothing but `|`.
+  - The replace buttons take the focus from a press or Tab, with its ring; Space presses them.
+  - Replace All leaves the view where it was.
   - Several lines in the fields: the New Line button and ⇧⌘Enter, up to three rows, then a scroll bar;
     a longer line gets one too. Up and Down then move the caret. Find takes a selection of several lines.
   - A match over several lines is outlined as one shape. ⌘Enter goes from the search field to the editor.
@@ -455,10 +460,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   matches in a selection, the strikeout and the stripe marks (Islands Dark). The More popup and the
   hint above and below, by the windows' contents only (the screen was locked). Replace in a selection,
   Include, Replace Error and the More popup's actions in Jolt only. The fields' size with one to four
-  lines, a long line and in the replace mode; the keys in them and dragging their bars in Jolt only.
+  lines, a long line and in the replace mode. The match limit's link (hovered, clicked), the counts, bad and
+  vague patterns, empty matches and the replace buttons' focus ring; the Tab order in Jolt only; the keys in the fields and dragging their bars in Jolt only.
 - **Missing:**
   - More's Open Results in Find Window does nothing.
-  - The filter and More buttons don't stay highlighted while their popups are open.
+  - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
   - Scroll to Results During Typing isn't saved between sessions.
   - Undoing a Replace All forgets the exclusions between its matches.
   - Find All, Find Word at Caret.

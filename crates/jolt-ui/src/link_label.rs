@@ -6,7 +6,7 @@
 //! (`getUnderlineShift`), from the text's left to a pixel past its right (`drawLine`).
 
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
@@ -23,6 +23,7 @@ pub struct LinkLabel {
     id: ElementId,
     text: SharedString,
     color: Option<Hsla>,
+    font_size: Option<Pixels>,
     /// An icon after the text, a pixel lower (a drop-down link's chevron).
     icon_after: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -30,12 +31,19 @@ pub struct LinkLabel {
 
 impl LinkLabel {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), color: None, icon_after: None, on_click: None }
+        Self { id: id.into(), text: text.into(), color: None, font_size: None, icon_after: None, on_click: None }
     }
 
     /// The text's color, in place of the theme's link color (`getTextColor` overridden).
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// An `ActionLink` with a font size of its own, as a toolbar gives it; its underline is as wide as its text
+    /// (`DefaultLinkButtonUI`).
+    pub fn font_size(mut self, size: Pixels) -> Self {
+        self.font_size = Some(size);
         self
     }
 
@@ -63,13 +71,16 @@ impl LinkLabel {
 
 impl RenderOnce for LinkLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (width, height) = Self::size(&self.text, self.icon_after.is_some(), window, cx);
+        let label_size = Self::size(&self.text, self.icon_after.is_some(), window, cx);
         let theme = cx.theme();
         let color = self.color.unwrap_or_else(|| theme.color_or("Link.activeForeground", 0x548AF7));
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
+        let size = self.font_size.unwrap_or(theme.ui_font_size);
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = f32::from(java_string_width(&self.text, &font, size, window));
+        let (width, height) = if self.font_size.is_some() { (text_width, metrics.height as f32) } else { label_size };
+        // `ActionLink`'s underline is as wide as its text.
+        let underline = if self.font_size.is_some() { text_width } else { text_width + 1. };
         let baseline = metrics.label_baseline(0, height as i32);
         let group = SharedString::from(format!("link-{:?}", self.id));
         let mut link = div()
@@ -98,7 +109,7 @@ impl RenderOnce for LinkLabel {
                     .absolute()
                     .left_0()
                     .top(px((baseline + 1) as f32))
-                    .w(px(text_width + 1.))
+                    .w(px(underline))
                     .h(px(1.))
                     .bg(color)
                     .opacity(0.)

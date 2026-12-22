@@ -16,7 +16,7 @@ use regex::{Regex, RegexBuilder};
 
 use crate::document::Document;
 
-/// `LivePreviewController.MATCHES_LIMIT`: the most matches a live search looks for.
+/// `LivePreviewController.MATCHES_LIMIT`: from this many on the matches aren't highlighted, unless asked for.
 pub const MATCHES_LIMIT: usize = 10_000;
 
 /// Where in a file's syntax matches count (`FindModel.SearchContext`).
@@ -105,28 +105,34 @@ impl Search {
         )
     }
 
-    /// The matches as character ranges, at most `limit`.
+    /// The matches as character ranges, at most `limit`, as Find in Files lists them: an empty one once
+    /// (`FindInProjectUtil.findNextUsage`).
     pub fn find_all(&self, document: &Document, limit: usize) -> Vec<(usize, usize)> {
-        self.find_within(document, None, limit)
+        self.search(document, None, false, limit)
     }
 
     /// The matches inside `area`'s character ranges (`SearchResults.findInRange` over a `SearchArea`), or in the
-    /// whole text.
-    pub fn find_within(&self, document: &Document, area: Option<&[(usize, usize)]>, limit: usize) -> Vec<(usize, usize)> {
+    /// whole text. An empty match the search has just moved up to is there twice, as in IntelliJ.
+    pub fn find_within(&self, document: &Document, area: Option<&[(usize, usize)]>) -> Vec<(usize, usize)> {
+        self.search(document, area, true, usize::MAX)
+    }
+
+    fn search(&self, document: &Document, area: Option<&[(usize, usize)]>, repeat_empty: bool, limit: usize) -> Vec<(usize, usize)> {
         let text = document.contents();
         let area: Option<Vec<_>> =
             area.map(|ranges| ranges.iter().map(|&(start, end)| (document.char_to_byte(start), document.char_to_byte(end))).collect());
-        let characters = |(start, end)| (document.byte_to_char(start), document.byte_to_char(end));
-        let (comments, strings) = match self.options.context {
-            SearchContext::Any if area.is_none() => {
-                return self
-                    .regex
-                    .find_iter(&text)
-                    .filter(|m| !m.is_empty())
-                    .take(limit)
-                    .map(|m| characters((m.start(), m.end())))
-                    .collect();
+        // The matches come in order, so each character index is counted on from the last.
+        let mut counted = (0, 0);
+        let mut character = |byte: usize| {
+            if byte < counted.0 {
+                counted = (0, 0);
             }
+            counted = (byte, counted.1 + text[counted.0..byte].chars().count());
+            counted.1
+        };
+        let mut characters = |(start, end)| (character(start), character(end));
+        let (comments, strings) = match self.options.context {
+            SearchContext::Any => (false, false),
             context @ (SearchContext::InComments | SearchContext::InStringLiterals) => {
                 let most = if area.is_some() { usize::MAX } else { limit };
                 let in_tokens = self.find_in_tokens(document, &text, context == SearchContext::InComments, most);
@@ -135,7 +141,6 @@ impl Search {
                 };
                 return in_tokens.into_iter().filter(inside).take(limit).map(characters).collect();
             }
-            SearchContext::Any => (false, false),
             SearchContext::ExceptComments => (true, false),
             SearchContext::ExceptStringLiterals => (false, true),
             SearchContext::ExceptCommentsAndStringLiterals => (true, true),
@@ -163,22 +168,28 @@ impl Search {
             }
             false
         };
+        // In Java `^` doesn't match after a last line break.
+        let line_start_at_end = |found: &regex::Match| {
+            found.is_empty() && found.start() == text.len() && text.ends_with('\n') && self.options.regex && self.query.starts_with('^')
+        };
+        let next = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
         let mut matches = Vec::new();
         for (start, end) in area.unwrap_or_else(|| vec![(0, text.len())]) {
             let mut from = start;
-            while from <= end
+            while from < end
                 && matches.len() < limit
                 && let Some(found) = self.regex.find_at(&text, from)
                 && found.end() <= end
+                && !line_start_at_end(&found)
             {
                 // `findStringLoop`: on from the next character after a match that doesn't count.
-                let next = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
-                if found.is_empty() || skipped(found.start(), found.end()) {
+                if skipped(found.start(), found.end()) {
                     from = next(found.start());
-                } else {
-                    matches.push(characters((found.start(), found.end())));
-                    from = found.end();
+                    continue;
                 }
+                matches.push(characters((found.start(), found.end())));
+                let again = found.end() == from || !repeat_empty && found.is_empty();
+                from = if again { next(found.end()) } else { found.end() };
             }
         }
         matches
@@ -213,6 +224,11 @@ impl Search {
             }
         }
         matches
+    }
+
+    /// A regular expression of nothing but `|`, which looks for nothing (`EditorSearchSession.updateResults`).
+    pub fn is_vague(query: &str, options: SearchOptions) -> bool {
+        options.regex && !query.is_empty() && query.chars().all(|c| c == '|')
     }
 
     pub fn query(&self) -> &str {
@@ -425,9 +441,20 @@ mod tests {
         let document = Document::from_text("ab ab éab ab");
         let search = Search::new("ab", SearchOptions::default()).unwrap().unwrap();
         // One character short of the last match, and past the start of the first.
-        assert_eq!(search.find_within(&document, Some(&[(1, 11)]), 10), [(3, 5), (7, 9)]);
-        assert_eq!(search.find_within(&document, Some(&[(0, 2), (10, 12)]), 10), [(0, 2), (10, 12)]);
-        assert_eq!(search.find_within(&document, Some(&[(3, 3)]), 10), []);
+        assert_eq!(search.find_within(&document, Some(&[(1, 11)])), [(3, 5), (7, 9)]);
+        assert_eq!(search.find_within(&document, Some(&[(0, 2), (10, 12)])), [(0, 2), (10, 12)]);
+        assert_eq!(search.find_within(&document, Some(&[(3, 3)])), []);
+    }
+
+    /// The counts are the reference build's.
+    #[test]
+    fn empty_matches() {
+        let document = Document::from_text("é\nb\n");
+        let search = |query| Search::new(query, SearchOptions { regex: true, ..Default::default() }).unwrap().unwrap();
+        assert_eq!(search("^").find_within(&document, None), [(0, 0), (2, 2), (2, 2)]);
+        assert_eq!(search("^").find_all(&document, 10), [(0, 0), (2, 2)]);
+        assert_eq!(search("x*").find_within(&document, None), [(0, 0), (1, 1), (2, 2), (3, 3)]);
+        assert_eq!(search("b*").find_within(&document, None), [(0, 0), (1, 1), (2, 3), (3, 3)]);
     }
 
     #[test]

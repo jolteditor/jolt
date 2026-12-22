@@ -27,19 +27,21 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::link_label::LinkLabel;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::search_text_area::{self, Rows, SearchTextArea};
+use jolt_ui::strings::format_int;
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, icon};
 
 use crate::Editor;
-use crate::search::{MATCHES_LIMIT, SearchContext, SearchOptions};
+use crate::search::{MATCHES_LIMIT, Search, SearchContext, SearchOptions};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 
 /// The fields' border in Islands (`updateTextComponentBorder`): (2, 3) plus the empty insets
@@ -158,6 +160,8 @@ pub struct SearchBar {
     clear_hovered: [bool; 2],
     /// `SearchTextArea.JUST_CLEARED_KEY`: the clear button emptied the search field.
     just_cleared: bool,
+    /// Replace, Replace All and Exclude, which take the focus when pressed or tabbed to.
+    replace_buttons: [FocusHandle; 3],
     /// Where the filter button was last painted: its popup shows under it.
     filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     more_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
@@ -184,11 +188,13 @@ impl SearchBar {
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Changed => {
+                    this.highlight_all_matches(false, cx);
                     this.resized(cx);
                     this.schedule_search(cx)
                 }
             }),
             cx.subscribe(&replace, |this, _, _: &TextFieldEvent, cx| {
+                this.highlight_all_matches(false, cx);
                 this.replace_text_changed(cx);
                 this.resized(cx);
                 cx.notify();
@@ -208,12 +214,18 @@ impl SearchBar {
             search_epoch: 0,
             clear_hovered: [false; 2],
             just_cleared: false,
+            replace_buttons: std::array::from_fn(|_| cx.focus_handle()),
             filter_button: Default::default(),
             more_button: Default::default(),
             _subscriptions: subscriptions,
         };
         bar.shown_height = bar.height(cx);
         bar
+    }
+
+    /// `EditorSearchSession.setMatchesLimit`.
+    fn highlight_all_matches(&self, all: bool, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, _| editor.highlight_all_matches(all)).ok();
     }
 
     /// The bar's height: the wrapper's border around the search field, and the replace field in the replace mode.
@@ -260,7 +272,40 @@ impl SearchBar {
     }
 
     pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.search.read(cx).is_focused(window) || self.replace.read(cx).is_focused(window)
+        self.search.read(cx).is_focused(window) || self.replace.read(cx).is_focused(window) || self.focused_button(window).is_some()
+    }
+
+    fn focused_button(&self, window: &Window) -> Option<usize> {
+        self.replace_buttons.iter().position(|button| button.is_focused(window))
+    }
+
+    /// `ReplaceAction`, `ReplaceAllAction` and `ExcludeAction`'s updates.
+    fn replace_buttons_enabled(&self, cx: &App) -> [bool; 3] {
+        let (current, count) = self.editor.upgrade().and_then(|editor| editor.read(cx).search_position()).unwrap_or_default();
+        [count > 0, count > 0, current > 0]
+    }
+
+    /// The bar's focus cycle (`updateBindingsActionsAndFocus`): the fields, then the enabled replace buttons.
+    fn traverse_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.replace_mode {
+            return;
+        }
+        let at = match self.focused_button(window) {
+            Some(button) => button + 2,
+            None => usize::from(self.replace.read(cx).is_focused(window)),
+        };
+        let enabled = self.replace_buttons_enabled(cx);
+        let next = (1..5).map(|step| (at + if forward { step } else { 5 - step }) % 5).find(|&next| next < 2 || enabled[next - 2]);
+        match next {
+            Some(next @ (0 | 1)) => {
+                let field = if next == 0 { &self.search } else { &self.replace };
+                field.update(cx, |field, cx| field.select_all(cx));
+                TextField::focus(field, window, cx);
+            }
+            Some(next) => window.focus(&self.replace_buttons[next - 2], cx),
+            None => {}
+        }
+        cx.notify();
     }
 
     /// Focuses the search field with its text selected, as opening the bar does.
@@ -361,7 +406,7 @@ impl SearchBar {
         let result = self.editor.update(cx, |editor, cx| editor.set_search(&text, options, select, cx));
         // `nothingToSearchFor`.
         self.just_cleared &= text.is_empty();
-        if select && text.is_empty() && !self.just_cleared {
+        if select && (text.is_empty() || Search::is_vague(&text, options)) && !self.just_cleared {
             self.editor.update(cx, |editor, cx| editor.restore_search_start(cx)).ok();
         }
         self.error = match result {
@@ -549,12 +594,8 @@ impl SearchBar {
             "ShowIntentionActions" => self.more_action(SELECT_ALL_MATCHES, cx),
             "Find" => self.set_mode(false, window, cx),
             "Replace" => self.set_mode(true, window, cx),
-            "EditorTab" if self.replace_mode => {
-                let next = if in_replace { &self.search } else { &self.replace };
-                next.update(cx, |field, cx| field.select_all(cx));
-                TextField::focus(next, window, cx);
-            }
-            "EditorTab" => {}
+            "EditorTab" => self.traverse_focus(true, window, cx),
+            "EditorUnindentSelection" => self.traverse_focus(false, window, cx),
             _ => cx.propagate(),
         }
     }
@@ -599,17 +640,29 @@ impl SearchBar {
         if self.error.is_some() {
             return ("Bad pattern".into(), true);
         }
+        if Search::is_vague(self.search.read(cx).text(), self.options) {
+            return (
+                ActionTexts::message("messages.ApplicationBundle", "editorsearch.empty.string.matches", &[], cx)
+                    .unwrap_or_default()
+                    .to_string(),
+                false,
+            );
+        }
         match self.editor.upgrade().and_then(|editor| editor.read(cx).search_position()) {
             // `editorsearch.noselection`.
             Some((_, 0)) if self.in_selection(cx) && self.editor.upgrade().is_some_and(|editor| !editor.read(cx).has_selection()) => {
                 ("No selection".into(), false)
             }
             Some((_, 0)) | None => ("0 results".into(), true),
-            Some((_, total)) if total >= MATCHES_LIMIT => (format!("{MATCHES_LIMIT}+"), false),
+            Some(_) if self.too_many_matches(cx) => (format!("{}+", format_int(MATCHES_LIMIT)), false),
             Some((0, 1)) => ("1 result".into(), false),
-            Some((0, total)) => (format!("{total} results"), false),
-            Some((current, total)) => (format!("{current}/{total}"), false),
+            Some((0, total)) => (format!("{} results", format_int(total)), false),
+            Some((current, total)) => (format!("{}/{}", format_int(current), format_int(total)), false),
         }
+    }
+
+    fn too_many_matches(&self, cx: &App) -> bool {
+        self.editor.upgrade().is_some_and(|editor| editor.read(cx).too_many_matches())
     }
 }
 
@@ -652,6 +705,9 @@ struct Colors {
     caret: Hsla,
     button_border: Hsla,
     button_disabled_border: Hsla,
+    button_focused_border: Hsla,
+    button_arc: f32,
+    focus: Hsla,
     button_disabled_text: Hsla,
     button_text: Hsla,
 }
@@ -676,6 +732,10 @@ impl Colors {
             caret: theme.color_or("TextField.caretForeground", 0xBBBBBB),
             button_border: theme.color_or("Button.startBorderColor", 0x40434A),
             button_disabled_border: theme.color_or("Button.disabledBorderColor", 0x33353B),
+            // `JBUI.CurrentTheme.Button.focusBorderColor`, `DarculaUIUtil.Outline.focus`.
+            button_focused_border: theme.color_or("Button.focusedBorderColor", 0x87AFDA),
+            button_arc: theme.int("Button.arc", 6) as f32,
+            focus: theme.color_or("Component.focusColor", 0x3871E1),
             button_disabled_text: theme.color_or("Button.disabledText", 0x4C4F56),
             // `ActionToolbarImpl.tweakActionComponentUI`: `ColorUtil.dimmer(JBColor.BLACK)`.
             button_text: dimmer(theme.color_or("Label.foreground", 0xD1D3D9)),
@@ -728,7 +788,8 @@ impl Render for SearchBar {
         let theme = cx.theme();
         let colors = Colors::new(theme);
         let ui_size = theme.ui_font_size;
-        let small_size = ui_size - px(2.);
+        // `ActionToolbarImpl.tweakActionComponentUI`.
+        let small_size = jolt_ui::fonts::relative_size(ui_size, theme.int("Toolbar.Component.fontSizeOffset", -2) as i32);
         let family = theme.ui_font_family.clone();
         let width = self.editor.upgrade().map_or(px(800.), |editor| editor.read(cx).view_width());
         let width = f32::from(width);
@@ -736,19 +797,20 @@ impl Render for SearchBar {
         let search_text = self.search.read(cx).text().to_owned();
         let replace_text = self.replace.read(cx).text().to_owned();
         let (status, status_error) = self.status(cx);
-        let not_found = status_error && self.error.is_none() && !search_text.is_empty();
+        let not_found = status_error;
 
         // The toolbars' preferred widths: the status label sized for "9888 results" in the
         // label font, four buttons and the close button inside (5, 7, 5, 7); the replace buttons.
         let label_width = text_width("9888 results", ui_size, window, cx);
-        let find_toolbar = 7. + label_width + 26. * 5. + 7.;
+        // Past the match limit, the link that highlights them all: `ActionLink` in the toolbar's small font, a pixel for
+        // its focus frame on either side.
+        let highlight_all = self.too_many_matches(cx).then(|| find_message("link.click.to.highlight", cx));
+        let link_width = highlight_all.as_ref().map_or(0., |text| text_width(text, small_size, window, cx) + 2.);
+        let find_toolbar = 7. + label_width + 26. * 5. + link_width + 7.;
         let button_width = |text: &str| (text_width(text, small_size, window, cx) + 30.).max(74.);
-        // `ReplaceAction`, `ReplaceAllAction` and `ExcludeAction`'s updates.
-        let (has_matches, has_cursor, excluded) = self.editor.upgrade().map_or((false, false, false), |editor| {
-            let editor = editor.read(cx);
-            let (current, count) = editor.search_position().unwrap_or_default();
-            (count > 0, current > 0, editor.current_excluded())
-        });
+        let buttons_enabled = self.replace_buttons_enabled(cx);
+        let has_matches = buttons_enabled[0];
+        let excluded = self.editor.upgrade().is_some_and(|editor| editor.read(cx).current_excluded());
         let replace_buttons =
             ["Replace", "Replace All", if excluded { "Include" } else { "Exclude" }].map(|text| (text, button_width(text)));
         let replace_toolbar: f32 = replace_buttons.iter().map(|(_, width)| width).sum();
@@ -805,6 +867,14 @@ impl Render for SearchBar {
             .id("search-bar")
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::perform))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let modifiers = event.keystroke.modifiers;
+                let plain = !modifiers.control && !modifiers.alt && !modifiers.platform && !modifiers.function;
+                if event.keystroke.key == "tab" && plain && this.focused_button(window).is_some() {
+                    this.traverse_focus(!modifiers.shift, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .flex_none()
             .w_full()
@@ -992,6 +1062,20 @@ impl Render for SearchBar {
             right = right.child(button);
             x += 26.;
         }
+        if let Some(text) = highlight_all
+            && x + link_width <= room
+        {
+            // Centered in the toolbar's row of buttons, as high as its font.
+            let y = 5. + ((24 - metrics.height as i32) / 2) as f32;
+            // `ActionToolbarImpl.tweakActionComponentUI`.
+            let link = LinkLabel::new("highlight-all", text).font_size(small_size).color(colors.button_text).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.highlight_all_matches(true, cx);
+                    this.run_search(true, cx);
+                },
+            ));
+            right = right.child(div().absolute().left(px(x + 1.)).top(px(y)).child(link));
+        }
         // `SearchReplaceComponent.CloseAction`: Escape's shortcuts.
         let close_help = HelpTooltip::new(find_message("find.close.button.name", cx)).shortcut(ActionShortcuts::text("EditorEscape", cx));
         let close = close_help.install_on(
@@ -1011,15 +1095,38 @@ impl Render for SearchBar {
             for (index, (text, button_width)) in replace_buttons.into_iter().enumerate() {
                 let text_w = text_width(text, small_size, window, cx);
                 let baseline = metrics.string_y(30);
-                let enabled = if index == 2 { has_cursor } else { has_matches };
-                let button = placed(x, y, button_width, 30.)
-                    .id(("replace-button", index))
-                    .on_mouse_down(MouseButton::Left, keep_focus)
-                    .child(placed(3., 3., button_width - 6., 24.).rounded(px(4.)).border_1().border_color(if enabled {
-                        colors.button_border
-                    } else {
-                        colors.button_disabled_border
+                let enabled = buttons_enabled[index];
+                let handle = &self.replace_buttons[index];
+                let focused = handle.is_focused(window) && window.is_window_active();
+                let border = match enabled {
+                    true if focused => colors.button_focused_border,
+                    true => colors.button_border,
+                    false => colors.button_disabled_border,
+                };
+                let button = placed(x, y, button_width, 30.).id(("replace-button", index));
+                // A disabled one keeps the focus it has, but takes none.
+                let button = if enabled {
+                    jolt_ui::button::with_focus(button, handle.clone(), None)
+                } else {
+                    button.track_focus(handle).on_mouse_down(MouseButton::Left, keep_focus)
+                };
+                let button = button
+                    // `DarculaButtonPainter.paintBorder`: the focus ring, then the outline.
+                    .children(focused.then(|| {
+                        let (color, arc) = (colors.focus, colors.button_arc);
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, cx| {
+                                use jolt_ui::darcula;
+                                let (x, y) = (f32::from(bounds.origin.x) + 1., f32::from(bounds.origin.y) + 1.);
+                                let ring = darcula::do_paint(x, y, button_width - 2., 28., arc, darcula::BW);
+                                jolt_ui::java2d::fill_even_odd(&ring, color, bounds, window, cx);
+                            },
+                        )
+                        .absolute()
+                        .size_full()
                     }))
+                    .child(placed(3., 3., button_width - 6., 24.).rounded(px(4.)).border_1().border_color(border))
                     .child(
                         div()
                             .absolute()

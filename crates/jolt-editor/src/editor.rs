@@ -284,6 +284,8 @@ pub struct Editor {
     search_in_selection: bool,
     /// The last step found no match further on (`SearchResults.myNotFoundState`).
     search_not_found: bool,
+    /// `SearchResults.getMatchesLimit`: from this many matches on none are highlighted but the current one.
+    matches_limit: usize,
     /// The matches and the excluded ones the error stripe shows.
     search_marks: Option<(Vec<CharRange>, Vec<CharRange>)>,
     /// Matches excluded from replacing (`SearchResults.exclude`), kept until the bar closes: range markers, so they
@@ -890,6 +892,7 @@ impl Editor {
             search: None,
             search_in_selection: false,
             search_not_found: false,
+            matches_limit: MATCHES_LIMIT,
             search_marks: None,
             excluded: Vec::new(),
             search_start: Default::default(),
@@ -1262,7 +1265,7 @@ impl Editor {
     pub fn set_search(&mut self, query: &str, options: SearchOptions, select: bool, cx: &mut Context<Self>) -> Result<usize, String> {
         self.hint = None;
         self.search_not_found = false;
-        let Some(search) = Search::new(query, options) else {
+        let Some(search) = Search::new(query, options).filter(|_| !Search::is_vague(query, options)) else {
             self.search = None;
             cx.notify();
             return Ok(0);
@@ -1276,7 +1279,7 @@ impl Editor {
             }
         };
         let area = self.search_area();
-        let matches = search.find_within(&self.document, area.as_deref(), MATCHES_LIMIT);
+        let matches = search.find_within(&self.document, area.as_deref());
         let current = self.cursor_for(&matches);
         let count = matches.len();
         self.search = Some(SearchState { search, matches, current, area });
@@ -1287,6 +1290,21 @@ impl Editor {
             cx.notify();
         }
         Ok(count)
+    }
+
+    /// `LivePreview.isBelowMatchesLimit`: the search, while it has few enough matches to highlight.
+    fn highlighted_search(&self) -> Option<&SearchState> {
+        self.search.as_ref().filter(|state| state.matches.len() < self.matches_limit)
+    }
+
+    /// `SearchResults.setMatchesLimit`: highlights any number of matches, or up to [`MATCHES_LIMIT`].
+    pub(crate) fn highlight_all_matches(&mut self, all: bool) {
+        self.matches_limit = if all { usize::MAX } else { MATCHES_LIMIT };
+    }
+
+    /// Whether there are more matches than are highlighted (`EditorSearchSession.searchResultsUpdated`).
+    pub(crate) fn too_many_matches(&self) -> bool {
+        self.search.as_ref().is_some_and(|state| state.matches.len() > self.matches_limit)
     }
 
     /// `EditorSelectionSearchAreaProvider`: the selections, when only they are searched.
@@ -1307,7 +1325,7 @@ impl Editor {
     fn find_again(&mut self) {
         let area = self.search_area();
         if let Some(state) = self.search.as_mut() {
-            state.matches = state.search.find_within(&self.document, area.as_deref(), MATCHES_LIMIT);
+            state.matches = state.search.find_within(&self.document, area.as_deref());
             state.area = area;
         }
     }
@@ -1331,7 +1349,7 @@ impl Editor {
 
     /// The stripe's marks for the matches, when those have changed since.
     fn update_search_marks(&mut self, cx: &mut Context<Self>) {
-        let shown = self.search.as_ref().map(|state| (state.matches.clone(), self.excluded.clone()));
+        let shown = self.highlighted_search().map(|state| (state.matches.clone(), self.excluded.clone()));
         if shown != self.search_marks {
             self.search_marks = shown;
             self.update_stripe_marks(cx);
@@ -1766,7 +1784,12 @@ impl Editor {
         let replacer = state.search.replacer(&self.document);
         let mut replacements: Vec<(usize, usize, String)> = Vec::new();
         let mut result = Ok(());
+        let mut last = None;
         for &(start, end) in state.matches.iter().filter(|range| !self.excluded.contains(range)) {
+            // An empty match found twice is replaced once (`FindUtil.replace` goes on past it).
+            if last.replace((start, end)) == Some((start, end)) {
+                continue;
+            }
             match replacer.replacement(start, end, replace) {
                 Ok(Some(text)) => replacements.push((start, end, text)),
                 Ok(None) => {}
@@ -1779,14 +1802,18 @@ impl Editor {
         drop(replacer);
         let excluded = ranges_after_replacing(&self.excluded, &replacements);
         let (Some(&(first, _, _)), Some(&(_, last, _))) = (replacements.first(), replacements.last()) else { return result };
-        let original = self.document.text(first, last);
-        let mut replaced = original.clone();
-        let base = first;
-        for (start, end, text) in replacements.iter().rev() {
-            let (from, to) = (char_byte(&replaced, start - base), char_byte(&replaced, end - base));
-            replaced.replace_range(from..to, text);
+        let mut replaced = String::new();
+        let mut from = first;
+        for (start, end, text) in &replacements {
+            replaced.push_str(&self.document.text(from, *start));
+            replaced.push_str(text);
+            from = *end;
         }
+        // `CaretModel.moveToOffset`: the caret goes to the last match, the view stays.
+        let scroll = self.scroll;
         self.replace_match(first, last, &replaced, cx);
+        self.scroll = scroll;
+        self.clamp_scroll(cx);
         self.excluded = excluded;
         self.find_again();
         let matches = self.search.as_ref().map(|state| state.matches.clone()).unwrap_or_default();
@@ -1815,10 +1842,14 @@ impl Editor {
     /// The excluded matches come apart from the others.
     fn visible_matches(&self, from: usize, to: usize) -> (Vec<CharRange>, Vec<CharRange>, Option<CharRange>) {
         let Some(state) = &self.search else { return Default::default() };
+        let current = state.current.and_then(|index| state.matches.get(index).copied());
+        if self.highlighted_search().is_none() {
+            return (Vec::new(), Vec::new(), current);
+        }
         let first = state.matches.partition_point(|&(_, end)| end < from);
         let (excluded, visible) =
             state.matches[first..].iter().take_while(|&&(start, _)| start <= to).partition(|range| self.excluded.contains(range));
-        (visible, excluded, state.current.and_then(|index| state.matches.get(index).copied()))
+        (visible, excluded, current)
     }
 
     /// The caret position widget's text (`PositionPanel.getPositionText`): the line and the column
@@ -2809,7 +2840,7 @@ impl Editor {
             .collect();
         // The find bar's matches (`EditorLivePreviewPresentation.defaultAttributes`; the excluded ones have no
         // stripe color), one mark for those of the same lines.
-        if let Some(state) = self.search.as_ref().filter(|_| shown)
+        if let Some(state) = self.highlighted_search().filter(|_| shown)
             && let Some(color) = self.search_stripe_color(cx)
         {
             let mut lines: Vec<_> = state
@@ -3470,6 +3501,7 @@ impl Frame {
         // (arc 2) in the caret color on top.
         window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
             let frames = self.colors.search_result_frame.map(|color| (&self.matches[..], color, 0.));
+            let text_start = f32::from(text_area.origin.x - self.scroll.x);
             let current = self.current_match.as_ref().map(|current| (std::slice::from_ref(current), self.colors.current_match_frame, 1.));
             // `EditorLivePreviewPresentation.selectionAttributes`.
             let selected = (&self.selected_matches[..], self.colors.selected_match_frame, 1.);
@@ -3485,10 +3517,15 @@ impl Frame {
                         }
                         continue;
                     }
-                    for row in self.rows(start, end, first, last, bounds, text_area, false, window) {
-                        if row.right <= row.left {
-                            continue;
+                    for mut row in self.rows(start, end, first, last, bounds, text_area, false, window) {
+                        // An empty match: `adjustedLogicalRangeToVisualRanges`, then `singleLineBorderEnd`.
+                        let empty = row.right <= row.left;
+                        if empty {
+                            let left = if row.left > text_start { row.left - 1. } else { row.left };
+                            (row.left, row.right) = (left, left + 2.);
                         }
+                        // `EditorLivePreviewPresentation.emptyRangeAttributes`: framed in the results' background.
+                        let color = self.colors.search_result.filter(|_| empty && radius == 0.).unwrap_or(color);
                         paint_frame(row, radius, color, window);
                     }
                 }
@@ -3973,11 +4010,6 @@ fn paint_frame(row: Row, radius: f32, color: Hsla, window: &mut Window) {
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
-}
-
-/// The byte offset of a character index in `text`.
-fn char_byte(text: &str, char_index: usize) -> usize {
-    text.char_indices().nth(char_index).map_or(text.len(), |(byte, _)| byte)
 }
 
 /// The same gutter layout for painting, scrolling, and hit testing.

@@ -947,3 +947,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   text, and one with more than three lines 14 at its right.
 - **Jolt:** `jolt_ui::search_text_area::Rows`.
 - **Fork:** add the room only for bars that take it.
+
+### Empty matches are counted twice and can't be stepped over
+
+- **IntelliJ:** `SearchResults.findInRange` finds an empty match again when it goes on from the match's end, so
+  `^` in 207 lines says 413 results. Next (`firstOccurrenceAfterCaret`) looks from the caret on, where the
+  current empty match still is, so it never moves.
+- **Jolt:** `Search::find_within` and `Editor::search_move`; replacing takes each once, as IntelliJ does.
+- **Fork:** count each once and step past the current one.
+
+### Exactly 10,000 matches are neither highlighted nor explained
+
+- **IntelliJ:** `LivePreview.isBelowMatchesLimit` highlights fewer matches than the limit, while the "Click to
+  highlight" link shows for more than it.
+- **Jolt:** `Editor::highlighted_search` and `Editor::too_many_matches`.
+- **Fork:** use one comparison for both.

@@ -203,6 +203,19 @@ pub fn shorten_text_with_symbol(text: &str, max_length: usize, suffix_length: us
     out
 }
 
+/// `"%,d"`, and a number in a message (`MessageFormat`): with thousands separators.
+pub fn format_int(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -354,14 +354,14 @@ fn ring_canvas(default: bool, arc: f32, color: gpui::Hsla) -> impl IntoElement {
 type SharedClick = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SharedArrow = std::rc::Rc<dyn Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App)>;
 
-pub(crate) type DownHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+pub type DownHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// A focusable button's handling: it holds the focus; a press focuses it
 /// (`BasicButtonListener.mousePressed`); Space presses it (gpui's keyboard click), but Enter
 /// doesn't: Enter is the dialog's (its default button, `JRootPane`'s binding), and a binding that
 /// takes it has had it by the time the button sees it. `on_down` handles Down
 /// (`BasicOptionButtonUI`'s show popup shortcut).
-pub(crate) fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down: Option<DownHandler>) -> gpui::Stateful<gpui::Div> {
+pub fn with_focus(button: gpui::Stateful<gpui::Div>, focus: FocusHandle, on_down: Option<DownHandler>) -> gpui::Stateful<gpui::Div> {
     let pressed = focus.clone();
     button
         .track_focus(&focus)

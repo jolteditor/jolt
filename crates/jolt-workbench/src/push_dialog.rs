@@ -74,8 +74,6 @@ const PUSH_TAGS: &str = "Push tags: ";
 const TAG_MODES: [(&str, &str); 2] = [("All", "--tags"), ("Current Branch", "--follow-tags")];
 /// Where the chosen tag mode is kept (`GitVcsSettings.PUSH_TAGS`, saved by `GitPusher`).
 const TAG_MODE_KEY: &str = "git.push.tags";
-/// `RelativeFont.MULTIPLIER`: each `small()` divides the size by it.
-const RELATIVE_FONT_MULTIPLIER: f32 = 1.09;
 /// `BranchLabels`: the label's insets and corner arc.
 const LABEL_INSETS: f32 = 2.;
 const LABEL_ROUND: f32 = 4.;
@@ -642,7 +640,7 @@ impl PushDialog {
         let text_end = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx);
         let label = self.target.as_ref().filter(|target| target.new_branch).map(|_| {
             // `BranchLabels`: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
-            let size = theme.ui_font_size / RELATIVE_FONT_MULTIPLIER.powi(3);
+            let size = jolt_ui::fonts::relative_size(theme.ui_font_size, -3);
             let (fg, bg) = if state.selected {
                 let selection = theme.color_or("Tree.selectionForeground", 0xD1D3D9);
                 (selection, selection.opacity(30. / 255.))

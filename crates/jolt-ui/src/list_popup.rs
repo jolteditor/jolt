@@ -1160,10 +1160,10 @@ pub fn ad_width(text: &str, width: f32, window: &Window, cx: &App) -> f32 {
 }
 
 /// The ad's font (`HintUtil.createAdComponent`): the label font changed by
-/// `Popup.Advertiser.fontSizeOffset`.
+/// `Popup.Advertiser.fontSizeOffset`, at least 11.
 fn ad_font_size(cx: &App) -> Pixels {
     let theme = cx.theme();
-    theme.ui_font_size + px(theme.int("Popup.Advertiser.fontSizeOffset", -2) as f32)
+    crate::fonts::relative_size(theme.ui_font_size, theme.int("Popup.Advertiser.fontSizeOffset", -2) as i32).max(px(11.))
 }
 
 /// `JBUI.CurrentTheme.Advertiser.border`'s insets (`Popup.Advertiser.borderInsets`).

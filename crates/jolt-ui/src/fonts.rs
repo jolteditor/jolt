@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::App;
+use gpui::{App, Pixels};
 
 /// The family name of the bundled UI font. The New UI uses Inter at 13 (`LafManagerImpl.useInterFont`).
 pub const UI_FONT_FAMILY: &str = "Inter";
@@ -192,6 +192,13 @@ fn default_screen_scale() -> Option<f64> {
 #[cfg(not(target_os = "macos"))]
 fn default_screen_scale() -> Option<f64> {
     None
+}
+
+/// `RelativeFont.scale`: a font size `offset` steps larger (or smaller, below 0), each a factor of
+/// `RelativeFont.MULTIPLIER`. An `...fontSizeOffset` read by `RelativeFont.fromResource` counts these, not points.
+pub fn relative_size(size: Pixels, offset: i32) -> Pixels {
+    const MULTIPLIER: f32 = 1.09;
+    size * MULTIPLIER.powi(offset)
 }
 
 /// The OpenType features of UI text. Java2D lays out text without any (no kerning, ligatures or
