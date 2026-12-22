@@ -13,6 +13,7 @@
 // - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/ExtendedInfoComponent.kt
 // - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/ScopeChooserAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/HintHelper.kt
+// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/PreviewAction.kt
 // - platform/lang-impl/src/com/intellij/find/impl/JComboboxAction.kt
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/components/TabbedPaneHeader.kt
 // - platform/platform-impl/src/com/intellij/ui/searchComponents/ExtendableSearchTextField.kt
@@ -39,8 +40,9 @@ use futures::FutureExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, Styled, Task, Window, div, px,
+    Render, SharedString, Styled, Task, WeakEntity, Window, div, px,
 };
+use jolt_settings::SearchEverywherePreview;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::field_extensions::Extension;
@@ -54,9 +56,19 @@ use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 
+use crate::editor_area::EditorArea;
 use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
+use crate::usage_preview::{Previewed, UsagePreview, WHOLE_FILE};
 use history::HistoryIterator;
 use rows::Row;
+
+/// `SearchEverywhereUI.SPLITTER_SERVICE_KEY`, and the proportion without one saved
+/// (`createSplitter`).
+const SPLITTER_SERVICE_KEY: &str = "search.everywhere.splitter";
+const SPLITTER_PROPORTION: f32 = 0.33;
+/// The results' scroll pane's minimum height: its scroll bar's (Swing's `JScrollBar`), the
+/// viewport's being less. The preview has none.
+const RESULTS_MINIMUM_HEIGHT: f32 = 5.;
 
 /// `search.everywhere.new.minimum.width`.
 const MIN_WIDTH: f32 = 700.;
@@ -275,6 +287,9 @@ pub(crate) struct SearchEverywhere {
     /// Where the text search goes on.
     scan: Option<TextScan>,
     info: Option<Info>,
+    /// The selected result's preview, under the results.
+    preview: Entity<UsagePreview>,
+    proportion: f32,
     history: HistoryIterator,
     /// The scope chooser's or the history's popup.
     popup: ContextMenu,
@@ -302,6 +317,7 @@ impl SearchEverywhere {
         initial: Option<String>,
         source: SearchSource,
         model: FindModel,
+        area: WeakEntity<EditorArea>,
         on_choice: OnChoice,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -373,6 +389,10 @@ impl SearchEverywhere {
             completed: true,
             scan: None,
             info: None,
+            preview: cx.new(|_| UsagePreview::renderer(area)),
+            proportion: jolt_settings::AppProperties::get(SPLITTER_SERVICE_KEY)
+                .and_then(|value| value.as_f64())
+                .map_or(SPLITTER_PROPORTION, |value| value as f32),
             history,
             popup: ContextMenu::default(),
             scope_bounds: Rc::default(),
@@ -510,6 +530,7 @@ impl SearchEverywhere {
             table.report_view(cx);
         });
         self.update_info(cx);
+        self.update_preview(cx);
         cx.notify();
     }
 
@@ -582,6 +603,41 @@ impl SearchEverywhere {
             self.table.update(cx, |table, cx| table.select(lead, cx));
         }
         self.update_info(cx);
+        self.update_preview(cx);
+        cx.notify();
+    }
+
+    /// Whether the tab previews its results (`isPreviewEnabled`) and the user wants that.
+    fn previews(&self, cx: &App) -> bool {
+        self.tab_id() != ACTIONS && SearchEverywherePreview::get(cx)
+    }
+
+    /// `fetchPreview`: the first selected result (`getSelectedValue`) in the preview; a file is
+    /// a usage of all of it (`SearchEverywherePreviewFetcher`).
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.previews(cx) {
+            return;
+        }
+        let previewed = {
+            let results = self.results.borrow();
+            let row = self.table.read(cx).selection().rows().next().and_then(|row| results.rows.get(row));
+            match row {
+                None => Previewed::Nothing,
+                Some(Row::File(file)) => Previewed::new([(Arc::new(file.path.clone()), WHOLE_FILE)]),
+                Some(Row::Text(hit)) => Previewed::new(hit.matches().map(|range| (hit.path.clone(), range))),
+                Some(Row::Action(_)) => Previewed::Unavailable,
+            }
+        };
+        let buffers = self.source.buffers();
+        self.preview.update(cx, |preview, cx| preview.show(previewed, buffers, cx));
+    }
+
+    /// `PreviewAction.setSelected`.
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        let on = !SearchEverywherePreview::get(cx);
+        cx.set_global(SearchEverywherePreview(on));
+        jolt_settings::save(cx);
+        self.update_preview(cx);
         cx.notify();
     }
 
@@ -669,6 +725,7 @@ impl SearchEverywhere {
         if index != self.selected {
             self.selected = index;
             self.history = HistoryIterator::new(self.source.root(), self.tab_id(), cx);
+            self.update_preview(cx);
             self.search(cx);
         }
     }
@@ -789,7 +846,10 @@ impl SearchEverywhere {
             "tab" if plain => self.select_tab(next, cx),
             "tab" if shift => self.select_tab(previous, cx),
             "enter" if !in_mask => self.open_selected(shift, window, cx),
-            "down" | "up" if !in_mask && (plain || shift) => self.move_selection(stroke.key == "down", shift, cx),
+            // Registered on the search field, so not in the preview's editor.
+            "down" | "up" if !in_mask && !self.preview.read(cx).is_focused(window, cx) && (plain || shift) => {
+                self.move_selection(stroke.key == "down", shift, cx)
+            }
             // `SearchTextField.SHOW_HISTORY_SHORTCUT` and `ALT_SHOW_HISTORY_SHORTCUT`.
             "down" if alt => {
                 let text = self.history.next();
@@ -1107,8 +1167,13 @@ impl SearchEverywhere {
         if tab != ACTIONS {
             button(
                 ActionButton::new("se-preview", "expui/general/previewHorizontally.svg")
+                    .pushed(
+                        SearchEverywherePreview::get(cx),
+                        jolt_ui::current_theme::action_button::pressed_background(theme),
+                        gpui::transparent_black(),
+                    )
                     .help(HelpTooltip::new(ide_message("search.everywhere.preview.action.text", cx)))
-                    .unported(),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
             );
         }
         if !matches!(tab, ACTIONS | TEXT) {
@@ -1271,16 +1336,31 @@ impl SearchEverywhere {
             .into_any_element()
     }
 
-    /// The results under the field, then the selected one's info (`extendedInfoContainer`).
+    /// The results under the field, over the selected one's preview (`createSplitter`), then its
+    /// info (`extendedInfoContainer`).
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let info = self.render_info(cx);
+        let table = self.table.clone();
+        let this = cx.weak_entity();
+        let results = if self.previews(cx) && self.table.read(cx).selection().len() > 0 {
+            jolt_ui::splitter::Splitter::new("se-preview-splitter", true, self.proportion, table, self.preview.clone())
+                .minimum_sizes(RESULTS_MINIMUM_HEIGHT, 0.)
+                .on_moved(move |proportion, cx| {
+                    this.update(cx, |this, _| this.proportion = proportion).ok();
+                    jolt_settings::AppProperties::set(SPLITTER_SERVICE_KEY, proportion.into());
+                })
+                .divider_color(cx.theme().color_or("Separator.separatorColor", 0x393B40))
+                .into_any_element()
+        } else {
+            table.into_any_element()
+        };
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .bg(cx.theme().color_or("Popup.background", 0x2B2D30))
-            .child(div().flex_1().min_h_0().child(self.table.clone()))
+            .child(div().flex_1().min_h_0().child(results))
             .child(info)
     }
 }
@@ -1390,11 +1470,12 @@ pub(crate) fn show(
     initial: Option<String>,
     source: SearchSource,
     model: FindModel,
+    area: WeakEntity<EditorArea>,
     on_choice: OnChoice,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, model, on_choice, cx));
+    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, model, area, on_choice, cx));
     let size = SearchEverywhere::compact_size(cx);
     let frame = window.bounds();
     let (frame_width, frame_height) = (f32::from(frame.size.width) as i32, f32::from(frame.size.height) as i32);
@@ -1425,8 +1506,10 @@ pub(crate) fn show(
                     this.selection_changed(cx);
                 }
                 // `onMouseClicked`: a click selects the row and opens it, unless it extends the
-                // selection.
-                TableEvent::Clicked { modifiers, .. } if !modifiers.shift && !modifiers.secondary(cx) => {
+                // selection; with the preview on a double click does.
+                TableEvent::Clicked { modifiers, count, .. }
+                    if !modifiers.shift && !modifiers.secondary(cx) && (!this.previews(cx) || *count == 2) =>
+                {
                     this.open_selected(false, window, cx);
                 }
                 TableEvent::ViewChanged => this.view_changed(cx),

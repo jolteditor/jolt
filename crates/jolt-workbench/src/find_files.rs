@@ -191,7 +191,7 @@ pub(crate) struct Hit {
 
 impl Hit {
     /// `getMergedInfos`.
-    fn matches(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub fn matches(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         std::iter::once((self.start, self.end)).chain(self.merged.iter().copied())
     }
 

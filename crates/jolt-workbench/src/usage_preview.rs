@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from platform/usageView-impl/src/com/intellij/usages/impl/UsagePreviewPanel.kt.
 
 //! The preview of the selected usages (`UsagePreviewPanel`), in Find in Files' popup and in the
-//! Find tool window: an editor on their file, the usages highlighted and the first centered, or
+//! Find tool window, and of Search Everywhere's selected result: an editor on their file, the usages highlighted and the first centered, or
 //! what to do to see one.
 
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ use jolt_ui::ActiveTheme as _;
 use crate::editor_area::EditorArea;
 use crate::find_files::{Buffers, load};
 
+/// A usage that is its whole file (`UsageInfo(psiFile)`), however long that is.
+pub(crate) const WHOLE_FILE: (usize, usize) = (0, usize::MAX);
+
 /// `HighlighterLayer.ADDITIONAL_SYNTAX`.
 const ADDITIONAL_SYNTAX: i32 = 3100;
 
@@ -24,6 +27,8 @@ const ADDITIONAL_SYNTAX: i32 = 3100;
 pub(crate) enum Previewed {
     #[default]
     Nothing,
+    /// Something that can't be previewed.
+    Unavailable,
     /// Usages in several files.
     Several,
     /// Usages in one file, by their places in it.
@@ -68,6 +73,8 @@ impl PartialEq for Replacement {
 }
 
 pub(crate) struct UsagePreview {
+    /// Whether its editors only show the text (`setRendererMode`), over the popups' background.
+    renderer: bool,
     /// The editors whose documents the preview edits.
     area: WeakEntity<EditorArea>,
     previewed: Previewed,
@@ -86,6 +93,7 @@ pub(crate) struct UsagePreview {
 impl UsagePreview {
     pub fn new(area: WeakEntity<EditorArea>) -> Self {
         Self {
+            renderer: false,
             area,
             previewed: Previewed::Nothing,
             replacement: None,
@@ -96,6 +104,11 @@ impl UsagePreview {
             job: None,
             markers: None,
         }
+    }
+
+    /// The preview of `SePopupContentPane.createUsagePreviewPanel`, whose editors are renderers.
+    pub fn renderer(area: WeakEntity<EditorArea>) -> Self {
+        Self { renderer: true, ..Self::new(area) }
     }
 
     /// Previews other usages (`updateLayout`): their file is read, the same file's editor staying
@@ -178,6 +191,9 @@ impl UsagePreview {
                 let editor = cx.new(|cx| {
                     let mut editor = Editor::new(document.clone(), window, cx);
                     editor.set_kind(jolt_editor::EditorKind::Preview, cx);
+                    if self.renderer {
+                        editor.set_renderer_mode(cx);
+                    }
                     // The file's undo history with its document (`UndoManager` keeps it by file).
                     if let Some(source) = self.area.upgrade().and_then(|area| area.read(cx).cached_editor(&path)) {
                         editor.sync_document(&source, cx);
@@ -204,6 +220,8 @@ impl UsagePreview {
                 editor
             }
         };
+        let length = document.len_chars();
+        let usages: Vec<_> = usages.iter().map(|&(start, end)| (start.min(length), end.min(length))).collect();
         self.show_replacement(&document, &editor, &usages, cx);
         if self.shown.as_ref() == Some(&self.previewed) {
             return;
@@ -289,13 +307,14 @@ impl Render for UsagePreview {
         }
         let content = match &self.previewed {
             Previewed::Usages(..) => self.editor.as_ref().map(|(_, editor)| editor.clone().into_any_element()),
-            // The panel's empty text: UsageViewBundle `select.the.usage.to.preview`, or
-            // `several.occurrences.selected`, its second line secondary text.
+            // The panel's empty text: UsageViewBundle `select.the.usage.to.preview`,
+            // `usage.preview.isnt.available`, or `several.occurrences.selected`, its second line
+            // secondary text.
             other => {
-                let lines: &[&'static str] = if *other == Previewed::Several {
-                    &["Several files selected.", "Select occurrences from one file to preview."]
-                } else {
-                    &["Select item to preview"]
+                let lines: &[&'static str] = match other {
+                    Previewed::Several => &["Several files selected.", "Select occurrences from one file to preview."],
+                    Previewed::Unavailable => &["There is no preview for the selected item"],
+                    _ => &["Select item to preview"],
                 };
                 Some(
                     jolt_ui::size_aware::size_aware(move |size, window, cx| {
@@ -306,6 +325,13 @@ impl Render for UsagePreview {
                 )
             }
         };
-        div().size_full().relative().bg(jolt_ui::current_theme::editor::background(cx.theme())).children(content)
+        let theme = cx.theme();
+        // The panel's background shows behind its text only: an editor has its own.
+        let background = if self.renderer && self.previewed.path().is_none() {
+            theme.color_or("Popup.background", 0x2B2D30)
+        } else {
+            jolt_ui::current_theme::editor::background(theme)
+        };
+        div().size_full().relative().bg(background).children(content)
     }
 }

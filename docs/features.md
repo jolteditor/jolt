@@ -630,9 +630,19 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Keys: Up, Down (round), Shift with them, Page Up and Down, Tab, Shift+Tab, Enter, Shift+Enter
     (right split), Escape, ⌥Down and ⌥Up through the history, the tabs' own shortcuts.
   - Mouse: tabs, results, the history and scope lists, the row at the bottom with its link.
+  - Preview (`PreviewAction`, off at first and remembered): the selected result under the others on
+    All, Files and Text. A text result's matches are highlighted, a file is one highlight centered
+    on its end, an action has no preview. The divider's place is kept.
+  - With the preview on, a click only selects and a double click opens.
+  - The preview only shows the text (`setRendererMode`): no caret, no keys but the popup's; the
+    mouse selects and scrolls.
 - **Missing:**
   - Classes and Symbols (through LSP) return nothing.
-  - Preview, Filter, Assign Shortcut, and Open in Find Window on the other tabs (marked).
+  - Filter, Assign Shortcut, and Open in Find Window on the other tabs (marked).
+  - The preview's right-click menu (IntelliJ's has only a disabled Cut and Paste), and the
+    highlighting of the brace at its caret, which no editor has.
+  - A file is previewed whole; where IntelliJ has a structure view for the language, it highlights
+    the file's first declaration instead.
   - Toggle actions: no switch in their row, and they close the popup.
   - Settings options, intentions, action groups and recent actions; action texts that change with
     the state.
@@ -640,7 +650,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Scopes: those Find in Files lacks too.
   - Files and actions come in one page.
 - **Checked** (against the reference build): the header, field, rows, info row and empty texts on
-  the All, Files, Actions and Text tabs, dark; the scope list and its place.
+  the All, Files, Actions and Text tabs, dark; the scope list and its place. The preview on Files
+  and Text, dark, and with its divider at the top, light; its button hovered.
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search

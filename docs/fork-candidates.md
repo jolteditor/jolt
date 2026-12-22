@@ -1050,3 +1050,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   leave the field without a height for a moment when it opens; Jolt doesn't reproduce that.
 - **Jolt:** `Editing.tall` in `crates/jolt-settings/src/patterns_panel.rs`.
 - **Fork:** turn red while typing, and give both borders the same height.
+
+### Search Everywhere's preview of a file opens at its end, all of it highlighted
+
+- **IntelliJ:** a file without a structure view is a usage of its whole text
+  (`SearchEverywherePreviewFetcher`), so `UsagePreviewPanel.highlight` colors every line and centers
+  on the caret, which goes to the usage's end.
+- **Jolt:** `WHOLE_FILE` in `crates/jolt-workbench/src/usage_preview.rs`.
+- **Fork:** show the file's start, or where its editor was last, with nothing highlighted.

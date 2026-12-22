@@ -26,7 +26,9 @@ use gpui::{
 
 pub use dialog::SettingsDialog;
 pub use pages::GitOptions;
-pub use storage::{AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, TreePresentation, config_dir, save, saved_theme};
+pub use storage::{
+    AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,
+};
 pub use theme_sync::ThemeSync;
 
 /// How often to look for the dialog's window, 20 ms apart, once asked to open.

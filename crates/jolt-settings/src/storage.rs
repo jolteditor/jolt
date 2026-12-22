@@ -32,6 +32,18 @@ impl gpui::Global for TreePresentation {}
 pub struct PreviewTabs(pub bool);
 impl gpui::Global for PreviewTabs {}
 
+/// `UISettings.showPreviewInSearchEverywhere`: whether Search Everywhere previews the selected
+/// result.
+#[derive(Default)]
+pub struct SearchEverywherePreview(pub bool);
+impl gpui::Global for SearchEverywherePreview {}
+
+impl SearchEverywherePreview {
+    pub fn get(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|preview| preview.0)
+    }
+}
+
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
 pub fn config_dir() -> Option<PathBuf> {
@@ -79,6 +91,7 @@ pub fn load(cx: &mut App) {
     });
     cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));
     cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
+    cx.set_global(SearchEverywherePreview(options.get("showPreviewInSearchEverywhere").and_then(Value::as_bool).unwrap_or(false)));
     if let Some(Value::Object(editor)) = options.get("editorFont") {
         cx.update_global::<Theme, _>(|theme, _| {
             if let Some(family) = editor.get("family").and_then(Value::as_str) {
@@ -255,6 +268,7 @@ pub fn save(cx: &App) {
     }
     options.insert("editorTabs".into(), crate::TabOptions::get(cx).json());
     options.insert("openInPreviewTabIfPossible".into(), json!(cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)));
+    options.insert("showPreviewInSearchEverywhere".into(), json!(SearchEverywherePreview::get(cx)));
     options.insert("theme".into(), json!(theme.id()));
     let sync = ThemeSync::get(cx);
     options.insert(

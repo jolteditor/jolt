@@ -768,7 +768,8 @@ impl Workbench {
             .ok();
         });
         let (source, model, initial) = self.editors.read(cx).search_everywhere(cx);
-        crate::search_everywhere::show(tab, initial, source, model, on_choice, window, cx);
+        let area = self.editors.downgrade();
+        crate::search_everywhere::show(tab, initial, source, model, area, on_choice, window, cx);
     }
 
     fn search_everywhere_chose(&mut self, choice: crate::search_everywhere::Choice, window: &mut Window, cx: &mut Context<Self>) {

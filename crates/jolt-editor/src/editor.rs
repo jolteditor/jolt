@@ -336,6 +336,8 @@ pub struct Editor {
     mirrored: bool,
     /// `EditorFactory.createViewer`: the user can't change the text; the editor's owner can.
     viewer: bool,
+    /// Drawn as a renderer (`setRendererMode`): see [`Editor::set_renderer_mode`].
+    renderer_mode: bool,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -540,6 +542,8 @@ struct Frame {
     scroll: Point<Pixels>,
     caret: Position,
     caret_visible: bool,
+    /// Whether the caret row is marked in the gutter alone (a renderer's).
+    caret_row_in_gutter: bool,
     caret_width: f32,
     colors: Colors,
     font: Font,
@@ -632,7 +636,7 @@ impl Editor {
         let line_top = |row: usize| bounds.origin.y + line_height * row as f32 - self.scroll.y;
         if range.line1 == range.line2 {
             let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
-            let y = line_top(visual(Position { line: range.line1, column: 0 })).max(bounds.origin.y + px(half));
+            let y = line_top(visual(Position { line: range.line1, column: 0 })).max(line_top(0) + px(half));
             (y - px(half) + px(1.), y + px(half) - px(1.))
         } else {
             let last = range.line2 - 1;
@@ -705,6 +709,14 @@ impl Editor {
     pub fn set_viewer(&mut self, viewer: bool, cx: &mut Context<Self>) {
         self.viewer = viewer;
         cx.notify();
+    }
+
+    /// `EditorImpl.setRendererMode`: a viewer that shows no caret (`isCaretShown`), whose caret row
+    /// is marked in the gutter only (`IterationState` takes no caret row attributes), and which no
+    /// action finds (`EditorComponentImpl.uiDataSnapshot`), so that only the mouse works in it.
+    pub fn set_renderer_mode(&mut self, cx: &mut Context<Self>) {
+        self.renderer_mode = true;
+        self.set_viewer(true, cx);
     }
 
     pub fn is_viewer(&self) -> bool {
@@ -929,6 +941,7 @@ impl Editor {
             segment: None,
             mirrored: false,
             viewer: false,
+            renderer_mode: false,
             inspected: true,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -2794,8 +2807,9 @@ impl Editor {
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
             caret: pos(self.caret),
-            caret_visible: self.caret_shown && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
+            caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_width: self.caret_width,
+            caret_row_in_gutter: self.renderer_mode,
             colors: Colors::new(theme),
             font: self.font(cx).0,
             font_size: self.font(cx).1,
@@ -2999,8 +3013,7 @@ impl Render for Editor {
             .children(hint.map(|hint| div().absolute().size_full().child(hint)))
             .children(self.replacement_balloon(cx).map(|balloon| div().absolute().size_full().child(balloon)))
             .on_scroll(cx.listener(Self::on_scroll))
-            .key_context("Editor")
-            .on_action(cx.listener(Self::perform))
+            .when(!self.renderer_mode, |main| main.key_context("Editor").on_action(cx.listener(Self::perform)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_drag))
@@ -3246,10 +3259,8 @@ impl Frame {
         // row attributes of `IterationState`).
         // CaretData.createCaretData has one visual caret row and arrays for all selections.
         if let Some(color) = self.colors.caret_row.filter(|_| !embedded && (first..last).contains(&self.caret.line)) {
-            window.paint_quad(fill(
-                Bounds::new(point(bounds.origin.x, line_top(self.caret.line)), size(bounds.size.width, line_height)),
-                color,
-            ));
+            let width = if self.caret_row_in_gutter { px(gutter.width) } else { bounds.size.width };
+            window.paint_quad(fill(Bounds::new(point(bounds.origin.x, line_top(self.caret.line)), size(width, line_height)), color));
         }
         let caret_logical = self.projection.as_ref().map_or(self.caret.line, |p| p.logical(self.caret).line);
 
@@ -3339,7 +3350,7 @@ impl Frame {
                 let Some(color) = theme.scheme_color(range.color_key()) else { continue };
                 let (top, bottom) = if range.line1 == range.line2 {
                     let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
-                    let y = line_top(visual_line(range.line1)).max(bounds.origin.y + px(half));
+                    let y = line_top(visual_line(range.line1)).max(line_top(0) + px(half));
                     (y - px(half) + px(1.), y + px(half) - px(1.))
                 } else {
                     let last = range.line2 - 1;

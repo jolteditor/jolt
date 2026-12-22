@@ -25,7 +25,7 @@ pub(crate) const PROJECT_FILES: usize = 1;
 pub(crate) struct SearchSource {
     root: PathBuf,
     open: Vec<PathBuf>,
-    buffers: Buffers,
+    buffers: Arc<Buffers>,
     scopes: Vec<NamedScope>,
     /// Where the scopes of the local changes start.
     pub local_changes: Option<usize>,
@@ -38,14 +38,14 @@ pub(crate) struct TextJob {
     files: Files,
     mask: String,
     search: Search,
-    buffers: Buffers,
+    buffers: Arc<Buffers>,
 }
 
 /// A text search under way.
 pub(crate) struct TextScan {
     scan: FileScan,
     search: Search,
-    buffers: Buffers,
+    buffers: Arc<Buffers>,
 }
 
 impl SearchSource {
@@ -59,11 +59,16 @@ impl SearchSource {
         current: Option<&Path>,
     ) -> Self {
         let (scopes, local_changes) = scopes(&root, recent, &open, current);
-        Self { root, open, buffers: documents.into_iter().collect(), scopes, local_changes }
+        Self { root, open, buffers: Arc::new(documents.into_iter().collect()), scopes, local_changes }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The texts that may differ from the disk.
+    pub fn buffers(&self) -> Arc<Buffers> {
+        self.buffers.clone()
     }
 
     pub fn scope_name(&self, scope: usize) -> &str {
