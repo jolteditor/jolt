@@ -453,6 +453,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Empty matches (`^`, `x*`) count and show as a bar; "Vague pattern" for a pattern of nothing but `|`.
   - The replace buttons take the focus from a press or Tab, with its ring; Space presses them.
   - Replace All leaves the view where it was.
+  - Find Next and Previous (⌘G, ⇧⌘G) with the bar closed: on with its last search in any editor, with
+    the hint at the end and round to the other side; they open the bar when nothing was searched.
+    After Add Selection for Next Occurrence they look for its text. Next and Previous Occurrence of
+    the Word at Caret.
   - Several lines in the fields: the New Line button and ⇧⌘Enter, up to three rows, then a scroll bar;
     a longer line gets one too. Up and Down then move the caret. Find takes a selection of several lines.
   - A match over several lines is outlined as one shape. ⌘Enter goes from the search field to the editor.
@@ -468,9 +472,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Missing:**
   - More's Open Results in Find Window does nothing.
   - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
-  - Scroll to Results During Typing isn't saved between sessions.
   - Undoing a Replace All forgets the exclusions between its matches.
-  - Find All, Find Word at Caret.
+  - Find All.
+  - Find Next after a search in the selection searches the whole text, and never goes through the
+    places Highlight Usages marked (not ported).
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
 
 #### Folding

@@ -3,7 +3,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (getComponentImage)
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SelectWordHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/UnSelectWordHandler.java
-// - platform/lang-impl/src/com/intellij/find/FindUtil.java (configureFindModel, processNotFound, selectSearchResultsInEditor)
+// - platform/lang-impl/src/com/intellij/find/FindUtil.java (configureFindModel, selectSearchResultsInEditor)
 // - platform/lang-impl/src/com/intellij/find/EditorSearchSession.java (the selection to restore)
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/SearchResults.java
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/SelectionManager.java
@@ -30,6 +30,7 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+pub(crate) mod find_next;
 mod highlighting;
 mod projection;
 use std::cell::Cell;
@@ -101,6 +102,8 @@ const LONG_LINE: usize = 4096;
 pub const ACTIONS: &[&str] = &[
     "EditorCloneCaretAbove",
     "EditorCloneCaretBelow",
+    "FindWordAtCaret",
+    "FindPrevWordAtCaret",
     "SelectNextOccurrence",
     "SelectAllOccurrences",
     "UnselectPreviousOccurrence",
@@ -194,7 +197,6 @@ pub struct EditMenuState {
     pub undo: bool,
     pub redo: bool,
     pub multiple_lines: bool,
-    pub searching: bool,
     pub in_search_field: bool,
 }
 
@@ -284,6 +286,7 @@ pub struct Editor {
     search_in_selection: bool,
     /// The last step found no match further on (`SearchResults.myNotFoundState`).
     search_not_found: bool,
+    find_ended: Option<find_next::Ended>,
     /// `SearchResults.getMatchesLimit`: from this many matches on none are highlighted but the current one.
     matches_limit: usize,
     /// The matches and the excluded ones the error stripe shows.
@@ -895,6 +898,7 @@ impl Editor {
             search: None,
             search_in_selection: false,
             search_not_found: false,
+            find_ended: None,
             matches_limit: MATCHES_LIMIT,
             search_marks: None,
             excluded: Vec::new(),
@@ -1488,6 +1492,7 @@ impl Editor {
         bar.update(cx, |bar, cx| bar.focus_search(window, cx));
         // The first search leaves the selection alone (`initLivePreview`).
         let error = self.set_search(&text, settings.options, false, cx).err();
+        cx.set_global(find_next::FindNext::Search(find_next::FindModel::new(text.clone(), settings.options)));
         bar.update(cx, |bar, cx| {
             bar.set_error(error);
             bar.replace_text_changed(cx);
@@ -1597,24 +1602,10 @@ impl Editor {
     fn search_ended(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(state) = &self.search else { return };
         self.search_not_found = true;
-        let message = |key: &str, args: &[&str], cx: &App| {
-            jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, args, cx).unwrap_or_default()
-        };
-        let mut text = message("find.search.string.not.found.message", &[state.search.query()], cx);
-        let mut position = HintPosition::Below;
-        if !self.search_in_selection && !state.matches.is_empty() {
-            let (side, action) = if forward { ("top", "FindNext") } else { ("bottom", "FindPrevious") };
-            text = match jolt_ui::popup_menu::ActionShortcuts::text(action, cx) {
-                Some(shortcut) => message(&format!("find.search.again.from.{side}.hotkey.message"), &[&text, &shortcut], cx),
-                None => message(&format!("find.search.again.from.{side}.action.message"), &[&text], cx),
-            };
-            if !forward {
-                position = HintPosition::Above;
-            }
-        }
+        let query = state.search.query().to_owned();
+        let again = !self.search_in_selection && !state.matches.is_empty();
         let offset = state.current.and_then(|index| state.matches.get(index)).map_or(self.caret_offset(), |range| range.1);
-        self.scroll_to_caret(cx);
-        self.show_hint(EditorHint::new(text, position), offset, cx);
+        self.show_not_found(&query, (forward, true), again, offset, cx);
     }
 
     /// `RemoveOccurrenceAction`: the last caret added goes, or the only one drops its selection.
@@ -1910,7 +1901,6 @@ impl Editor {
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
-            searching: self.search.is_some(),
         })
     }
 
@@ -2707,8 +2697,12 @@ impl Editor {
                 self.open_search(base == "Replace", window, cx);
                 return;
             }
-            "FindNext" | "FindPrevious" if self.search.is_some() => {
-                self.search_step(base == "FindNext", cx);
+            "FindWordAtCaret" | "FindPrevWordAtCaret" if !self.one_line => {
+                self.find_word_at_caret(base == "FindWordAtCaret", window, cx);
+                return;
+            }
+            "FindNext" | "FindPrevious" if !self.one_line => {
+                self.find_next(base == "FindNext", window, cx);
                 return;
             }
             // `EscapeHandler`: Escape closes the find bar before it clears the selection.

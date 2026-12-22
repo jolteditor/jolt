@@ -297,6 +297,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Layout
 
+### Find Previous skips a match beside the caret
+
+- **IntelliJ:** with the find bar closed, Find Previous takes one from the caret's offset, and the
+  search back leaves out a match that ends at the offset (`FindUtil.searchBack`,
+  `FindManagerBase.doFindString`). So of two matches side by side it skips one, and going on from
+  the bottom misses a match at the very end of the text. The find bar's own search doesn't.
+- **Jolt:** the same (`Editor::search_from` in `editor/find_next.rs`).
+- **Fork:** take the last match that ends at or before the selection's start.
+
 ### The macOS keymap drops Find Next's F3
 
 - **IntelliJ:** `Mac OS X 10.5+.xml` lists `FindNext` and `FindPrevious` twice, with F3 and ⌃L

@@ -98,12 +98,24 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "$Undo" => item.enabled = editor.undo,
         "$Redo" => item.enabled = editor.redo,
         // EditorCopyPastProvider allows cutting and copying the current line too.
-        "EditorSelectWord" | "EditorUnSelectWord" | "$Copy" | "$Cut" | "$Paste" | "EditorPasteSimple" | "$Delete" | "$SelectAll"
-        | "Find" | "Replace" | "EditorToggleCase" => {}
+        "EditorSelectWord"
+        | "EditorUnSelectWord"
+        | "$Copy"
+        | "$Cut"
+        | "$Paste"
+        | "EditorPasteSimple"
+        | "$Delete"
+        | "$SelectAll"
+        | "Find"
+        | "Replace"
+        | "FindNext"
+        | "FindPrevious"
+        | "FindWordAtCaret"
+        | "FindPrevWordAtCaret"
+        | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
-        "FindNext" | "FindPrevious" => item.enabled = editor.searching,
         "EditorDuplicate" => {
             // EditorBundle action.duplicate.selection / action.duplicate.line
             item.text = if editor.selection { "Duplicate Selection" } else { "Duplicate Line" }.into();
@@ -163,7 +175,6 @@ mod tests {
             undo: false,
             redo: true,
             multiple_lines: true,
-            searching: false,
             in_search_field: false,
         };
         let item = |id, state| present_edit_menu(id, "", state).unwrap();
@@ -184,7 +195,6 @@ mod tests {
         assert!(item("CopyAsPlainText", state).visible);
         assert!(!item("EditorReverseLines", state).enabled);
         state.in_search_field = true;
-        state.searching = true;
         assert!(item("FindNext", state).enabled);
         assert!(present_edit_menu("EditorDuplicate", "", state).is_none());
     }

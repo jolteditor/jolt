@@ -67,9 +67,11 @@ impl Editor {
         }
         let (start, end) = self.selected_chars();
         let query = self.document.text(start, end);
-        let Some(Ok(search)) =
-            Search::new(&query, SearchOptions { case_sensitive: true, whole_words: self.whole_occurrence, ..Default::default() })
-        else {
+        let options = SearchOptions { case_sensitive: true, whole_words: self.whole_occurrence, ..Default::default() };
+        if !all {
+            cx.set_global(find_next::FindNext::Occurrence(find_next::FindModel::new(query.clone(), options)));
+        }
+        let Some(Ok(search)) = Search::new(&query, options) else {
             return;
         };
         let mut matches = search.find_all(&self.document, MATCHES_LIMIT);

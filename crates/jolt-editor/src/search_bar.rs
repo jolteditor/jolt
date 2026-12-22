@@ -41,6 +41,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, icon};
 
 use crate::Editor;
+use crate::editor::find_next::FindNext;
 use crate::search::{MATCHES_LIMIT, Search, SearchContext, SearchOptions};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 
@@ -486,8 +487,9 @@ impl SearchBar {
             _ => None,
         };
         let settings = cx.default_global::<FindSettings>();
-        settings.text = text;
+        settings.text = text.clone();
         settings.options = options;
+        cx.set_global(FindNext::Search(crate::editor::find_next::FindModel::new(text, options)));
         cx.notify();
     }
 
@@ -588,6 +590,11 @@ impl SearchBar {
         let field = if index == 0 { self.search.clone() } else { self.replace.clone() };
         let area = self.areas[index].get();
         FindHistory::show(self, |this| &mut this.history, self.project, index, field, area, window, cx);
+    }
+
+    /// `EditorSearchSession.setTextInField`.
+    pub(crate) fn set_text(&self, text: &str, cx: &mut Context<Self>) {
+        self.search.update(cx, |field, cx| field.set_text(text, cx));
     }
 
     pub(crate) fn remember(&self, cx: &mut App) {
