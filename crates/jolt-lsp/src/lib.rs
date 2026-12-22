@@ -6,13 +6,15 @@
 //! [`Client`] can be called from the UI thread.
 
 mod client;
+mod documentation;
 mod documents;
 mod position;
 mod process;
 mod transport;
 mod uri;
 
-pub use client::{Client, Event, Failure, Handler, Progress, Response, ServerConfig, State};
+pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, State};
+pub use documentation::Documentation;
 pub use documents::Highlighting;
 pub use lsp_types as types;
 pub use position::{to_offset, to_position, to_range};

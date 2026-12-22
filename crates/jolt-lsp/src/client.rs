@@ -28,9 +28,10 @@ use ropey::Rope;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::documentation::Documentation;
 use crate::documents::{Highlighting, OpenDocument};
 use crate::process::{Connection, ServerCommand, terminate};
-use crate::{path_to_uri, transport, uri_to_path};
+use crate::{path_to_uri, to_position, to_range, transport, uri_to_path};
 
 /// The registry's `lsp.server.connect.timeout`.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(100);
@@ -64,6 +65,13 @@ pub struct ServerConfig {
     /// The folders it serves.
     pub roots: Vec<PathBuf>,
     pub initialization_options: Option<Value>,
+}
+
+/// `TextRangeAndMarkupContent`: what a server says about a part of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hover {
+    pub range: Range<usize>,
+    pub documentation: Documentation,
 }
 
 /// Work a server reports, such as indexing (`WorkDoneProgress`).
@@ -279,6 +287,36 @@ impl Client {
     /// An open file's diagnostics, at offsets in its current text.
     pub fn diagnostics(&self, path: &Path) -> Vec<Highlighting<Diagnostic>> {
         self.lock().documents.get(path).map(|document| document.diagnostics.clone()).unwrap_or_default()
+    }
+
+    /// Asks for the documentation of what is at `offset` in an open file (`textDocument/hover`), if
+    /// the server has any to give (`supportsHover`).
+    pub fn hover(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Option<Hover>> + Send + use<>> {
+        let uri = uri_of(path)?;
+        let position = {
+            let shared = self.lock();
+            let provider = shared.capabilities.hover_provider.as_ref()?;
+            if matches!(provider, HoverProviderCapability::Simple(false)) {
+                return None;
+            }
+            let text = &shared.documents.get(path)?.text;
+            to_position(text, offset.min(text.len_chars()))
+        };
+        let response = self.request::<request::HoverRequest>(HoverParams {
+            text_document_position_params: TextDocumentPositionParams::new(TextDocumentIdentifier::new(uri), position),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        });
+        let sent_to = self.clone();
+        let path = path.to_path_buf();
+        Some(async move {
+            let hover = response.await.inspect_err(|error| log::debug!("hover: {error:?}")).ok()??;
+            let documentation = Documentation::new(hover.contents);
+            let shared = sent_to.lock();
+            let text = &shared.documents.get(&path)?.text;
+            // Without a range, the hover is of the place asked about.
+            let range = hover.range.and_then(|range| to_range(text, range)).filter(|range| !range.is_empty()).unwrap_or(offset..offset);
+            (!documentation.is_empty()).then_some(Hover { range, documentation })
+        })
     }
 
     /// Stops the server in the background: asks it to, and kills it if it doesn't.
@@ -707,6 +745,10 @@ fn client_capabilities() -> ClientCapabilities {
                 code_description_support: Some(true),
                 data_support: Some(true),
             }),
+            hover: Some(HoverClientCapabilities {
+                dynamic_registration: Some(false),
+                content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+            }),
             ..TextDocumentClientCapabilities::default()
         }),
         window: Some(WindowClientCapabilities { work_done_progress: Some(true), ..WindowClientCapabilities::default() }),
@@ -772,6 +814,40 @@ mod tests {
         let (client, mut server) = start();
         server.initialize(json!({"textDocumentSync": sync}));
         (client, server)
+    }
+
+    #[test]
+    fn hover_tells_the_documentation_and_its_range() {
+        let (client, mut server) = start();
+        server.initialize(json!({"textDocumentSync": 2, "hoverProvider": true}));
+        let path = Path::new("/project/a.rs");
+        client.open(path, "rust", &Rope::from_str("\u{1F600}\nlet abc = 1;"));
+        server.read();
+        let hover = client.hover(path, 7).unwrap();
+        let request = server.read();
+        assert_eq!(request["method"], "textDocument/hover");
+        assert_eq!(request["params"]["position"], json!({"line": 1, "character": 5}));
+        let range = json!({"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 7}});
+        let contents = json!({"kind": "markdown", "value": "```rust\nlet abc: i32\n```\nDoc"});
+        server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": {"contents": contents, "range": range}}));
+        let hover = block_on(hover).unwrap();
+        assert_eq!(hover.range, 6..9);
+        assert_eq!(hover.documentation.definition.as_deref(), Some("let abc: i32"));
+
+        // Nothing there.
+        let hover = client.hover(path, 0).unwrap();
+        let request = server.read();
+        server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": null}));
+        assert_eq!(block_on(hover), None);
+    }
+
+    #[test]
+    fn a_server_without_hover_is_not_asked() {
+        let (client, mut server) = started(json!(2));
+        let path = Path::new("/project/a.rs");
+        client.open(path, "rust", &Rope::from_str("abc"));
+        server.read();
+        assert!(client.hover(path, 1).is_none());
     }
 
     #[test]

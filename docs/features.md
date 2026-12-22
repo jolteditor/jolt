@@ -1230,7 +1230,8 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server: completion, navigation, quick fixes and so on.
+  - Everything that asks a server: completion, navigation, quick fixes and so on. The client can ask
+    for documentation (`Client::hover`), but nothing shows it yet.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A server that was installed outside Jolt is found only after the project is reopened.

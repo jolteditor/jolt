@@ -47,6 +47,12 @@ fn errors_come_and_go() {
     let text: Vec<char> = source.chars().collect();
     assert_eq!(text[range.clone()].iter().collect::<String>(), "name");
 
+    let offset = source.chars().take_while(|ch| *ch != ':').count() - 1;
+    let hover = futures::executor::block_on(client.hover(&path, offset).unwrap()).unwrap();
+    println!("{hover:?}");
+    assert_eq!(text[hover.range].iter().collect::<String>(), "count");
+    assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
+
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");
     let bytes = |offset| source.char_indices().nth(offset).unwrap().0;
