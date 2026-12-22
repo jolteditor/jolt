@@ -21,7 +21,7 @@ use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task};
 use jolt_editor::{DocumentationProvider, HoverDocumentation};
 use jolt_lsp::types::MessageType;
 use jolt_lsp::{Client, Event, Progress, ServerCommand, ServerConfig, State};
-use jolt_plugins::{Command, Plugin, ServerSource};
+use jolt_plugins::{Command, Plugin, Project, ServerSource};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
 use crate::background_processes::{BackgroundProcesses, ProcessId, Status};
@@ -244,8 +244,24 @@ impl LanguageServers {
         }
         let root = self.root.clone();
         let found = cx.background_spawn(async move {
-            let source = server.plugin.locate(&server.server.id, &root)?;
-            anyhow::Ok((source, server.plugin.initialization_options(&server.server.id)?))
+            let folder = root.clone();
+            let find_files = std::sync::Arc::new(move |name: &str| {
+                let mut files = crate::parallel::walk_files(&folder, Some(&crate::project_view::exclusions(&folder)));
+                files.retain(|file| file.file_name().is_some_and(|file| file == name));
+                files
+            });
+            let project = Project { root, find_files };
+            let id = &server.server.id;
+            let source = server.plugin.locate(id, &project)?;
+            let options = match source {
+                // A server without its options still does most of its work.
+                ServerSource::Installed(_) => server.plugin.initialization_options(id, &project).unwrap_or_else(|error| {
+                    log::error!("{}: no initialization options: {error:#}", server.server.name);
+                    None
+                }),
+                _ => None,
+            };
+            anyhow::Ok((source, options))
         });
         cx.spawn(async move |this, cx| {
             let found = found.await;

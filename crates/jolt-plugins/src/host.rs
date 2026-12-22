@@ -2,30 +2,33 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{self, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use wasmtime::{StoreLimits, StoreLimitsBuilder};
 
+use crate::Project;
 use crate::bindings::jolt::plugin::host;
 use crate::bindings::jolt::plugin::types::{self, Arch, Command, Os, Platform};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Plugins read settings, not sources.
+const MAX_FILE_SIZE: u64 = 1024 * 1024;
 const PROBE_POLL: Duration = Duration::from_millis(10);
 
 pub(crate) struct Host {
     plugin: &'static str,
-    /// The project to run programs in, if the call may run any.
-    root: Option<PathBuf>,
+    /// The project to run programs and read files in, if the call may do that.
+    project: Option<Project>,
     pub(crate) limits: StoreLimits,
 }
 
 impl Host {
-    pub(crate) fn new(plugin: &'static str, root: Option<&Path>, memory_limit: usize) -> Self {
+    pub(crate) fn new(plugin: &'static str, project: Option<Project>, memory_limit: usize) -> Self {
         let limits = StoreLimitsBuilder::new().memory_size(memory_limit).build();
-        Self { plugin, root: root.map(Path::to_path_buf), limits }
+        Self { plugin, project, limits }
     }
 }
 
@@ -49,12 +52,34 @@ impl host::Host for Host {
     }
 
     fn probe(&mut self, command: Command) -> bool {
-        self.root.as_deref().is_some_and(|root| runs(&command, root, PROBE_TIMEOUT))
+        self.project.as_ref().is_some_and(|project| runs(&command, &project.root, PROBE_TIMEOUT))
+    }
+
+    fn find_files(&mut self, name: String) -> Vec<String> {
+        let Some(project) = &self.project else { return Vec::new() };
+        let files = (project.find_files)(&name);
+        files.iter().filter_map(|file| slash_path(file.strip_prefix(&project.root).ok()?)).collect()
+    }
+
+    fn read_file(&mut self, path: String) -> Option<String> {
+        let project = self.project.as_ref()?;
+        let path = Path::new(&path);
+        if !path.components().all(|name| matches!(name, Component::Normal(_))) {
+            return None;
+        }
+        let path = project.root.join(path);
+        let small = path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_FILE_SIZE);
+        if small { std::fs::read_to_string(path).ok() } else { None }
     }
 
     fn log(&mut self, text: String) {
         log::info!("Plugin {}: {text}", self.plugin);
     }
+}
+
+fn slash_path(path: &Path) -> Option<String> {
+    let names: Option<Vec<&str>> = path.components().map(|name| name.as_os_str().to_str()).collect();
+    Some(names?.join("/"))
 }
 
 fn find_program(name: &str, folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
@@ -137,6 +162,23 @@ mod tests {
     fn runs_nothing_without_a_project() {
         let probe = command("/bin/sh", &["-c", "exit 0"]);
         assert!(!host::Host::probe(&mut Host::new("test", None, 0), probe.clone()));
-        assert!(host::Host::probe(&mut Host::new("test", Some(Path::new("/")), 0), probe));
+        assert!(host::Host::probe(&mut Host::new("test", Some(project("/")), 0), probe));
+    }
+
+    fn project(root: &str) -> Project {
+        Project { root: root.into(), find_files: std::sync::Arc::new(|name| vec![Path::new("/etc").join(name)]) }
+    }
+
+    #[test]
+    fn reads_only_the_projects_files() {
+        let mut host = Host::new("test", Some(project("/etc")), 0);
+        assert_eq!(host::Host::find_files(&mut host, "hosts".into()), ["hosts"]);
+        assert!(host::Host::read_file(&mut host, "hosts".into()).is_some());
+        for path in ["/etc/hosts", "../etc/hosts", "no-such-file", ""] {
+            assert_eq!(host::Host::read_file(&mut host, path.into()), None);
+        }
+        let mut host = Host::new("test", None, 0);
+        assert!(host::Host::find_files(&mut host, "hosts".into()).is_empty());
+        assert_eq!(host::Host::read_file(&mut host, "hosts".into()), None);
     }
 }

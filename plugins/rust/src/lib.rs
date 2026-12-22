@@ -7,7 +7,55 @@ use jolt::plugin::types::{Arch, Os, Platform};
 
 const RUST_ANALYZER: &str = "rust-analyzer";
 
+/// rust-analyzer runs Cargo for each workspace and keeps them all in memory.
+const MAX_WORKSPACES: usize = 20;
+
 struct Rust;
+
+/// A `Cargo.toml`. rust-analyzer by itself loads only the one in the project's folder, or those one
+/// folder down, so files of other workspaces would get no answers.
+struct Manifest {
+    /// The names of the folders it is in.
+    folder: Vec<String>,
+    /// The folders its `[workspace]` leaves out, if it has one.
+    workspace: Option<Vec<Vec<String>>>,
+    /// Whether it names its workspace itself (`package.workspace`).
+    has_parent: bool,
+}
+
+impl Manifest {
+    fn read(path: String) -> Option<Self> {
+        let folder = names(path.strip_suffix("Cargo.toml")?);
+        // Cargo's output has copies of packages.
+        if folder.iter().any(|name| name == "target") {
+            return None;
+        }
+        let table: toml::Table = host::read_file(&path)?.parse().ok()?;
+        let workspace = table.get("workspace").map(|workspace| {
+            let excluded = workspace.get("exclude").and_then(|exclude| exclude.as_array());
+            excluded.into_iter().flatten().filter_map(|path| Some([folder.clone(), names(path.as_str()?)].concat())).collect()
+        });
+        let has_parent = table.get("package").is_some_and(|package| package.get("workspace").is_some());
+        Some(Self { folder, workspace, has_parent })
+    }
+
+    /// Cargo's rule: a package belongs to the nearest workspace above it that doesn't exclude it.
+    fn is_root(&self, manifests: &[Self]) -> bool {
+        let has_member = |manifest: &Self| {
+            let Some(excluded) = &manifest.workspace else { return false };
+            self.folder.starts_with(&manifest.folder) && !excluded.iter().any(|folder| self.folder.starts_with(folder))
+        };
+        self.workspace.is_some() || !self.has_parent && !manifests.iter().any(has_member)
+    }
+
+    fn path(&self) -> String {
+        self.folder.iter().map(|name| format!("{name}/")).chain(["Cargo.toml".into()]).collect()
+    }
+}
+
+fn names(path: &str) -> Vec<String> {
+    path.split('/').filter(|name| !name.is_empty() && *name != ".").map(String::from).collect()
+}
 
 export!(Rust);
 
@@ -39,7 +87,14 @@ impl Guest for Rust {
     }
 
     fn initialization_options(_server: String) -> Option<String> {
-        None
+        let mut manifests: Vec<Manifest> = host::find_files("Cargo.toml").into_iter().filter_map(Manifest::read).collect();
+        manifests.sort_by(|a, b| (a.folder.len(), &a.folder).cmp(&(b.folder.len(), &b.folder)));
+        let mut roots: Vec<String> = manifests.iter().filter(|manifest| manifest.is_root(&manifests)).map(Manifest::path).collect();
+        if roots.len() > MAX_WORKSPACES {
+            host::log(&format!("only the first {MAX_WORKSPACES} of {} Cargo workspaces are loaded", roots.len()));
+            roots.truncate(MAX_WORKSPACES);
+        }
+        (!roots.is_empty()).then(|| serde_json::json!({ "linkedProjects": roots }).to_string())
     }
 }
 

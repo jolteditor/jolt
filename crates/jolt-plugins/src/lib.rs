@@ -6,8 +6,8 @@
 
 mod host;
 
-use std::path::Path;
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -28,6 +28,14 @@ include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 /// Far more than a call needs: it only has to stop endless loops.
 const FUEL: u64 = 1_000_000_000;
 const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+
+/// A project that the user trusts, as plugins see it.
+#[derive(Clone)]
+pub struct Project {
+    pub root: PathBuf,
+    /// The files of the project with a name, without excluded ones.
+    pub find_files: Arc<dyn Fn(&str) -> Vec<PathBuf> + Send + Sync>,
+}
 
 pub struct Plugin {
     name: &'static str,
@@ -78,22 +86,23 @@ impl Plugin {
 
     /// Finds a server for the project in `root`. This may run programs in the project and wait for
     /// them, so call it in the background, and only for a project the user trusts.
-    pub fn locate(&self, server: &str, root: &Path) -> Result<ServerSource> {
-        self.call(Some(root), |instance, store| instance.call_locate(store, server))
+    pub fn locate(&self, server: &str, project: &Project) -> Result<ServerSource> {
+        self.call(Some(project), |instance, store| instance.call_locate(store, server))
     }
 
-    /// The JSON for LSP's `initializationOptions`.
-    pub fn initialization_options(&self, server: &str) -> Result<Option<String>> {
-        self.call(None, |instance, store| instance.call_initialization_options(store, server))
+    /// The JSON for LSP's `initializationOptions`. This looks through the project's files, so call it
+    /// in the background.
+    pub fn initialization_options(&self, server: &str, project: &Project) -> Result<Option<String>> {
+        self.call(Some(project), |instance, store| instance.call_initialization_options(store, server))
     }
 
-    /// Without a `root`, the plugin can't run programs.
+    /// Without a `project`, the plugin can't run programs or see files.
     fn call<T>(
         &self,
-        root: Option<&Path>,
+        project: Option<&Project>,
         function: impl FnOnce(&bindings::LanguagePlugin, &mut Store<Host>) -> wasmtime::Result<T>,
     ) -> Result<T> {
-        let mut store = Store::new(&self.engine, Host::new(self.name, root, MEMORY_LIMIT));
+        let mut store = Store::new(&self.engine, Host::new(self.name, project.cloned(), MEMORY_LIMIT));
         store.limiter(|host| &mut host.limits);
         store.set_fuel(FUEL)?;
         let instance = bindings::LanguagePlugin::instantiate(&mut store, &self.component, &self.linker)?;
@@ -103,6 +112,8 @@ impl Plugin {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -112,13 +123,50 @@ mod tests {
         let [server] = rust.servers() else { panic!("{:?}", rust.servers()) };
         assert_eq!(server.id, "rust-analyzer");
         assert_eq!(server.file_patterns, ["*.rs"]);
-        assert_eq!(rust.initialization_options("rust-analyzer").unwrap(), None);
+    }
+
+    /// The workspaces that the Rust plugin gives rust-analyzer for a project with these files.
+    fn workspaces(files: &[(&str, &str)]) -> Option<String> {
+        static LAST: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("jolt-plugins-{}-{}", std::process::id(), LAST.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        for (path, text) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let paths: Vec<_> = files.iter().map(|(path, _)| root.join(path)).collect();
+        let find_files = Arc::new(move |name: &str| paths.iter().filter(|path| path.ends_with(name)).cloned().collect());
+        let rust = bundled().iter().find(|plugin| plugin.name() == "rust").unwrap();
+        let options = rust.initialization_options("rust-analyzer", &Project { root: root.clone(), find_files }).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        options
+    }
+
+    #[test]
+    fn rust_analyzer_gets_every_workspace() {
+        let package = "[package]\nname = \"a\"";
+        assert_eq!(workspaces(&[]), None);
+        let nested = workspaces(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"tools\"]"),
+            ("crates/a/Cargo.toml", package),
+            ("crates/broken/Cargo.toml", "[package"),
+            ("plugins/Cargo.toml", "[workspace]\nmembers = [\"*\"]"),
+            ("plugins/rust/Cargo.toml", package),
+            ("tools/Cargo.toml", package),
+            ("tools-more/Cargo.toml", package),
+        ]);
+        assert_eq!(nested.unwrap(), r#"{"linkedProjects":["Cargo.toml","plugins/Cargo.toml","tools/Cargo.toml"]}"#);
+        let separate = workspaces(&[("b/c/Cargo.toml", package), ("a \"1\"/Cargo.toml", package)]);
+        assert_eq!(separate.unwrap(), r#"{"linkedProjects":["a \"1\"/Cargo.toml","b/c/Cargo.toml"]}"#);
     }
 
     #[test]
     fn unknown_servers_are_unavailable() {
         let rust = bundled().iter().find(|plugin| plugin.name() == "rust").unwrap();
-        let source = rust.locate("no-such-server", Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let project = Project { root: env!("CARGO_MANIFEST_DIR").into(), find_files: Arc::new(|_| Vec::new()) };
+        let source = rust.locate("no-such-server", &project).unwrap();
         assert!(matches!(source, ServerSource::Unavailable(_)), "{source:?}");
     }
 

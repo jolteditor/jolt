@@ -35,6 +35,11 @@ interface host {
   which: func(name: string) -> option<string>;
   // Whether the command runs in the project and exits with 0 in a few seconds.
   probe: func(command: command) -> bool;
+  // The project's files with this name, as paths from its folder with `/` between names, without
+  // excluded and hidden ones.
+  find-files: func(name: string) -> list<string>;
+  // A text file of the project, by such a path.
+  read-file: func(path: string) -> option<string>;
   log: func(text: string);
 }
 
@@ -62,6 +67,6 @@ world language-plugin {
   export servers: func() -> list<server>;
   // Called only for projects that the user trusts: it may run programs in the project.
   export locate: func(server: string) -> server-source;
-  // The JSON for LSP's `initializationOptions`.
+  // The JSON for LSP's `initializationOptions`. Called only for projects that the user trusts.
   export initialization-options: func(server: string) -> option<string>;
 }

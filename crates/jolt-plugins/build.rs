@@ -52,6 +52,8 @@ fn build_plugins(plugins_dir: &Path, target_dir: &Path) {
         .arg(target_dir)
         // These are for the outer build's target.
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        // rust-analyzer builds with a copy of the outer workspace's lock file.
+        .env_remove("CARGO_RESOLVER_LOCKFILE_PATH")
         .env_remove("RUSTC_WRAPPER")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .status()

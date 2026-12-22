@@ -10,4 +10,6 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wit-bindgen.workspace = true

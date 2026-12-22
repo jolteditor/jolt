@@ -1239,6 +1239,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
     the project's window. Excluded and too large files don't count.
   - Its progress shows in the status bar and can be cancelled if the server allows it.
   - A crashed server restarts, up to three times in three minutes.
+  - rust-analyzer gets every Cargo workspace in the project, not only the one in its folder.
   - A missing server is offered for installation, saying the command that runs.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
@@ -1246,6 +1247,8 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Everything that asks a server, except documentation: completion, navigation, quick fixes and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
+  - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the
+    first 20 are loaded.
   - A server that was installed outside Jolt is found only after the project is reopened.
   - Git doesn't use the login shell's environment yet.
   - Pulled diagnostics (`textDocument/diagnostic`); published ones only.
