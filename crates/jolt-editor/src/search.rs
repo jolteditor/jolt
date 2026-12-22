@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/LivePreviewController.java (MATCHES_LIMIT)
+// - platform/lang-impl/src/com/intellij/find/impl/livePreview/SearchResults.java (findInRange)
 // - platform/lang-impl/src/com/intellij/find/FindModel.java (the options)
 // - platform/lang-impl/src/com/intellij/find/impl/FindManagerBase.java (getStringToReplace)
 // - platform/lang-impl/src/com/intellij/find/impl/CommentsAndLiteralsSearcher.java
@@ -10,6 +11,7 @@
 //! Searching a document as the editor's find bar does: plain text or a regular expression, with or
 //! without case, optionally whole words only.
 
+use jolt_ui::list_popup::{ListEntry, ListItem};
 use regex::{Regex, RegexBuilder};
 
 use crate::document::Document;
@@ -30,8 +32,8 @@ pub enum SearchContext {
 }
 
 impl SearchContext {
-    /// In the order the filter popups list them.
-    pub const ALL: [Self; 6] = [
+    /// In the order the filter popups list them (`MyShowFilterPopupAction`, `ShowFilterPopup`).
+    const ALL: [Self; 6] = [
         Self::Any,
         Self::InComments,
         Self::InStringLiterals,
@@ -39,6 +41,33 @@ impl SearchContext {
         Self::ExceptStringLiterals,
         Self::ExceptCommentsAndStringLiterals,
     ];
+
+    /// `FindInProjectUtil.getPresentableName`; the find bar's `search.context.title` texts are the same.
+    fn name(self, cx: &gpui::App) -> gpui::SharedString {
+        let key = match self {
+            Self::Any => "find.context.anywhere.scope.label",
+            Self::InComments => "find.context.in.comments.scope.label",
+            Self::InStringLiterals => "find.context.in.literals.scope.label",
+            Self::ExceptComments => "find.context.except.comments.scope.label",
+            Self::ExceptStringLiterals => "find.context.except.literals.scope.label",
+            Self::ExceptCommentsAndStringLiterals => "find.context.except.comments.and.literals.scope.label",
+        };
+        jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default()
+    }
+
+    /// A filter popup's toggles, this context's checked.
+    pub fn entries(self, cx: &gpui::App) -> Vec<ListEntry> {
+        let entry = |context: Self| {
+            let item = ListItem::new(format!("{context:?}"), context.name(cx));
+            ListEntry::Item(if context == self { item.checked() } else { item })
+        };
+        Self::ALL.into_iter().map(entry).collect()
+    }
+
+    /// The context of a chosen entry.
+    pub fn from_entry(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|context| format!("{context:?}") == id)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,10 +106,18 @@ impl Search {
 
     /// The matches as character ranges, at most `limit`.
     pub fn find_all(&self, document: &Document, limit: usize) -> Vec<(usize, usize)> {
+        self.find_within(document, None, limit)
+    }
+
+    /// The matches inside `area`'s character ranges (`SearchResults.findInRange` over a `SearchArea`), or in the
+    /// whole text.
+    pub fn find_within(&self, document: &Document, area: Option<&[(usize, usize)]>, limit: usize) -> Vec<(usize, usize)> {
         let text = document.contents();
+        let area: Option<Vec<_>> =
+            area.map(|ranges| ranges.iter().map(|&(start, end)| (document.char_to_byte(start), document.char_to_byte(end))).collect());
         let characters = |(start, end)| (document.byte_to_char(start), document.byte_to_char(end));
         let (comments, strings) = match self.options.context {
-            SearchContext::Any => {
+            SearchContext::Any if area.is_none() => {
                 return self
                     .regex
                     .find_iter(&text)
@@ -90,9 +127,14 @@ impl Search {
                     .collect();
             }
             context @ (SearchContext::InComments | SearchContext::InStringLiterals) => {
-                let in_tokens = self.find_in_tokens(document, &text, context == SearchContext::InComments, limit);
-                return in_tokens.into_iter().map(characters).collect();
+                let most = if area.is_some() { usize::MAX } else { limit };
+                let in_tokens = self.find_in_tokens(document, &text, context == SearchContext::InComments, most);
+                let inside = |found: &(usize, usize)| {
+                    area.as_ref().is_none_or(|area| area.iter().any(|range| range.0 <= found.0 && found.1 <= range.1))
+                };
+                return in_tokens.into_iter().filter(inside).take(limit).map(characters).collect();
             }
+            SearchContext::Any => (false, false),
             SearchContext::ExceptComments => (true, false),
             SearchContext::ExceptStringLiterals => (false, true),
             SearchContext::ExceptCommentsAndStringLiterals => (true, true),
@@ -121,20 +163,21 @@ impl Search {
             false
         };
         let mut matches = Vec::new();
-        let mut from = 0;
-        while matches.len() < limit
-            && let Some(found) = self.regex.find_at(&text, from)
-        {
-            // `findStringLoop`: on from the next character after a match that doesn't count.
-            let next = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
-            if found.is_empty() || skipped(found.start(), found.end()) {
-                from = next(found.start());
-            } else {
-                matches.push(characters((found.start(), found.end())));
-                from = found.end();
-            }
-            if from > text.len() {
-                break;
+        for (start, end) in area.unwrap_or_else(|| vec![(0, text.len())]) {
+            let mut from = start;
+            while from <= end
+                && matches.len() < limit
+                && let Some(found) = self.regex.find_at(&text, from)
+                && found.end() <= end
+            {
+                // `findStringLoop`: on from the next character after a match that doesn't count.
+                let next = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
+                if found.is_empty() || skipped(found.start(), found.end()) {
+                    from = next(found.start());
+                } else {
+                    matches.push(characters((found.start(), found.end())));
+                    from = found.end();
+                }
             }
         }
         matches
@@ -370,6 +413,16 @@ mod tests {
         // The quotes are no part of what is searched, so a match with them isn't in the string.
         assert!(in_context(&document, "\"x\"", SearchContext::InStringLiterals).is_empty());
         assert_eq!(in_context(&document, "\"x\"", SearchContext::ExceptStringLiterals), [(15, 18)]);
+    }
+
+    #[test]
+    fn a_search_in_a_selection_finds_what_is_inside_it() {
+        let document = Document::from_text("ab ab éab ab");
+        let search = Search::new("ab", SearchOptions::default()).unwrap().unwrap();
+        // One character short of the last match, and past the start of the first.
+        assert_eq!(search.find_within(&document, Some(&[(1, 11)]), 10), [(3, 5), (7, 9)]);
+        assert_eq!(search.find_within(&document, Some(&[(0, 2), (10, 12)]), 10), [(0, 2), (10, 12)]);
+        assert_eq!(search.find_within(&document, Some(&[(3, 3)]), 10), []);
     }
 
     #[test]

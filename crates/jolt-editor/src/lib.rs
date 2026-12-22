@@ -26,6 +26,9 @@ pub use document::{Document, Opened};
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
 pub use range_marker::{DocumentChange, apply_change};
 pub use search::SearchOptions;
-pub use search_bar::{FindHistory, FindSettings};
+pub use search_bar::{
+    ACTIONS as SEARCH_BAR_ACTIONS, FIELD_KEY_CONTEXT as SEARCH_BAR_FIELD_KEY_CONTEXT, FindHistory, FindSettings,
+    KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
+};
 pub use settings::EditorSettings;
 pub use text_field::{EditorTextField, Outline};

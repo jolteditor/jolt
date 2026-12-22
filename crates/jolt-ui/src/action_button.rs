@@ -38,6 +38,11 @@ fn capture_bounds(element: gpui::Div) -> (gpui::Div, std::rc::Rc<std::cell::Cell
     (element, bounds)
 }
 
+/// The live indicator's color (`JBUI.CurrentTheme.IconBadge.SUCCESS`).
+pub fn live_indicator(theme: &crate::Theme) -> Hsla {
+    theme.color_or("IconBadge.successBackground", if theme.is_dark() { 0x5FAD65 } else { 0x55A76A })
+}
+
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 
@@ -186,9 +191,7 @@ impl ActionButton {
 
     /// Shows the icon with the live indicator (`BadgeIconSupplier.getLiveIndicatorIcon`): a green dot.
     pub fn live(mut self, live: bool, cx: &App) -> Self {
-        let theme = cx.theme();
-        let green = theme.color_or("IconBadge.successBackground", if theme.is_dark() { 0x5FAD65 } else { 0x55A76A });
-        self.badge = live.then_some(green);
+        self.badge = live.then(|| live_indicator(cx.theme()));
         self
     }
 

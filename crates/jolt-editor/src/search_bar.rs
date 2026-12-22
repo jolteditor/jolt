@@ -6,6 +6,8 @@
 // - platform/lang-impl/src/com/intellij/find/SearchTextArea.java
 // - platform/lang-impl/src/com/intellij/find/FindReplaceActionButton.kt
 // - platform/lang-impl/src/com/intellij/find/editorHeaderActions/StatusTextAction.java
+// - platform/lang-impl/src/com/intellij/find/editorHeaderActions/ShowFilterPopupGroup.java
+// - platform/lang-impl/src/com/intellij/find/editorHeaderActions/ToggleFindInSelectionAction.java
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/FieldInplaceActionButtonLook.java
 // - platform/util/ui/src/com/intellij/openapi/ui/Splitter.java (computeFirstComponentSize)
@@ -34,7 +36,8 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, icon};
 
 use crate::Editor;
-use crate::search::{MATCHES_LIMIT, SearchOptions};
+use crate::search::{MATCHES_LIMIT, SearchContext, SearchOptions};
+use jolt_ui::list_popup::{ListEntry, ListItem};
 
 /// One row of the bar: the 22 pixel buttons of a field or toolbar with their insets.
 const ROW: f32 = 34.;
@@ -139,6 +142,10 @@ pub struct SearchBar {
     error: Option<String>,
     search_epoch: usize,
     clear_hovered: [bool; 2],
+    /// `SearchTextArea.JUST_CLEARED_KEY`: the clear button emptied the search field.
+    just_cleared: bool,
+    /// Where the filter button was last painted: its popup shows under it.
+    filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,6 +184,8 @@ impl SearchBar {
             error: None,
             search_epoch: 0,
             clear_hovered: [false; 2],
+            just_cleared: false,
+            filter_button: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -198,10 +207,65 @@ impl SearchBar {
 
     /// `SwitchToFind`/`SwitchToReplace`: changes the mode and focuses the search field.
     pub fn set_mode(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.replace_mode != replace;
         self.replace_mode = replace;
+        if changed {
+            self.model_changed(cx);
+        }
         self.replace_text_changed(cx);
         self.focus_search(window, cx);
         cx.notify();
+    }
+
+    /// The text and the options searched for.
+    pub(crate) fn query(&self, cx: &App) -> (String, SearchOptions) {
+        (self.search.read(cx).text().to_owned(), self.options)
+    }
+
+    /// Find or Replace from the editor while the bar is open (`FindUtil.configureFindModel`): the editor has said
+    /// whether to search in the selection. It searches once the editor is free.
+    pub(crate) fn configure(&mut self, replace: bool, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_mode = replace;
+        self.search.update(cx, |field, cx| field.set_text(&text, cx));
+        self.replace_text_changed(cx);
+        self.focus_search(window, cx);
+        let bar = cx.entity();
+        cx.defer(move |cx| bar.update(cx, |bar, cx| bar.model_changed(cx)));
+        cx.notify();
+    }
+
+    fn in_selection(&self, cx: &App) -> bool {
+        self.editor.upgrade().is_some_and(|editor| editor.read(cx).search_in_selection())
+    }
+
+    /// `ToggleFindInSelectionAction`.
+    fn toggle_in_selection(&mut self, cx: &mut Context<Self>) {
+        let on = !self.in_selection(cx);
+        self.editor.update(cx, |editor, _| editor.set_search_in_selection(on)).ok();
+        self.model_changed(cx);
+    }
+
+    /// `EditorSearchSession`'s model observer, after the mode or whether to search in the selection changed.
+    fn model_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).text().to_owned();
+        let in_selection = self.in_selection(cx);
+        let new_text = self.editor.update(cx, |editor, cx| {
+            if !in_selection {
+                return text.is_empty().then(|| editor.selected_text()).flatten();
+            }
+            if text == editor.search_start_text() {
+                return Some(String::new());
+            }
+            editor.restore_search_start(cx);
+            None
+        });
+        if let Ok(Some(new_text)) = new_text
+            && new_text != text
+            && !new_text.contains('\n')
+        {
+            self.search.update(cx, |field, cx| field.set_text(&new_text, cx));
+        }
+        self.run_search(true, cx);
     }
 
     pub fn set_error(&mut self, error: Option<String>) {
@@ -229,6 +293,11 @@ impl SearchBar {
         let text = self.search.read(cx).text().to_owned();
         let options = self.options;
         let result = self.editor.update(cx, |editor, cx| editor.set_search(&text, options, select, cx));
+        // `nothingToSearchFor`.
+        self.just_cleared &= text.is_empty();
+        if select && text.is_empty() && !self.just_cleared {
+            self.editor.update(cx, |editor, cx| editor.restore_search_start(cx)).ok();
+        }
         self.error = match result {
             Ok(Err(error)) => Some(error),
             _ => None,
@@ -241,6 +310,31 @@ impl SearchBar {
         let value = option(&mut self.options);
         *value = !*value;
         self.run_search(true, cx);
+    }
+
+    /// `ShowFilterPopupGroup`: the search contexts, under their caption.
+    fn show_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let caption = ActionTexts::message("messages.ActionsBundle", "separator.ShowFilterPopup.searchScope", &[], cx).unwrap_or_default();
+        let mut in_selection = ListItem::new(IN_SELECTION, find_message("find.selection.only", cx));
+        // `ToggleFindInSelectionAction.getShortcut`.
+        in_selection.shortcut = ActionShortcuts::text(if self.replace_mode { "Replace" } else { IN_SELECTION }, cx).map(Into::into);
+        if self.in_selection(cx) {
+            in_selection = in_selection.checked();
+        }
+        let mut entries = vec![ListEntry::Item(in_selection), ListEntry::Header(caption)];
+        entries.extend(self.options.context.entries(cx));
+        // `AbstractPopup.defaultPointUnderneathOf`, for an `ActionButton`.
+        let button = self.filter_button.get();
+        let position = gpui::point(button.left() + px(2.), button.bottom());
+        let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+            if id == IN_SELECTION {
+                this.toggle_in_selection(cx);
+            } else if let Some(context) = SearchContext::from_entry(&id) {
+                this.options.context = context;
+                this.run_search(true, cx);
+            }
+        };
+        jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
     }
 
     pub(crate) fn remember(&self, cx: &mut App) {
@@ -298,7 +392,11 @@ impl SearchBar {
             // `NextOccurrenceAction`/`PrevOccurrenceAction`: Enter and Down, Shift+Enter and Up.
             "EditorEnter" | "EditorDown" | "FindNext" => self.step(true, cx),
             "EditorStartNewLine" | "EditorUp" | "FindPrevious" => self.step(false, cx),
+            IN_SELECTION => self.toggle_in_selection(cx),
             "EditorEscape" => cx.emit(SearchBarEvent::Close),
+            SHOW_FILTER_POPUP => self.show_filter_popup(window, cx),
+            // In the replace mode Replace's shortcut is Search In Selection's.
+            "Replace" if self.replace_mode => self.toggle_in_selection(cx),
             "Find" => self.set_mode(false, window, cx),
             "Replace" => self.set_mode(true, window, cx),
             "EditorTab" if self.replace_mode => {
@@ -311,6 +409,38 @@ impl SearchBar {
         }
     }
 
+    /// `EditorSearchSession.getEmptyText`: what the empty search field says.
+    fn empty_text(&self, cx: &App) -> String {
+        let message = |key: &str, args: &[&str]| {
+            ActionTexts::message("messages.ApplicationBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
+        };
+        if self.in_selection(cx) {
+            let selected = self.editor.upgrade().and_then(|editor| editor.read(cx).selected_text());
+            let shortcut = ActionShortcuts::text(if self.replace_mode { "Replace" } else { IN_SELECTION }, cx);
+            return match shortcut {
+                Some(shortcut) if selected.is_some_and(|text| text.contains('\n')) => {
+                    message("editorsearch.in.selection.with.hint", &[shortcut.as_ref()])
+                }
+                _ => message("editorsearch.in.selection", &[]),
+            };
+        }
+        let options = [
+            (self.options.case_sensitive, "find.case.sensitive"),
+            (self.options.whole_words, "find.whole.words"),
+            (self.options.regex, "find.regex"),
+        ];
+        let chosen: Vec<String> =
+            options.iter().filter(|(on, _)| *on).map(|(_, key)| find_message(key, cx).replace('&', "").to_lowercase()).collect();
+        let text = match chosen.as_slice() {
+            [] => return message("editorsearch.search.hint", &[]),
+            [one] => one.clone(),
+            [first, second, ..] => format!("{first} and {second}"),
+        };
+        // `StringUtil.capitalize`.
+        let mut letters = text.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+    }
+
     /// `EditorSearchSession.updateResults`: the result count and whether it is an error.
     fn status(&self, cx: &App) -> (String, bool) {
         if self.search.read(cx).text().is_empty() {
@@ -320,6 +450,10 @@ impl SearchBar {
             return ("Bad pattern".into(), true);
         }
         match self.editor.upgrade().and_then(|editor| editor.read(cx).search_position()) {
+            // `editorsearch.noselection`.
+            Some((_, 0)) if self.in_selection(cx) && self.editor.upgrade().is_some_and(|editor| !editor.read(cx).has_selection()) => {
+                ("No selection".into(), false)
+            }
             Some((_, 0)) | None => ("0 results".into(), true),
             Some((_, total)) if total >= MATCHES_LIMIT => (format!("{MATCHES_LIMIT}+"), false),
             Some((0, 1)) => ("1 result".into(), false),
@@ -328,6 +462,15 @@ impl SearchBar {
         }
     }
 }
+
+/// The bar's key context, and its fields' in it, whose own keys (Next Word's ⌃⌥F) come after the bar's.
+pub const KEY_CONTEXT: &str = "SearchReplace";
+pub const FIELD_KEY_CONTEXT: &str = "SearchReplace > Editor";
+/// The keymap actions whose shortcuts its toolbar registers on it.
+pub const ACTIONS: [&str; 2] = [SHOW_FILTER_POPUP, IN_SELECTION];
+const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
+/// `ToggleFindInSelectionAction`'s id.
+const IN_SELECTION: &str = "ToggleFindInSelection";
 
 /// One of the search options, as a toggle sets it.
 type OptionField = fn(&mut SearchOptions) -> &mut bool;
@@ -339,6 +482,7 @@ struct Colors {
     box_border: Hsla,
     hover: Hsla,
     pressed: Hsla,
+    live: Hsla,
     option_selected: Hsla,
     option_selected_hover: Hsla,
     status: Hsla,
@@ -362,6 +506,7 @@ impl Colors {
             box_border: theme.color_or("Editor.SearchField.borderColor", 0x26282C),
             hover: theme.color_or("ActionButton.hoverBackground", 0x393B40),
             pressed: theme.color_or("ActionButton.pressedBackground", 0x43454A),
+            live: jolt_ui::live_indicator(theme),
             option_selected: theme.color_or("SearchOption.selectedBackground", 0x2E4D89),
             option_selected_hover: theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9),
             status: theme.color_or("Label.infoForeground", 0x6F737A),
@@ -480,9 +625,10 @@ impl Render for SearchBar {
             top_aligned: true,
             placeholder: jolt_ui::text_field::PlaceholderShows::Focused,
         };
+        let empty_text = self.empty_text(cx);
         self.search.update(cx, |field, _| {
             field.set_style(field_style(not_found));
-            field.set_placeholder("Search");
+            field.set_placeholder(empty_text);
         });
         self.replace.update(cx, |field, _| {
             field.set_style(field_style(false));
@@ -491,7 +637,7 @@ impl Render for SearchBar {
 
         let mut bar = div()
             .id("search-bar")
-            .key_context("SearchReplace")
+            .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::perform))
             .relative()
             .flex_none()
@@ -513,7 +659,7 @@ impl Render for SearchBar {
             cx,
         ))
         .shortcut(ActionShortcuts::text(if self.replace_mode { "Find" } else { "Replace" }, cx));
-        let mode_button = mode_help.install_on(toolbar_button("mode", 12., 10., mode_icon, true, &colors), "mode", window, cx);
+        let mode_button = mode_help.install_on(toolbar_button("mode", 12., 10., mode_icon, true, None, &colors), "mode", window, cx);
         bar = bar.child(mode_button.on_click(cx.listener(|this, _, window, cx| {
             let replace = !this.replace_mode;
             this.set_mode(replace, window, cx);
@@ -555,10 +701,11 @@ impl Render for SearchBar {
                         this.clear_hovered[index] = *hovered;
                         cx.notify();
                     }))
-                    .on_click(move |_, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.just_cleared |= index == 0;
                         clear_field.update(cx, |field, cx| field.set_text("", cx));
                         TextField::focus(&clear_field, window, cx);
-                    })
+                    }))
             });
             let new_line = search_text_area::new_line_tooltip(cx).install_on(
                 field_button(("new-line", index), "expui/inline/newLine.svg", false, &colors),
@@ -650,14 +797,21 @@ impl Render for SearchBar {
             let help = match id {
                 "previous" => HelpTooltip::for_action("PreviousOccurence", None, cx).shortcut(ActionShortcuts::text("FindPrevious", cx)),
                 "next" => HelpTooltip::for_action("NextOccurence", None, cx).shortcut(ActionShortcuts::text("FindNext", cx)),
-                "filter" => HelpTooltip::for_action("ShowFilterPopup", None, cx),
+                "filter" => HelpTooltip::for_action(SHOW_FILTER_POPUP, None, cx),
                 _ => HelpTooltip::new(
                     ActionTexts::message("messages.ApplicationBundle", "editorsearch.more.popup", &[], cx).unwrap_or_default(),
                 ),
             };
-            let mut button = help.install_on(toolbar_button(id, x, 5., path, enabled, &colors), id, window, cx);
-            // The filter and more popups (`SearchSession`'s option groups) aren't ported.
-            if forward.is_none() {
+            // `ShowFilterPopupGroup.enableLiveIndicator`.
+            let badge = (id == "filter" && (self.options.context != SearchContext::Any || self.in_selection(cx))).then_some(colors.live);
+            let mut button = help.install_on(toolbar_button(id, x, 5., path, enabled, badge, &colors), id, window, cx);
+            if id == "filter" {
+                let bounds = self.filter_button.clone();
+                button = button
+                    .on_click(cx.listener(|this, _, window, cx| this.show_filter_popup(window, cx)))
+                    .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+            } else if forward.is_none() {
+                // The more popup (`EditorSearchSession`'s) isn't ported.
                 button = jolt_ui::unported::Unported::unported(button);
             }
             if let Some(forward) = forward
@@ -671,7 +825,7 @@ impl Render for SearchBar {
         // `SearchReplaceComponent.CloseAction`: Escape's shortcuts.
         let close_help = HelpTooltip::new(find_message("find.close.button.name", cx)).shortcut(ActionShortcuts::text("EditorEscape", cx));
         let close = close_help.install_on(
-            toolbar_button("close", toolbar_width - 7. - 26., 5., "expui/general/close.svg", true, &colors),
+            toolbar_button("close", toolbar_width - 7. - 26., 5., "expui/general/close.svg", true, None, &colors),
             "close",
             window,
             cx,
@@ -737,6 +891,7 @@ fn toolbar_button(
     y: f32,
     path: &'static str,
     enabled: bool,
+    badge: Option<Hsla>,
     colors: &Colors,
 ) -> gpui::Stateful<gpui::Div> {
     let id = id.into();
@@ -751,7 +906,11 @@ fn toolbar_button(
         .group(group)
         .on_mouse_down(MouseButton::Left, keep_focus)
         .child(look)
-        .child(placed(5., 4., 16., 16.).child(icon(path).disabled(!enabled)))
+        // Centered; a badge makes the icon larger.
+        .child(div().size_full().flex().items_center().justify_center().child(match badge {
+            Some(color) => icon(path).badge(color),
+            None => icon(path).disabled(!enabled),
+        }))
 }
 
 /// A button inside a search field (`SearchTextArea.MyActionButton` with

@@ -14,7 +14,6 @@ use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{Search, SearchContext},
 };
-use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
@@ -151,19 +150,6 @@ const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
 /// A text of `FindBundle`.
 fn find_message(key: &str, cx: &App) -> String {
     jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).map(|text| text.to_string()).unwrap_or_default()
-}
-
-/// `FindInProjectUtil.getPresentableName`.
-fn context_name(context: SearchContext, cx: &App) -> String {
-    let key = match context {
-        SearchContext::Any => "find.context.anywhere.scope.label",
-        SearchContext::InComments => "find.context.in.comments.scope.label",
-        SearchContext::InStringLiterals => "find.context.in.literals.scope.label",
-        SearchContext::ExceptComments => "find.context.except.comments.scope.label",
-        SearchContext::ExceptStringLiterals => "find.context.except.literals.scope.label",
-        SearchContext::ExceptCommentsAndStringLiterals => "find.context.except.comments.and.literals.scope.label",
-    };
-    find_message(key, cx)
 }
 
 const SERVICE_KEY: &str = "find.popup";
@@ -709,6 +695,9 @@ pub(super) struct FindFiles {
     hits: Arc<Vec<Hit>>,
     /// `myReplaceSelectedButton`'s focus.
     replace_button: gpui::FocusHandle,
+    /// The panel's own window, once it has painted there.
+    window: Option<gpui::AnyWindowHandle>,
+    _shortcuts: Option<gpui::Subscription>,
     /// The results' table (`myResultsPreviewTable`) and the rows its renderer reads.
     table: Entity<jolt_ui::table::Table>,
     rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>>,
@@ -920,6 +909,8 @@ impl FindFiles {
             new_tab: false,
             hits: Arc::default(),
             replace_button: cx.focus_handle(),
+            window: None,
+            _shortcuts: None,
             table,
             rows,
             status: String::new(),
@@ -944,6 +935,20 @@ impl FindFiles {
         panel.table.update(cx, |table, _| {
             table.set_empty_lines(move |cx| this.upgrade().map(|panel| panel.read(cx).empty_lines(&this, cx)).unwrap_or_default())
         });
+        // `IdeKeyEventDispatcher` takes a component's custom shortcuts before the keymap's actions on the same keys.
+        let this = cx.weak_entity();
+        let shortcuts = cx.intercept_keystrokes(move |event, window, cx| {
+            this.update(cx, |this, cx| {
+                if this.window == Some(window.window_handle())
+                    && !this.history.is_open()
+                    && this.custom_shortcut(&event.keystroke, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            })
+            .ok();
+        });
+        panel._shortcuts = Some(shortcuts);
         panel.search(cx);
         panel
     }
@@ -1905,38 +1910,10 @@ impl FindFiles {
                 }
                 true
             }
-            _ => self.custom_shortcut(stroke, window, cx),
+            _ => false,
         };
         if handled {
             cx.stop_propagation();
-        }
-    }
-
-    /// The same shortcuts when the keymap binds their keys to an action, which gpui dispatches
-    /// before key listeners: the panel's own come first, as `IdeKeyEventDispatcher` takes a
-    /// component's custom shortcuts before the keymap's.
-    fn shortcut_action(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.is_open() {
-            return;
-        }
-        let strokes = cx.try_global::<jolt_ui::popup_menu::ActionKeystrokes>().map(|strokes| (strokes.0)(&action.id)).unwrap_or_default();
-        for stroke in strokes {
-            // gpui's keystroke syntax: the modifiers, then the key, joined by dashes.
-            let mut parts: Vec<&str> = stroke.split('-').collect();
-            let Some(key) = parts.pop() else { continue };
-            let mut keystroke = gpui::Keystroke { key: key.to_owned(), ..Default::default() };
-            for part in parts {
-                match part {
-                    "ctrl" => keystroke.modifiers.control = true,
-                    "alt" => keystroke.modifiers.alt = true,
-                    "shift" => keystroke.modifiers.shift = true,
-                    "cmd" => keystroke.modifiers.platform = true,
-                    _ => {}
-                }
-            }
-            if self.custom_shortcut(&keystroke, window, cx) {
-                return cx.stop_propagation();
-            }
         }
     }
 
@@ -2033,18 +2010,12 @@ impl FindFiles {
 
     /// `MyShowFilterPopupAction`: the search contexts under the filter button, the one in use checked.
     fn show_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = SearchContext::ALL
-            .into_iter()
-            .map(|context| {
-                let item = ListItem::new(format!("{context:?}"), context_name(context, cx));
-                ListEntry::Item(if context == self.options.context { item.checked() } else { item })
-            })
-            .collect();
+        let entries = self.options.context.entries(cx);
         // `AbstractPopup.defaultPointUnderneathOf`, for an `ActionButton`.
         let button = self.filter_button.get();
         let position = gpui::point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: gpui::SharedString, _: &mut Window, cx: &mut Context<Self>| {
-            if let Some(context) = SearchContext::ALL.into_iter().find(|context| *id == format!("{context:?}")) {
+            if let Some(context) = SearchContext::from_entry(&id) {
                 this.options.context = context;
                 this.search(cx);
             }
@@ -2522,6 +2493,7 @@ pub(super) fn close(root: &std::path::Path, handle: gpui::AnyWindowHandle, frame
 
 impl Render for FindFiles {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window = Some(window.window_handle());
         use jolt_ui::{button::Button, checkbox::CheckBox};
         // The panel, inside the root's border.
         let width = f32::from(window.viewport_size().width) - 2.;
@@ -2692,7 +2664,6 @@ impl Render for FindFiles {
             .text_size(theme.ui_font_size)
             .on_action(cx.listener(Self::perform))
             .capture_key_down(cx.listener(Self::key_down))
-            .capture_action(cx.listener(Self::shortcut_action))
             .relative()
             // `new WindowMoveListener(this).installTo(header.panel).installTo(this)`.
             .on_any_mouse_down(cx.listener(|this, event, window, cx| {

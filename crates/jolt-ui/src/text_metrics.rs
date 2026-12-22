@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/SimpleColoredComponent.java (getTextBaseLine)
+// - platform/platform-api/src/com/intellij/ui/paint/EffectPainter2D.java
 // - platform/util/ui/src/com/intellij/util/ui/UIUtil.java (getStringY)
 
 //! Where Swing puts text. IntelliJ lays text out with Java's integer font metrics and places
@@ -64,6 +65,17 @@ impl FontMetrics {
         let offset = offset.max(1.).min(self.descent as f32 - thickness);
         let offset = if offset < 1. { if self.descent > 3 { 1. } else { 0. } } else { offset.floor() };
         (offset, thickness)
+    }
+
+    /// `EffectPainter2D.STRIKE_THROUGH` with `ide.text.effect.new.metrics`: the line's offset above the baseline and
+    /// its thickness at `size`, rounded down to the screen's pixels at `scale`. A font without metrics of its own has
+    /// its ascent over 2.5 and a twelfth of its size.
+    pub fn strikeout(&self, family: &str, size: Pixels, scale: f32) -> (f32, f32) {
+        let size = f32::from(size);
+        let (offset, thickness) = crate::fonts::strikeout_metrics(family, FontWeight::NORMAL)
+            .map_or((self.exact_ascent / 2.5, size / 12.), |(offset, thickness)| (offset * size, thickness * size));
+        let align = |value: f32| (value * scale).floor() / scale;
+        (align(offset), align(thickness).max(1. / scale))
     }
 
     /// The baseline of a `JLabel`'s text centered in a view `height` tall from `y`: Swing's

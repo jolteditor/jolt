@@ -10,7 +10,7 @@
 use super::*;
 
 impl Editor {
-    fn ranges(&self) -> Vec<Span> {
+    pub(super) fn ranges(&self) -> Vec<Span> {
         let mut ranges = self.secondary.clone();
         ranges.push(self.selection().unwrap_or((self.caret, self.caret)));
         ranges.sort_unstable();

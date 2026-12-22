@@ -117,13 +117,7 @@ pub fn underline_metrics(family: &str, weight: gpui::FontWeight) -> Option<(f32,
         let thickness = 1. / 12.;
         return Some((thickness / 1.5, thickness));
     }
-    let font: &[u8] = if family == UI_FONT_FAMILY {
-        if weight.0 >= gpui::FontWeight::SEMIBOLD.0 { FONTS[2] } else { FONTS[0] }
-    } else if family == EDITOR_FONT_FAMILY {
-        EDITOR_FONT_WEIGHTS.iter().min_by_key(|(w, _)| (*w as f32 - weight.0).abs() as u32).map(|(_, data)| *data)?
-    } else {
-        return None;
-    };
+    let font = bundled(family, weight)?;
     let i16_at = |offset: usize| font.get(offset..offset + 2).map(|b| i16::from_be_bytes([b[0], b[1]]) as f32);
     let units_per_em = font.get(table(font, b"head")? + 18..).and_then(|b| b.get(..2)).map(|b| u16::from_be_bytes([b[0], b[1]]) as f32)?;
     let post = table(font, b"post")?;
@@ -131,6 +125,32 @@ pub fn underline_metrics(family: &str, weight: gpui::FontWeight) -> Option<(f32,
     let thickness = if thickness < 0. { 0.05 } else { thickness / units_per_em };
     let offset = -position / units_per_em;
     Some((if offset.abs() > 2. { 0.1 } else { offset }, thickness))
+}
+
+/// The bundled font of `family` nearest `weight`.
+fn bundled(family: &str, weight: gpui::FontWeight) -> Option<&'static [u8]> {
+    if family == UI_FONT_FAMILY {
+        Some(if weight.0 >= gpui::FontWeight::SEMIBOLD.0 { FONTS[2] } else { FONTS[0] })
+    } else if family == EDITOR_FONT_FAMILY {
+        EDITOR_FONT_WEIGHTS.iter().min_by_key(|(w, _)| (*w as f32 - weight.0).abs() as u32).map(|(_, data)| *data)
+    } else {
+        None
+    }
+}
+
+/// A font's strikeout in ems as Java's `LineMetrics` gives it: its offset above the baseline and its thickness, from
+/// the font's `OS/2` table. None on macOS, where fonts keep Java's generic metrics ([`underline_metrics`]), and for a
+/// family Jolt doesn't bundle.
+pub fn strikeout_metrics(family: &str, weight: gpui::FontWeight) -> Option<(f32, f32)> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let font = bundled(family, weight)?;
+    let i16_at = |offset: usize| font.get(offset..offset + 2).map(|b| i16::from_be_bytes([b[0], b[1]]) as f32);
+    let units_per_em = i16_at(table(font, b"head")? + 18)?;
+    let os2 = table(font, b"OS/2")?;
+    let (thickness, position) = (i16_at(os2 + 26)?, i16_at(os2 + 28)?);
+    Some((position / units_per_em, thickness / units_per_em))
 }
 
 /// Registers the bundled fonts with gpui's text system.

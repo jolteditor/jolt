@@ -437,12 +437,20 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - With Regex on, a balloon at the current match with its replacement (`LivePreview`).
   - Exclude and Include. Excluded matches follow edits (`RangeMarkerImpl`).
   - Replace, Replace All and Exclude are disabled without matches.
-- **Checked:** the balloon's size and place, and the disabled buttons. Exclude, Include and Replace
-  Error in Jolt only.
+  - Filter popup (⌃⌥F): search in comments, string literals or outside them; its icon has a green dot.
+  - Search In Selection (⌃⌥E, or ⌘R in replace mode); on by itself for Replace over several lines.
+    The search follows the selection, and replacing keeps it.
+  - The empty search field names the options in use, or the selection.
+  - Matches mark the error stripe; excluded ones are struck through.
+  - An emptied search goes back to where it started.
+- **Checked:** the balloon's size and place, the disabled buttons, the filter popup, the frames of
+  matches in a selection, the strikeout and the stripe marks (Islands Dark). Replace in a selection,
+  Include and Replace Error in Jolt only.
 - **Missing:**
-  - The new line, Filter and More buttons do nothing.
+  - The new line and More buttons do nothing; Find with several lines selected keeps the last text.
+  - The filter button doesn't stay highlighted while its popup is open.
   - Undoing a Replace All forgets the exclusions between its matches.
-  - In Selection, Find All, Select All Occurrences, Find Word at Caret.
+  - Find All, Select All Occurrences, Find Word at Caret.
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
 
 #### Folding
