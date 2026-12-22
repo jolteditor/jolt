@@ -79,6 +79,10 @@ impl std::fmt::Debug for CustomRow {
     }
 }
 
+/// Stands for the check mark of a toggle that is on ([`ListItem::checked`]), whose icon depends on
+/// the theme and the row's state.
+const CHECKMARK: &str = "checkmark";
+
 #[derive(Clone, Debug)]
 pub struct ListItem {
     pub id: SharedString,
@@ -128,7 +132,8 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 submenu: item.submenu.is_some(),
                 icon: match item.icon {
                     MenuIcon::Path(path) => Some(path),
-                    _ => None,
+                    MenuIcon::Checked => Some(CHECKMARK.into()),
+                    MenuIcon::None | MenuIcon::Unchecked => None,
                 },
                 id: item.id,
                 text: item.text,
@@ -221,7 +226,7 @@ impl ListItem {
     /// A toggle that is on (`ActionStepBuilder.calcRawIcons`): `LafIconLookup`'s check mark, its
     /// selected variant on the selected row.
     pub fn checked(self) -> Self {
-        self.icon("darcula/checkmark.svg").selected_icon("darcula/checkmarkSelected.svg")
+        self.icon(CHECKMARK)
     }
 
     pub fn column(mut self, column: impl Into<SharedString>) -> Self {
@@ -347,7 +352,7 @@ pub(crate) fn describe_open(cx: &App) -> Vec<String> {
                     ListEntry::Item(item) => {
                         let mut flags = Vec::new();
                         // A toggle that is on shows the check mark (`checked`).
-                        if item.icon.as_deref() == Some("darcula/checkmark.svg") {
+                        if item.icon.as_deref() == Some(CHECKMARK) {
                             flags.push("checked");
                         }
                         if !item.enabled {
@@ -1366,6 +1371,10 @@ impl Render for ListPopup {
                         })
                         .children(if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }.map(
                             |path| {
+                                let path = match path.as_ref() {
+                                    CHECKMARK => crate::popup_menu::checkmark(cx.theme(), item.enabled, selected).into(),
+                                    _ => path,
+                                };
                                 let id = item.id.clone();
                                 div()
                                     .id("list-popup-icon")

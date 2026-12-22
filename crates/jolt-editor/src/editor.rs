@@ -438,6 +438,8 @@ struct Colors {
     selection_inactive: Hsla,
     /// `TEXT_SEARCH_RESULT_ATTRIBUTES`: the background and BOXED frame of find matches.
     search_result: Option<Hsla>,
+    /// Their text's color, where the scheme has one.
+    search_result_text: Option<Hsla>,
     search_result_frame: Option<Hsla>,
     /// `CARET_COLOR`: the current match's rounded frame (`EditorLivePreviewPresentation`).
     current_match_frame: Hsla,
@@ -467,6 +469,7 @@ impl Colors {
             selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
             selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
             search_result: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.background).map(hsla),
+            search_result_text: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.foreground).map(hsla),
             search_result_frame: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
             // `JBColor.WHITE`: the list's background in a dark theme.
             selected_match_frame: if theme.is_dark() { theme.color_or("List.background", 0x2B2D30) } else { gpui::white() },
@@ -3419,7 +3422,14 @@ impl Frame {
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
             }
-            let styles = self.syntax_styles(first..last, text_area.size.width, cx);
+            let mut styles = self.syntax_styles(first..last, text_area.size.width, cx);
+            if let Some(color) = self.colors.search_result_text {
+                let matches = self
+                    .matches
+                    .iter()
+                    .map(|&(a, b)| self.document.char_index(a.line, a.column)..self.document.char_index(b.line, b.column));
+                styles = highlighting::recolored(styles, matches, color);
+            }
             for line in first..last {
                 let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
                 let shaped = self.shape_line(line, &display, &styles, window);

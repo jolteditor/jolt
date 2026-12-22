@@ -22,11 +22,18 @@ pub(super) struct Cached {
 }
 
 /// Characters of the shown document and their attributes.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Styled {
     range: Range<usize>,
     color: Option<Hsla>,
     font_style: SchemeFontStyle,
     underline: Option<UnderlineStyle>,
+}
+
+impl Styled {
+    fn plain(range: Range<usize>, color: Hsla) -> Self {
+        Self { range, color: Some(color), font_style: SchemeFontStyle::Plain, underline: None }
+    }
 }
 
 /// The attributes of a key no bundled scheme has: bold and italic as the Markdown plugin's
@@ -49,6 +56,39 @@ fn default_attributes(key: &str) -> Option<&'static TextAttributes> {
         "MARKDOWN_ITALIC" => Some(&ITALIC),
         _ => None,
     }
+}
+
+/// `styles` with the text in `ranges` in `color`: a highlighter's foreground goes over the
+/// syntax's, whose font style stays (`IterationState.reinit` merges their attributes). Both are in
+/// the text's order.
+pub(super) fn recolored(styles: Vec<Styled>, ranges: impl Iterator<Item = Range<usize>>, color: Hsla) -> Vec<Styled> {
+    let mut styles = std::collections::VecDeque::from(styles);
+    let mut result = Vec::with_capacity(styles.len());
+    for range in ranges.filter(|range| !range.is_empty()) {
+        let mut done = range.start;
+        while let Some(style) = styles.pop_front_if(|style| style.range.start < range.end) {
+            let (start, end) = (style.range.start.max(range.start), style.range.end.min(range.end));
+            if style.range.start < range.start {
+                result.push(Styled { range: style.range.start..style.range.end.min(range.start), ..style.clone() });
+            }
+            if start < end {
+                if done < start {
+                    result.push(Styled::plain(done..start, color));
+                }
+                result.push(Styled { range: start..end, color: Some(color), ..style.clone() });
+                done = end;
+            }
+            if style.range.end > range.end {
+                styles.push_front(Styled { range: range.end..style.range.end, ..style });
+                break;
+            }
+        }
+        if done < range.end {
+            result.push(Styled::plain(done..range.end, color));
+        }
+    }
+    result.extend(styles);
+    result
 }
 
 impl Editor {
@@ -166,5 +206,30 @@ impl Frame {
             runs.push(run(display.text.len() - done, None));
         }
         window.text_system().shape_line(display.text.clone().into(), self.font_size, &runs, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_color_their_text_over_the_syntax() {
+        let (syntax, found) = (gpui::red(), gpui::black());
+        let of = |range, color| Styled { font_style: SchemeFontStyle::Bold, ..Styled::plain(range, color) };
+        let styles = vec![of(0..4, syntax), of(6..10, syntax), of(12..14, syntax)];
+        let shown = recolored(styles, [1..2, 3..7, 8..8, 20..22].into_iter(), found);
+        let expected = vec![
+            of(0..1, syntax),
+            of(1..2, found),
+            of(2..3, syntax),
+            of(3..4, found),
+            Styled::plain(4..6, found),
+            of(6..7, found),
+            of(7..10, syntax),
+            of(12..14, syntax),
+            Styled::plain(20..22, found),
+        ];
+        assert_eq!(shown, expected);
     }
 }

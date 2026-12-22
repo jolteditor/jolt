@@ -458,7 +458,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - A match over several lines is outlined as one shape. ⌘Enter goes from the search field to the editor.
 - **Checked:** the balloon's size and place, the disabled buttons, the filter popup, the frames of
   matches in a selection, the strikeout and the stripe marks (Islands Dark). The More popup on
-  screen, with its rim and shadow. The hint above and below, by the windows' contents only. Icons
+  screen, with its rim and shadow. The hint above and below: in the frame, not a window. In
+  Islands Light, the bar, the matches (their text black), the history list and the More popup. Icons
   overlapping in a narrow bar, as in IntelliJ. Replace in a selection,
   Include, Replace Error and the More popup's actions in Jolt only. The fields' size with one to four
   lines, a long line and in the replace mode. The match limit's link (hovered, clicked), the counts, bad and

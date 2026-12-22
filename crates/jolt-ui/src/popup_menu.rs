@@ -586,7 +586,7 @@ impl PopupMenu {
                     // (`ActionMenuItem`: `getDisabledIcon`).
                     let icon_path: Option<(SharedString, bool)> = match &item.icon {
                         MenuIcon::None | MenuIcon::Unchecked => None,
-                        MenuIcon::Checked => Some((checkmark(theme.is_dark(), item.enabled, selected).into(), false)),
+                        MenuIcon::Checked => Some((checkmark(theme, item.enabled, selected).into(), false)),
                         MenuIcon::Path(path) => Some((path.clone(), !item.enabled)),
                     };
                     let text_x = ITEM_INSET_X + gutter + GAP;
@@ -1223,9 +1223,11 @@ fn item_width(item: &MenuItem, gutter: f32, text_width: &impl Fn(&str) -> f32) -
     if width % 2. == 0. { width + 1. } else { width }
 }
 
-/// `LafIconLookup.getIcon("checkmark")`, selected and disabled variants.
-fn checkmark(dark: bool, enabled: bool, selected: bool) -> &'static str {
-    match (dark, enabled, selected) {
+/// `LafIconLookup.getIcon("checkmark")`, selected and disabled variants; a light theme with a light
+/// selection keeps the regular one on it (`isUseRegularIconOnSelection`).
+pub(crate) fn checkmark(theme: &crate::Theme, enabled: bool, selected: bool) -> &'static str {
+    let background = theme.color_or("PopupMenu.selectionBackground", 0x2E436E);
+    match (theme.is_dark(), enabled, selected && (theme.is_dark() || is_dark(background))) {
         (true, false, _) => "darcula/checkmarkDisabled.svg",
         (true, true, true) => "darcula/checkmarkSelected.svg",
         (true, true, false) => "darcula/checkmark.svg",
@@ -1233,6 +1235,14 @@ fn checkmark(dark: bool, enabled: bool, selected: bool) -> &'static str {
         (false, true, true) => "intellij/checkmarkSelected.svg",
         (false, true, false) => "intellij/checkmark.svg",
     }
+}
+
+/// `ColorUtil.isDark`, by the color's luminance.
+fn is_dark(color: gpui::Hsla) -> bool {
+    let color = color.to_rgb();
+    let linear = |value: f32| if value <= 0.03928 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
+    let luminance = linear(color.r) * 0.2126 + linear(color.g) * 0.7152 + linear(color.b) * 0.0722;
+    (luminance + 0.05) / 0.05 < 4.5
 }
 
 /// Separators only between items (`Utils.expandActionGroup` drops leading, trailing and doubled
