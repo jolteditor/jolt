@@ -54,6 +54,8 @@ mod unique_names;
 mod unstash_dialog;
 mod update_process;
 mod update_project;
+mod usage_preview;
+mod usage_view;
 mod workbench;
 
 use std::path::PathBuf;

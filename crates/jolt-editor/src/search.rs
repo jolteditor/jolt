@@ -43,7 +43,7 @@ impl SearchContext {
     ];
 
     /// `FindInProjectUtil.getPresentableName`; the find bar's `search.context.title` texts are the same.
-    fn name(self, cx: &gpui::App) -> gpui::SharedString {
+    pub fn name(self, cx: &gpui::App) -> gpui::SharedString {
         let key = match self {
             Self::Any => "find.context.anywhere.scope.label",
             Self::InComments => "find.context.in.comments.scope.label",

@@ -33,7 +33,7 @@ impl EditorArea {
     }
 
     /// The texts of the files whose documents may differ from the disk.
-    pub(super) fn cached_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
+    pub(crate) fn cached_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
         self.documents
             .iter()
             .filter_map(|tab| match &tab.content {
@@ -41,6 +41,21 @@ impl EditorArea {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The text files open in tabs, in the tabs' order, which a search goes through first.
+    pub(crate) fn open_text_files(&self, _: &App) -> Vec<PathBuf> {
+        self.tabs.iter().filter(|tab| matches!(tab.content, TabContent::Editor(_))).map(|tab| tab.path.clone()).collect()
+    }
+
+    /// Opens the file at `path` with the caret at `offset` (`OpenFileDescriptor.navigate`); without
+    /// `focus` its editor doesn't take the focus.
+    pub(crate) fn navigate_to(&mut self, path: PathBuf, offset: usize, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember(cx);
+        self.open_at_path(path.clone(), if focus { OpenMode::Focus } else { OpenMode::Select }, window, cx);
+        if let Some(editor) = self.cached_editor(&path) {
+            editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));
+        }
     }
 
     /// `FileDocumentManager.getDocument`: the file's editor, made without a tab when it has none.
@@ -122,6 +137,7 @@ impl EditorArea {
 
     /// The file's document changed in memory: Find in Files' usages and preview follow it.
     pub(super) fn notify_find(&mut self, path: &Path, editor: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+        cx.emit(super::EditorAreaEvent::DocumentChanged(path.to_path_buf(), editor.clone(), change.clone()));
         if let Some((popup, _)) = &self.find_files {
             let (popup, path, editor, change) = (popup.clone(), path.to_path_buf(), editor.clone(), change.clone());
             cx.defer(move |cx| popup.update(cx, |popup, cx| popup.document_changed(&path, &editor, &change, cx)));
@@ -138,7 +154,7 @@ impl EditorArea {
 
     /// Makes Replace in Files' replacements in the files' documents, their editors left as they
     /// are and none opened (`ReplaceInProjectManager.replaceUsage`: `document.replaceString`).
-    pub(super) fn replace_in_files(&mut self, changes: &[crate::find_files::FileChange], window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn replace_in_files(&mut self, changes: &[crate::find_files::FileChange], window: &mut Window, cx: &mut Context<Self>) {
         for change in changes {
             let Some(editor) = self.document_editor(&change.path, None, window, cx) else { continue };
             // Another text than the one the usages were found in has none of them there.

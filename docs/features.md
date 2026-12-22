@@ -577,6 +577,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | [Search Everywhere](#search-everywhere) | Go to File, actions and other contributors | Partial |
 | [Go to Line](#go-to-line) | Jump to a line and column | Partial |
 | [Find in Files](#find-in-files) | Project-wide text search and replace | Partial |
+| [Find tool window](#find-tool-window) | A search's results in a tree, by tab | Partial |
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
 | [Bookmarks](#bookmarks) | Line and file bookmarks | Partial |
 | [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
@@ -767,13 +768,41 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
-  - Open in Find Window and Open results in new tab do nothing.
   - In a file too large for highlighting, the filter finds no comments or strings.
   - The history lists' type-to-select (`BasicListUI`).
   - ⇧⌘F and ⇧⌘R in the popup ignore the preview's selection.
   - Custom scopes, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).
+
+#### Find tool window
+
+- **Works:**
+  - Find in Files' Open in Find Window (⌘⏎), and Open results in new tab.
+  - The tree: targets, usage types, modules, folders, files and results; Group By, merging of lines,
+    speed search, Expand All and Collapse All.
+  - Rerun, Settings, Next and Previous Occurrence (from the editor too), Preview Source.
+  - Exclude, Include, Remove, Jump to Source, Open in Right Split, Copy.
+  - Tabs: close, close others (Alt click too), close all, pin, next and previous.
+  - Replace: Replace All, which asks when it changes several files, and Replace for the selected ones.
+  - Results follow edits. More than 1000 results ask first. Nothing found shows a balloon.
+- **Missing:**
+  - The find bar's Find All (⌥F7).
+  - Export to Text File, Recent Find Usages, grouping by File Structure, Help.
+  - The balloon about skipped project configuration files, with Include them, and the note on files
+    too large to search.
+  - Progress in the status bar and on the tab, and "Occurrence N of M" and the count of replaced
+    results there.
+  - A middle or Shift click on the header doesn't hide the tool window.
+- **Checked against IntelliJ:**
+  - Dark and light: the header, one and two tabs, toolbar, tree, struck-out results, preview, the
+    replace buttons and the nothing found balloon.
+  - By entries: the tree's menu, the tab's menu and Group By.
+- **Not checked:** the menus' and the Group By popup's places on screen, a pinned tab's icon, the
+  too many results dialog, tooltips, and dragging the splitter.
+- **Differs:**
+  - Opened in a new view, the first result is 4 pixels lower than in IntelliJ.
+  - IntelliJ's Java plugin calls Group by Directory "Package".
 
 #### Recent files and locations
 

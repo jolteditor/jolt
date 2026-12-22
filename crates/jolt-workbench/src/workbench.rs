@@ -55,9 +55,13 @@ use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
+use crate::usage_view::UsageViewEvent;
+use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
+
 mod docking;
 mod stripe_drag;
 mod transfers;
+mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
     frame_bounds: gpui::Bounds<Pixels>,
@@ -108,6 +112,8 @@ pub struct Workbench {
     notifications: Entity<NotificationBalloons>,
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
     tool_window_balloon: Entity<ToolWindowBalloon>,
+    /// The Find tool window's tabs.
+    usage_views: Entity<UsageViews>,
     stripe_bounds: StripeBounds,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
     fetching: bool,
@@ -258,6 +264,9 @@ impl Workbench {
             }
         })
         .detach();
+        let usage_views = cx.new(|_| UsageViews::new(root.clone(), editors.downgrade()));
+        cx.observe(&usage_views, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&usage_views, window, Self::usage_views_event).detach();
         let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
@@ -421,6 +430,16 @@ impl Workbench {
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
+            crate::editor_area::EditorAreaEvent::ShowUsages(request) => {
+                let new_tab = crate::find_files::opens_new_tab(cx);
+                this.usage_views.update(cx, |views, cx| views.find(request.clone(), new_tab, cx));
+            }
+            crate::editor_area::EditorAreaEvent::DocumentChanged(path, editor, change) => {
+                let views: Vec<_> = this.usage_views.read(cx).views().cloned().collect();
+                for view in views {
+                    view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
+                }
+            }
             crate::editor_area::EditorAreaEvent::Saved => {
                 this.refresh_vcs(cx);
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
@@ -482,6 +501,7 @@ impl Workbench {
             docked_sizes: Default::default(),
             notifications,
             tool_window_balloon,
+            usage_views,
             stripe_bounds,
             fetching: false,
             _subscriptions: vec![
@@ -1846,12 +1866,14 @@ impl Workbench {
         let place = match kind {
             ToolMenu::Gear | ToolMenu::Stripe => "ToolwindowPopup",
             ToolMenu::Header => "ToolwindowHeaderEmptySpacePopup",
-            ToolMenu::Tab => "ToolwindowTabPopup",
+            ToolMenu::Tab(_) => "ToolwindowTabPopup",
         };
         let mut items = Vec::new();
         // A content tab's actions (`initContentActionGroup`): the Log tab can't close, and is
         // the only one.
-        if kind == ToolMenu::Tab {
+        if let (layout::FIND, ToolMenu::Tab(index)) = (tool, kind) {
+            items.extend(self.usage_tab_entries(index, cx));
+        } else if matches!(kind, ToolMenu::Tab(_)) {
             for (id, text) in [("TW.CloseAllTabs", "Close All Tabs"), ("TW.CloseOtherTabs", "Close Other Tabs")] {
                 let mut item = MenuItem::new(id, text);
                 item.set_enabled(false);
@@ -1883,6 +1905,7 @@ impl Workbench {
         };
         let additional = match tool {
             layout::PROJECT => self.project_view.read(cx).options(cx),
+            layout::FIND => usages::usage_view_options(cx),
             "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
             VCS_TOOL_WINDOW => {
                 jolt_ui::popup_menu::present(ActionGroups::entries_at("LocalChangesView.GearActions", place, cx), &present_gear)
@@ -2001,6 +2024,9 @@ impl Workbench {
             ("Right Bottom", Anchor::Right, true),
             ("Right Top", Anchor::Right, false),
         ];
+        if tool == layout::FIND && self.usage_option_chosen(id, cx) {
+            return;
+        }
         if id == "FloatMode" {
             self.float_tool(tool, window, cx);
             return;
@@ -3093,6 +3119,8 @@ impl Workbench {
             Some(self.project_view.focus_handle(cx))
         } else if id == "Commit" {
             Some(self.commit_view.focus_handle(cx))
+        } else if id == layout::FIND {
+            self.usage_views.read(cx).focus_handle(cx)
         } else {
             self.focus_handles.get(id).cloned()
         }
@@ -3357,6 +3385,8 @@ impl Workbench {
             .tool_windows
             .iter()
             .filter(|tw| !tw.on_stripe)
+            // The Find tool window isn't available before it has a tab.
+            .filter(|tw| tw.id != layout::FIND || !self.usage_views.read(cx).tabs().is_empty())
             .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx)))
             .collect();
         // `comparingMnemonic`: the ⌘ digit's, then the id ignoring case.
@@ -3617,7 +3647,7 @@ impl Workbench {
                                         MouseButton::Right,
                                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                                             cx.stop_propagation();
-                                            this.tool_options(id, ToolMenu::Tab, event.position, window, cx)
+                                            this.tool_options(id, ToolMenu::Tab(0), event.position, window, cx)
                                         }),
                                     )
                                     .child(
@@ -3647,7 +3677,8 @@ impl Workbench {
                                     )
                                     .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
                             )
-                    }),
+                    })
+                    .when(id == layout::FIND, |header| header.children(self.usage_tabs(active, cx))),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.
@@ -3762,6 +3793,8 @@ impl Workbench {
             self.project_view.clone().into_any_element()
         } else if id == "Commit" {
             self.commit_view.clone().into_any_element()
+        } else if id == layout::FIND {
+            self.usage_views.clone().into_any_element()
         } else if id == "Version Control" {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
@@ -4271,6 +4304,20 @@ impl Render for Workbench {
                         _ => {}
                     }
                 }
+                if let step @ ("NextTab" | "PreviousTab") = action.id.as_ref()
+                    && this.is_active(layout::FIND, window, cx)
+                {
+                    return this.usage_views.update(cx, |views, cx| views.select_beside(step == "NextTab", cx));
+                }
+                // `OccurenceNavigatorActionBase.getNavigator`: from outside a tool window, the one
+                // shown last that steps through occurrences.
+                if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
+                    && this.tool_windows.iter().any(|tw| tw.id == layout::FIND && tw.visible)
+                    && let Some(view) = this.usage_views.read(cx).selected().cloned()
+                    && view.update(cx, |view, cx| view.perform(&action.id, window, cx))
+                {
+                    return;
+                }
                 match action.id.as_ref() {
                     "FindInPath" | "ReplaceInPath" => {
                         let focused = this.project_view.focus_handle(cx).contains_focused(window, cx);
@@ -4376,8 +4423,8 @@ pub(super) enum ToolMenu {
     Gear,
     /// A right click on the header's title or empty space.
     Header,
-    /// A right click on a content tab.
-    Tab,
+    /// A right click on the content tab with this index.
+    Tab(usize),
     /// A right click on the stripe button.
     Stripe,
 }
@@ -4978,6 +5025,11 @@ impl Workbench {
                         .ok()
                         .map(|[x, y, w, h]| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))));
                 }
+            }
+            // The Find tool window isn't available before it has a tab, whether it was shown or not.
+            if let Some(find) = self.tool_windows.iter_mut().find(|t| t.id == layout::FIND) {
+                find.visible = false;
+                find.on_stripe = false;
             }
             // `WindowInfo.order`: the stripes' order as saved, those it doesn't list after.
             let position = |id: &str| rows.iter().position(|row| row[0] == id).unwrap_or(usize::MAX);

@@ -1,19 +1,30 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ContentTabLabel.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ContentLabel.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/AdditionalIcon.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/BaseLabel.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/TabContentLayout.java (paintComponent)
 
 //! A content tab in a tool window header (`ContentTabLabel`): the content's name between the
 //! header tab insets, over the Islands tab pill that `TabContentLayout.paintComponent` paints for
-//! it.
+//! it, and the button that closes or unpins the tab.
 
-use gpui::{App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*};
+use gpui::{App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*, px};
 
 use crate::current_theme::tool_window;
+use crate::help_tooltip::HelpTooltip;
+use crate::popup_menu::{ActionShortcuts, ActionTexts};
 use crate::{ActiveTheme as _, islands_tab};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// `ContentLabel.ICONS_GAP`, and the 4 pixels its icons after the text go into the right inset.
+const ICONS_GAP: f32 = 3.;
+const ICONS_INTO_INSET: f32 = 4.;
+const ICON_SIZE: f32 = 16.;
+/// `ContentTabLabel.MAX_WIDTH`.
+const MAX_WIDTH: f32 = 400.;
 
 #[derive(IntoElement)]
 pub struct ContentTab {
@@ -22,12 +33,23 @@ pub struct ContentTab {
     selected: bool,
     active: bool,
     multiple: bool,
+    pinned: bool,
+    on_close: Option<ClickHandler>,
     on_click: Option<ClickHandler>,
 }
 
 impl ContentTab {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), title: title.into(), selected: false, active: false, multiple: false, on_click: None }
+        Self {
+            id: id.into(),
+            title: title.into(),
+            selected: false,
+            active: false,
+            multiple: false,
+            pinned: false,
+            on_close: None,
+            on_click: None,
+        }
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
@@ -48,6 +70,14 @@ impl ContentTab {
         self
     }
 
+    /// Gives the tab its button (`CloseContentTabAction`): it closes the tab, or unpins a pinned
+    /// one.
+    pub fn closeable(mut self, pinned: bool, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.pinned = pinned;
+        self.on_close = Some(Box::new(on_close));
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
@@ -55,7 +85,7 @@ impl ContentTab {
 }
 
 impl RenderOnce for ContentTab {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let height = tool_window::header_height(theme);
         let insets = tool_window::tab_insets(theme);
@@ -65,7 +95,50 @@ impl RenderOnce for ContentTab {
         } else {
             tool_window::header_tab_foreground(theme)
         };
-        div()
+        // `updateText`: the text cut to the greatest width, a tooltip showing it whole.
+        let icons = if self.on_close.is_some() { ICON_SIZE + ICONS_GAP } else { 0. };
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let available = MAX_WIDTH - icons - f32::from(insets.left + insets.right);
+        let title: SharedString = crate::text_metrics::clip_string(&self.title, available, &font, theme.ui_font_size, window).into();
+        let cut = title != self.title;
+        let close = self.on_close.map(|on_close| {
+            // The icon after the text, from 4 pixels into the right inset; a pixel under the middle
+            // (`AdditionalIcon.getIconY`). Its click area is as tall as the tab.
+            let (icon, hovered_icon) = if self.pinned {
+                ("expui/general/pin.svg", "expui/general/pin.svg")
+            } else {
+                ("expui/general/closeSmall.svg", "expui/general/closeSmallHovered.svg")
+            };
+            let message = |key| ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default();
+            // `getTooltip`: the shortcut for the selected tab only.
+            let tooltip = if self.pinned {
+                message("action.unpin.tab.tooltip")
+            } else {
+                match ActionShortcuts::text("CloseActiveTab", cx).filter(|_| self.selected) {
+                    Some(shortcut) => format!("{} ({shortcut})", message("tooltip.close.tab")).into(),
+                    None => message("tooltip.close.tab"),
+                }
+            };
+            let hover = SharedString::from(format!("{group}-close"));
+            let top = px(((f32::from(height) - ICON_SIZE) / 2.).floor() + 1.);
+            let button = div()
+                .id("close")
+                .group(hover.clone())
+                .absolute()
+                .top_0()
+                .right(px(ICONS_GAP + ICONS_INTO_INSET))
+                .w(px(ICON_SIZE))
+                .h(height)
+                .child(div().absolute().left_0().top(top).group_hover(hover.clone(), |d| d.invisible()).child(crate::icon(icon)))
+                .child(div().absolute().left_0().top(top).invisible().group_hover(hover, |d| d.visible()).child(crate::icon(hovered_icon)))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    on_close(event, window, cx);
+                });
+            HelpTooltip::new(tooltip).wrap(button, "close-help")
+        });
+        let tab = div()
             .id(self.id)
             .group(group.clone())
             .relative()
@@ -74,9 +147,11 @@ impl RenderOnce for ContentTab {
             .flex()
             .items_center()
             .pl(insets.left)
-            .pr(insets.right)
+            .pr(insets.right + px(icons))
             .child(islands_tab::pill(height, false, self.active, self.selected, group, theme))
-            .child(div().relative().whitespace_nowrap().text_color(foreground).child(self.title))
-            .when_some(self.on_click, |d, handler| d.on_click(handler))
+            .child(div().relative().whitespace_nowrap().text_color(foreground).child(title))
+            .children(close)
+            .when_some(self.on_click, |d, handler| d.on_click(handler));
+        if cut { HelpTooltip::new(self.title).wrap(tab, "content-tab-help").into_any_element() } else { tab.into_any_element() }
     }
 }

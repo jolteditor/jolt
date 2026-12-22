@@ -9,7 +9,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/ui/impl/DialogWrapperPeerImpl.java (show, validate)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Focusable as _, Window, div, prelude::*, px};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Window, div, prelude::*, px};
 use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{Search, SearchContext},
@@ -27,26 +27,32 @@ use std::{
 };
 
 mod find_model;
+mod in_project;
 mod search_state;
 mod validation;
+use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
+pub(crate) use in_project::{FindRequest, follow_change};
 use search_state::SearchState;
 use validation::{FileMask, Part, track};
 
-type Buffers = HashMap<PathBuf, Arc<Document>>;
-pub(super) enum FindEvent {
+pub(crate) type Buffers = HashMap<PathBuf, Arc<Document>>;
+pub(crate) enum FindEvent {
     Close,
     /// Replace in Files' shortcut (true) or Find in Files' in the popup.
     Mode(bool),
     /// The usages to open, in the order IntelliJ opens them.
     Open(Vec<(PathBuf, usize, usize)>),
+    /// The search to show in the Find tool window.
+    ShowUsages(FindRequest),
     /// The replacements to make, and whether the popup closes (Replace All) or stays (Replace).
     Replace(Vec<FileChange>, bool),
 }
 impl EventEmitter<FindEvent> for FindFiles {}
 
-pub(super) struct FileChange {
+#[derive(Clone)]
+pub(crate) struct FileChange {
     pub path: PathBuf,
     pub stamp: u64,
     pub start: usize,
@@ -54,7 +60,112 @@ pub(super) struct FileChange {
     pub text: String,
 }
 
-pub(super) fn stamp(doc: &Document) -> u64 {
+/// `FindUsagesSettings.isShowResultsInSeparateView`: whether a search's results get a new tab.
+pub(crate) fn opens_new_tab(cx: &App) -> bool {
+    FilesSettings::get(cx).new_tab
+}
+
+pub(crate) fn toggle_new_tab(cx: &mut App) {
+    let settings = cx.default_global::<FilesSettings>();
+    settings.new_tab = !settings.new_tab;
+}
+
+/// `ReplaceInProjectManager.showReplaceAllConfirmDialog`: asks, then runs `replace`.
+pub(crate) fn confirm_replace_all(
+    usages: &str,
+    find: &str,
+    files: &str,
+    replacement: &str,
+    window: &mut Window,
+    cx: &mut App,
+    replace: impl FnOnce(&mut App) + 'static,
+) {
+    // FindBundle `find.replace.all.confirmation` (`.long.text` past 400 characters).
+    let message = if find.encode_utf16().count() < 400 && replacement.encode_utf16().count() < 400 {
+        format!("Replace {usages} occurrences of '{find}'\nacross {files} files with '{replacement}'?")
+    } else {
+        let shorten = |text| jolt_ui::strings::shorten_text_with_ellipsis(text, 400, 200);
+        let (find, replacement) = (shorten(find), shorten(replacement));
+        format!("Replace {usages} occurrences of\n'{find}'\n\nacross {files} files with\n'{replacement}'?")
+    };
+    let options = jolt_ui::alert_dialog::AlertOptions {
+        title: "Replace All".into(),
+        message: message.into(),
+        // `MessageDialogBuilder.yesNo`: `find.replace.command` and `Messages.getCancelButton`.
+        options: vec!["Replace".into(), "Cancel".into()],
+        default: 0,
+        icon: jolt_ui::alert_dialog::AlertIcon::Question,
+        do_not_ask: None,
+        help: false,
+    };
+    let handle = window.window_handle();
+    let replace = std::cell::Cell::new(Some(replace));
+    jolt_ui::alert_dialog::AlertDialog::show(
+        options,
+        window,
+        move |choice, cx| {
+            if choice == Some(0)
+                && let Some(replace) = replace.take()
+            {
+                handle.update(cx, |_, _, cx| replace(cx)).ok();
+            }
+        },
+        cx,
+    );
+}
+
+/// Where a usage to replace is, and the stamp of the text it was found in; without one it is found
+/// again.
+pub(crate) struct Place {
+    pub path: Arc<PathBuf>,
+    pub range: std::ops::Range<usize>,
+    pub stamp: Option<u64>,
+}
+
+/// The replacements for `places`, one per file. A usage no longer found in its file's text at
+/// its place has none (`ReplaceInProjectManager.getStringToReplace` finds each again).
+/// An error for a malformed replacement, with the changes before it.
+pub(crate) fn changes(
+    places: &[Place],
+    buffers: &Buffers,
+    search: &Search,
+    replacement: &str,
+) -> (Vec<FileChange>, Result<(), (usize, String)>) {
+    let mut changes = Vec::new();
+    let mut index = 0;
+    for group in places.chunk_by(|a, b| a.path == b.path) {
+        let first = index;
+        index += group.len();
+        let Some(doc) = load(&group[0].path, buffers) else { continue };
+        let stamp = stamp(&doc);
+        let found = group.iter().any(|place| place.stamp != Some(stamp)).then(|| search.find_all(&doc, usize::MAX));
+        let mut change: Option<FileChange> = None;
+        let replacer = search.replacer(&doc);
+        for (i, place) in group.iter().enumerate() {
+            let (start, end) = (place.range.start, place.range.end);
+            if start == end || found.as_ref().is_some_and(|found| found.binary_search(&(start, end)).is_err()) {
+                continue;
+            }
+            let text = match replacer.replacement(start, end, replacement) {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(error) => {
+                    changes.extend(change);
+                    return (changes, Err((first + i, error)));
+                }
+            };
+            let change =
+                change.get_or_insert_with(|| FileChange { path: (*place.path).clone(), stamp, start, end: start, text: String::new() });
+            change.text.push_str(&doc.text(change.end, start));
+            change.text.push_str(&text);
+            change.end = end;
+        }
+        changes.extend(change);
+    }
+    (changes, Ok(()))
+}
+
+pub(crate) fn stamp(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     doc.contents().hash(&mut hash);
@@ -81,6 +192,10 @@ impl Hit {
     fn matches(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         std::iter::once((self.start, self.end)).chain(self.merged.iter().copied())
     }
+
+    fn place(&self) -> Place {
+        Place { path: self.path.clone(), range: self.start..self.end, stamp: Some(self.stamp) }
+    }
 }
 
 /// `ChunkExtractor.MAX_LINE_LENGTH_TO_SHOW` and the room shown around a usage on a longer line.
@@ -96,7 +211,6 @@ fn snippet(doc: &Document, line: usize, matches: &[(usize, usize)]) -> Vec<(Stri
     let (start, end) = matches[0];
     let base = doc.char_index(line, 0);
     let length = doc.line_len(line);
-    let chars: Vec<char> = doc.line_slice(line, 0, length).chars().collect();
     let a = start.saturating_sub(base).min(length);
     let b = end.saturating_sub(base).min(length).max(a);
     let (mut from, mut to) = (0, length);
@@ -104,12 +218,12 @@ fn snippet(doc: &Document, line: usize, matches: &[(usize, usize)]) -> Vec<(Stri
         from = a.saturating_sub(OFFSET_BEFORE_TO_SHOW_WHEN_LONG_LINE);
         to = (b + OFFSET_AFTER_TO_SHOW_WHEN_LONG_LINE).min(length);
         // `StringUtil.isJavaIdentifierStart`.
-        let identifier = |c: char| c.is_alphabetic() || c == '_' || c == '$';
-        if b > a && identifier(chars[a]) && identifier(chars[b - 1]) {
-            while to < length && identifier(chars[to - 1]) {
+        let identifier = |at: usize| doc.char_at(line, at).is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$');
+        if b > a && identifier(a) && identifier(b - 1) {
+            while to < length && identifier(to - 1) {
                 to += 1;
             }
-            while from > 0 && identifier(chars[from]) {
+            while from > 0 && identifier(from) {
                 from -= 1;
             }
             if from != 0 {
@@ -117,14 +231,14 @@ fn snippet(doc: &Document, line: usize, matches: &[(usize, usize)]) -> Vec<(Stri
             }
         }
     }
-    while from < a && chars[from].is_whitespace() {
+    while from < a && doc.char_at(line, from).is_some_and(char::is_whitespace) {
         from += 1;
     }
     let to = to.max(b);
     let mut chunks = Vec::new();
     let mut chunk = |x: usize, y: usize, matched: bool| {
         if x < y {
-            chunks.push((chars[x..y].iter().collect::<String>(), matched));
+            chunks.push((doc.line_slice(line, x, y), matched));
         }
     };
     for &(start, end) in matches {
@@ -137,7 +251,7 @@ fn snippet(doc: &Document, line: usize, matches: &[(usize, usize)]) -> Vec<(Stri
     chunks
 }
 
-fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
+pub(crate) fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
     if let Some(open) = buffers.get(path) {
         return Some(open.clone());
     }
@@ -157,6 +271,10 @@ const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
 /// A text of `FindBundle`.
 fn find_message(key: &str, cx: &App) -> String {
     jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).map(|text| text.to_string()).unwrap_or_default()
+}
+
+fn find_message_with(key: &str, args: &[&str], cx: &App) -> String {
+    jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
 }
 
 /// The search and replace fields' border (`JBTextArea`s in `SearchTextArea`s).
@@ -366,7 +484,7 @@ impl FileScan {
         merge: bool,
         shown: &[Hit],
         cancel: &AtomicBool,
-        mut report: impl FnMut(Vec<Hit>, usize),
+        mut report: impl FnMut(Vec<Hit>, usize, &Document),
     ) {
         let mut count = 0;
         while count < limit && !cancel.load(Ordering::Relaxed) {
@@ -442,7 +560,7 @@ impl FileScan {
             }
             if matches > 0 {
                 self.name_files(&mut hits);
-                report(hits, matches);
+                report(hits, matches, &doc);
             }
         }
     }
@@ -496,7 +614,8 @@ fn scan(
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
-    FileScan::new(root, root, open, files, mask).page(buffers, Some(search), usize::MAX, false, &[], cancel, |rows, _| hits.extend(rows));
+    FileScan::new(root, root, open, files, mask)
+        .page(buffers, Some(search), usize::MAX, false, &[], cancel, |rows, _, _| hits.extend(rows));
     let first = hits.first().map(|hit: &Hit| hit.path.clone());
     hits.sort_by(|a, b| compare_rows(a, b, first.as_ref()));
     hits
@@ -545,8 +664,6 @@ fn ok_hint_text() -> String {
 const PREVIEW_TITLE_INSETS: [f32; 4] = [10., 20., 6., 0.];
 /// The longest folder the preview's title shows (`updatePreviewRunnable`'s `maxLength`).
 const PREVIEW_TITLE_MAX_LENGTH: usize = 120;
-/// `HighlighterLayer.ADDITIONAL_SYNTAX`.
-const ADDITIONAL_SYNTAX: i32 = 3100;
 
 /// `Popup.Selection.leftRightInset`, `Popup.Selection.innerInsets` (0, 8) and
 /// `Popup.Selection.arc` (`configListRendererFixedHeight`).
@@ -675,7 +792,7 @@ impl Scope {
         [(Scope::Project, "In &Project"), (Scope::Module, "&Module"), (Scope::Directory, "&Directory"), (Scope::Custom, "&Scope")];
 }
 
-pub(super) struct FindFiles {
+pub(crate) struct FindFiles {
     replace: bool,
     history: jolt_ui::popup_menu::ContextMenu,
     replacement: Entity<TextField>,
@@ -705,8 +822,6 @@ pub(super) struct FindFiles {
     /// The header's info label (`header.infoLabel`).
     info: String,
     root: PathBuf,
-    /// The editors whose documents the preview edits and Replace changes.
-    area: gpui::WeakEntity<crate::editor_area::EditorArea>,
     buffers: Arc<Buffers>,
     /// The open files in their tabs' order (`FileEditorManager.getOpenFiles`).
     open: Arc<Vec<PathBuf>>,
@@ -744,14 +859,8 @@ pub(super) struct FindFiles {
     has_results: bool,
     /// The results' selection as the preview last followed it.
     selection: ListSelection,
-    /// The selected usages' document, once read, when they are all in one file.
-    preview: Option<Arc<Document>>,
-    /// `myUsagePreviewPanel`'s editor, its document, and the usages it shows.
-    preview_editor: Option<(Arc<Document>, Entity<jolt_editor::Editor>)>,
-    preview_usage: Option<(Arc<PathBuf>, Vec<(usize, usize)>)>,
-    /// The usages and the replace text whose balloon the preview was last given
-    /// (`myCachedReplaceString`), with the search they come from.
-    preview_replace: Option<(Vec<(usize, usize)>, String, *const Search)>,
+    /// `myUsagePreviewPanel`.
+    preview: Entity<UsagePreview>,
     cancel: Arc<AtomicBool>,
     /// The search in progress: what loads, how far it has got, and where it goes on.
     pass: Pass,
@@ -764,9 +873,6 @@ pub(super) struct FindFiles {
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     loading_row_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     job: Option<gpui::Task<()>>,
-    preview_job: Option<gpui::Task<()>>,
-    /// The reading of the preview's change markers.
-    preview_markers: Option<gpui::Task<()>>,
 }
 
 /// What a search is doing.
@@ -914,6 +1020,7 @@ impl FindFiles {
             jolt_ui::table::TableEvent::ContextMenu(position) => this.show_results_menu(*position, window, cx),
         })
         .detach();
+        let preview = cx.new(|_| UsagePreview::new(area));
         let mut panel = Self {
             history: Default::default(),
             replace,
@@ -934,7 +1041,6 @@ impl FindFiles {
             info: String::new(),
             root,
             open: Arc::new(opened),
-            area,
             buffers: Arc::new(open.into_iter().chain(documents).collect()),
             field,
             mask,
@@ -957,10 +1063,7 @@ impl FindFiles {
             suggest_regex: true,
             has_results: false,
             selection: ListSelection::new(),
-            preview: None,
-            preview_editor: None,
-            preview_replace: None,
-            preview_usage: None,
+            preview,
             cancel: Arc::default(),
             pass: Pass::Idle,
             page_matches: 0,
@@ -970,8 +1073,6 @@ impl FindFiles {
             loading_icon: cx.new(|_| Default::default()),
             loading_row_icon: cx.new(|_| Default::default()),
             job: None,
-            preview_job: None,
-            preview_markers: None,
         };
         let this = cx.weak_entity();
         panel.table.update(cx, |table, _| {
@@ -1018,10 +1119,9 @@ impl FindFiles {
 
     /// `resetUi`, and the empty text (`showEmptyText`).
     fn reset_ui(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
-        self.preview_job = None;
+        self.preview.update(cx, |preview, _| preview.stop());
         self.pass = Pass::Idle;
         self.set_hits(Arc::default(), cx);
-        self.preview = None;
         self.info.clear();
         self.has_results = false;
         self.status = status.into();
@@ -1076,7 +1176,7 @@ impl FindFiles {
             let pass = cx.background_spawn(async move {
                 let (mut scan, search) = scan();
                 let limit = SearchState::page_limit(load_more);
-                scan.page(&buffers, search.as_deref(), limit, merge, &shown, &cancel, |rows, matches| {
+                scan.page(&buffers, search.as_deref(), limit, merge, &shown, &cancel, |rows, matches, _| {
                     sender.try_send((rows, matches)).ok();
                 });
                 (scan, search)
@@ -1336,6 +1436,42 @@ impl FindFiles {
         model.update_settings(cx);
     }
 
+    /// `FindInProjectUtil.getTitleForScope`.
+    fn scope_title(&self, cx: &App) -> String {
+        let title = match self.scope {
+            Scope::Project => find_message("find.scope.project.title", cx),
+            Scope::Module => {
+                let module = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                find_message_with("find.scope.module.title", &[&module], cx)
+            }
+            Scope::Directory => find_message_with("find.scope.directory.title", &[&self.directory.read(cx).selected_text(cx)], cx),
+            Scope::Custom => self.scopes.get(self.custom_scope.read(cx).selected()).map(|scope| scope.name.clone()).unwrap_or_default(),
+        };
+        let mask = self.file_mask(cx);
+        if mask.is_empty() { title } else { format!("{title} {}", find_message_with("find.scope.files.with.mask", &[&mask], cx)) }
+    }
+
+    /// `doOK(true)`: the search goes to the Find tool window, unless something is wrong with it,
+    /// which an error dialog says.
+    fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, message)) = self.validation(cx) {
+            return jolt_editor::replacement::show_error("Error", message, window, cx);
+        }
+        let Some(folder) = self.search_root(cx) else { return };
+        let mut model = self.model(&FindModel::new(cx), cx);
+        model.query = Some(self.field.read(cx).text().to_owned());
+        cx.emit(FindEvent::ShowUsages(FindRequest {
+            model,
+            files: self.searched_files(cx),
+            folder,
+            project: self.root.clone(),
+            scope: self.scope_title(cx),
+            replace: self.replace,
+            search: Search::new(self.field.read(cx).text(), self.options).and_then(Result::ok).map(Arc::new),
+            mask: self.file_mask(cx),
+        }));
+    }
+
     /// `FindManagerImpl.changeGlobalSettings`.
     fn remember(&self, cx: &mut App) {
         jolt_editor::FindHistory::remember(self.project, 0, self.field.read(cx).text().to_owned(), cx);
@@ -1448,121 +1584,11 @@ impl FindFiles {
         self.selection.rows().filter_map(|row| self.hits.get(row))
     }
 
-    /// The selected usages' file and their places in it, unless they are in several files
-    /// (`isOneFileForPreview`).
-    fn previewed(&self) -> Option<(Arc<PathBuf>, Vec<(usize, usize)>)> {
-        let path = self.selected_hits().next()?.path.clone();
-        if self.selected_hits().any(|hit| hit.path != path) {
-            return None;
-        }
-        Some((path, self.selected_hits().flat_map(Hit::matches).collect()))
-    }
-
-    /// Whether the preview shows another document or other usages than the selected ones.
-    fn preview_outdated(&self, cx: &App) -> bool {
-        let (Some(doc), Some(usages)) = (&self.preview, self.previewed()) else { return false };
-        let shown = self.preview_editor.as_ref().is_some_and(|(shown, _)| Arc::ptr_eq(shown, doc));
-        !shown || self.preview_usage.as_ref() != Some(&usages) || self.preview_replace != self.replace_shown(&usages.1, cx)
-    }
-
-    /// What [`Self::preview_replace`] is for `usages`: in the replace state with a regular
-    /// expression (`FindInProjectUtil.setupViewPresentation`).
-    fn replace_shown(&self, usages: &[(usize, usize)], cx: &App) -> Option<(Vec<(usize, usize)>, String, *const Search)> {
+    /// What the preview says a usage is replaced by: in the replace state with a regular expression
+    /// (`FindInProjectUtil.setupViewPresentation`).
+    fn preview_replacement(&self, cx: &App) -> Option<Replacement> {
         let search = self.scan.as_ref().and_then(|(_, search)| search.as_ref()).filter(|search| self.replace && search.options().regex)?;
-        Some((usages.to_vec(), self.replacement.read(cx).text().to_owned(), Arc::as_ptr(search)))
-    }
-
-    /// `UsagePreviewPanel.highlight`'s balloon: what the one selected usage would be replaced by.
-    fn show_replacement(
-        &mut self,
-        doc: &Document,
-        editor: &Entity<jolt_editor::Editor>,
-        usages: &[(usize, usize)],
-        cx: &mut Context<Self>,
-    ) {
-        self.preview_replace = self.replace_shown(usages, cx);
-        let search = self.scan.as_ref().and_then(|(_, search)| search.clone());
-        let preview = self.preview_replace.as_ref().zip(search).and_then(|((_, replace, _), search)| {
-            let &[(start, end)] = usages else { return None };
-            let text = search.replacer(doc).replacement(start, end, replace).ok()??;
-            // `showBalloon`: above near the document's end.
-            let above = doc.position_of(end).0 + 3 > doc.line_count();
-            let position = if above { jolt_ui::balloon::Position::Above } else { jolt_ui::balloon::Position::Below };
-            Some(jolt_editor::replacement::ReplacementPreview { start, end, text, position, pane_inset: 1. })
-        });
-        editor.update(cx, |editor, cx| editor.set_replacement_preview(preview, cx));
-    }
-
-    /// `UsagePreviewPanel.updateLayout`: an editor on the selected usages' document, made
-    /// again when the document changes (`createEditor`), the usages highlighted and the first
-    /// centered (`highlight`); and its VCS change markers, as every editor of a tracked file has.
-    fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(doc), Some(usages)) = (self.preview.clone(), self.previewed()) else { return };
-        let file = usages.0.clone();
-        let editor = match &self.preview_editor {
-            Some((shown, editor)) if Arc::ptr_eq(shown, &doc) => editor.clone(),
-            _ => {
-                let editor = cx.new(|cx| {
-                    let mut editor = jolt_editor::Editor::new(doc.clone(), window, cx);
-                    editor.set_kind(jolt_editor::EditorKind::Preview, cx);
-                    // The file's undo history with its document (`UndoManager` keeps it by file).
-                    if let Some(source) = self.area.upgrade().and_then(|area| area.read(cx).cached_editor(&file)) {
-                        editor.sync_document(&source, cx);
-                    }
-                    editor
-                });
-                // `UsagePreviewPanel` is made with `isEditor`: its editor edits the file's document.
-                let path = file.clone();
-                cx.subscribe(&editor, move |this, editor, event: &jolt_editor::EditorEvent, cx| {
-                    let jolt_editor::EditorEvent::DocumentChanged(change) = event else { return };
-                    let Some((before, _)) = this.preview_editor.clone().filter(|(_, shown)| *shown == editor) else { return };
-                    let (area, path, change) = (this.area.clone(), path.clone(), change.clone());
-                    cx.defer(move |cx| {
-                        let Some(area) = area.upgrade() else { return };
-                        cx.with_window(area.entity_id(), |window, cx| {
-                            area.update(cx, |area, cx| area.preview_edited(&path, before, &editor, change, window, cx));
-                        });
-                    });
-                })
-                .detach();
-                self.preview_editor = Some((doc.clone(), editor.clone()));
-                self.preview_usage = None;
-                self.preview_markers = Some(Self::mark_preview(&editor, &file, &doc, cx));
-                editor
-            }
-        };
-        self.show_replacement(&doc, &editor, &usages.1, cx);
-        if self.preview_usage.as_ref() == Some(&usages) {
-            return;
-        }
-        Self::highlight(&editor, &usages.1, cx);
-        // The first usage is highlighted last, so that the caret ends up there.
-        if let Some(&(_, end)) = usages.1.first() {
-            editor.update(cx, |editor, cx| editor.move_caret_and_center(end, cx));
-        }
-        self.preview_usage = Some(usages);
-    }
-
-    /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usages, on `ADDITIONAL_SYNTAX`.
-    fn highlight(editor: &Entity<jolt_editor::Editor>, usages: &[(usize, usize)], cx: &mut Context<Self>) {
-        let highlighters =
-            usages.iter().map(|&(start, end)| jolt_editor::markup::RangeHighlighter::search_result(start, end, ADDITIONAL_SYNTAX, cx));
-        let highlighters = highlighters.collect();
-        editor.update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
-    }
-
-    /// The preview's VCS change markers, against the text it shows.
-    fn mark_preview(
-        editor: &Entity<jolt_editor::Editor>,
-        path: &Arc<PathBuf>,
-        doc: &Arc<Document>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<()> {
-        let (path, doc, target) = (path.clone(), doc.clone(), editor.downgrade());
-        cx.spawn(async move |_, cx| {
-            let ranges = cx.background_spawn(async move { crate::editor_area::line_status_ranges(&path, &doc.contents()) }).await;
-            target.update(cx, |editor, cx| editor.set_line_status(ranges, cx)).ok();
-        })
+        Some(Replacement { search: search.clone(), text: self.replacement.read(cx).text().to_owned() })
     }
 
     /// The file's document changed, in the preview, an editor or by Replace: the usages in it
@@ -1588,25 +1614,7 @@ impl FindFiles {
             }
             *self.rows.borrow_mut() = self.hits.clone();
         }
-        if self.preview_usage.as_ref().is_some_and(|(shown, _)| **shown == path)
-            && let Some((_, editor)) = self.preview_editor.clone()
-        {
-            if !Arc::ptr_eq(editor.read(cx).document(), &doc) {
-                editor.update(cx, |editor, cx| editor.sync_document(source, cx));
-            }
-            self.preview = Some(doc.clone());
-            self.preview_editor = Some((doc.clone(), editor.clone()));
-            if let Some((shown, mut usages)) = self.preview_usage.take() {
-                for (start, end) in &mut usages {
-                    let range = jolt_editor::apply_change(*start..*end, change).unwrap_or_default();
-                    (*start, *end) = (range.start, range.end);
-                }
-                Self::highlight(&editor, &usages, cx);
-                self.show_replacement(&doc, &editor, &usages, cx);
-                self.preview_markers = Some(Self::mark_preview(&editor, &shown, &doc, cx));
-                self.preview_usage = Some((shown, usages));
-            }
-        }
+        self.preview.update(cx, |preview, cx| preview.document_changed(path, source, change, cx));
         self.restart_pass(path, cx);
         cx.notify();
     }
@@ -1632,7 +1640,7 @@ impl FindFiles {
     pub(super) fn document_reloaded(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.buffers).remove(path);
         self.restart_pass(path, cx);
-        if self.preview_usage.as_ref().is_some_and(|(shown, _)| **shown == path) {
+        if self.preview.read(cx).shows(path) {
             self.selection_changed(cx);
         }
     }
@@ -1642,28 +1650,15 @@ impl FindFiles {
         let theme = cx.theme();
         let height = jolt_ui::colored_text::ColoredCell::preferred_height(cx);
         let [top, left, bottom, right] = PREVIEW_TITLE_INSETS;
-        let editor_background = jolt_ui::current_theme::editor::background(theme);
         let one_file = hit.is_some_and(|first| self.selected_hits().all(|hit| hit.path == first.path));
         let Some(hit) = hit.filter(|_| one_file) else {
-            // `cannotPreviewMessage`, the panel's empty text: UsageViewBundle
-            // `select.the.usage.to.preview`, or `several.occurrences.selected`, its second line
-            // secondary text; the title is cleared.
-            let several = hit.is_some();
-            let message = jolt_ui::size_aware::size_aware(move |size, window, cx| {
-                let lines: &[&'static str] = if several {
-                    &["Several files selected.", "Select occurrences from one file to preview."]
-                } else {
-                    &["Select item to preview"]
-                };
-                let lines = lines.iter().map(|line| jolt_ui::status_text::StatusLine::text(*line, cx)).collect();
-                jolt_ui::status_text::status_lines(lines, size.map(f32::from), true, window, cx)
-            });
+            // Nothing to preview, which the preview says; the title is cleared.
             return div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .child(div().flex_none().h(px(top + height + bottom)))
-                .child(div().flex_1().min_h_0().relative().bg(editor_background).child(message))
+                .child(held(div()).flex_1().min_h_0().child(self.preview.clone()))
                 .into_any_element();
         };
         let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1690,13 +1685,7 @@ impl FindFiles {
             .flex()
             .flex_col()
             .child(div().pt(px(top)).pl(px(left)).pb(px(bottom)).pr(px(right)).h(px(top + height + bottom)).child(title))
-            .child(
-                held(div())
-                    .flex_1()
-                    .min_h_0()
-                    .bg(editor_background)
-                    .children(self.preview_editor.as_ref().map(|(_, editor)| editor.clone())),
-            )
+            .child(held(div()).flex_1().min_h_0().child(self.preview.clone()))
             .into_any_element()
     }
 
@@ -1726,67 +1715,13 @@ impl FindFiles {
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.selection = self.table.read(cx).selection().clone();
-        let Some((path, _)) = self.previewed() else {
-            if !self.hits.is_empty() {
-                self.preview = None;
-                self.preview_editor = None;
-                self.preview_usage = None;
-                self.preview_job = None;
-            }
+        let previewed = Previewed::new(self.selected_hits().flat_map(|hit| hit.matches().map(|range| (hit.path.clone(), range))));
+        // Once Replace has removed every row, the preview stays.
+        if previewed == Previewed::Nothing && self.hits.is_empty() {
             return;
-        };
-        // `myPreviewUpdater`: the same file's preview stays while the next usage is read.
-        if self.preview_usage.as_ref().is_none_or(|(shown, _)| *shown != path) {
-            self.preview = None;
         }
         let buffers = self.buffers.clone();
-        self.preview_job = Some(cx.spawn(async move |this, cx| {
-            let doc = cx.background_spawn(async move { load(&path, &buffers) }).await;
-            this.update(cx, |this, cx| {
-                this.preview = doc;
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    /// The replacements for `hits`, one per file. A usage no longer found in its file's text at
-    /// its place has none (`ReplaceInProjectManager.getStringToReplace` finds each again).
-    /// An error for a malformed replacement, with the changes before it.
-    fn changes(&self, hits: &[Hit], search: &Search, replacement: &str) -> (Vec<FileChange>, Result<(), String>) {
-        let mut changes = Vec::new();
-        for group in hits.chunk_by(|a, b| a.path == b.path) {
-            let Some(doc) = load(&group[0].path, &self.buffers) else { continue };
-            let stamp = stamp(&doc);
-            let found = group.iter().any(|hit| hit.stamp != stamp).then(|| search.find_all(&doc, usize::MAX));
-            let mut change: Option<FileChange> = None;
-            let replacer = search.replacer(&doc);
-            for hit in group {
-                if hit.start == hit.end || found.as_ref().is_some_and(|found| !found.contains(&(hit.start, hit.end))) {
-                    continue;
-                }
-                let text = match replacer.replacement(hit.start, hit.end, replacement) {
-                    Ok(Some(text)) => text,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        changes.extend(change);
-                        return (changes, Err(error));
-                    }
-                };
-                let change = change.get_or_insert_with(|| FileChange {
-                    path: (*hit.path).clone(),
-                    stamp,
-                    start: hit.start,
-                    end: hit.start,
-                    text: String::new(),
-                });
-                change.text.push_str(&doc.text(change.end, hit.start));
-                change.text.push_str(&text);
-                change.end = hit.end;
-            }
-            changes.extend(change);
-        }
-        (changes, Ok(()))
+        self.preview.update(cx, |preview, cx| preview.show(previewed, buffers, cx));
     }
 
     /// `myReplaceSelectedButton`: the selected usages replaced, their rows removed
@@ -1800,8 +1735,8 @@ impl FindFiles {
         let Some(row) = self.selection.min() else { return };
         let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
         let replacement = self.replacement.read(cx).text().to_owned();
-        let (changes, result) = self.changes(&self.selected_hits().cloned().collect::<Vec<_>>(), &search, &replacement);
-        if let Err(message) = result {
+        let (changes, result) = changes(&self.selected_hits().map(Hit::place).collect::<Vec<_>>(), &self.buffers, &search, &replacement);
+        if let Err((_, message)) = result {
             return jolt_editor::replacement::show_error(jolt_editor::replacement::ERROR_TITLE, message, window, cx);
         }
         self.remember(cx);
@@ -1815,7 +1750,7 @@ impl FindFiles {
         // The next usage shows once the document has the replacement.
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, cx| {
-                this.preview_usage = None;
+                this.preview.update(cx, |preview, _| preview.forget());
                 if !this.hits.is_empty() {
                     // Past the last row, `ScrollingUtil.ensureSelectionExists` selects the first.
                     this.select(if row < this.hits.len() { row } else { 0 }, cx);
@@ -1844,40 +1779,11 @@ impl FindFiles {
             return jolt_editor::replacement::show_error("Error", message, window, cx);
         }
         if self.hits.len() > 1 && self.files_count != "1" {
-            // FindBundle `find.replace.all.confirmation` (`.long.text` past 400 characters).
-            let message = if find.encode_utf16().count() < 400 && replacement.encode_utf16().count() < 400 {
-                format!("Replace {} occurrences of '{find}'\nacross {} files with '{replacement}'?", self.usages_count, self.files_count)
-            } else {
-                format!(
-                    "Replace {} occurrences of\n'{}'\n\nacross {} files with\n'{}'?",
-                    self.usages_count,
-                    jolt_ui::strings::shorten_text_with_ellipsis(&find, 400, 200),
-                    self.files_count,
-                    jolt_ui::strings::shorten_text_with_ellipsis(&replacement, 400, 200)
-                )
-            };
-            let options = jolt_ui::alert_dialog::AlertOptions {
-                title: "Replace All".into(),
-                message: message.into(),
-                // `MessageDialogBuilder.yesNo`: `find.replace.command` and `Messages.getCancelButton`.
-                options: vec!["Replace".into(), "Cancel".into()],
-                default: 0,
-                icon: jolt_ui::alert_dialog::AlertIcon::Question,
-                do_not_ask: None,
-                help: false,
-            };
             let this = cx.weak_entity();
-            let handle = window.window_handle();
-            jolt_ui::alert_dialog::AlertDialog::show(
-                options,
-                window,
-                move |choice, cx| {
-                    if choice == Some(0) {
-                        handle.update(cx, |_, _, cx| this.update(cx, |this, cx| this.do_replace_all(cx)).ok()).ok();
-                    }
-                },
-                cx,
-            );
+            let (usages, files) = (self.usages_count.to_string(), self.files_count.to_string());
+            confirm_replace_all(&usages, &find, &files, &replacement, window, cx, move |cx| {
+                this.update(cx, |this, cx| this.do_replace_all(cx)).ok();
+            });
             return;
         }
         self.do_replace_all(cx);
@@ -1894,7 +1800,8 @@ impl FindFiles {
             let found = search.clone();
             let hits =
                 cx.background_spawn(async move { scan(&root, &buffers, &open, &found, files, &mask, &AtomicBool::new(false)) }).await;
-            this.update(cx, |this, cx| cx.emit(FindEvent::Replace(this.changes(&hits, &search, &replacement).0, true))).ok();
+            let places: Vec<_> = hits.iter().map(Hit::place).collect();
+            this.update(cx, |this, cx| cx.emit(FindEvent::Replace(changes(&places, &this.buffers, &search, &replacement).0, true))).ok();
         }));
     }
 
@@ -2073,7 +1980,7 @@ impl FindFiles {
         }
         let stroke = &event.keystroke;
         // `MyEnterAction.update`: off in an editor, the preview's.
-        let in_preview = self.preview_editor.as_ref().is_some_and(|(_, editor)| editor.focus_handle(cx).is_focused(window));
+        let in_preview = self.preview.read(cx).is_focused(window, cx);
         let handled = match stroke.key.as_str() {
             // Escape is registered on the root pane and Enter (`MyEnterAction`) on the panel, for
             // whatever has the focus, such as a button; the text fields' come as actions
@@ -2117,6 +2024,11 @@ impl FindFiles {
         }
         let modifiers = &stroke.modifiers;
         let key = stroke.key.as_str();
+        // `ENTER_WITH_MODIFIERS`: Command on macOS, Control elsewhere.
+        if key == "enter" && modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1 {
+            self.open_in_find_window(window, cx);
+            return true;
+        }
         if modifiers.alt && modifiers.shift && !modifiers.control && !modifiers.platform {
             match key {
                 "enter" if self.replace => self.replace_all(window, cx),
@@ -2722,19 +2634,8 @@ impl Render for FindFiles {
         let width = Self::panel_width(window, cx);
         let header = self.render_header(width, window, cx);
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
-        if self.preview_outdated(cx) {
-            // Not while drawing: GPUI takes an entity read then as shown in this window, and the
-            // file's editor and the editor area belong to the frame's.
-            let panel = cx.weak_entity();
-            window.defer(cx, move |window, cx| {
-                panel
-                    .update(cx, |this, cx| {
-                        this.update_preview(window, cx);
-                        cx.notify();
-                    })
-                    .ok();
-            });
-        }
+        let replacement = self.preview_replacement(cx);
+        self.preview.update(cx, |preview, cx| preview.set_replacement(replacement, cx));
         // `DialogRootPane.validate` follows the content's minimum size.
         let minimum = self.minimum_size(self.has_results, window, cx);
         if minimum != self.minimum {
@@ -2870,7 +2771,13 @@ impl Render for FindFiles {
                 div().flex_none().self_start().mt(hint_top).line_height(metrics.line_height()).text_color(disabled).child(ok_hint_text()),
             )
             .child(div().w(px(gap)))
-            .child(held(div()).child(Button::new("find-open-window", "Open in Find Window").enabled(valid).unported()))
+            .child(
+                held(div()).child(
+                    Button::new("find-open-window", "Open in Find Window")
+                        .enabled(valid)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
+                ),
+            )
             .when_some(replace_all, |d, replace_all| {
                 // `myReplaceSelectedButton`, the root pane's default button in the replace state.
                 d.child(div().w(px(gap))).child(held(div()).child(replace_all)).child(div().w(px(gap))).child(
@@ -3028,7 +2935,7 @@ mod tests {
         let open = [root.join("a.txt")];
         let page = |scan: &mut FileScan, buffers: &Buffers, limit, merge, shown: &[Hit]| {
             let (mut hits, mut count) = (Vec::new(), 0);
-            scan.page(buffers, Some(&search), limit, merge, shown, &go, |rows, matches| {
+            scan.page(buffers, Some(&search), limit, merge, shown, &go, |rows, matches, _| {
                 hits.extend(rows);
                 count += matches;
             });

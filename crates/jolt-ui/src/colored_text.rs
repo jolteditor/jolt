@@ -37,15 +37,33 @@ pub struct Fragment {
     pub smaller: bool,
     /// `STYLE_SEARCH_MATCH`: a speed search's match, painted over its highlight in dark text.
     pub search_match: bool,
+    /// `STYLE_STRIKEOUT`.
+    pub strikeout: bool,
 }
 
 impl Fragment {
     pub fn new(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::NORMAL, color, underline: false, smaller: false, search_match: false }
+        Self {
+            text: text.into(),
+            weight: FontWeight::NORMAL,
+            color,
+            underline: false,
+            smaller: false,
+            search_match: false,
+            strikeout: false,
+        }
     }
 
     pub fn bold(text: impl Into<SharedString>, color: Hsla) -> Self {
-        Self { text: text.into(), weight: FontWeight::SEMIBOLD, color, underline: false, smaller: false, search_match: false }
+        Self {
+            text: text.into(),
+            weight: FontWeight::SEMIBOLD,
+            color,
+            underline: false,
+            smaller: false,
+            search_match: false,
+            strikeout: false,
+        }
     }
 
     /// SimpleTextAttributes.STYLE_SMALLER and UIUtil.getFontSize(SMALL).
@@ -64,6 +82,11 @@ impl Fragment {
 
     pub fn underline(mut self, underline: bool) -> Self {
         self.underline = underline;
+        self
+    }
+
+    pub fn strikeout(mut self, strikeout: bool) -> Self {
+        self.strikeout = strikeout;
         self
     }
 
@@ -93,6 +116,12 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
             let baseline = metrics.exact_ascent();
             div().absolute().left(px(x)).top(px(baseline + offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
+        // `EffectPainter2D.STRIKE_THROUGH`, not over a search match.
+        let strikeout = (fragment.strikeout && !fragment.search_match).then(|| {
+            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
+            let (offset, thickness) = metrics.strikeout(&theme.ui_font_family, theme.ui_font_size, window.scale_factor());
+            div().absolute().left(px(x)).top(px(metrics.exact_ascent() - offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
+        });
         row = row
             .child(
                 div()
@@ -109,7 +138,8 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
                     .text_color(fragment.color)
                     .child(fragment.text),
             )
-            .children(underline);
+            .children(underline)
+            .children(strikeout);
         x += width;
     }
     row

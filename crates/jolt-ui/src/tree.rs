@@ -312,13 +312,15 @@ pub struct Tree<T: TreeId> {
     always_focused: bool,
     /// `SmartExpander`: the only child of an expanded node expands too, and a collapsed node's
     /// expanded children collapse.
-    search_text: Option<Rc<dyn Fn(&T) -> String>>,
+    search_text: Option<Rc<dyn Fn(&T, &App) -> String>>,
     /// The speed search's popup while it shows (`TreeSpeedSearch`), and the matcher for the
     /// pattern last matched (`SpeedSearchComparator.getRecentSearchText`), which renderers mark.
     speed_search: Option<crate::speed_search::SearchPopup>,
     search_matcher: Option<(String, Rc<crate::name_matcher::MinusculeMatcher>)>,
     /// The viewport's height at the last paint, to tell whether a row shows.
     view_height: f32,
+    /// The row to bring to the middle once the view's height is known (`showRowCentered`).
+    center_row: Option<usize>,
     /// Where the speed search's popup was placed in the window, for an input method's candidate
     /// window.
     search_popup_origin: Point<Pixels>,
@@ -447,6 +449,7 @@ impl<T: TreeId> Tree<T> {
             speed_search: None,
             search_matcher: None,
             view_height: 0.,
+            center_row: None,
             search_popup_origin: Point::default(),
             actionable: None,
             single_click_dirs: false,
@@ -613,6 +616,11 @@ impl<T: TreeId> Tree<T> {
     }
 
     pub fn set_search_text(&mut self, text: impl Fn(&T) -> String + 'static) {
+        self.set_dynamic_search_text(move |id, _| text(id));
+    }
+
+    /// The same for texts that are read from the app's state.
+    pub fn set_dynamic_search_text(&mut self, text: impl Fn(&T, &App) -> String + 'static) {
         self.search_text = Some(Rc::new(text));
     }
 
@@ -634,10 +642,10 @@ impl<T: TreeId> Tree<T> {
     }
 
     /// `isMatchingElement`: the row's text (`getElementText`) matches the pattern.
-    fn row_matches(&mut self, index: usize, pattern: &str) -> bool {
+    fn row_matches(&mut self, index: usize, pattern: &str, cx: &App) -> bool {
         let Some(text) = self.search_text.clone() else { return false };
         let matcher = self.search_matcher(pattern);
-        matcher.matching_fragments(&text(&self.rows[index].id)).is_some()
+        matcher.matching_fragments(&text(&self.rows[index].id, cx)).is_some()
     }
 
     /// `TreeSpeedSearch.getSelectedIndex`: the first selected row (`getSelectionRows()[0]`).
@@ -646,37 +654,37 @@ impl<T: TreeId> Tree<T> {
     }
 
     /// `findElement`: the first match from the selected row down, then from the top to it.
-    fn find_element(&mut self, pattern: &str) -> Option<usize> {
+    fn find_element(&mut self, pattern: &str, cx: &App) -> Option<usize> {
         let pattern = pattern.trim().to_owned();
         let start = self.first_selected_index().unwrap_or(0);
-        (start..self.rows.len()).chain(0..start).find(|&index| self.row_matches(index, &pattern))
+        (start..self.rows.len()).chain(0..start).find(|&index| self.row_matches(index, &pattern, cx))
     }
 
     /// `findNextElement` and `findPreviousElement`: the next match past the selected row, round
     /// from the other end (`UISettings.cycleScrolling`, on by default), else the selected row if
     /// it matches.
-    fn find_next_element(&mut self, pattern: &str, down: bool) -> Option<usize> {
+    fn find_next_element(&mut self, pattern: &str, down: bool, cx: &App) -> Option<usize> {
         let pattern = pattern.trim().to_owned();
         let len = self.rows.len();
         let selected = self.first_selected_index();
         if down {
             let from = selected.map_or(0, |index| index + 1);
-            let found = (from..len).chain(0..len).find(|&index| self.row_matches(index, &pattern));
-            return found.or_else(|| selected.filter(|&index| self.row_matches(index, &pattern)));
+            let found = (from..len).chain(0..len).find(|&index| self.row_matches(index, &pattern, cx));
+            return found.or_else(|| selected.filter(|&index| self.row_matches(index, &pattern, cx)));
         }
         let selected = selected?;
-        let found = (0..selected).rev().chain((0..len).rev()).find(|&index| self.row_matches(index, &pattern));
-        found.or_else(|| Some(selected).filter(|&index| self.row_matches(index, &pattern)))
+        let found = (0..selected).rev().chain((0..len).rev()).find(|&index| self.row_matches(index, &pattern, cx));
+        found.or_else(|| Some(selected).filter(|&index| self.row_matches(index, &pattern, cx)))
     }
 
     /// `findFirstElement` and `findLastElement`.
-    fn find_edge_element(&mut self, pattern: &str, first: bool) -> Option<usize> {
+    fn find_edge_element(&mut self, pattern: &str, first: bool, cx: &App) -> Option<usize> {
         let pattern = pattern.trim().to_owned();
         let len = self.rows.len();
         if first {
-            (0..len).find(|&index| self.row_matches(index, &pattern))
+            (0..len).find(|&index| self.row_matches(index, &pattern, cx))
         } else {
-            (0..len).rev().find(|&index| self.row_matches(index, &pattern))
+            (0..len).rev().find(|&index| self.row_matches(index, &pattern, cx))
         }
     }
 
@@ -719,7 +727,7 @@ impl<T: TreeId> Tree<T> {
         }
         let first = self.speed_search.is_none();
         self.speed_search = Some(crate::speed_search::SearchPopup::new(initial));
-        let found = self.find_element(initial);
+        let found = self.find_element(initial, cx);
         self.update_search_selection(found, cx);
         if first {
             cx.on_blur(&self.focus_handle, window, |this, _, cx| this.hide_search(cx)).detach();
@@ -764,7 +772,7 @@ impl<T: TreeId> Tree<T> {
     /// key: `findElement`).
     fn search_text_changed(&mut self, cx: &mut Context<Self>) {
         let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().to_owned()) else { return };
-        let found = self.find_element(&text);
+        let found = self.find_element(&text, cx);
         self.update_search_selection(found, cx);
         self.start_search_blink(cx);
     }
@@ -818,10 +826,10 @@ impl<T: TreeId> Tree<T> {
         }
         let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().to_owned()) else { return cx.propagate() };
         let found = match action.id.as_ref() {
-            "EditorUp" | "FindPrevious" => self.find_next_element(&text, false),
-            "EditorDown" | "FindNext" => self.find_next_element(&text, true),
-            "EditorLineStart" => self.find_edge_element(&text, true),
-            "EditorLineEnd" => self.find_edge_element(&text, false),
+            "EditorUp" | "FindPrevious" => self.find_next_element(&text, false, cx),
+            "EditorDown" | "FindNext" => self.find_next_element(&text, true, cx),
+            "EditorLineStart" => self.find_edge_element(&text, true, cx),
+            "EditorLineEnd" => self.find_edge_element(&text, false, cx),
             _ => return cx.propagate(),
         };
         self.update_search_selection(found, cx);
@@ -1021,6 +1029,48 @@ impl<T: TreeId> Tree<T> {
         self.set_selected(id, true, cx);
     }
 
+    /// `TreeUtil.selectPath`: selects a node, in the middle of the view if none of it showed, else
+    /// with the row before and the one after it (`ScrollingUtil.ROW_PADDING`) in view.
+    pub fn select_path(&mut self, id: T, cx: &mut Context<Self>) {
+        self.set_selected(Some(id), false, cx);
+        let Some(index) = self.selected_index() else { return };
+        let row_height = f32::from(self.layout.row_height);
+        let handle = self.scroll_handle.0.borrow().base_handle.clone();
+        let (top, height) = (-f32::from(handle.offset().y), f32::from(handle.bounds().size.height));
+        let row_top = self.layout.inset_top + index as f32 * row_height;
+        let row_bottom = row_top + row_height;
+        if height <= 0. || row_bottom <= top || row_top >= top + height {
+            self.center_row = Some(index);
+        } else if row_top - row_height < top {
+            self.scroll_handle.scroll_to_item(index.saturating_sub(1), ScrollStrategy::Nearest);
+        } else {
+            self.scroll_handle.scroll_to_item((index + 1).min(self.rows.len() - 1), ScrollStrategy::Nearest);
+        }
+    }
+
+    /// `select_path` in a view that hasn't shown yet, which has no visible row.
+    pub fn select_path_centered(&mut self, id: T, cx: &mut Context<Self>) {
+        self.set_selected(Some(id), false, cx);
+        self.center_row = self.selected_index();
+        cx.notify();
+    }
+
+    /// `TreeUtil.showRowCentered`: scrolls to the rows from half a view's rows above the row, as many
+    /// as the view shows (`scrollRectToVisible`: no further than it takes).
+    fn show_centered(&mut self, index: usize) {
+        let base = self.scroll_handle.0.borrow().base_handle.clone();
+        let (row_height, inset) = (self.layout.row_height, self.layout.inset_top);
+        let last = self.rows.len().saturating_sub(1);
+        let scroll = -f32::from(base.offset().y);
+        let row_at = |y: f32| (((y - inset) / row_height).max(0.) as usize).min(last);
+        let visible = row_at(scroll + self.view_height) - row_at(scroll) + 1;
+        let top = index.saturating_sub((visible - 1) / 2);
+        let bottom = (index + visible - 1).saturating_sub((visible - 1) / 2).min(last);
+        let (top, bottom) = (inset + top as f32 * row_height, inset + (bottom + 1) as f32 * row_height);
+        let target = if top < scroll { top } else { scroll.max(bottom - self.view_height).min(top.max(scroll)) };
+        base.set_offset(gpui::point(base.offset().x, px(-target)));
+    }
+
     /// Selects a node, scrolling to it when asked: a click selects without scrolling
     /// (`BasicTreeUI.selectPathForEvent`; `Tree.onPathSelected` scrolls only sideways), so a row
     /// cut off at the view's edge stays where it is.
@@ -1183,10 +1233,10 @@ impl<T: TreeId> Tree<T> {
     fn search_navigate(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().to_owned()) else { return false };
         let found = match key {
-            "up" => self.find_next_element(&text, false),
-            "down" => self.find_next_element(&text, true),
-            "home" => self.find_edge_element(&text, true),
-            _ => self.find_edge_element(&text, false),
+            "up" => self.find_next_element(&text, false, cx),
+            "down" => self.find_next_element(&text, true, cx),
+            "home" => self.find_edge_element(&text, true, cx),
+            _ => self.find_edge_element(&text, false, cx),
         };
         self.update_search_selection(found, cx);
         true
@@ -1241,7 +1291,7 @@ impl<T: TreeId> Tree<T> {
             && !self.popup
             && let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().trim().to_owned())
         {
-            let matching: Vec<usize> = (0..self.rows.len()).filter(|&index| self.row_matches(index, &text)).collect();
+            let matching: Vec<usize> = (0..self.rows.len()).filter(|&index| self.row_matches(index, &text, cx)).collect();
             if matching.is_empty() {
                 return;
             }
@@ -1249,10 +1299,10 @@ impl<T: TreeId> Tree<T> {
             if selected == matching {
                 let anchor = self.anchor.clone();
                 self.set_selected(anchor, false, cx);
-                let found = self.find_element(&text);
+                let found = self.find_element(&text, cx);
                 self.update_search_selection(found, cx);
             } else {
-                let current = self.find_element(&text).unwrap_or(matching[0]);
+                let current = self.find_element(&text, cx).unwrap_or(matching[0]);
                 let ids: Vec<T> = matching.iter().map(|&index| self.rows[index].id.clone()).collect();
                 let lead = ids[ids.len() - 1].clone();
                 self.also_selected = ids.into_iter().filter(|id| *id != lead).collect();
@@ -1806,9 +1856,15 @@ impl<T: TreeId> Tree<T> {
             .child(
                 canvas(
                     move |bounds, _, cx| {
-                        this.update(cx, |tree, _| {
+                        this.update(cx, |tree, cx| {
                             tree.origin = bounds.origin;
                             tree.view_height = f32::from(bounds.size.height);
+                            if tree.view_height > 0.
+                                && let Some(index) = tree.center_row.take()
+                            {
+                                tree.show_centered(index);
+                                cx.notify();
+                            }
                             tree.view_right = Some(bounds.right() - bar_room);
                         })
                         .ok();

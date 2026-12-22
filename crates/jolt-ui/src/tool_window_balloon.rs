@@ -38,6 +38,8 @@ pub enum MessageType {
 #[derive(Clone)]
 pub struct BalloonLink {
     pub text: SharedString,
+    /// Plain text after it, as its shortcut.
+    pub suffix: SharedString,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
@@ -58,6 +60,9 @@ const SHADOW_SIZE: f32 = 24.;
 /// `ScreenUtil.moveToFit`'s padding inside the window (`BalloonPopupBuilderImpl`'s container
 /// insets).
 const FIT_PADDING: f32 = 2.;
+/// The icon's size, and `(int)(JLabel.getIconTextGap() * 1.5)`.
+const ICON_SIZE: f32 = 16.;
+const ICON_GAP: f32 = 6.;
 /// `BalloonImpl.getUpdatedBounds`: the pointer at most this far below the balloon's top.
 const MAX_POINTER_OFFSET: i32 = 20;
 /// `IdeTooltipManager`: text wider than this share of the window wraps.
@@ -70,6 +75,7 @@ const CLICK_GUARD: Duration = Duration::from_millis(100);
 
 struct Shown {
     text: SharedString,
+    icon: Option<SharedString>,
     kind: MessageType,
     links: Vec<BalloonLink>,
     /// The point the pointer's tip touches, in the window.
@@ -95,10 +101,24 @@ pub struct ToolWindowBalloon {
 impl ToolWindowBalloon {
     /// Shows `text` (a newline breaks the line) pointing at `target`, replacing the one showing.
     pub fn show(&mut self, text: SharedString, kind: MessageType, links: Vec<BalloonLink>, target: Point<Pixels>, cx: &mut Context<Self>) {
+        self.show_with_icon(None, text, kind, links, target, cx);
+    }
+
+    /// The same with an icon before the text (`ToolWindowBalloonShowOptions.icon`).
+    pub fn show_with_icon(
+        &mut self,
+        icon: Option<SharedString>,
+        text: SharedString,
+        kind: MessageType,
+        links: Vec<BalloonLink>,
+        target: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         self.generation += 1;
         let generation = self.generation;
         self.shown = Some(Shown {
             text,
+            icon,
             kind,
             links,
             target,
@@ -264,14 +284,19 @@ impl Render for ToolWindowBalloon {
         let space = measure(" ");
         let links_y = text_height;
         if !link_sizes.is_empty() {
-            let width: f32 = link_sizes.iter().map(|(width, _)| width + space).sum();
+            let suffixes: f32 = shown.links.iter().map(|link| measure(&link.suffix)).sum();
+            let width: f32 = link_sizes.iter().map(|(width, _)| width + space).sum::<f32>() + suffixes;
             text_width = text_width.max(width);
             text_height += metrics.height as f32;
         }
         let text_width = text_width.ceil();
+        // `createHtmlTextBalloonBuilder`: the icon at the top left, the text after one and a half of
+        // a label's icon gaps.
+        let icon_room = if shown.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
+        let text_height = if shown.icon.is_some() { text_height.max(ICON_SIZE) } else { text_height };
 
         // The content rectangle, the pointer's room on the left.
-        let width = POINTER_LENGTH + BORDER_LEFT + PADDING_X + text_width + PADDING_X + BORDER_RIGHT;
+        let width = POINTER_LENGTH + BORDER_LEFT + PADDING_X + icon_room + text_width + PADDING_X + BORDER_RIGHT;
         let height = BORDER_TOP + PADDING_Y + text_height + PADDING_Y + BORDER_BOTTOM;
         let (tx, ty) = (f32::from(shown.target.x), f32::from(shown.target.y));
         // `getUpdatedBounds` for `AT_RIGHT`: the tip half the height down, at most 20.
@@ -310,7 +335,8 @@ impl Render for ToolWindowBalloon {
         let origin = point(px(x - SHADOW_SIZE), px(y - SHADOW_SIZE));
         *shown.shape.borrow_mut() = Some(gpui::Bounds::new(point(px(x), px(y)), gpui::size(px(width), px(height))));
 
-        let text_x = POINTER_LENGTH + BORDER_LEFT + PADDING_X;
+        let icon_x = POINTER_LENGTH + BORDER_LEFT + PADDING_X;
+        let text_x = icon_x + icon_room;
         let text_y = BORDER_TOP + PADDING_Y;
         let mut content =
             div().absolute().left(px(SHADOW_SIZE + text_x)).top(px(SHADOW_SIZE + text_y)).w(px(text_width)).h(px(text_height));
@@ -318,6 +344,10 @@ impl Render for ToolWindowBalloon {
             content = row.render(content, &metrics, size, &code_style, cx);
         }
 
+        let icon = shown
+            .icon
+            .clone()
+            .map(|icon| div().absolute().left(px(SHADOW_SIZE + icon_x)).top(px(SHADOW_SIZE + text_y)).child(crate::icon(icon)));
         let mut link_x = 0.;
         for (index, (link, (link_width, _))) in shown.links.iter().zip(&link_sizes).enumerate() {
             let run = link.run.clone();
@@ -329,7 +359,21 @@ impl Render for ToolWindowBalloon {
                     run(window, cx);
                 }),
             ));
-            link_x += link_width + space;
+            link_x += link_width;
+            if !link.suffix.is_empty() {
+                content = content.child(
+                    div()
+                        .absolute()
+                        .left(px(link_x))
+                        .top(px(links_y))
+                        .text_size(size)
+                        .line_height(metrics.line_height())
+                        .text_color(foreground)
+                        .child(link.suffix.clone()),
+                );
+                link_x += measure(&link.suffix);
+            }
+            link_x += space;
         }
 
         let shape_layer = canvas(
@@ -352,9 +396,18 @@ impl Render for ToolWindowBalloon {
         .absolute()
         .size_full();
 
-        gpui::deferred(gpui::anchored().position(origin).child(
-            div().relative().w(px(component_width)).h(px(component_height)).opacity(shown.opacity).child(shape_layer).child(content),
-        ))
+        gpui::deferred(
+            gpui::anchored().position(origin).child(
+                div()
+                    .relative()
+                    .w(px(component_width))
+                    .h(px(component_height))
+                    .opacity(shown.opacity)
+                    .child(shape_layer)
+                    .children(icon)
+                    .child(content),
+            ),
+        )
         .with_priority(1)
         .into_any_element()
     }

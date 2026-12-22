@@ -13,6 +13,7 @@ tempfile = "3"
 chrono.workspace = true
 gpui.workspace = true
 jolt-editor.workspace = true
+jolt-syntax.workspace = true
 jolt-diff.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true

@@ -995,3 +995,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   narrow editor they run over the history button and the text has no room.
 - **Jolt:** `SearchTextArea` in `crates/jolt-ui/src/search_text_area.rs` does the same.
 - **Fork:** keep a least width for the text, and move the options into the More popup.
+
+### Groups in the Find tool window have no preview
+
+- **IntelliJ:** `UsageViewImpl.updateOnSelectionChanged` previews only the lead result. A file or
+  folder shows "Select item to preview", and several selected results show one of them.
+- **Jolt:** `update_preview` in `crates/jolt-workbench/src/usage_view.rs` does the same.
+- **Fork:** highlight all of a file's results when the file, or several of them, are selected, as the
+  Find in Files popup does.
+
+### Replace All stays enabled with every result excluded
+
+- **IntelliJ:** `ReplaceInProjectManager.addReplaceActions` enables Replace All while there is any
+  result, and then does nothing if all are excluded.
+- **Jolt:** `buttons` in `crates/jolt-workbench/src/usage_view.rs` does the same.
+- **Fork:** disable it.

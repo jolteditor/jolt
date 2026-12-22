@@ -266,6 +266,10 @@ pub struct EditorArea {
 
 /// What the editor area asks of the window it is in.
 pub enum EditorAreaEvent {
+    /// A file's text changed, in the editor given.
+    DocumentChanged(PathBuf, Entity<Editor>, jolt_editor::DocumentChange),
+    /// Find in Files' "Open in Find Window": the search to show there.
+    ShowUsages(crate::find_files::FindRequest),
     Saved,
     /// An operation here changed the repository (a commit from a change marker's popup): the Git
     /// views read it again.
@@ -1955,21 +1959,8 @@ impl EditorArea {
     /// Shows the popup, searching in the folder of `context`, the file or folder it is asked for on
     /// outside an editor (`FindInProjectUtil.setDirectoryName`), or in the project.
     pub(crate) fn find_in(&mut self, context: Option<PathBuf>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::find_files::{FindEvent, FindFiles};
-
-        let open: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(|t| match &t.content {
-                TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
-                _ => None,
-            })
-            .collect();
         let directory = context.and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) });
-        let documents = self.cached_documents(cx);
-        let area = cx.weak_entity();
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
-        let viewed = (self.history.recent.clone(), current.map(|tab| tab.path.clone()));
         let mut model = self.find_model.clone();
         let text = current.and_then(|tab| match &tab.content {
             TabContent::Editor(editor) => editor.read(cx).text_to_find(directory.is_none(), model.options.regex, cx),
@@ -1981,6 +1972,29 @@ impl EditorArea {
         if let Some((query, replacement)) = text {
             model.set_text(query, replacement.filter(|_| replace));
         }
+        self.show_find(model, replace, window, cx);
+    }
+
+    /// The popup for a search that was shown in the Find tool window (`StringUsageTarget.showSettings`).
+    pub(crate) fn find_again(&mut self, request: &crate::find_files::FindRequest, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_find(request.model.clone(), request.replace, window, cx);
+    }
+
+    fn show_find(&mut self, model: crate::find_files::FindModel, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::find_files::{FindEvent, FindFiles};
+
+        let open: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|t| match &t.content {
+                TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
+                _ => None,
+            })
+            .collect();
+        let documents = self.cached_documents(cx);
+        let area = cx.weak_entity();
+        let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
+        let viewed = (self.history.recent.clone(), current.map(|tab| tab.path.clone()));
         // `showUI`: a popup that shows already (it is pinned) takes the search.
         if let Some((popup, _)) = &self.find_files {
             popup.update(cx, |popup, cx| popup.init_by_model(&model, replace, cx));
@@ -2011,6 +2025,11 @@ impl EditorArea {
                     }
                 }
                 FindEvent::Mode(_) => {}
+                FindEvent::ShowUsages(request) => {
+                    // The editor has the focus until the Find tool window takes it.
+                    this.focus_active(window, cx);
+                    cx.emit(EditorAreaEvent::ShowUsages(request.clone()));
+                }
                 FindEvent::Close => this.focus_active(window, cx),
                 // `navigateToSelectedUsage`: the first usage navigated to, the others highlighted in
                 // their editors in turn (`highlightInEditor`), each instead of the one before.
