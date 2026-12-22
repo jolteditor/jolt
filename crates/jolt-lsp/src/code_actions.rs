@@ -28,6 +28,8 @@ const MAX_INTENTIONS: usize = 15;
 pub struct Action {
     pub title: String,
     action: CodeAction,
+    /// What it fixes, if that is a problem that a check of the saved files found.
+    pub solves: Option<Diagnostic>,
 }
 
 /// A change of an action, in the order to make them.
@@ -54,21 +56,65 @@ impl Client {
         diagnostic: &Highlighting<Diagnostic>,
     ) -> Option<impl Future<Output = Vec<Action>> + Send + use<>> {
         self.action_kinds()?.is_none_or(|kinds| kinds.iter().any(is_quick_fix)).then_some(())?;
-        let text = self.text(path)?;
-        let range = lsp_range(&text, &diagnostic.range);
-        let context = CodeActionContext {
-            diagnostics: vec![Diagnostic { range, ..diagnostic.info.clone() }],
-            only: Some(vec![CodeActionKind::QUICKFIX]),
-            trigger_kind: Some(CodeActionTriggerKind::AUTOMATIC),
+        let range = lsp_range(&self.text(path)?, &diagnostic.range);
+        let ask = |range: lsp_types::Range| {
+            let context = CodeActionContext {
+                diagnostics: vec![Diagnostic { range, ..diagnostic.info.clone() }],
+                only: Some(vec![CodeActionKind::QUICKFIX]),
+                trigger_kind: Some(CodeActionTriggerKind::AUTOMATIC),
+            };
+            self.code_actions(path, range, context)
         };
-        let found = self.code_actions(path, range, context)?;
-        // Not where the server last said it is.
-        let moved = to_range(&text, diagnostic.info.range).as_ref() != Some(&diagnostic.range);
-        let client = self.clone();
+        let found = ask(range)?;
+        // rust-analyzer looks for the check's own suggestions where the problem was in the saved text.
+        let place = diagnostic.info.range;
+        let suggested = (diagnostic.is_of_saved_text && place != range).then(|| ask(place)).flatten();
+        let (client, is_of_saved_text, problem) = (self.clone(), diagnostic.is_of_saved_text, diagnostic.info.clone());
         Some(async move {
-            let found = found.await;
-            offered(found, |action| !client.may_be_outdated(action, moved), MAX_QUICK_FIXES)
+            let mut found = found.await;
+            if let Some(suggested) = suggested {
+                found.retain(|action| !client.is_for_saved_text(action));
+                found.extend(suggested.await.into_iter().filter(|action| client.is_for_saved_text(action)));
+            }
+            let current = |action| match action {
+                // One at another problem's place in the saved text.
+                action if client.is_for_saved_text(&action) && !is_of_saved_text => None,
+                CodeActionOrCommand::CodeAction(action) if client.is_for_saved_text(&action.clone().into()) => {
+                    Some(client.for_current_text(action)?.into())
+                }
+                action => Some(action),
+            };
+            let mut offered = offered(found.into_iter().filter_map(current).collect(), |_| true, MAX_QUICK_FIXES);
+            offered.iter_mut().for_each(|action| action.solves = is_of_saved_text.then(|| problem.clone()));
+            offered
         })
+    }
+
+    /// Whether an action is a suggestion of a check of the saved files, which the server hands on as it
+    /// is: with an edit for that text, so without a version.
+    fn is_for_saved_text(&self, action: &CodeActionOrCommand) -> bool {
+        let CodeActionOrCommand::CodeAction(CodeAction { edit: Some(edit), .. }) = action else { return false };
+        let Ok(changes) = file_changes(edit.clone()) else { return false };
+        !self.saved_text_sources().is_empty() && changes.iter().any(|change| matches!(change, FileChange::Edit { version: None, .. }))
+    }
+
+    /// Moves such a suggestion to where its text is now, unless that has changed.
+    fn for_current_text(&self, action: CodeAction) -> Option<CodeAction> {
+        let changes = file_changes(action.edit?).ok()?.into_iter().map(|change| match change {
+            FileChange::Edit { path, version: None, edits } => {
+                let uri = path_to_uri(&path).ok()?;
+                // One that isn't open has its saved text.
+                let (version, edits) = match self.with_document(&path, |document| (document.version, document.current_edits(&edits))) {
+                    Some((version, edits)) => (Some(version), edits?),
+                    None => (None, edits),
+                };
+                let text_document = OptionalVersionedTextDocumentIdentifier { uri, version };
+                Some(TextDocumentEdit { text_document, edits: edits.into_iter().map(OneOf::Left).collect() })
+            }
+            _ => None,
+        });
+        let document_changes = Some(DocumentChanges::Edits(changes.collect::<Option<_>>()?));
+        Some(CodeAction { edit: Some(WorkspaceEdit { document_changes, ..WorkspaceEdit::default() }), ..action })
     }
 
     /// Asks for what else can be done with the characters `range` of an open file.
@@ -79,18 +125,6 @@ impl Client {
         let found = self.code_actions(path, lsp_range(&text, &range), context)?;
         // Quick fixes come with their problems.
         Some(async move { offered(found.await, |action| !action.kind.as_ref().is_some_and(is_quick_fix), MAX_INTENTIONS) })
-    }
-
-    /// Whether an action has an edit that says no version, for a text that may be another by now.
-    ///
-    /// rust-analyzer hands on the compiler's suggestions this way, with their places in the files as
-    /// last saved. IntelliJ makes such edits all the same, in the wrong place.
-    fn may_be_outdated(&self, action: &CodeAction, problem_moved: bool) -> bool {
-        let Some(Ok(changes)) = action.edit.clone().map(file_changes) else { return false };
-        changes.iter().any(|change| match change {
-            FileChange::Edit { path, version: None, .. } => problem_moved || self.is_unsaved(path),
-            _ => false,
-        })
     }
 
     fn code_actions(
@@ -181,7 +215,7 @@ fn offered(found: CodeActionResponse, wanted: impl Fn(&CodeAction) -> bool, most
     actions.sort_by_key(|action| action.is_preferred != Some(true));
     // rust-analyzer has titles with code of several lines.
     let title = |action: &CodeAction| action.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    actions.into_iter().map(|action| Action { title: title(&action), action }).take(most).collect()
+    actions.into_iter().map(|action| Action { title: title(&action), action, solves: None }).take(most).collect()
 }
 
 /// The changes of a server's edit, or why they can't be made.

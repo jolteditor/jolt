@@ -1168,14 +1168,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   `crates/jolt-ui/src/highlight_hover_popup.rs`.
 - **Fork:** keep it.
 
-### A compiler's suggestion can change the wrong place
+### The compiler's problems and suggestions are at outdated places
 
-- **IntelliJ:** makes any edit a server offers (`LspIntentionAction.isAvailable`). rust-analyzer passes
-  on the compiler's suggestions with their places in the files as last saved, without a text version. After
-  unsaved changes above, one is offered at another problem and changes the text there.
-- **Jolt:** already changed: such edits aren't offered while a file they change is unsaved or their
-  problem has moved, `may_be_outdated` in `crates/jolt-lsp/src/code_actions.rs`.
-- **Fork:** keep it; or move the edits along with the text since the last save.
+- **IntelliJ:** takes every place a server sends for one in the current text (`LspPublishDiagnosticsCache`,
+  `LspIntentionAction`). rust-analyzer passes on what `cargo check` said about the saved files, also
+  after unsaved edits and labelled with the current version. So underlines jump to old lines, and a
+  suggestion can be offered at another problem and change the text there.
+- **Jolt:** already changed: a plugin names the sources of such problems (`saved-text-sources`), and
+  `checked_text.rs` in `jolt-lsp` moves them and their suggestions along with the edits since.
+- **Fork:** keep it.
 
 ### Context actions are sorted by name
 

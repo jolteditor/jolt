@@ -55,6 +55,11 @@ world language-plugin {
     // Whether its documentation starts with the symbol's path, if it has one, and its signature, as
     // code blocks of their own.
     documentation-has-path: bool,
+    // The `source`s of its diagnostics that come from checking the files on the disk, so that their
+    // places are of the text last saved.
+    saved-text-sources: list<string>,
+    // What the token of the progress of such a check starts with, if the server reports it.
+    check-progress: option<string>,
   }
 
   // Where a language server comes from. Jolt asks the user before it installs or downloads one.

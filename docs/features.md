@@ -1021,14 +1021,18 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     changed meanwhile. A file's changes are one undo step.
 - **Differs, on purpose:**
   - Actions keep the server's order, where IntelliJ sorts them by name.
-  - The compiler's own suggestions are left out while the file has unsaved changes: they would change
-    the wrong place (see `docs/fork-candidates.md`).
+  - The compiler's problems and suggestions are for the files as last saved. Jolt moves both along with
+    unsaved edits, and leaves out a suggestion only if the text it replaces has changed (see
+    `docs/fork-candidates.md`).
+  - A fix takes its problem away at once, where the compiler would only after a save; undo brings it back.
   - A failure shows a hint; IntelliJ does nothing.
 - **Missing:**
   - The light bulb in the editor and the preview beside the list ("Press F1 to toggle preview").
   - Renaming and deleting files, snippets (placeholders to fill in after a fix).
   - Undoing a change of several files at once; undo doesn't remove a new file.
   - Files changed without a tab stay unsaved until Save All, as with Replace in Files.
+  - New compiler problems before a save: `cargo check` reads the files on the disk.
+  - A compiler's suggestion whose old place is past the end of the shortened text.
   - An action's submenu (settings of an intention, assigning a shortcut), actions for the whole file.
 - **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
   against the reference with the same made-up fixes: the same places, sizes and pixels but for text

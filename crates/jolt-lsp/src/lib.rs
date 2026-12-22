@@ -5,6 +5,7 @@
 //! It has no gpui dependency and does its reading and writing on threads of its own, so all of
 //! [`Client`] can be called from the UI thread.
 
+mod checked_text;
 mod client;
 mod code_actions;
 mod documentation;

@@ -9,7 +9,7 @@ use jolt_lsp::types::{self, DiagnosticSeverity, DiagnosticTag, NumberOrString};
 use jolt_ui::notification_balloon::escape_html;
 
 /// `createAnnotation`.
-pub(crate) fn editor_diagnostic(Highlighting { range, info }: Highlighting<types::Diagnostic>) -> Diagnostic {
+pub(crate) fn editor_diagnostic(Highlighting { range, info, .. }: Highlighting<types::Diagnostic>) -> Diagnostic {
     // `getHighlightSeverity`.
     let severity = match info.severity {
         Some(DiagnosticSeverity::ERROR) => Severity::Error,
@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     fn of(json: serde_json::Value) -> Diagnostic {
-        editor_diagnostic(Highlighting { range: 1..2, info: serde_json::from_value(json).unwrap() })
+        editor_diagnostic(Highlighting { range: 1..2, info: serde_json::from_value(json).unwrap(), is_of_saved_text: false })
     }
 
     #[test]

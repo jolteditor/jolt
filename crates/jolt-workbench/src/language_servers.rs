@@ -182,8 +182,10 @@ impl LanguageServers {
                 if let Some(editor) = editors.cached_editor(&path) {
                     running.client.open(&path, language_id(&path).as_str(), editor.read(cx).document().rope());
                     // Such as one restored after a crash.
-                    if unsaved.contains(&path) {
-                        running.client.mark_unsaved(&path);
+                    if unsaved.contains(&path)
+                        && let Some(saved) = std::fs::read(&path).ok().and_then(|bytes| jolt_editor::document::decode(&bytes))
+                    {
+                        running.client.set_saved_text(&path, saved.rope().clone());
                     }
                     running.open.insert(path);
                 }
@@ -302,7 +304,9 @@ impl LanguageServers {
     fn run_action(&mut self, run: usize, action: Action, path: &Path, version: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(running) = self.running.iter().find(|running| running.run == run) else { return };
         let (client, title, path) = (running.client.clone(), action.title.clone(), path.to_owned());
+        let solves = action.solves.clone();
         let resolved = client.resolve_action(action);
+        let fixing = client.clone();
         cx.spawn_in(window, async move |this, cx| {
             let resolved = resolved.await;
             let applied = this.update_in(cx, |this, window, cx| {
@@ -310,7 +314,12 @@ impl LanguageServers {
                 if this.version(&path) != version {
                     return Err("the text has changed meanwhile".to_owned());
                 }
+                let before = fixing.text(&path);
+                let changes_text = !changes.is_empty();
                 this.make_changes(run, changes, window, cx)?;
+                if let (true, Some(problem), Some(before)) = (changes_text, solves, before) {
+                    fixing.problem_solved(&path, problem, before);
+                }
                 Ok(command)
             });
             let result = match applied {
@@ -416,6 +425,8 @@ impl LanguageServers {
             roots: vec![self.root.clone()],
             initialization_options: options,
             documentation_has_path: server.server.documentation_has_path,
+            saved_text_sources: server.server.saved_text_sources.clone(),
+            check_progress: server.server.check_progress.clone(),
         };
         self.last_run += 1;
         let (run, events) = (self.last_run, self.events.clone());
@@ -612,8 +623,13 @@ impl LanguageServers {
     pub fn document_reloaded(&self, path: &Path, cx: &App) {
         let Some(editor) = self.editors.read(cx).cached_editor(path) else { return };
         let text = editor.read(cx).text();
+        let unsaved = self.editors.read(cx).unsaved_paths().iter().any(|unsaved| unsaved == path);
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.change(path, 0..usize::MAX, &text);
+            // Unless it is a recovered one, it comes from the disk.
+            if !unsaved {
+                running.client.set_saved_text(path, editor.read(cx).document().rope().clone());
+            }
         }
     }
 

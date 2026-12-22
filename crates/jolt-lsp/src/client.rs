@@ -67,6 +67,11 @@ pub struct ServerConfig {
     pub initialization_options: Option<Value>,
     /// See `Documentation::split_path`.
     pub documentation_has_path: bool,
+    /// The `source`s of diagnostics that come from a check of the saved files: their places, and those
+    /// of their fixes, are of the text last saved.
+    pub saved_text_sources: Vec<String>,
+    /// What the token of the progress of such a check starts with, if the server reports it.
+    pub check_progress: Option<String>,
 }
 
 /// `TextRangeAndMarkupContent`: what a server says about a part of a file.
@@ -263,7 +268,7 @@ impl Client {
         let mut shared = self.lock();
         let kind = shared.sync_kind();
         let Some(document) = shared.documents.get_mut(path) else { return };
-        let mut change = document.change(range, text);
+        let (mut change, undid_fix) = document.change(range, text);
         if kind == TextDocumentSyncKind::FULL {
             change = TextDocumentContentChangeEvent { range: None, range_length: None, text: document.text.to_string() };
         }
@@ -272,6 +277,10 @@ impl Client {
             let params = DidChangeTextDocumentParams { text_document, content_changes: vec![change] };
             shared.notify::<notification::DidChangeTextDocument>(params);
         }
+        drop(shared);
+        if undid_fix {
+            self.emit(Event::Diagnostics(path.to_path_buf()));
+        }
     }
 
     /// Tells the server that an open file was saved (`didSave`), if it asked for that.
@@ -279,7 +288,7 @@ impl Client {
         let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
         if let Some(document) = shared.documents.get_mut(path) {
-            document.saved_version = Some(document.version);
+            document.saved();
         }
         let (Some(include_text), Some(document)) = (shared.save_includes_text(), shared.documents.get(path)) else { return };
         let text = include_text.then(|| document.text.to_string());
@@ -298,7 +307,7 @@ impl Client {
 
     /// An open file's diagnostics, at offsets in its current text.
     pub fn diagnostics(&self, path: &Path) -> Vec<Highlighting<Diagnostic>> {
-        self.lock().documents.get(path).map(|document| document.diagnostics.clone()).unwrap_or_default()
+        self.lock().documents.get(path).map(OpenDocument::unsolved).unwrap_or_default()
     }
 
     /// Asks for the documentation of what is at `offset` in an open file (`textDocument/hover`), if
@@ -344,16 +353,28 @@ impl Client {
         self.lock().documents.get(path).map(|document| document.version)
     }
 
-    /// Whether an open file has changed since it was last saved.
-    pub(crate) fn is_unsaved(&self, path: &Path) -> bool {
-        self.lock().documents.get(path).is_some_and(|document| Some(document.version) != document.saved_version)
+    /// A fix has changed files, of which `path` had the text `before`. If its problem is of a check of the saved files, it
+    /// is gone with that, or else it would stay until the next save.
+    pub fn problem_solved(&self, path: &Path, problem: Diagnostic, before: Rope) {
+        if let Some(document) = self.lock().documents.get_mut(path) {
+            document.solved(problem, before);
+        }
+        self.emit(Event::Diagnostics(path.to_path_buf()));
     }
 
-    /// Tells that an open file's text isn't the file's on disk, which a server may have read.
-    pub fn mark_unsaved(&self, path: &Path) {
+    /// Tells what an open file has on the disk, where it isn't what was opened or last saved.
+    pub fn set_saved_text(&self, path: &Path, text: Rope) {
         if let Some(document) = self.lock().documents.get_mut(path) {
-            document.saved_version = None;
+            document.set_saved_text(text);
         }
+    }
+
+    pub(crate) fn with_document<T>(&self, path: &Path, read: impl FnOnce(&OpenDocument) -> T) -> Option<T> {
+        self.lock().documents.get(path).map(read)
+    }
+
+    pub(crate) fn saved_text_sources(&self) -> &[String] {
+        &self.0.config.saved_text_sources
     }
 
     /// Tells the server whether its edit was made, or why not.
@@ -599,8 +620,12 @@ impl Client {
             notification::PublishDiagnostics::METHOD => self.parsed(params, |params: PublishDiagnosticsParams| {
                 let Some(path) = uri_to_path(&params.uri) else { return };
                 let mut shared = self.lock();
+                let check = self.0.config.check_progress.as_deref();
+                let checking = check.is_some_and(|check| shared.progress.keys().any(|token| token.starts_with(check)));
                 let document = shared.documents.get_mut(&path);
-                let taken = document.is_some_and(|document| document.diagnostics_received(params.version, params.diagnostics));
+                let taken = document.is_some_and(|document| {
+                    document.diagnostics_received(params.version, params.diagnostics, self.saved_text_sources(), checking)
+                });
                 drop(shared);
                 if taken {
                     self.emit(Event::Diagnostics(path));
@@ -659,8 +684,15 @@ impl Client {
             Some(progress) => drop(shared.progress.insert(token.clone(), (params.token, progress.clone()))),
             None => drop(shared.progress.remove(&token)),
         }
+        let check = self.0.config.check_progress.as_deref();
+        let is_check = |token: &str| check.is_some_and(|check| token.starts_with(check));
+        let mut changed = Vec::new();
+        if progress.is_none() && is_check(&token) && !shared.progress.keys().any(|token| is_check(token)) {
+            changed.extend(shared.documents.iter_mut().filter_map(|(path, document)| document.check_ended().then(|| path.clone())));
+        }
         drop(shared);
         self.emit(Event::Progress(token, progress));
+        changed.into_iter().for_each(|path| self.emit(Event::Diagnostics(path)));
     }
 }
 
@@ -889,6 +921,8 @@ mod tests {
             roots: vec!["/project".into()],
             initialization_options: None,
             documentation_has_path: false,
+            saved_text_sources: vec!["rustc".into()],
+            check_progress: Some("check/".into()),
         };
         let connection =
             Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
@@ -928,47 +962,67 @@ mod tests {
     }
 
     #[test]
-    fn fixes_for_an_older_text_are_left_out() {
+    fn fixes_for_the_saved_text_follow_edits() {
         let (client, mut server) = start();
         server.initialize(json!({"textDocumentSync": 2, "codeActionProvider": {"codeActionKinds": ["quickfix"], "resolveProvider": true}}));
         let path = Path::new("/project/a.rs");
         client.open(path, "rust", &Rope::from_str("ab cd"));
         server.read();
         assert!(client.intentions(path, 0..0).is_none());
-        let range = json!({"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 5}});
-        let publish = |server: &mut Server, range: &Value| {
-            let params = json!({"uri": "file:///project/a.rs", "diagnostics": [{"range": range, "message": "m"}]});
+        let range = |start: u32| json!({"start": {"line": 0, "character": start}, "end": {"line": 0, "character": start + 2}});
+        let publish = |server: &mut Server, source: &str, start: u32| {
+            let diagnostics = json!([{"range": range(start), "source": source, "message": "m"}]);
+            let params = json!({"uri": "file:///project/a.rs", "diagnostics": diagnostics});
             server.write(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params}));
             assert_eq!(server.event(), Event::Diagnostics(path.into()));
         };
-        publish(&mut server, &range);
-        let ask = |server: &mut Server| {
-            let found = client.quick_fixes(path, &client.diagnostics(path)[0]).unwrap();
+        // The check's suggestion is for "cd" where it was saved, and the other one is the server's own.
+        let answer = |server: &mut Server, saved: Option<u32>| {
             let request = server.read();
             assert_eq!(request["params"]["context"]["only"], json!(["quickfix"]));
-            let edits = json!([{"range": range, "newText": ""}]);
-            let versioned = json!([{"textDocument": {"uri": "file:///project/a.rs", "version": client.version(path)}, "edits": edits}]);
-            let result = json!([
-                {"title": "compiler", "edit": {"changes": {"file:///project/a.rs": edits}}},
-                {"title": "versioned", "edit": {"documentChanges": versioned}},
-                {"title": "resolved later", "data": 1},
-            ]);
-            server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
-            (block_on(found).into_iter().map(|action| action.title).collect::<Vec<_>>(), request["params"]["range"].clone())
+            let start = request["params"]["range"]["start"]["character"].as_u64().unwrap() as u32;
+            let mut found = vec![json!({"title": format!("own at {start}"), "data": 1})];
+            if saved == Some(start) {
+                let edits = json!({"file:///project/a.rs": [{"range": range(start), "newText": "x"}]});
+                found.push(json!({"title": "suggested", "edit": {"changes": edits}}));
+            }
+            server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": found}));
         };
-        assert_eq!(ask(&mut server).0, ["compiler", "versioned", "resolved later"]);
+        let ask = |server: &mut Server, saved: u32, requests: usize| {
+            let found = client.quick_fixes(path, &client.diagnostics(path)[0]).unwrap();
+            (0..requests).for_each(|_| answer(server, Some(saved)));
+            let place = |action: crate::Action| {
+                let title = action.title.clone();
+                let Ok((changes, None)) = block_on(client.resolve_action(action)) else { panic!("{title}") };
+                let [crate::FileChange::Edit { version, edits, .. }] = &changes[..] else { panic!("{changes:?}") };
+                assert_eq!(*version, client.version(path));
+                edits[0].range.start.character
+            };
+            let (suggested, own): (Vec<_>, Vec<_>) = block_on(found).into_iter().partition(|action| action.title == "suggested");
+            (own.into_iter().map(|action| action.title).collect::<Vec<_>>(), suggested.into_iter().map(place).collect::<Vec<_>>())
+        };
+        publish(&mut server, "rustc", 3);
+        assert_eq!(ask(&mut server, 3, 1), (vec!["own at 3".into()], vec![3]));
+        // An unsaved edit before it, and the same problem sent again.
         client.change(path, 0..0, "x");
         server.read();
-        let moved = json!({"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 6}});
-        assert_eq!(ask(&mut server), (vec!["versioned".into(), "resolved later".into()], moved.clone()));
-        // Saved, but the compiler hasn't looked at it yet.
+        publish(&mut server, "rustc", 3);
+        assert_eq!(ask(&mut server, 3, 2), (vec!["own at 4".into()], vec![4]));
+        // Its text is no longer the same.
+        client.change(path, 5..5, "y");
+        server.read();
+        assert_eq!(ask(&mut server, 3, 2), (vec!["own at 4".into()], vec![]));
+        client.change(path, 5..6, "");
+        server.read();
+        // Saved, before and after the new check.
         client.save(path);
         server.read();
-        assert_eq!(ask(&mut server).0, ["versioned", "resolved later"]);
-        publish(&mut server, &moved);
-        assert_eq!(ask(&mut server).0.len(), 3);
-        client.mark_unsaved(path);
-        assert_eq!(ask(&mut server).0.len(), 2);
+        assert_eq!(ask(&mut server, 3, 2), (vec!["own at 4".into()], vec![4]));
+        publish(&mut server, "rustc", 4);
+        assert_eq!(ask(&mut server, 4, 1), (vec!["own at 4".into()], vec![4]));
+        // Another problem doesn't get the suggestion.
+        publish(&mut server, "server", 4);
+        assert_eq!(ask(&mut server, 4, 1), (vec!["own at 4".into()], vec![]));
     }
 
     #[test]
@@ -1161,8 +1215,15 @@ mod tests {
     fn a_program_that_does_not_exist() {
         let (sender, events) = mpsc::channel();
         let command = ServerCommand { program: "/no/such/server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
-        let config =
-            ServerConfig { name: "test".into(), command, roots: Vec::new(), initialization_options: None, documentation_has_path: false };
+        let config = ServerConfig {
+            name: "test".into(),
+            command,
+            roots: Vec::new(),
+            initialization_options: None,
+            documentation_has_path: false,
+            saved_text_sources: Vec::new(),
+            check_progress: None,
+        };
         let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
         assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
     }

@@ -30,6 +30,8 @@ fn errors_come_and_go() {
         roots: vec![root],
         initialization_options: None,
         documentation_has_path: true,
+        saved_text_sources: vec!["rustc".into()],
+        check_progress: Some("rust-analyzer/flycheck/".into()),
     };
     let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
     let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {

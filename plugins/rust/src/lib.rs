@@ -66,6 +66,9 @@ impl Guest for Rust {
             name: RUST_ANALYZER.into(),
             file_patterns: vec!["*.rs".into()],
             documentation_has_path: true,
+            // `cargo check` and `cargo clippy`.
+            saved_text_sources: vec!["rustc".into(), "clippy".into()],
+            check_progress: Some("rust-analyzer/flycheck/".into()),
         }]
     }
 
