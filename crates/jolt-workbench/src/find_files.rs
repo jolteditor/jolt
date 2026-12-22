@@ -1863,7 +1863,16 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
     let minimum = popup.read(cx).minimum_size(true, parent, cx);
     popup.update(cx, |popup, _| popup.minimum = minimum);
     let (display, mut bounds) = match jolt_settings::window_state::restore(&popup.read(cx).root, SERVICE_KEY, parent, cx) {
-        Some((display, bounds)) => (Some(display), bounds),
+        Some((display, mut bounds)) => {
+            // On macOS a size below the minimum gives way to the one `showUI` made the window:
+            // `Window.setMinimumSize` compares `getSize`, the saved size (`MacDirtySizeHack`), but
+            // grows from `getHeight`, the window's own.
+            if cfg!(target_os = "macos") && (bounds.size.width < px(minimum.width) || bounds.size.height < px(minimum.height)) {
+                let shown = gpui::size(preferred.width + LOADING_ICON_ROOM, preferred.height * 2.);
+                bounds.size = bounds.size.max(&shown.map(px));
+            }
+            (Some(display), bounds)
+        }
         None => {
             let size = gpui::size(((preferred.width + LOADING_ICON_ROOM) * 1.15).trunc(), (preferred.height * 2. * 1.5).trunc());
             let frame = parent.bounds();

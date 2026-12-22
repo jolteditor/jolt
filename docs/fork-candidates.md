@@ -892,3 +892,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   own graph only.
 - **Jolt** computes it the same way (`log_graph::recommended_width`) and keeps the NaN's 0.
 - **Fork** could clamp the variance at 0, or lay the subjects out by the widest row in view.
+
+### A dialog saved below its minimum size reopens much larger on macOS
+
+- **IntelliJ:** Find in Files shrunk to its smallest (309 tall) reopens as Replace in Files at 630, not
+  at Replace's minimum. `FindPopupPanel.showUI` first makes the window twice its preferred height.
+  While it shows, `DialogWrapperPeerImpl`'s `MacDirtySizeHack` has `getSize` return the saved size, but
+  `getHeight` still returns the window's. `Window.setMinimumSize` finds the first too small and
+  grows from the second, which replaces the saved size.
+- **Jolt:** `find_files::show` opens such a window at `showUI`'s size on macOS.
+- **Fork:** open it at its minimum size.

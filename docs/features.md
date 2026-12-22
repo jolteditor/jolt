@@ -614,8 +614,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Moving, every edge and corner, the cursors and remembering across a restart, in Jolt with
     simulated drags. Not checked: a real mouse (the display was locked), Windows (not compiled),
     Linux (only `jolt-ui` compiled).
-  - Differs: Replace in Files opened after a Find window at its smallest is as small as it can be;
-    IntelliJ makes it 630 tall.
+  - Replace in Files opened after a Find window at its smallest: 630 tall, as in IntelliJ on macOS.
   - The Scope scope: its controls, a name cut off, an icon in the box; its list at the top, at the
     end, searched, with nothing found, and the module's list.
   - Not checked: the lists' shadow and order on screen (the display was locked).
