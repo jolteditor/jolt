@@ -71,7 +71,7 @@ impl Workbench {
                     tool.on_stripe = false;
                 }
             }
-            UsageViewsEvent::NothingFound(request) => self.nothing_found(request.clone(), cx),
+            UsageViewsEvent::Notify { request, nothing, skipped } => self.notify_by_find_balloon(request.clone(), *nothing, *skipped, cx),
             UsageViewsEvent::View(view, event) => self.usage_view_event(view.clone(), event.clone(), window, cx),
         }
         cx.notify();
@@ -141,34 +141,55 @@ impl Workbench {
             UsageViewEvent::Replace(changes) => {
                 self.editors.update(cx, |editors, cx| editors.replace_in_files(&changes, window, cx));
             }
-            UsageViewEvent::Found | UsageViewEvent::Finished(_) | UsageViewEvent::Done => {}
+            UsageViewEvent::Found | UsageViewEvent::Finished(..) | UsageViewEvent::Done => {}
         }
     }
 
-    /// `SearchForUsagesRunnable.endSearchForUsages` without a usage: a balloon at the Find button
-    /// says so, with a link to the search's popup.
-    fn nothing_found(&mut self, request: FindRequest, cx: &mut Context<Self>) {
-        let (button, more) = {
-            let bounds = self.stripe_bounds.borrow();
-            (bounds.get(layout::FIND).copied(), bounds.get(MORE_TOOL_WINDOWS).copied())
+    /// `SearchForUsagesRunnable.endSearchForUsages` and `notifyByFindBalloon`: a balloon at the Find
+    /// button says that there is no usage, with a link to the search's popup, and that some were
+    /// left out, with a link to a search that takes them.
+    fn notify_by_find_balloon(&mut self, request: FindRequest, nothing: bool, skipped: bool, cx: &mut Context<Self>) {
+        let (mut text, mut links) = (String::new(), Vec::new());
+        if nothing {
+            text = format!("{}\n{}", request.search_text(cx), message(USAGES, "search.result.nothing.in.0", &[&request.scope], cx));
+            let action = if request.replace { "ReplaceInPath" } else { "FindInPath" };
+            let suffix = ActionShortcuts::text(action, cx).map(|shortcut| format!("\u{a0}({shortcut})")).unwrap_or_default();
+            let editors = self.editors.downgrade();
+            let request = request.clone();
+            links.push(BalloonLink {
+                prefix: Default::default(),
+                text: message(USAGES, "link.display.name.find.options", &[], cx),
+                suffix: suffix.into(),
+                run: std::rc::Rc::new(move |window, cx| {
+                    editors.update(cx, |editors, cx| editors.find_again(&request, window, cx)).ok();
+                }),
+            });
+        }
+        if skipped {
+            let views = self.usage_views.downgrade();
+            links.push(BalloonLink {
+                prefix: format!("{} ", message(USAGES, "message.occurrences.in.project.configuration.files.are.skipped", &[], cx)).into(),
+                text: message(USAGES, "message.include.them", &[], cx),
+                suffix: Default::default(),
+                run: std::rc::Rc::new(move |_, cx| {
+                    let mut request = request.clone();
+                    request.project_files = true;
+                    let new_tab = crate::find_files::opens_new_tab(cx);
+                    views.update(cx, |views, cx| views.find(request, new_tab, cx)).ok();
+                }),
+            });
+        }
+        let bounds = self.stripe_bounds.clone();
+        // The Find button, which may only just have come to the stripe, or else More's.
+        let target = move || {
+            let bounds = bounds.borrow();
+            let button = bounds.get(layout::FIND).or_else(|| bounds.get(MORE_TOOL_WINDOWS))?;
+            Some(gpui::point(button.right(), button.top() + px((f32::from(button.size.height) as i32 / 2) as f32)))
         };
-        let Some(button) = button.or(more) else { return };
-        let text = format!("{}\n{}", request.search_text(cx), message(USAGES, "search.result.nothing.in.0", &[&request.scope], cx));
-        let action = if request.replace { "ReplaceInPath" } else { "FindInPath" };
-        let suffix = ActionShortcuts::text(action, cx).map(|shortcut| format!("\u{a0}({shortcut})")).unwrap_or_default();
-        let editors = self.editors.downgrade();
-        let link = BalloonLink {
-            text: message(USAGES, "link.display.name.find.options", &[], cx),
-            suffix: suffix.into(),
-            run: std::rc::Rc::new(move |window, cx| {
-                editors.update(cx, |editors, cx| editors.find_again(&request, window, cx)).ok();
-            }),
-        };
-        let point = gpui::point(button.right(), button.top() + px((f32::from(button.size.height) as i32 / 2) as f32));
         self.tool_window_balloon.update(cx, |balloon, cx| {
             // `AllIcons.Actions.Find`.
             let icon = Some("expui/general/search.svg".into());
-            balloon.show_with_icon(icon, text.into(), MessageType::Info, vec![link], point, cx)
+            balloon.show_with_icon(icon, text.into(), MessageType::Info, links, std::rc::Rc::new(target), cx)
         });
     }
 

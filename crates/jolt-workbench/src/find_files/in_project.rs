@@ -39,6 +39,8 @@ pub(crate) struct FindRequest {
     pub(super) mask: String,
     /// Whether many results are asked about (`UsageLimitUtil`): not those of one file.
     pub(crate) asks: bool,
+    /// `FindModel.isSearchInProjectFiles`: the project's configuration files too.
+    pub(crate) project_files: bool,
 }
 
 fn message(key: &str, args: &[&str], cx: &App) -> String {
@@ -65,6 +67,8 @@ impl FindRequest {
             search,
             mask: String::new(),
             asks: false,
+            // `findAll` doesn't go through `FileScanner`.
+            project_files: true,
         }
     }
 
@@ -136,9 +140,13 @@ impl FindRequest {
         format!("{found} in {}", self.scope)
     }
 
-    /// Searches the scope, giving `report` each file's usages.
-    pub fn run(&self, open: &[PathBuf], buffers: &Buffers, cancel: &AtomicBool, mut report: impl FnMut(Vec<Usage>)) {
+    /// Searches the scope, giving `report` each file's usages. Tells whether there are more in the
+    /// project's configuration files, which were left out.
+    pub fn run(&self, open: &[PathBuf], buffers: &Buffers, cancel: &AtomicBool, mut report: impl FnMut(Vec<Usage>)) -> bool {
         let mut scan = FileScan::new(&self.folder, &self.project, open, self.files.clone(), &self.mask);
+        if !self.project_files {
+            scan = scan.without_project_files();
+        }
         scan.page(buffers, self.search.as_deref(), usize::MAX, false, &[], cancel, |hits, _, doc| {
             let mut usages: Vec<_> = hits
                 .into_iter()
@@ -163,6 +171,7 @@ impl FindRequest {
             }
             report(usages);
         });
+        scan.finds_in_skipped(buffers, self.search.as_deref(), cancel)
     }
 }
 

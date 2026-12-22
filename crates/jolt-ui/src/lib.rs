@@ -22,6 +22,7 @@ pub mod date_picker;
 pub mod dialog;
 pub mod drag_image;
 pub mod editor_notification_panel;
+pub mod elements_chooser;
 pub mod expandable_items;
 pub mod field_extensions;
 pub mod filter_component;

@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE, TEXT_BORDER};
+use jolt_ui::icons::nodes;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::CellPainter;
 use jolt_ui::{ActiveTheme, FontMetrics};
@@ -156,11 +157,24 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     let text_width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
     let project = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let (container, location) = match file.path.parent().map(|parent| (parent.strip_prefix(root), parent)) {
+    // `SymbolPresentationUtil.getFilePathPresentation`: a folder shows its own path.
+    let shown = if file.folder { Some(file.path.as_path()) } else { file.path.parent() };
+    let (container, location) = match shown.map(|folder| (folder.strip_prefix(root), folder)) {
+        Some((Ok(_), folder)) if file.folder && folder == root => (user_home_relative(folder), Some(project)),
         Some((Ok(folder), _)) if folder.as_os_str().is_empty() => (".".to_owned(), Some(project)),
         Some((Ok(folder), _)) => (folder.display().to_string(), Some(project)),
         Some((Err(_), parent)) => (user_home_relative(parent), None),
         None => (String::new(), None),
+    };
+    let icon = match file.folder {
+        false => crate::project_view::file_icon(&file.name),
+        true if file.path == root => nodes::MODULE,
+        true => nodes::FOLDER,
+    };
+    // `presentableTextFgColor`, the file status's; a selected row's text keeps the list's.
+    let name_color = match crate::commit_view::FileStatuses::of(&file.path, cx) {
+        Some(status) if !selected && !file.folder => crate::commit_view::status_color(status, theme),
+        _ => foreground,
     };
     let name_width = text_width(&file.name);
     let location_width = location.as_deref().map_or(0., &text_width);
@@ -170,8 +184,8 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
     let content = 2. * LCR_GAP + 2. * content_inset(cx) + 2. * ICON_SIZE + name_width + text_width(&container);
     let matches = if selected { file.fragments.clone() } else { Vec::new() };
     let left = vec![
-        Part::Icon(crate::project_view::file_icon(&file.name).into(), false),
-        Part::Text(Fragment::new(file.name.clone(), foreground), matches),
+        Part::Icon(icon.into(), false),
+        Part::Text(Fragment::new(file.name.clone(), name_color), matches),
         Part::Text(Fragment::new(container, gray), Vec::new()),
     ];
     let mut right = Vec::new();

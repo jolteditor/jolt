@@ -618,10 +618,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 #### Search Everywhere
 
 - **Works:**
-  - Files, Actions and Text, and All with the first two; the search runs in the background and
+  - Files, Actions and Text, and All with them all, text matches last; the search runs in the background and
     keeps the old results until the new ones come. A spinning icon in the field shows it runs
     (`HintHelper.setSearchInProgress`).
-  - Files: names, folders before them, a line (`name:12`), several selected and opened at once.
+  - Files: names, folders before them, a line (`name:12`), several selected and opened at once. Names
+    are in their Git status's color.
+  - Folders come after the files; opening one selects it in the Project tool window.
+  - Filter: the file types on Files (kept for the project), the sources on All (kept for the app).
+    All, None, Invert, several rows at once, resizing. "Reset filter" when it hides every result.
+  - The project's configuration files (`.idea`, `*.iml`) are found by name in All Places only, and
+    never by their text.
   - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
   - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled, Open in
     Find Window.
@@ -638,7 +644,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     mouse selects and scrolls.
 - **Missing:**
   - Classes and Symbols (through LSP) return nothing.
-  - Filter, Assign Shortcut, and Open in Find Window on the other tabs (marked).
+  - Assign Shortcut, Filter on Classes and Symbols, and Open in Find Window on Files and All (marked).
+  - Open in Find Window on Text should list the results in a tab "Matches for 'x' in [Text]"; it runs
+    Find in Files' search instead.
+  - Folders without any file in them aren't found.
+  - The Filter list has no "Auto-detected by content", and one type for each language Jolt highlights.
   - The preview's right-click menu (IntelliJ's has only a disabled Cut and Paste), and the
     highlighting of the brace at its caret, which no editor has.
   - A file is previewed whole; where IntelliJ has a structure view for the language, it highlights
@@ -651,13 +661,15 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Files and actions come in one page.
 - **Checked** (against the reference build): the header, field, rows, info row and empty texts on
   the All, Files, Actions and Text tabs, dark; the scope list and its place. The preview on Files
-  and Text, dark, and with its divider at the top, light; its button hovered.
+  and Text, dark, and with its divider at the top, light; its button hovered. The Filter popup, dark
+  and light: rows, selection, hover, buttons, its place, its smallest size, and what closes it.
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search
     ends. Jolt has no index, so listing a folder of millions of files takes seconds.
   - The file icons, as elsewhere.
-- **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
+- **Not checked:** the Filter popup's shadow on screen, dragging the popup by its header with a real
+  mouse, the light theme and the
   history list against the reference, tooltips' texts and places.
 
 #### Go to Line
@@ -851,16 +863,18 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Tabs: close, close others (Alt click too), close all, pin, next and previous.
   - Replace: Replace All, which asks when it changes several files, and Replace for the selected ones.
   - Results follow edits. More than 1000 results ask first. Nothing found shows a balloon.
+  - Results in the project's configuration files (`.idea`, `*.iml`, `*.ipr`, `*.iws`) are left out, and
+    a balloon offers to include them. Find in Files leaves them out too.
 - **Missing:**
   - Export to Text File, Recent Find Usages, grouping by File Structure, Help.
-  - The balloon about skipped project configuration files, with Include them, and the note on files
-    too large to search.
+  - The balloon's note on files too large to search.
   - Progress in the status bar and on the tab, and "Occurrence N of M" and the count of replaced
     results there.
   - A middle or Shift click on the header doesn't hide the tool window.
 - **Checked against IntelliJ:**
   - Dark and light: the header, one and two tabs, toolbar, tree, struck-out results, preview, the
     replace buttons and the nothing found balloon.
+  - Dark: the balloon about configuration files, alone and under nothing found.
   - Dark: the find bar's results, the toolbar's tooltips (texts' widths and places), the Group By
     popup's place on screen.
   - By entries: the tree's menu, the tab's menu and Group By.

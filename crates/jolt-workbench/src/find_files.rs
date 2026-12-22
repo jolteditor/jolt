@@ -459,6 +459,8 @@ fn scopes(
 struct FileScan {
     files: Files,
     paths: Arc<Vec<PathBuf>>,
+    /// The project's configuration files left out of them (`FileScanner`'s `skipProjectFile`).
+    skipped: Vec<PathBuf>,
     /// The scope's files, those the file mask leaves out too, and their names once needed.
     /// `project` is the folder the names are relative to.
     scope: Arc<Vec<PathBuf>>,
@@ -496,6 +498,7 @@ impl FileScan {
         Self {
             files,
             paths: Arc::new(paths),
+            skipped: Vec::new(),
             scope: Arc::new(all),
             names: Default::default(),
             project: project.to_owned(),
@@ -505,6 +508,31 @@ impl FileScan {
             checked: 0,
             matching: Default::default(),
         }
+    }
+
+    /// The scan without the project's configuration files (`FindModel.isSearchInProjectFiles` off).
+    fn without_project_files(mut self) -> Self {
+        let paths = std::mem::take(&mut self.paths);
+        let paths = Arc::unwrap_or_clone(paths).into_iter();
+        let (skipped, paths) = paths.partition(|path| crate::file_type::is_project_or_workspace_file(path));
+        (self.skipped, self.paths) = (skipped, Arc::new(paths));
+        self
+    }
+
+    /// Whether there is a match in the files left out (`projectFileUsagesFound`).
+    fn finds_in_skipped(self, buffers: &Buffers, search: Option<&Search>, cancel: &AtomicBool) -> bool {
+        let mut found = false;
+        let mut scan = Self {
+            paths: Arc::new(self.skipped),
+            skipped: Vec::new(),
+            next: 0,
+            taken: 0,
+            checked: 0,
+            matching: Default::default(),
+            ..self
+        };
+        scan.page(buffers, search, 1, false, &[], cancel, |_, _, _| found = true);
+        found
     }
 
     /// Goes on to the next file with a match, looking at many at once.
@@ -685,8 +713,15 @@ fn scan(
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
-    FileScan::new(root, root, open, files, mask)
-        .page(buffers, Some(search), usize::MAX, false, &[], cancel, |rows, _, _| hits.extend(rows));
+    FileScan::new(root, root, open, files, mask).without_project_files().page(
+        buffers,
+        Some(search),
+        usize::MAX,
+        false,
+        &[],
+        cancel,
+        |rows, _, _| hits.extend(rows),
+    );
     let first = hits.first().map(|hit: &Hit| hit.path.clone());
     hits.sort_by(|a, b| compare_rows(a, b, first.as_ref()));
     hits
@@ -1219,7 +1254,7 @@ impl FindFiles {
         self.status = SEARCHING.into();
         let (files, open, mask) = (self.searched_files(cx), self.open.clone(), self.file_mask(cx));
         let project = self.root.clone();
-        let scan = move || (FileScan::new(&root, &project, &open, files, &mask), search);
+        let scan = move || (FileScan::new(&root, &project, &open, files, &mask).without_project_files(), search);
         self.run_pass(scan, false, cx);
     }
 
@@ -1544,6 +1579,7 @@ impl FindFiles {
             search: Search::new(self.field.read(cx).text(), self.options).and_then(Result::ok).map(Arc::new),
             mask: self.file_mask(cx),
             asks: true,
+            project_files: false,
         }));
     }
 

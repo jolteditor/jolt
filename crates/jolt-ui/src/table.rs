@@ -480,6 +480,12 @@ impl Table {
         self.fixed_first = Some(width + 2. * CELL_INSET + 2.);
     }
 
+    /// A first column of a set width (`TableColumn.setMinWidth` and `setMaxWidth`), the second
+    /// taking the rest.
+    pub fn set_first_column_width(&mut self, width: f32) {
+        self.fixed_first = Some(width);
+    }
+
     /// JTextField cell editors retain focus when the enclosing row is selected.
     pub fn editable(&mut self) {
         self.editable = true;

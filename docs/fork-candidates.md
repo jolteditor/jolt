@@ -1058,3 +1058,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   on the caret, which goes to the usage's end.
 - **Jolt:** `WHOLE_FILE` in `crates/jolt-workbench/src/usage_preview.rs`.
 - **Fork:** show the file's start, or where its editor was last, with nothing highlighted.
+
+### Search Everywhere's Filter can't be used from the keyboard
+
+- **IntelliJ:** `ShowFilterAction.showPopup` makes the popup unfocusable, so the chooser's keys (Space,
+  Home, speed search) never work in it. Its buttons are in a `FlowLayout` in a row of fixed height:
+  narrower than 254, Invert wraps to a second row that is cut off.
+- **Jolt:** `FilterPopup` in `crates/jolt-workbench/src/search_everywhere/filter.rs`.
+- **Fork:** let the popup take the focus, and make the row as tall as its buttons need.

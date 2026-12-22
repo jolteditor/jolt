@@ -29,8 +29,9 @@ pub(crate) enum UsageViewsEvent {
     Show(bool),
     /// The last tab closed: the tool window goes.
     Hide,
-    /// Nothing was found.
-    NothingFound(FindRequest),
+    /// A search has something to say in a balloon: that it found nothing, or that it left out usages
+    /// in the project's configuration files, or both.
+    Notify { request: FindRequest, nothing: bool, skipped: bool },
     /// A view's own event, for the frame.
     View(Entity<UsageView>, UsageViewEvent),
 }
@@ -82,11 +83,16 @@ impl UsageViews {
                 }
                 cx.emit(UsageViewsEvent::Show(false));
             }
-            UsageViewEvent::Finished(0) => {
+            UsageViewEvent::Finished(0, skipped) => {
                 self.starting.retain(|(tab, _)| tab.view != view);
-                cx.emit(UsageViewsEvent::NothingFound(view.read(cx).request().clone()));
+                cx.emit(UsageViewsEvent::Notify { request: view.read(cx).request().clone(), nothing: true, skipped: *skipped });
             }
-            UsageViewEvent::Finished(_) => cx.emit(UsageViewsEvent::Show(true)),
+            UsageViewEvent::Finished(_, skipped) => {
+                cx.emit(UsageViewsEvent::Show(true));
+                if *skipped {
+                    cx.emit(UsageViewsEvent::Notify { request: view.read(cx).request().clone(), nothing: false, skipped: true });
+                }
+            }
             UsageViewEvent::Done => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.view == view) {
                     self.close(index, cx);

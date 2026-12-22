@@ -79,8 +79,9 @@ const MERGE_SAME_LINE: &str = "MergeSameLineUsages";
 pub(crate) enum UsageViewEvent {
     /// The first usages of a search are in.
     Found,
-    /// The search ended, with this many usages found.
-    Finished(usize),
+    /// The search ended, with this many usages found, and whether there are more in the project's
+    /// configuration files (`searchIncludingProjectFileUsages`).
+    Finished(usize, bool),
     /// More than the limit: go on? (`UsageLimitUtil.showTooManyUsagesWarning`), see
     /// [`UsageView::go_on`].
     TooMany,
@@ -220,7 +221,7 @@ impl UsageView {
                     if sender.send_blocking(usages).is_err() {
                         cancel.store(true, Ordering::Relaxed);
                     }
-                });
+                })
             });
             let (mut count, mut asked) = (0, !asks);
             while let Ok(mut usages) = found.recv().await {
@@ -256,8 +257,8 @@ impl UsageView {
                 cx.background_executor().timer(UPDATE_INTERVAL.max(started.elapsed())).await;
             }
             drop(found);
-            search.await;
-            this.update(cx, |this, cx| this.search_finished(count, cx)).ok();
+            let skipped = search.await;
+            this.update(cx, |this, cx| this.search_finished(count, skipped, cx)).ok();
         }));
     }
 
@@ -295,7 +296,7 @@ impl UsageView {
     }
 
     /// `searchFinished`: the first usage selected unless the user has selected another node.
-    fn search_finished(&mut self, count: usize, cx: &mut Context<Self>) {
+    fn search_finished(&mut self, count: usize, skipped: bool, cx: &mut Context<Self>) {
         self.searching = false;
         self.job = None;
         if count > 0 {
@@ -312,7 +313,7 @@ impl UsageView {
                 }
             }
         }
-        cx.emit(UsageViewEvent::Finished(count));
+        cx.emit(UsageViewEvent::Finished(count, skipped));
         cx.notify();
     }
 

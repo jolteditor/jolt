@@ -177,6 +177,11 @@ pub(crate) struct FindModel {
 }
 
 impl FindModel {
+    /// The same text, searched for as it is, in files of any name.
+    pub fn plain(&self) -> Self {
+        Self { options: SearchOptions::default(), file_mask: None, ..self.clone() }
+    }
+
     /// `initModelBySetings`.
     pub fn new(cx: &App) -> Self {
         let settings = FilesSettings::get(cx);

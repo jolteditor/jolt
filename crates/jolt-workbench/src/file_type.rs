@@ -1,0 +1,195 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/ide/util/gotoByName/LanguageRef.kt (FileTypeRef)
+// - platform/lang-impl/src/com/intellij/ide/util/gotoByName/FileTypeComparator.java
+// - platform/platform-impl/src/com/intellij/openapi/fileTypes/impl/FileTypeManagerImpl.java (a file's type)
+
+//! The file types Jolt knows (`FileTypeManager`), by the names of their files, with their icons.
+//! The names are IntelliJ's for the types its plugins register; the languages it leaves to TextMate
+//! bundles are types of their own here.
+
+use std::path::Path;
+
+use jolt_ui::icons::{file_types, nodes};
+
+/// `FileType`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FileType {
+    /// `getName`, which settings store.
+    pub name: &'static str,
+    /// `getDisplayName`.
+    pub display_name: &'static str,
+    pub icon: &'static str,
+    binary: bool,
+    /// The files' extensions and whole names, in lowercase.
+    extensions: &'static [&'static str],
+    file_names: &'static [&'static str],
+}
+
+const fn text(name: &'static str, icon: &'static str, extensions: &'static [&'static str]) -> FileType {
+    FileType { name, display_name: name, icon, binary: false, extensions, file_names: &[] }
+}
+
+impl FileType {
+    const fn shown_as(mut self, display_name: &'static str) -> Self {
+        self.display_name = display_name;
+        self
+    }
+
+    const fn file_names(mut self, file_names: &'static [&'static str]) -> Self {
+        self.file_names = file_names;
+        self
+    }
+
+    const fn binary(mut self) -> Self {
+        self.binary = true;
+        self
+    }
+}
+
+/// `GotoFileModel.DIRECTORY_FILE_TYPE_REF`: what the search for files takes folders for.
+pub(crate) static DIRECTORY: FileType = text("Directory", nodes::FOLDER, &[]);
+/// `PlainTextFileType`, also the type of a file of no other whose content is text.
+static PLAIN_TEXT: FileType = text("PLAIN_TEXT", file_types::TEXT, &["txt", "lock"]).shown_as("Plain text");
+/// `UnknownFileType`.
+static UNKNOWN: FileType = text("UNKNOWN", file_types::ANY_TYPE, &[]).shown_as("Unknown").binary();
+
+static TYPES: [FileType; 27] = [
+    text("AnalysisIgnore", file_types::IGNORED, &[]).file_names(&[".analysisignore"]),
+    text("C", file_types::TEXT, &["c", "h"]),
+    text("C#", file_types::TEXT, &["cs"]),
+    text("C++", file_types::TEXT, &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl"]),
+    text("CSS", file_types::CSS, &["css"]),
+    text("GitIgnore file", file_types::IGNORED, &[]).shown_as(".gitignore (GitIgnore)").file_names(&[".gitignore"]),
+    text("Go", file_types::TEXT, &["go"]),
+    text("HTML", file_types::HTML, &["html", "htm", "xhtml"]),
+    text("IgnoreLang file", file_types::IGNORED, &[]).shown_as(".ignore (IgnoreLang)").file_names(&[".ignore", ".dockerignore"]),
+    text("JAVA", file_types::JAVA, &["java"]).shown_as("Java"),
+    text("JavaScript", file_types::JAVASCRIPT, &["js", "mjs", "cjs", "jsx"]),
+    text("JSON", file_types::JSON, &["json", "jsonc", "webmanifest"]).file_names(&[".prettierrc", ".eslintrc", ".babelrc"]),
+    text("Markdown", file_types::MARKDOWN, &["md", "markdown"]),
+    text("PHP", file_types::TEXT, &["php", "phtml"]),
+    text("Properties", file_types::PROPERTIES, &["properties"]),
+    text("Python", file_types::TEXT, &["py", "pyi", "pyw"]),
+    text("Ruby", file_types::TEXT, &["rb", "rake", "gemspec"]).file_names(&["gemfile", "rakefile", "podfile"]),
+    text("Rust", file_types::TEXT, &["rs"]),
+    text("Shell Script", file_types::SHELL, &["sh", "bash", "zsh"]).file_names(&[
+        ".bashrc",
+        ".bash_profile",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+    ]),
+    text("SVG", file_types::IMAGE, &["svg"]).shown_as("Scalable Vector Graphics"),
+    text("TOML", file_types::TOML, &["toml"]).file_names(&["cargo.lock", "poetry.lock", "uv.lock"]),
+    text("TypeScript", file_types::TYPESCRIPT, &["ts", "mts", "cts"]),
+    text("TypeScript JSX", file_types::TYPESCRIPT, &["tsx"]),
+    text("XML", file_types::XML, &["xml"]),
+    text("YAML", file_types::YAML, &["yml", "yaml"]),
+    text("ARCHIVE", file_types::ARCHIVE, &["zip", "jar", "gz", "tar"]).shown_as("Archive").binary(),
+    text("Image", file_types::IMAGE, &["png", "jpg", "jpeg", "gif", "ico"]).binary(),
+];
+
+/// `FileSearchEverywhereContributor.getAllFileTypes`: folders, then every type as
+/// `FileTypeComparator` orders them: text before binary, by name, the unknown one last.
+pub(crate) fn all() -> Vec<&'static FileType> {
+    let mut types: Vec<_> = TYPES.iter().chain([&PLAIN_TEXT]).collect();
+    types.sort_by_key(|file_type| (file_type.binary, file_type.name.to_lowercase()));
+    types.insert(0, &DIRECTORY);
+    types.push(&UNKNOWN);
+    types
+}
+
+/// The type of files with this name.
+fn of_name(name: &str) -> Option<&'static FileType> {
+    let name = name.to_lowercase();
+    if let Some(found) = TYPES.iter().find(|file_type| file_type.file_names.contains(&name.as_str())) {
+        return Some(found);
+    }
+    match name.rsplit_once('.') {
+        Some((_, extension)) => TYPES.iter().chain([&PLAIN_TEXT]).find(|file_type| file_type.extensions.contains(&extension)),
+        // Files without an extension mostly are text.
+        None => Some(&PLAIN_TEXT),
+    }
+}
+
+/// A file's type: by its name, or for a name without a known type by its content (`FileTypeManagerImpl`
+/// detects plain text in files of unknown type).
+pub(crate) fn of_file(path: &Path) -> &'static FileType {
+    let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    of_name(&name).unwrap_or_else(|| if holds_text(path) { &PLAIN_TEXT } else { &UNKNOWN })
+}
+
+fn holds_text(path: &Path) -> bool {
+    let mut head = [0u8; 1024];
+    let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut head)).unwrap_or(0);
+    // A character cut off at the end of the sample still counts as text.
+    let utf8 = match std::str::from_utf8(&head[..read]) {
+        Ok(_) => true,
+        Err(error) => error.error_len().is_none(),
+    };
+    read > 0 && !head[..read].contains(&0) && utf8
+}
+
+/// The icon of a file's type.
+pub fn file_icon_for(path: &Path) -> &'static str {
+    of_file(path).icon
+}
+
+/// The icon of the type of files with this name, without a look at the content.
+pub fn file_icon(name: &str) -> &'static str {
+    of_name(name).unwrap_or(&UNKNOWN).icon
+}
+
+/// `ProjectCoreUtil.isProjectOrWorkspaceFile`: whether a file or folder is a part of the project's
+/// configuration, `.idea`, what is in it, and the files of an `InternalFileType` (modules,
+/// projects and workspaces).
+pub(crate) fn is_project_or_workspace_file(path: &Path) -> bool {
+    let internal = path.extension().is_some_and(|extension| ["iml", "ipr", "iws"].iter().any(|kind| extension.eq_ignore_ascii_case(kind)));
+    internal || path.components().any(|part| part.as_os_str() == ".idea")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_first_then_text_then_binary() {
+        let names: Vec<_> = all().iter().map(|file_type| file_type.display_name).collect();
+        assert_eq!(names[..4], ["Directory", "AnalysisIgnore", "C", "C#"]);
+        assert_eq!(names[names.len() - 4..], ["YAML", "Archive", "Image", "Unknown"]);
+        let place = |name| names.iter().position(|shown| *shown == name);
+        assert!(place("PHP") < place("Plain text") && place("Plain text") < place("Properties"));
+    }
+
+    #[test]
+    fn types_of_names() {
+        let name = |file: &str| of_name(file).map(|file_type| file_type.name);
+        assert_eq!(name("main.rs"), Some("Rust"));
+        assert_eq!(name("Cargo.lock"), Some("TOML"));
+        assert_eq!(name("yarn.lock"), Some("PLAIN_TEXT"));
+        assert_eq!(name("LICENSE"), Some("PLAIN_TEXT"));
+        assert_eq!(name(".gitignore"), Some("GitIgnore file"));
+        assert_eq!(name("logo.SVG"), Some("SVG"));
+        assert_eq!(name("a.bin"), None);
+    }
+
+    /// A language with highlighting has a file type.
+    #[test]
+    fn languages_have_types() {
+        for file_type in TYPES.iter().filter(|file_type| file_type.icon == file_types::TEXT) {
+            for extension in file_type.extensions {
+                let file = format!("a.{extension}");
+                assert!(jolt_syntax::Language::for_path(Path::new(&file)).is_some(), "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn finds_project_files() {
+        let is = |path: &str| is_project_or_workspace_file(Path::new(path));
+        assert!(is("/p/.idea") && is("/p/.idea/misc.xml") && is("/p/a/b.iml") && is("/p/a.IWS"));
+        assert!(!is("/p/idea/misc.xml") && !is("/p/src/iml.rs") && !is("/p/.ideas/a.xml"));
+    }
+}

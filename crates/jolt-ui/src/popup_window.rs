@@ -184,6 +184,11 @@ pub fn normal_level(window: &Window) {
     let _ = window;
 }
 
+/// `setFocusable(false)`: makes a newly opened popup window unable to take the focus from its owner.
+pub fn make_unfocusable(window: &Window) {
+    crate::drag_image::make_unfocusable(window);
+}
+
 /// Makes a newly opened window a heavyweight popup's: borderless with the system's shadow,
 /// rounded as `corner` says, and given `border` (the popup's border color when it shows one) as
 /// the runtime gives it. Only macOS is styled; Windows 11's rounded corners and border color

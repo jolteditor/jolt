@@ -169,16 +169,24 @@ pub struct ColoredCell {
     height: f32,
     /// `myIpad`'s left and right insets.
     ipad: (f32, f32),
+    /// The component's border's insets at the sides, which only the text keeps clear of.
+    border: f32,
 }
 
 impl ColoredCell {
     pub fn new(height: f32) -> Self {
-        Self { icon: None, icon_layer: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT) }
+        Self { icon: None, icon_layer: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT), border: 0. }
     }
 
     /// `setIpad`: the room at the left and the right.
     pub fn ipad(mut self, left: f32, right: f32) -> Self {
         self.ipad = (left, right);
+        self
+    }
+
+    /// The border a table gives a renderer (`TableCellState.updateRenderer`).
+    pub fn table_border(mut self) -> Self {
+        self.border = crate::table::CELL_INSET;
         self
     }
 
@@ -259,6 +267,10 @@ impl ColoredCell {
         ipad + if has_icon { ICON_SIZE + ICON_TEXT_GAP } else { 0. } + TEXT_BORDER
     }
 
+    fn text_left(&self) -> f32 {
+        Self::text_x_after(self.ipad.0, self.icon.is_some()) + self.border
+    }
+
     /// The cell's preferred height (`SimpleColoredComponent.computePreferredHeight`) without an
     /// icon: the ipad's top and bottom, and the text inside its border, at least as tall as an
     /// icon (`getMinHeight`).
@@ -271,8 +283,7 @@ impl ColoredCell {
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        (Self::text_x_after(self.ipad.0, self.icon.is_some()) + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + self.ipad.1)
-            .ceil()
+        (self.text_left() + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + self.ipad.1 + self.border).ceil()
     }
 }
 
@@ -281,7 +292,7 @@ impl RenderOnce for ColoredCell {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let baseline = metrics.colored_component_baseline(self.height as i32);
-        let text_x = Self::text_x_after(self.ipad.0, self.icon.is_some());
+        let text_x = self.text_left();
         let icon_y = ((self.height as i32 - ICON_SIZE as i32) / 2) as f32;
         // `doPaintText` draws the plain fragments first, then in a second pass each search match's
         // highlight and its text over it (`JBColor(Gray._50, Gray._0)`), the highlight covering

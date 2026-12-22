@@ -178,8 +178,8 @@ fn colors(theme: &Theme, default: bool, enabled: bool) -> Colors {
     } else {
         Colors {
             border: theme.color_or("Button.startBorderColor", 0x40434A),
-            // `Button.startBackground` is transparent in the New UI themes.
-            fill: None,
+            // Transparent in Islands Dark, white in the light themes (from IntelliJ Light's).
+            fill: theme.color_opt("Button.startBackground"),
             text: theme.color_or("Button.foreground", 0xD1D3D9),
         }
     }

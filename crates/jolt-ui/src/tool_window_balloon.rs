@@ -34,9 +34,15 @@ pub enum MessageType {
     Error,
 }
 
-/// A link under the message, and what it runs.
+/// Where a balloon points in the window, asked for each time it is drawn, as what it points at may
+/// move or be laid out first (`PositionTracker`). It doesn't show without one.
+pub type BalloonTarget = Rc<dyn Fn() -> Option<Point<Pixels>>>;
+
+/// A line with a link, under the balloon's text, and what it runs.
 #[derive(Clone)]
 pub struct BalloonLink {
+    /// Plain text before it.
+    pub prefix: SharedString,
     pub text: SharedString,
     /// Plain text after it, as its shortcut.
     pub suffix: SharedString,
@@ -79,7 +85,7 @@ struct Shown {
     kind: MessageType,
     links: Vec<BalloonLink>,
     /// The point the pointer's tip touches, in the window.
-    target: Point<Pixels>,
+    target: BalloonTarget,
     opacity: f32,
     since: Instant,
     hiding: bool,
@@ -101,7 +107,7 @@ pub struct ToolWindowBalloon {
 impl ToolWindowBalloon {
     /// Shows `text` (a newline breaks the line) pointing at `target`, replacing the one showing.
     pub fn show(&mut self, text: SharedString, kind: MessageType, links: Vec<BalloonLink>, target: Point<Pixels>, cx: &mut Context<Self>) {
-        self.show_with_icon(None, text, kind, links, target, cx);
+        self.show_with_icon(None, text, kind, links, Rc::new(move || Some(target)), cx);
     }
 
     /// The same with an icon before the text (`ToolWindowBalloonShowOptions.icon`).
@@ -111,7 +117,7 @@ impl ToolWindowBalloon {
         text: SharedString,
         kind: MessageType,
         links: Vec<BalloonLink>,
-        target: Point<Pixels>,
+        target: BalloonTarget,
         cx: &mut Context<Self>,
     ) {
         self.generation += 1;
@@ -250,7 +256,9 @@ fn shape(x: f32, y: f32, width: f32, height: f32, py: Option<f32>) -> Vec<Segmen
 
 impl Render for ToolWindowBalloon {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(shown) = &self.shown else { return div().into_any_element() };
+        let Some((shown, target)) = self.shown.as_ref().and_then(|shown| Some((shown, (shown.target)()?))) else {
+            return div().into_any_element();
+        };
         let theme = cx.theme();
         let (fill, border, foreground) = colors(shown.kind, theme);
         let link_color = theme.color_or("Link.activeForeground", 0x71A1FE);
@@ -261,12 +269,12 @@ impl Render for ToolWindowBalloon {
         let max_width = (f32::from(viewport.width) * MAX_WIDTH_SHARE).floor();
 
         // The message, wrapped; a line with inline code laid out as one row of text and chips;
-        // the links on a line of their own under it.
+        // the links on lines of their own under it.
         let measure = |text: &str| f32::from(crate::text_metrics::java_string_width(text, &font, size, window));
         let mut rows: Vec<Row> = Vec::new();
         let mut y = 0.;
         let code_style = CodeStyle::new(fill, window, cx);
-        for line in shown.text.split('\n') {
+        for line in shown.text.split('\n').filter(|_| !shown.text.is_empty()) {
             if line.contains("<code>") {
                 let row = code_row(line, y, &font, size, foreground, &metrics, &code_style, window, cx);
                 y += row.height();
@@ -281,13 +289,11 @@ impl Render for ToolWindowBalloon {
         let mut text_width = rows.iter().map(|row| row.width(&measure)).fold(0., f32::max);
         let mut text_height = y;
         let link_sizes: Vec<(f32, f32)> = shown.links.iter().map(|link| LinkLabel::size(&link.text, false, window, cx)).collect();
-        let space = measure(" ");
         let links_y = text_height;
-        if !link_sizes.is_empty() {
-            let suffixes: f32 = shown.links.iter().map(|link| measure(&link.suffix)).sum();
-            let width: f32 = link_sizes.iter().map(|(width, _)| width + space).sum::<f32>() + suffixes;
-            text_width = text_width.max(width);
-            text_height += metrics.height as f32;
+        let line_height = metrics.height as f32;
+        for (link, (width, _)) in shown.links.iter().zip(&link_sizes) {
+            text_width = text_width.max(measure(&link.prefix) + width + measure(&link.suffix));
+            text_height += line_height;
         }
         let text_width = text_width.ceil();
         // `createHtmlTextBalloonBuilder`: the icon at the top left, the text after one and a half of
@@ -298,7 +304,7 @@ impl Render for ToolWindowBalloon {
         // The content rectangle, the pointer's room on the left.
         let width = POINTER_LENGTH + BORDER_LEFT + PADDING_X + icon_room + text_width + PADDING_X + BORDER_RIGHT;
         let height = BORDER_TOP + PADDING_Y + text_height + PADDING_Y + BORDER_BOTTOM;
-        let (tx, ty) = (f32::from(shown.target.x), f32::from(shown.target.y));
+        let (tx, ty) = (f32::from(target.x), f32::from(target.y));
         // `getUpdatedBounds` for `AT_RIGHT`: the tip half the height down, at most 20.
         let mut x = tx;
         let mut y = ty - ((height as i32) / 2).min(MAX_POINTER_OFFSET) as f32;
@@ -348,32 +354,35 @@ impl Render for ToolWindowBalloon {
             .icon
             .clone()
             .map(|icon| div().absolute().left(px(SHADOW_SIZE + icon_x)).top(px(SHADOW_SIZE + text_y)).child(crate::icon(icon)));
-        let mut link_x = 0.;
         for (index, (link, (link_width, _))) in shown.links.iter().zip(&link_sizes).enumerate() {
             let run = link.run.clone();
             let this = cx.weak_entity();
-            content = content.child(div().absolute().left(px(link_x)).top(px(links_y)).child(
+            let y = links_y + index as f32 * line_height;
+            let plain = |x: f32, text: &SharedString| {
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(metrics.top_for_baseline(y as i32 + metrics.ascent))
+                    .whitespace_nowrap()
+                    .text_size(size)
+                    .line_height(metrics.line_height())
+                    .text_color(foreground)
+                    .child(text.clone())
+            };
+            let link_x = measure(&link.prefix);
+            if !link.prefix.is_empty() {
+                content = content.child(plain(0., &link.prefix));
+            }
+            content = content.child(div().absolute().left(px(link_x)).top(px(y)).child(
                 LinkLabel::new(("tool-window-balloon-link", index), link.text.clone()).color(link_color).on_click(move |_, window, cx| {
                     // `BalloonHyperlinkListener`: the balloon hides, then the link runs.
                     this.update(cx, |this, cx| this.hide(cx)).ok();
                     run(window, cx);
                 }),
             ));
-            link_x += link_width;
             if !link.suffix.is_empty() {
-                content = content.child(
-                    div()
-                        .absolute()
-                        .left(px(link_x))
-                        .top(px(links_y))
-                        .text_size(size)
-                        .line_height(metrics.line_height())
-                        .text_color(foreground)
-                        .child(link.suffix.clone()),
-                );
-                link_x += measure(&link.suffix);
+                content = content.child(plain(link_x + link_width, &link.suffix));
             }
-            link_x += space;
         }
 
         let shape_layer = canvas(

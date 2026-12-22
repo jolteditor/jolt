@@ -791,6 +791,10 @@ impl Workbench {
                     None => editors.open(path, window, cx),
                 }
             }),
+            Choice::Select(folder) => {
+                self.show_tool_window("Project", window, cx);
+                self.project_view.update(cx, |view, cx| view.select(&folder, cx));
+            }
             Choice::Perform(id) => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
             Choice::FindInFiles(query) => self.editors.update(cx, |editors, cx| editors.find_text(query, window, cx)),
             Choice::ShowUsages(request) => {

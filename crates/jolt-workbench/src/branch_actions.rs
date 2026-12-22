@@ -258,6 +258,7 @@ fn report(
             if local && !protected {
                 let (repository, branch, handle) = (repository.clone(), branch.clone(), window.window_handle());
                 let link = jolt_ui::tool_window_balloon::BalloonLink {
+                    prefix: Default::default(),
                     suffix: Default::default(),
                     text: format!("Delete {branch}").into(),
                     run: std::rc::Rc::new(move |_, cx| {

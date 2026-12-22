@@ -25,6 +25,7 @@
 
 mod actions;
 mod files;
+mod filter;
 mod history;
 mod rows;
 mod shortener;
@@ -59,6 +60,8 @@ use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 use crate::editor_area::EditorArea;
 use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
 use crate::usage_preview::{Previewed, UsagePreview, WHOLE_FILE};
+use files::Listed;
+use filter::{Hidden, OpenFilter};
 use history::HistoryIterator;
 use rows::Row;
 
@@ -210,6 +213,8 @@ impl DoubleShift {
 pub(crate) enum Choice {
     /// Opens a file, at an offset or a line and column, in the editor or a split to its right.
     Open { path: PathBuf, place: Place, split: bool },
+    /// Selects a folder in the Project tool window (`PsiDirectory.navigate`).
+    Select(PathBuf),
     /// Runs an action.
     Perform(SharedString),
     /// Find in Files for this text.
@@ -260,12 +265,17 @@ struct Info {
 
 /// A scope's files, listed once while the popup shows: a search that is cancelled doesn't take the
 /// listing with it.
-type Listing = futures::future::Shared<Task<Arc<Vec<PathBuf>>>>;
+type Listing = futures::future::Shared<Task<Arc<Listed>>>;
 
 pub(crate) struct SearchEverywhere {
     tabs: Vec<Tab>,
     selected: usize,
     filters: Vec<TabFilter>,
+    hidden: Hidden,
+    /// The Filter button's popup, and the list in it.
+    filter_popup: Option<OpenFilter>,
+    filter_chooser: Option<gpui::EntityId>,
+    filter_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     field: Entity<TextField>,
     mask: Entity<ComboBox>,
     source: SearchSource,
@@ -372,6 +382,10 @@ impl SearchEverywhere {
         let filter = TabFilter { scope: PROJECT_FILES, auto_toggle: true, last_not_found: None };
         let mut popup = Self {
             filters: vec![filter; tabs.len()],
+            hidden: Hidden::load(source.root()),
+            filter_popup: None,
+            filter_chooser: None,
+            filter_bounds: Rc::default(),
             tabs,
             selected,
             field,
@@ -455,46 +469,98 @@ impl SearchEverywhere {
         self.completed = false;
         let tab = self.tab_id();
         let (scope, everywhere) = (self.filters[self.selected].scope, self.filters[self.selected].everywhere());
-        let found_actions = if matches!(tab, ALL | ACTIONS) {
+        // The All tab searches the sources its filter leaves in.
+        let searches = |source: &str| tab == source || (tab == ALL && !self.hidden.sources.contains(source));
+        let (find_files, find_text) = (searches(FILES), searches(TEXT));
+        let found_actions = if searches(ACTIONS) {
             // "Include non-project items" shows disabled actions too, on All.
             actions::search(&query, everywhere, cx)
         } else {
             Vec::new()
         };
-        let listing = matches!(tab, ALL | FILES | TEXT).then(|| {
+        let root = self.source.root().to_owned();
+        let listing = (find_files || find_text).then(|| {
             let list = || {
                 let list = self.source.list(scope);
-                cx.background_spawn(async move { Arc::new(list()) }).shared()
+                let root = root.clone();
+                // The scopes of single files don't hold their folders.
+                let folders = matches!(scope, PROJECT_FILES | ALL_PLACES);
+                cx.background_spawn(async move {
+                    let files = list();
+                    let listed = if folders { Listed::with_folders(files, &root) } else { Listed { files, ..Default::default() } };
+                    Arc::new(Listed { project_files: scope == ALL_PLACES, ..listed })
+                })
+                .shared()
             };
             self.lists.entry(scope).or_insert_with(list).clone()
         });
         self.model.set_query(query.clone());
-        let job = (tab == TEXT).then(|| self.source.text_job(&self.model, scope)).flatten();
-        let root = self.source.root().to_owned();
-        let cancel = self.cancel.clone();
+        let job = find_text
+            .then(|| {
+                // `SeTextItemsProvider.createSearchModel`: All searches for the plain text.
+                let model = if tab == ALL { self.model.plain() } else { self.model.clone() };
+                self.source.text_job(&model, scope)
+            })
+            .flatten();
+        let (cancel, text_cancel) = (self.cancel.clone(), self.cancel.clone());
         let pattern = query.clone();
+        let hidden = self.hidden.file_types.clone();
         let found = cx.background_spawn(async move {
-            let list: Arc<Vec<PathBuf>> = match listing {
+            let listed: Arc<Listed> = match listing {
                 Some(listing) => listing.await,
                 None => Default::default(),
             };
-            let files = if matches!(tab, ALL | FILES) { files::search(&pattern, &root, &list, &cancel) } else { Vec::new() };
-            let mut scan = job.map(|job| job.start(&list));
-            let text = scan.as_mut().map(|scan| scan.page(TEXT_PAGE, &[], &cancel));
-            (files, text.unwrap_or_default(), scan)
+            let mut files = if find_files { files::search(&pattern, &root, &listed, &cancel) } else { Vec::new() };
+            files::leave_out(&mut files, &hidden);
+            (files, listed)
         });
         self.search = Some(cx.spawn(async move |this, cx| {
-            let (files, text, scan) = found.await;
+            let (files, listed) = found.await;
+            let mut rows: Vec<Row> = files.into_iter().map(Row::File).collect();
+            rows.extend(found_actions.into_iter().map(Row::Action));
+            // By weight; of one weight, the files first (`SePlatformProviderPriorities`).
+            rows.sort_by_key(|row| std::cmp::Reverse(row.weight()));
+            // Text, which weighs nothing, comes after the others, which don't wait for it.
+            let early = job.is_some() && !rows.is_empty();
+            if early {
+                let (rows, query) = (std::mem::take(&mut rows), query.clone());
+                this.update(cx, |this, cx| {
+                    this.set_loading_row(true, cx);
+                    this.set_rows(rows, query, cx);
+                })
+                .ok();
+            }
+            let text = cx.background_spawn(async move {
+                let mut scan = job.map(|job| job.start(&listed.files));
+                let text = scan.as_mut().map(|scan| scan.page(TEXT_PAGE, &[], &text_cancel));
+                (text.unwrap_or_default(), scan)
+            });
+            let (text, scan) = text.await;
             this.update(cx, |this, cx| {
-                let mut rows: Vec<Row> = files.into_iter().map(Row::File).collect();
-                rows.extend(found_actions.into_iter().map(Row::Action));
-                // By weight; of one weight, the files first (`SePlatformProviderPriorities`).
-                rows.sort_by_key(|row| std::cmp::Reverse(row.weight()));
-                rows.extend(text.into_iter().map(Row::Text));
-                this.found(rows, query, scan, cx);
+                if early {
+                    this.in_progress = false;
+                    this.add_text(text, scan, cx);
+                } else {
+                    rows.extend(text.into_iter().map(Row::Text));
+                    this.found(rows, query, scan, cx);
+                }
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    /// More lines of text after the results, and where the search goes on.
+    fn add_text(&mut self, hits: Vec<crate::find_files::Hit>, scan: Option<TextScan>, cx: &mut Context<Self>) {
+        let count = hits.len();
+        self.results.borrow_mut().rows.extend(hits.into_iter().map(Row::Text));
+        self.scan = scan.filter(|scan| !scan.exhausted());
+        self.completed = self.scan.is_none();
+        self.set_loading_row(self.scan.is_some(), cx);
+        self.table.update(cx, |table, cx| {
+            table.append_rows(count, cx);
+            table.report_view(cx);
+        });
         cx.notify();
     }
 
@@ -572,19 +638,7 @@ impl SearchEverywhere {
         });
         self.search = Some(cx.spawn(async move |this, cx| {
             let (hits, scan) = page.await;
-            this.update(cx, |this, cx| {
-                let count = hits.len();
-                this.results.borrow_mut().rows.extend(hits.into_iter().map(Row::Text));
-                this.scan = (!scan.exhausted()).then_some(scan);
-                this.completed = this.scan.is_none();
-                this.set_loading_row(this.scan.is_some(), cx);
-                this.table.update(cx, |table, cx| {
-                    table.append_rows(count, cx);
-                    table.report_view(cx);
-                });
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.add_text(hits, Some(scan), cx)).ok();
         }));
     }
 
@@ -623,6 +677,7 @@ impl SearchEverywhere {
             let row = self.table.read(cx).selection().rows().next().and_then(|row| results.rows.get(row));
             match row {
                 None => Previewed::Nothing,
+                Some(Row::File(file)) if file.folder => Previewed::Unavailable,
                 Some(Row::File(file)) => Previewed::new([(Arc::new(file.path.clone()), WHOLE_FILE)]),
                 Some(Row::Text(hit)) => Previewed::new(hit.matches().map(|range| (hit.path.clone(), range))),
                 Some(Row::Action(_)) => Previewed::Unavailable,
@@ -673,6 +728,7 @@ impl SearchEverywhere {
             return;
         }
         self.cancel.store(true, Ordering::Relaxed);
+        self.close_filter(cx);
         let query = self.query(cx);
         history::save(self.source.root(), &query, self.tab_id(), cx);
         self.choose(Choice::Options(self.model.clone()), cx);
@@ -694,6 +750,7 @@ impl SearchEverywhere {
         self.close(window, cx);
         for row in selected {
             let choice = match row {
+                Row::File(file) if file.folder => Choice::Select(file.path),
                 Row::File(file) => {
                     Choice::Open { path: file.path, place: line.map_or(Place::AsItWas, |(line, column)| Place::Line(line, column)), split }
                 }
@@ -723,6 +780,8 @@ impl SearchEverywhere {
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index != self.selected {
+            // The button its popup belongs to goes with the tab's toolbar.
+            self.close_filter(cx);
             self.selected = index;
             self.history = HistoryIterator::new(self.source.root(), self.tab_id(), cx);
             self.update_preview(cx);
@@ -842,6 +901,8 @@ impl SearchEverywhere {
         let next = (self.selected + 1) % count;
         let previous = (self.selected + count - 1) % count;
         match stroke.key.as_str() {
+            // `StackingPopupDispatcher`: the popup shown last closes.
+            "escape" if plain && self.close_filter(cx) => {}
             "escape" if plain => self.close(window, cx),
             "tab" if plain => self.select_tab(next, cx),
             "tab" if shift => self.select_tab(previous, cx),
@@ -984,15 +1045,29 @@ impl SearchEverywhere {
                 }
             }
             tab => {
+                // `getEmptyResultInfo`: what can be tried, two to a line.
+                let (widens, filtered, finds) = (self.can_widen(), self.hidden.is_active(tab, cx), tab != ACTIONS);
                 let mut line = StatusLine { fragments: Vec::new() };
-                let widens = self.can_widen();
                 if widens {
                     line = line.append_text(set_scope, cx);
                     line.fragments.extend(link(format!(" {all_places}"), widen).fragments);
                 }
+                if filtered {
+                    let mut reset = ide_message("searcheverywhere.reset.filters", cx);
+                    if widens {
+                        line = line.append_text(", ", cx);
+                        reset = reset.to_lowercase();
+                    }
+                    line.fragments.extend(link(reset, |this, _, cx| this.set_hidden(Default::default(), cx)).fragments);
+                }
+                let mut printed = widens as u32 + filtered as u32;
+                if printed >= 2 {
+                    lines.push(std::mem::replace(&mut line, StatusLine { fragments: Vec::new() }));
+                    printed = 0;
+                }
                 // `canBeShownInFindResults`: not for actions.
-                if tab != ACTIONS {
-                    let using = if widens {
+                if finds {
+                    let using = if widens || filtered {
                         format!(" {} ", ide_message("searcheverywhere.use.optional", cx))
                     } else {
                         format!("{} ", ide_message("searcheverywhere.use.main", cx))
@@ -1003,16 +1078,12 @@ impl SearchEverywhere {
                     if let Some(shortcut) = ActionShortcuts::text("FindInPath", cx) {
                         line = line.append_text(format!(" ({shortcut})"), cx);
                     }
-                    let rest = format!(" {}", ide_message("searcheverywhere.to.perform.fulltext.search", cx));
-                    if widens {
-                        // `actionsPrinted >= 2`: the rest goes on a line of its own.
-                        lines.push(line);
-                        line = StatusLine::text(rest, cx);
-                    } else {
-                        line = line.append_text(rest, cx);
+                    if printed + 1 >= 2 {
+                        lines.push(std::mem::replace(&mut line, StatusLine { fragments: Vec::new() }));
                     }
+                    line = line.append_text(format!(" {}", ide_message("searcheverywhere.to.perform.fulltext.search", cx)), cx);
                 }
-                if widens || tab != ACTIONS {
+                if widens || filtered || finds {
                     lines.push(line.append_text(".", cx));
                 }
             }
@@ -1158,9 +1229,11 @@ impl SearchEverywhere {
                 div().relative().w(px(MASK_WIDTH)).child(div().absolute().top(px(combo_y)).child(self.mask.clone())).into_any_element(),
             );
         }
-        let mut button = |button: ActionButton| {
+        let mut button = |button: ActionButton, bounds: Option<Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>>| {
             width += jolt_ui::action_toolbar::BUTTON_WIDTH;
-            controls.push(button.into_any_element());
+            let track = bounds
+                .map(|bounds| gpui::canvas(move |own, _, _| bounds.set(own), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+            controls.push(div().relative().child(button).children(track).into_any_element());
         };
         // `PreviewAction`, `SearchEverywhereFiltersAction` (`ShowFilterAction`) and
         // `ShowInFindToolWindowAction`.
@@ -1174,22 +1247,34 @@ impl SearchEverywhere {
                     )
                     .help(HelpTooltip::new(ide_message("search.everywhere.preview.action.text", cx)))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
+                None,
             );
         }
         if !matches!(tab, ACTIONS | TEXT) {
-            button(
-                ActionButton::new("se-filter", "expui/general/filter.svg")
-                    .help(HelpTooltip::new(ide_message("action.ToggleAction.show.filter.text.filter", cx)))
-                    .unported(),
-            );
+            let filter = ActionButton::new("se-filter", "expui/general/filter.svg")
+                .live(self.hidden.is_active(tab, cx), cx)
+                .pushed(
+                    self.filter_popup.is_some(),
+                    jolt_ui::current_theme::action_button::pressed_background(theme),
+                    gpui::transparent_black(),
+                )
+                .help(HelpTooltip::new(ide_message("action.ToggleAction.show.filter.text.filter", cx)));
+            if filter::has_filter(tab) {
+                let bounds = self.filter_bounds.clone();
+                let click = cx.listener(|this, _, window, cx| this.show_filter(this.filter_bounds.get(), window, cx));
+                button(filter.on_click(click), Some(bounds));
+            } else {
+                button(filter.unported(), None);
+            }
         }
         let find = ActionButton::new("se-find", "expui/general/openInToolWindow.svg")
             .help(HelpTooltip::new(ide_message("show.in.find.window.button.name", cx)));
-        button(match tab {
+        let find = match tab {
             TEXT => find.on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
             ACTIONS => find.disabled(true),
             _ => find.unported(),
-        });
+        };
+        button(find, None);
         let toolbar_width = f32::from(toolbar.left) + width + f32::from(toolbar.right);
         let toolbar_height = f32::from(toolbar.top) + button_height + f32::from(toolbar.bottom);
         let toolbar_x = (MIN_WIDTH - f32::from(insets.right) - toolbar_width).max(x);
@@ -1453,6 +1538,14 @@ impl Render for SearchEverywhere {
             .size_full()
             .flex()
             .flex_col()
+            // `cancelOnClickOutside`: a press here closes the filter's popup, and on its button
+            // does no more.
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                if this.close_filter(cx) && this.filter_bounds.get().contains(&event.position) {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
+            }))
             .bg(theme.color_or("Popup.background", 0x2B2D30))
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)

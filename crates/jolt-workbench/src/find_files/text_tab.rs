@@ -123,6 +123,7 @@ impl SearchSource {
             search: Search::new(model.query.as_deref().unwrap_or_default(), model.options).and_then(Result::ok).map(Arc::new),
             mask: model.file_mask.clone().unwrap_or_default(),
             asks: true,
+            project_files: false,
             model,
         }
     }
@@ -136,7 +137,7 @@ fn options(model: &FindModel) -> SearchOptions {
 impl TextJob {
     /// The search through the scope's files, as `SearchSource::list` lists them.
     pub fn start(self, list: &[PathBuf]) -> TextScan {
-        let scan = FileScan::over(&self.root, &self.root, &self.open, self.files, list, &self.mask);
+        let scan = FileScan::over(&self.root, &self.root, &self.open, self.files, list, &self.mask).without_project_files();
         TextScan { scan, search: self.search, buffers: self.buffers }
     }
 }
