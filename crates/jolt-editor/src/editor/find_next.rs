@@ -165,7 +165,7 @@ impl Editor {
 
     /// `ScrollPositionCalculatorImpl.getVerticalOffset` for `ScrollType.CENTER_DOWN`, or `CENTER_UP`:
     /// centers `position`'s line unless it is in view past the center.
-    fn scroll_toward(&mut self, position: Position, down: bool, cx: &App) {
+    pub(super) fn scroll_toward(&mut self, position: Position, down: bool, cx: &App) {
         let line_height = self.metrics(cx).line_height;
         let (before, height) = (self.scroll.y, f32::from(self.painted.get().0.size.height) as i32);
         let y = line_height * self.projection(cx).map_or(position, |p| p.visual(position)).line as i32;

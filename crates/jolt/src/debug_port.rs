@@ -28,6 +28,7 @@
 //! - `close`: closes the window as its close button does, through its should-close handler.
 //! - `nswindow`: the native window's class, level and whether it hides while the application is
 //!   inactive.
+//! - `diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]`: shows made-up problems in the selected editor.
 //! - `progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]`: starts or changes a made-up background
 //!   task, ends it, or lists the project's tasks.
 //! - `buttons`: the frames of the macOS window buttons (close, minimize, zoom) in window points
@@ -392,6 +393,9 @@ impl State {
                 // progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]: starts or changes a made-up
                 // background task, ends it, or lists the tasks, as the reference's `progress` does.
                 "progress" => return jolt_workbench::debug_progress(window, &args.join(" "), cx),
+                // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the
+                // selected editor, as the reference's `diagnose` does.
+                "diagnose" => return jolt_workbench::debug_diagnose(window, &args.join(" "), cx),
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

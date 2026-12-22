@@ -25,7 +25,7 @@ pub(super) struct LineStatusBases {
 
 impl EditorArea {
     /// The editors showing `path`, its tab's and its mirrors'.
-    fn editors_of(&self, path: &Path) -> Vec<Entity<Editor>> {
+    pub(crate) fn editors_of(&self, path: &Path) -> Vec<Entity<Editor>> {
         self.tabs
             .iter()
             .filter(|tab| tab.path == path)

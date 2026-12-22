@@ -78,7 +78,7 @@ pub struct Workbench {
     log_view: Entity<GitLogView>,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
-    editors: Entity<EditorArea>,
+    pub(crate) editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
     left_width: Pixels,

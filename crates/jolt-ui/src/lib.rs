@@ -71,6 +71,7 @@ pub mod status_text;
 pub mod strings;
 pub mod table;
 pub mod table_header;
+pub mod text_effect;
 pub mod text_field;
 pub mod text_icon;
 pub mod text_metrics;

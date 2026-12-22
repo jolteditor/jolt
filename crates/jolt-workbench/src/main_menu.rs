@@ -112,7 +112,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorIndentSelection"
         | "EditorUnindentSelection"
         | "EditorIndentLineOrSelection" => {}
-        "PasteMultiple" | "GotoLine" => {}
+        "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" => {}
         "Back" => item.enabled = editor.back,
         "Forward" => item.enabled = editor.forward,
         "EditorCloneCaretAbove"

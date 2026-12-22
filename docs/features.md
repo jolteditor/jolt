@@ -489,6 +489,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Works:** plain text editing.
 - **Missing:**
   - Smart Home (to the first non-blank character first).
+  - The view doesn't scroll sideways after the caret when it goes past the right edge.
   - Tab size is fixed at 4 and Tab always inserts spaces.
   - Trailing spaces are never stripped on save.
   - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
@@ -994,13 +995,39 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP |
 | [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
 | Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
-| Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP: servers start with the files they are for, but the app doesn't show what they say yet (see [Language server client](#language-server-client)) |
+| Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
+| Completion and quick fixes | Code insight in the editor | Todo | Through LSP |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
 | Reformat Code | Formatting a file or selection | Todo | LSP formatting |
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
+
+#### Errors in the editor
+
+`editor/diagnostics.rs` in `jolt-editor`, `diagnostics.rs` in `jolt-workbench` and `text_effect.rs` in
+`jolt-ui`.
+
+- **Works:**
+  - Errors, warnings and weak warnings with the color scheme's effects, text colors and backgrounds;
+    unused code in gray, deprecated code struck through; an error at a line's end shows after it.
+  - Marks in the error stripe, for the severities that the scheme gives a stripe color.
+  - The widget's counts and its Previous and Next buttons; its icon alone while the caret is under it.
+  - Next Highlighted Error (F2) and Previous Highlighted Error (⇧F2): errors first, round the end.
+  - Problems follow edits at once, until the server answers; all of a file's editors show them.
+- **Missing:**
+  - The message when hovering a problem, and when going to one.
+  - The widget's popup (counts, highlighting level, Compact View) and its click (Problems view).
+  - The stripe's tooltips, preview, clicks on a mark and context menu.
+  - A hint when there is nothing to go to; the pale counts while a server is working.
+  - Typos (IntelliJ's spelling checker), quick fixes.
+- **Checked:** against the reference with the same made-up problems, dark and light: waves,
+  strikeouts, backgrounds, stripe marks, widget at rest, hovered and pressed, F2 with and without
+  errors, scrolling to a far one. The wave was also compared on the screen, as the inspection port's
+  `vcapture` repeats its last row. With rust-analyzer: errors appear, move and go.
+- **Not checked:** other color schemes (High contrast's bold lines, dotted lines), 1x screens, the
+  small icon's place against the reference, split editors.
 
 #### Syntax highlighting
 
@@ -1191,7 +1218,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Showing errors in the editor, and everything else that asks a server.
+  - Everything that asks a server: completion, navigation, quick fixes and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A server that was installed outside Jolt is found only after the project is reopened.

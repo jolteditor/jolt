@@ -23,6 +23,7 @@ pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
+pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
 pub use range_marker::{DocumentChange, apply_change};
 pub use search::SearchOptions;

@@ -30,6 +30,7 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
 mod projection;
@@ -109,6 +110,8 @@ pub const ACTIONS: &[&str] = &[
     "UnselectPreviousOccurrence",
     "PasteMultiple",
     "GotoLine",
+    "GotoNextError",
+    "GotoPreviousError",
     "Back",
     "Forward",
     "MoveLineUp",
@@ -326,6 +329,10 @@ pub struct Editor {
     one_line: bool,
     /// `EditorSettings.getLineCursorWidth`: the caret bar's width.
     caret_width: f32,
+    /// The problems in the text, the topmost first.
+    diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
+    /// The problems that the stripe's marks were made for.
+    marked_diagnostics: Rc<Vec<diagnostics::Diagnostic>>,
     /// The range highlighters (`MarkupModel`), by layer, lowest first.
     highlighters: Rc<Vec<crate::markup::RangeHighlighter>>,
     /// `SelectInEditorManagerImpl`'s highlight, while there is one: the caret it was made at, and
@@ -579,6 +586,7 @@ struct Frame {
     marker_hover_y: Option<Pixels>,
     /// The range highlighters, their exact ranges as visual positions.
     highlighters: Vec<PaintedHighlighter>,
+    diagnostics: Vec<diagnostics::PaintedDiagnostic>,
     /// The gutter at the right, painted mirrored.
     mirrored: bool,
     /// A diff editor's: its line numbers take `DIFF_LINE_NUMBERS_COLOR` on the changes.
@@ -937,6 +945,8 @@ impl Editor {
             field_font_spaced: false,
             one_line: false,
             caret_width: CARET_WIDTH,
+            diagnostics: Rc::default(),
+            marked_diagnostics: Rc::default(),
             highlighters: Rc::default(),
             segment: None,
             mirrored: false,
@@ -967,6 +977,7 @@ impl Editor {
         let source = source.read(cx);
         let view = self.viewport();
         self.document = source.document.clone();
+        self.diagnostics = source.diagnostics.clone();
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
         self.layout = Default::default();
@@ -1376,11 +1387,12 @@ impl Editor {
         self.update_replacement_preview(cx);
     }
 
-    /// The stripe's marks for the matches, when those have changed since.
+    /// The stripe's marks for the matches and the problems, when those have changed since.
     fn update_search_marks(&mut self, cx: &mut Context<Self>) {
         let shown = self.highlighted_search().map(|state| (state.matches.clone(), self.excluded.clone()));
-        if shown != self.search_marks {
+        if shown != self.search_marks || !Rc::ptr_eq(&self.diagnostics, &self.marked_diagnostics) {
             self.search_marks = shown;
+            self.marked_diagnostics = self.diagnostics.clone();
             self.update_stripe_marks(cx);
         }
     }
@@ -2349,6 +2361,7 @@ impl Editor {
         self.search_start.anchor = self.search_start.anchor.map(follow);
         // `updateExcluded`.
         self.excluded = moved_ranges(&self.excluded, &change);
+        self.move_diagnostics(&change);
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
@@ -2750,6 +2763,10 @@ impl Editor {
                 self.find_word_at_caret(base == "FindWordAtCaret", window, cx);
                 return;
             }
+            "GotoNextError" | "GotoPreviousError" if !self.one_line => {
+                self.goto_diagnostic(base == "GotoNextError", cx);
+                return;
+            }
             "FindNext" | "FindPrevious" if !self.one_line => {
                 self.find_next(base == "FindNext", window, cx);
                 return;
@@ -2847,6 +2864,7 @@ impl Editor {
             diff: self.kind == EditorKind::Diff,
             additional: self.kind.additional(),
             highlights: self.highlights.clone(),
+            diagnostics: self.painted_diagnostics(&span, cx),
             highlighters: self
                 .highlighters
                 .iter()
@@ -2899,6 +2917,13 @@ impl Editor {
                 Some(error_stripe::StripeMark { top, bottom, color, thin: false, layer: highlighter.layer })
             })
             .collect();
+        if shown {
+            marks.extend(self.diagnostic_marks(cx).into_iter().map(|(first, last, color, layer)| {
+                let top = f32::from(self.line_y(first, true, cx) + scroll);
+                let bottom = f32::from(self.line_y(last, true, cx) + scroll);
+                error_stripe::StripeMark { top, bottom, color, thin: false, layer }
+            }));
+        }
         // The find bar's matches (`EditorLivePreviewPresentation.defaultAttributes`; the excluded ones have no
         // stripe color), one mark for those of the same lines.
         if let Some(state) = self.highlighted_search().filter(|_| shown)
@@ -2996,17 +3021,19 @@ impl Render for Editor {
         let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
-        let (status_hover, status_pressed, status_radius) =
-            (frame.colors.status_hover, frame.colors.status_pressed, frame.colors.status_button_radius);
+        let status_colors = diagnostics::StatusColors {
+            background: jolt_ui::current_theme::editor::background(cx.theme()),
+            hover: frame.colors.status_hover,
+            pressed: frame.colors.status_pressed,
+            radius: frame.colors.status_button_radius,
+        };
         let embedded = self.embedded.clone();
         let dragging = self.drag.is_some();
         let mirrored = self.mirrored;
         // A diff editor's inspection widget shows no toolbar (its analyzer status has none).
         let small_status = self.kind == EditorKind::Diff;
         let status_shown = self.kind.error_stripe_visible();
-        // `TrafficLightRenderer.getStatus` once analysis finished.
-        let status_icon =
-            if self.inspected { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
+        let status_panel = (status_shown && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
         let main = div()
             .id("editor")
@@ -3090,51 +3117,7 @@ impl Render for Editor {
                             .w(error_stripe::WIDTH)
                             .child(self.stripe.clone()),
                     )
-                    // The inspection widget (`TrafficLightButton`) at the top of the stripe's column. With
-                    // no analysis to wait for, it shows `InspectionsOK`, analysis finished without
-                    // problems. Its hover is the editor toolbar look (`EditorToolbarButtonLook`): the
-                    // scheme's action button colors in a `Button.arc` rounded rectangle inside the insets.
-                    // Without the toolbar, the small icon label alone, centered in the panel's
-                    // height (`BoxLayout`), at the stripe's outer edge.
-                    .when(status_shown && small_status, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .when(mirrored, |d| d.left_0())
-                                .when(!mirrored, |d| d.right_0())
-                                .w(SMALL_STATUS_ICON)
-                                .h(STATUS_ICON_SIZE)
-                                .flex()
-                                .items_center()
-                                .child(jolt_ui::icon(status_icon)),
-                        )
-                    })
-                    .when(status_shown && !small_status, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .when(mirrored, |d| d.left_0())
-                                .when(!mirrored, |d| d.right_0())
-                                .size(STATUS_PANEL_SIZE)
-                                .p(STATUS_TOOLBAR_BORDER)
-                                .child(
-                                    div().id("traffic-light").group("traffic-light").size_full().p(STATUS_BUTTON_INSETS).child(
-                                        div()
-                                            .id("traffic-light-look")
-                                            .size_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(status_radius)
-                                            .group_hover("traffic-light", move |style| style.bg(status_hover))
-                                            .group_active("traffic-light", move |style| style.bg(status_pressed))
-                                            .child(jolt_ui::icon(status_icon)),
-                                    ),
-                                ),
-                        )
-                    })
+                    .children(status_panel)
                     .child(
                         div()
                             .absolute()
@@ -3279,6 +3262,7 @@ impl Frame {
         }
 
         self.paint_highlighters(bounds, gutter, text_area, first, last, window);
+        self.paint_diagnostic_backgrounds(bounds, text_area, first, last, window);
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
@@ -3463,7 +3447,7 @@ impl Frame {
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
             }
-            let mut styles = self.syntax_styles(first..last, text_area.size.width, cx);
+            let mut styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last);
             if let Some(color) = self.colors.search_result_text {
                 let matches = self
                     .matches
@@ -3476,6 +3460,8 @@ impl Frame {
                 let shaped = self.shape_line(line, &display, &styles, window);
                 let x = text_x + display.x;
                 widest = widest.max(display.x + shaped.width);
+                let x_for_column = |column: usize| text_x + display.x_for_column(column, &shaped, &self.metrics);
+                self.paint_diagnostic_effects(line, line_top(line), text_x, x_for_column, window, cx);
                 if !embedded && settings.whitespaces {
                     let source =
                         self.document.line_slice(line, display.first_column, display.first_column + display.starts.len().saturating_sub(1));

@@ -13,6 +13,7 @@ mod commit_details;
 mod commit_view;
 mod context_menus;
 mod date_filter_dialog;
+mod diagnostics;
 mod dialogs;
 mod diff_viewer;
 mod diff_window;
@@ -256,6 +257,18 @@ pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
     Some(workbench.read(cx).unsaved_files(cx))
+}
+
+/// For the debug port: shows made-up problems in the selected editor of `window` and tells its counts.
+pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let diagnostics = diagnostics::parse(spec)?;
+    for editor in area.read(cx).editors_of(&path) {
+        editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
+    }
+    Ok(format!("ok {}", diagnostics.len()))
 }
 
 /// For the debug port: starts, changes or ends a background task of `window`'s project that does

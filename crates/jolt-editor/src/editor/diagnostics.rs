@@ -1,0 +1,549 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/HighlightInfo.java
+// - platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/UpdateHighlightersUtil.java (getLayer)
+// - platform/analysis-impl/src/com/intellij/codeInsight/daemon/impl/BackgroundUpdateHighlightersUtil.java (getRangeToCreateHighlighter)
+// - platform/analysis-api/src/com/intellij/lang/annotation/Annotation.java (getTextAttributes)
+// - platform/analysis-api/src/com/intellij/codeHighlighting/HighlightDisplayLevel.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/GotoNextErrorHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/TrafficLightRenderer.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorMarkupModelImpl.kt (TrafficLightButton, NavigationGroup, StatusComponentLayout)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorInspectionsActionToolbar.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorPainter.java (paintTextEffect, addHighlighterAfterEndOfLine)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/IterationState.java (LayerComparator)
+
+//! The problems a language server found in the text: how they look in it, their marks in the error
+//! stripe, their counts in the inspection widget, and going from one to the next.
+
+use std::ops::Range;
+
+use gpui::AnyElement;
+use jolt_theme::{EffectType, TextAttributes};
+use jolt_ui::ActionButton;
+use jolt_ui::text_effect::{self, Effect};
+use jolt_ui::unported::Unported;
+
+use super::*;
+
+/// How bad a problem is (`HighlightSeverity`), the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    WeakWarning,
+    Warning,
+    Error,
+}
+
+impl Severity {
+    const DESCENDING: [Self; 3] = [Self::Error, Self::Warning, Self::WeakWarning];
+
+    /// Its text attributes' key (`HighlightInfoType`, `CodeInsightColors`).
+    fn key(self) -> &'static str {
+        match self {
+            Self::Error => "ERRORS_ATTRIBUTES",
+            Self::Warning => "WARNING_ATTRIBUTES",
+            // `WEAK_WARNING_ATTRIBUTES`.
+            Self::WeakWarning => "INFO_ATTRIBUTES",
+        }
+    }
+
+    /// `UpdateHighlightersUtil.getLayer`, `HighlighterLayer`.
+    fn layer(self) -> i32 {
+        match self {
+            Self::Error => 5000,
+            Self::Warning => 4000,
+            Self::WeakWarning => 3750,
+        }
+    }
+
+    /// `HighlightDisplayLevel`'s icon.
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Error => "expui/general/inspections/inspectionsError.svg",
+            Self::Warning | Self::WeakWarning => "expui/general/inspections/inspectionsWarning.svg",
+        }
+    }
+
+    /// The icon's color (`HighlightDisplayLevelColorizedIcon.getColorFromAttributes`).
+    fn icon_color(self, theme: &Theme) -> Hsla {
+        theme
+            .scheme_attributes(self.key())
+            .and_then(|attributes| {
+                attributes.error_stripe.or(attributes.effect_color).or(attributes.foreground).or(attributes.background).map(hsla)
+            })
+            .unwrap_or_else(gpui::black)
+    }
+}
+
+/// What a problem says about its text besides its severity (`ProblemHighlightType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tag {
+    Unused,
+    Deprecated,
+}
+
+/// A problem in the text (`HighlightInfo`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Diagnostic {
+    /// Characters of the text.
+    pub range: Range<usize>,
+    pub severity: Severity,
+    pub tag: Option<Tag>,
+    /// HTML.
+    pub tooltip: SharedString,
+}
+
+impl Diagnostic {
+    /// `Annotation.getTextAttributes`.
+    fn attributes<'a>(&self, theme: &'a Theme) -> Option<&'a TextAttributes> {
+        theme.scheme_attributes(match self.tag {
+            Some(Tag::Unused) => "NOT_USED_ELEMENT_ATTRIBUTES",
+            Some(Tag::Deprecated) => "DEPRECATED_ATTRIBUTES",
+            None => self.severity.key(),
+        })
+    }
+
+    /// `HighlightInfo.getErrorStripeMarkColor`.
+    fn stripe_color(&self, theme: &Theme) -> Option<Hsla> {
+        let of = |attributes: Option<&TextAttributes>| attributes.and_then(|attributes| attributes.error_stripe);
+        of(self.attributes(theme)).or_else(|| of(theme.scheme_attributes(self.severity.key()))).map(hsla)
+    }
+
+    /// `LspDiagnosticsSupport.createAnnotation`: an empty one at a line's end shows after it.
+    fn after_end_of_line(&self, document: &Document) -> bool {
+        let (line, column) = document.position_of(self.range.start.min(document.len_chars()));
+        self.range.is_empty() && column == document.line_len(line)
+    }
+
+    /// The characters it highlights, or none at the end of the text (`getRangeToCreateHighlighter`):
+    /// an empty one highlights the next character.
+    fn highlighted(&self, document: &Document) -> Option<Range<usize>> {
+        let len = document.len_chars();
+        let (start, end) = (self.range.start.min(len), self.range.end.min(len));
+        if start < end || self.after_end_of_line(document) {
+            return Some(start..end);
+        }
+        (end < len).then_some(start..end + 1)
+    }
+}
+
+/// A problem as a frame paints it, at visual positions.
+#[derive(Clone)]
+pub(super) struct PaintedDiagnostic {
+    span: Span,
+    after_end_of_line: bool,
+    attributes: TextAttributes,
+}
+
+/// Part of a line with an effect, in columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Segment {
+    from: usize,
+    to: usize,
+    effect: Effect,
+    color: Hsla,
+}
+
+/// `TextAttributesEffectsBuilder.EffectSlot`: a place shows one underline and one strikeout.
+fn effect_of(attributes: &TextAttributes) -> Option<Effect> {
+    Some(match attributes.effect_type {
+        EffectType::LineUnderscore => Effect::LineUnderscore,
+        EffectType::BoldLineUnderscore => Effect::BoldLineUnderscore,
+        EffectType::WaveUnderscore => Effect::WaveUnderscore,
+        EffectType::BoldDottedLine => Effect::BoldDottedUnderscore,
+        EffectType::Strikeout => Effect::StrikeThrough,
+        EffectType::Boxed | EffectType::Faded => return None,
+    })
+}
+
+/// Adds `segment` where `segments`, those above it, leave its slot free (`slipUnder`).
+fn slip_under(segments: &mut Vec<Segment>, segment: Segment) {
+    let strikes = |effect| effect == Effect::StrikeThrough;
+    let mut above: Vec<_> =
+        segments.iter().filter(|other| strikes(other.effect) == strikes(segment.effect)).map(|other| (other.from, other.to)).collect();
+    above.sort_unstable();
+    let mut from = segment.from;
+    for (start, end) in above.into_iter().chain([(segment.to, segment.to)]) {
+        let to = start.min(segment.to);
+        if from < to {
+            segments.push(Segment { from, to, ..segment });
+        }
+        from = from.max(end);
+    }
+}
+
+/// The inspection widget's sizes: `TrafficLightButton`'s `LEFT_RIGHT_INDENT` and
+/// `INTER_GROUP_OFFSET`, its labels' gap between icon and text, and how much smaller their font is.
+const LEFT_RIGHT_INDENT: f32 = 5.;
+const INTER_GROUP_OFFSET: f32 = 6.;
+const ICON_TEXT_GAP: f32 = 1.;
+const FONT_SIZE_DELTA: f32 = if cfg!(windows) { 0. } else { 2. };
+/// `ToolbarActionButton.getInsets`: the Previous button's left and right, and the Next button's.
+const PREVIOUS_INSETS: (f32, f32) = (1., 2.);
+const NEXT_INSETS: (f32, f32) = (1., 1.);
+
+impl Editor {
+    /// Replaces the problems the text shows.
+    pub fn set_diagnostics(&mut self, mut diagnostics: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        // `LayerComparator.HIGHER_FIRST`: the higher layer first, then the shorter.
+        diagnostics.sort_by_key(|diagnostic| (std::cmp::Reverse(diagnostic.severity), diagnostic.range.len()));
+        if *self.diagnostics != diagnostics {
+            self.diagnostics = Rc::new(diagnostics);
+            cx.notify();
+        }
+    }
+
+    /// The problems the text shows, the worst first.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// The problems follow the text (their highlighters are range markers).
+    pub(super) fn move_diagnostics(&mut self, change: &crate::DocumentChange) {
+        if !self.diagnostics.is_empty() {
+            Rc::make_mut(&mut self.diagnostics).retain_mut(|diagnostic| {
+                let moved = crate::apply_change(diagnostic.range.clone(), change);
+                if let Some(range) = &moved {
+                    diagnostic.range = range.clone();
+                }
+                moved.is_some_and(|range| !range.is_empty() || diagnostic.range.is_empty())
+            });
+        }
+    }
+
+    /// The problems as they are painted, the topmost first.
+    pub(super) fn painted_diagnostics(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<PaintedDiagnostic> {
+        self.diagnostics
+            .iter()
+            .filter_map(|diagnostic| {
+                let range = diagnostic.highlighted(&self.document)?;
+                Some(PaintedDiagnostic {
+                    span: span((self.position_of(range.start), self.position_of(range.end))),
+                    after_end_of_line: range.is_empty(),
+                    attributes: diagnostic.attributes(cx.theme())?.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// The problems' marks: their first and last lines, colors and layers.
+    pub(super) fn diagnostic_marks(&self, cx: &App) -> Vec<(usize, usize, Hsla, i32)> {
+        self.diagnostics
+            .iter()
+            .filter_map(|diagnostic| {
+                let range = diagnostic.highlighted(&self.document)?;
+                let line = |offset| self.document.position_of(offset).0;
+                Some((line(range.start), line(range.end), diagnostic.stripe_color(cx.theme())?, diagnostic.severity.layer()))
+            })
+            .collect()
+    }
+
+    /// `TrafficLightRenderer.getErrorCounts`: the severities that problems have, the worst first.
+    fn severity_counts(&self) -> Vec<(Severity, usize)> {
+        let count = |severity| self.diagnostics.iter().filter(|diagnostic| diagnostic.severity == severity).count();
+        Severity::DESCENDING.into_iter().map(|severity| (severity, count(severity))).filter(|(_, count)| *count > 0).collect()
+    }
+
+    /// The inspection widget (`EditorMarkupModelImpl.statusToolbar`) at the top of the stripe's side,
+    /// or its icon alone while the caret is under it (`doUpdateTrafficLightVisibility`). Without
+    /// problems it shows `InspectionsOK`: the analysis finished.
+    pub(super) fn status_panel(&self, colors: StatusColors, gutter_width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let counts = self.severity_counts();
+        let icon_of = |severity: Severity| jolt_ui::icon(severity.icon()).stroke(severity.icon_color(theme));
+        let ok =
+            if self.inspected { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
+        let mirrored = self.mirrored;
+        let panel = div().absolute().top_0().when(mirrored, |d| d.left_0()).when(!mirrored, |d| d.right_0());
+
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let font_size = theme.ui_font_size - px(FONT_SIZE_DELTA);
+        let metrics = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx);
+        let text_width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, font_size, window)).ceil();
+        let icon_size = f32::from(SMALL_STATUS_ICON);
+        let height = f32::from(STATUS_ICON_SIZE);
+        let labels: Vec<_> = counts.iter().map(|(severity, count)| (*severity, SharedString::from(count.to_string()))).collect();
+        let content = if labels.is_empty() {
+            height
+        } else {
+            let labels: f32 = labels.iter().map(|(_, text)| icon_size + ICON_TEXT_GAP + text_width(text)).sum();
+            2. * LEFT_RIGHT_INDENT + labels + INTER_GROUP_OFFSET * (counts.len() - 1) as f32
+        };
+        let (border, inset) = (f32::from(STATUS_TOOLBAR_BORDER), f32::from(STATUS_BUTTON_INSETS));
+        let navigation = !counts.is_empty();
+        let buttons = if navigation { 2. * height + PREVIOUS_INSETS.0 + PREVIOUS_INSETS.1 + NEXT_INSETS.0 + NEXT_INSETS.1 } else { inset };
+        let width = 2. * border + inset + content + buttons;
+
+        // A diff editor's shows no toolbar (`isToolbarEnabled` off).
+        let small = self.kind == EditorKind::Diff || {
+            let (bounds, _) = self.painted.get();
+            let caret = self.projection(cx).map_or(self.caret, |projection| projection.visual(self.caret));
+            let y = f32::from(self.metrics(cx).line_height_px()) * caret.line as f32 - f32::from(self.scroll.y);
+            let text_left = if mirrored { f32::from(MIRRORED_TEXT_INSET) } else { gutter_width };
+            let x = text_left + self.metrics(cx).space_width * caret.column as f32 - f32::from(self.scroll.x);
+            let left = if mirrored { 0. } else { f32::from(bounds.size.width) - width };
+            bounds.size.width > px(0.) && (0. ..height + 2. * (border + inset)).contains(&y) && (left..left + width).contains(&x)
+        };
+        if small {
+            let icon = counts.first().map_or_else(|| jolt_ui::icon(ok), |(severity, _)| icon_of(*severity));
+            return panel.w(SMALL_STATUS_ICON).h(STATUS_ICON_SIZE).flex().items_center().child(icon).into_any_element();
+        }
+
+        let foreground =
+            theme.scheme_color("ActionButton.iconTextForeground").unwrap_or_else(|| theme.color_or("Label.infoForeground", 0x808080));
+        let baseline = metrics.label_baseline(0, height as i32);
+        let look = div()
+            .id("traffic-light-look")
+            .h_full()
+            .w(px(content))
+            .flex()
+            .flex_none()
+            .rounded(colors.radius)
+            .group_hover("traffic-light", move |style| style.bg(colors.hover))
+            .group_active("traffic-light", move |style| style.bg(colors.pressed));
+        let look = if labels.is_empty() {
+            look.items_center().justify_center().child(jolt_ui::icon(ok))
+        } else {
+            look.pl(px(LEFT_RIGHT_INDENT)).gap(px(INTER_GROUP_OFFSET)).children(labels.into_iter().map(|(severity, text)| {
+                let width = text_width(&text);
+                div()
+                    .flex()
+                    .flex_none()
+                    .h_full()
+                    .gap(px(ICON_TEXT_GAP))
+                    .child(div().h_full().flex().items_center().child(icon_of(severity)))
+                    .child(
+                        div()
+                            .w(px(width))
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .mt(metrics.top_for_baseline(baseline))
+                            .font_family(theme.ui_font_family.clone())
+                            .text_size(font_size)
+                            .line_height(metrics.line_height())
+                            .text_color(foreground)
+                            .child(text),
+                    )
+            }))
+        };
+        let button = |id: &'static str, icon: &'static str, forward: bool, insets: (f32, f32), cx: &mut Context<Self>| {
+            div().flex_none().pl(px(insets.0)).pr(px(insets.1)).child(
+                ActionButton::new(id, icon)
+                    .size(STATUS_ICON_SIZE)
+                    .radius(colors.radius)
+                    .hover_background(colors.hover)
+                    .pressed_background(colors.pressed)
+                    .action(if forward { "GotoNextError" } else { "GotoPreviousError" }, Some("EditorInspectionsToolbar"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.goto_diagnostic(forward, cx);
+                    })),
+            )
+        };
+        panel
+            .w(px(width))
+            .h(STATUS_PANEL_SIZE)
+            .p(STATUS_TOOLBAR_BORDER)
+            .flex()
+            .occlude()
+            .cursor_default()
+            .child(
+                // `EditorInspectionsActionToolbar.paintComponent`: inside its border, over the caret
+                // row and the text.
+                div().absolute().inset(STATUS_TOOLBAR_BORDER).rounded(colors.radius).bg(colors.background),
+            )
+            .child(
+                div()
+                    .id("traffic-light")
+                    .group("traffic-light")
+                    .flex_none()
+                    .h_full()
+                    .p(STATUS_BUTTON_INSETS)
+                    .when(navigation, |d| d.pr_0())
+                    .child(look)
+                    // Its popup and its click, which shows the Problems view.
+                    .unported(),
+            )
+            .when(navigation, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .h_full()
+                        .py(STATUS_BUTTON_INSETS)
+                        .child(button("previous-error", "expui/general/chevronUp.svg", false, PREVIOUS_INSETS, cx))
+                        .child(button("next-error", "expui/general/chevronDown.svg", true, NEXT_INSETS, cx)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// `GotoNextErrorHandler`: to the next or previous problem, the errors before anything milder
+    /// (`isNextErrorActionGoesToErrorsFirst`), and round the text's end.
+    pub(super) fn goto_diagnostic(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let caret = self.caret_offset();
+        let len = self.document.len_chars();
+        let found = Severity::DESCENDING.into_iter().find_map(|least| {
+            let positions = self.diagnostics.iter().filter(|diagnostic| diagnostic.severity >= least).map(|diagnostic| {
+                let start = diagnostic.range.start.min(len);
+                (start, diagnostic.range.end.min(len))
+            });
+            next_position(positions, caret, forward)
+        });
+        let Some((start, end)) = found else { return };
+        self.secondary.clear();
+        self.anchor = None;
+        self.column_mode = false;
+        if start != caret {
+            self.caret = self.position_of(start);
+            self.preferred_column = None;
+            self.layout.reveal(start);
+            self.scroll_toward(self.caret, start > caret, cx);
+        }
+        for offset in [end, start] {
+            let end = self.position_of(offset);
+            let caret = std::mem::replace(&mut self.caret, end);
+            self.scroll_to_caret(cx);
+            self.caret = caret;
+        }
+        self.restart_blink(cx);
+        cx.notify();
+    }
+}
+
+/// `GotoNextErrorHandler.isBetterThan`: the nearest of `positions` past `caret`, or the farthest
+/// one the other way when there is none.
+fn next_position(positions: impl Iterator<Item = (usize, usize)>, caret: usize, forward: bool) -> Option<(usize, usize)> {
+    if forward {
+        positions.min_by_key(|&(start, _)| (start <= caret, start))
+    } else {
+        positions.min_by_key(|&(start, _)| (start >= caret, std::cmp::Reverse(start)))
+    }
+}
+
+/// The widget's colors (`EditorToolbarButtonLook`) and its buttons' radius.
+#[derive(Clone, Copy)]
+pub(super) struct StatusColors {
+    pub background: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub radius: Pixels,
+}
+
+impl Frame {
+    /// `styles` with the problems' text colors, the topmost problem's over the others'.
+    pub(super) fn with_diagnostic_colors(&self, mut styles: Vec<highlighting::Styled>, lines: Range<usize>) -> Vec<highlighting::Styled> {
+        for painted in self.diagnostics.iter().rev() {
+            let (start, end) = painted.span;
+            if let Some(color) = painted.attributes.foreground
+                && start.line < lines.end
+                && end.line >= lines.start
+            {
+                let index = |at: Position| self.document.char_index(at.line, at.column);
+                styles = highlighting::recolored(styles, std::iter::once(index(start)..index(end)), hsla(color));
+            }
+        }
+        styles
+    }
+
+    /// The problems' backgrounds, the topmost last.
+    pub(super) fn paint_diagnostic_backgrounds(
+        &self,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        first: usize,
+        last: usize,
+        window: &mut Window,
+    ) {
+        for painted in self.diagnostics.iter().rev() {
+            let Some(color) = painted.attributes.background.map(hsla) else { continue };
+            let (start, end) = painted.span;
+            if start.line > last || end.line < first {
+                continue;
+            }
+            let mut rows = self.rows(start, end, first, last, bounds, text_area, true, window);
+            if painted.after_end_of_line {
+                rows.iter_mut().for_each(|row| row.right = row.left + self.metrics.space_width);
+            }
+            self.fill_rows(&rows, color, text_area, window);
+        }
+    }
+
+    /// The effects of the problems on a line, under its text: `x_for_column` gives a column's place in
+    /// the window (`EditorPainter.paintTextEffect`, at whole positions from the text area's left).
+    pub(super) fn paint_diagnostic_effects(
+        &self,
+        line: usize,
+        top: Pixels,
+        text_x: Pixels,
+        x_for_column: impl Fn(usize) -> Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.diagnostics.is_empty() {
+            return;
+        }
+        let len = self.document.line_len(line);
+        let mut segments = Vec::new();
+        let mut after_end = Vec::new();
+        for painted in &self.diagnostics {
+            let (start, end) = painted.span;
+            let Some((effect, color)) = effect_of(&painted.attributes).zip(painted.attributes.effect_color) else { continue };
+            if start.line > line || end.line < line {
+                continue;
+            }
+            let from = if start.line == line { start.column } else { 0 };
+            let to = if end.line == line { end.column } else { len };
+            let segment = Segment { from, to, effect, color: hsla(color) };
+            if painted.after_end_of_line { after_end.push(segment) } else { slip_under(&mut segments, segment) }
+        }
+        let effect_metrics = text_effect::Metrics {
+            family: &cx.theme().editor_font_family.clone(),
+            font_size: self.font_size,
+            font: self.metrics.font,
+            descent: self.metrics.descent as f32,
+        };
+        let baseline = f32::from(top) as i32 as f32 + self.metrics.ascent as f32;
+        let mut paint = |left: f32, right: f32, segment: Segment, window: &mut Window| {
+            let (left, right) = (left.trunc(), right.trunc());
+            let origin = f32::from(text_x);
+            text_effect::paint(segment.effect, origin, left, right, baseline, segment.color, effect_metrics, window, cx);
+        };
+        for segment in segments {
+            let left = f32::from(x_for_column(segment.from) - text_x);
+            let right = f32::from(x_for_column(segment.to) - text_x);
+            paint(left, right, segment, window);
+        }
+        // `paintEffectsAfterEndOfLine`.
+        for segment in after_end {
+            let left = f32::from(x_for_column(segment.from) - text_x);
+            paint(left, left + self.metrics.space_width - 1., segment, window);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_problem_shows_where_none_above_it_does() {
+        let of = |from, to, effect| Segment { from, to, effect, color: gpui::red() };
+        let mut segments = Vec::new();
+        slip_under(&mut segments, of(5, 8, Effect::WaveUnderscore));
+        slip_under(&mut segments, of(10, 12, Effect::WaveUnderscore));
+        slip_under(&mut segments, of(6, 11, Effect::StrikeThrough));
+        slip_under(&mut segments, of(2, 14, Effect::LineUnderscore));
+        let lines: Vec<_> = segments.iter().filter(|s| s.effect == Effect::LineUnderscore).map(|s| (s.from, s.to)).collect();
+        assert_eq!(lines, [(2, 5), (8, 10), (12, 14)]);
+        assert!(segments.contains(&of(6, 11, Effect::StrikeThrough)));
+    }
+
+    #[test]
+    fn the_next_problem_is_past_the_caret_or_the_first() {
+        let positions = || [(4, 6), (10, 12), (20, 25)].into_iter();
+        assert_eq!(next_position(positions(), 4, true), Some((10, 12)));
+        assert_eq!(next_position(positions(), 20, true), Some((4, 6)));
+        assert_eq!(next_position(positions(), 10, false), Some((4, 6)));
+        assert_eq!(next_position(positions(), 4, false), Some((20, 25)));
+        assert_eq!(next_position(std::iter::empty(), 4, true), None);
+    }
+}

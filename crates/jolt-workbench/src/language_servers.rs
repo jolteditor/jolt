@@ -84,6 +84,8 @@ pub(crate) struct LanguageServers {
     blocked: HashSet<ServerKey>,
     crashes: HashMap<ServerKey, Vec<Instant>>,
     last_run: usize,
+    /// The editors that have shown the servers' diagnostics.
+    shown: HashSet<gpui::EntityId>,
     events: async_channel::Sender<(usize, Event)>,
 }
 
@@ -127,6 +129,7 @@ impl LanguageServers {
             blocked: HashSet::new(),
             crashes: HashMap::new(),
             last_run: 0,
+            shown: HashSet::new(),
             events,
         }
     }
@@ -142,14 +145,21 @@ impl LanguageServers {
         let editors = editors.read(cx);
         let wanted: Vec<PathBuf> = editors.open_text_files(cx).into_iter().filter(|path| self.is_supported(path, editors, cx)).collect();
         let unsaved = editors.unsaved_paths();
+        let mut closed_files = Vec::new();
         for running in &mut self.running {
             let closed: Vec<PathBuf> =
                 running.open.iter().filter(|path| !wanted.contains(path) && !unsaved.contains(path)).cloned().collect();
             for path in closed {
                 running.client.close(&path);
                 running.open.remove(&path);
+                closed_files.push(path);
             }
         }
+        // An editor that is new shows what the servers have found so far.
+        let shown: Vec<_> = wanted.iter().flat_map(|path| editors.editors_of(path).into_iter().map(move |editor| (path, editor))).collect();
+        let fresh: HashSet<PathBuf> =
+            shown.iter().filter(|(_, editor)| !self.shown.contains(&editor.entity_id())).map(|(path, _)| (*path).clone()).collect();
+        self.shown = shown.iter().map(|(_, editor)| editor.entity_id()).collect();
         let mut missing = Vec::new();
         for server in &self.servers {
             let mut files = wanted.iter().filter(|path| server.supports(path)).peekable();
@@ -170,8 +180,20 @@ impl LanguageServers {
                 }
             }
         }
+        for path in closed_files.iter().chain(&fresh) {
+            self.show_diagnostics(path, cx);
+        }
         for server in missing {
             self.locate(server, cx);
+        }
+    }
+
+    /// Shows what all the servers found in a file in its editors (`collectHighlightInfos`).
+    fn show_diagnostics(&self, path: &Path, cx: &mut Context<Self>) {
+        let found = self.running.iter().filter(|running| running.open.contains(path)).flat_map(|running| running.client.diagnostics(path));
+        let diagnostics: Vec<_> = found.map(crate::diagnostics::editor_diagnostic).collect();
+        for editor in self.editors.read(cx).editors_of(path) {
+            editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
         }
     }
 
@@ -244,6 +266,9 @@ impl LanguageServers {
             Event::StateChanged(State::Running) => self.sync(cx),
             Event::StateChanged(state) if state.is_stopped() => {
                 let running = self.running.remove(index);
+                for path in &running.open {
+                    self.show_diagnostics(path, cx);
+                }
                 for id in running.progress.into_values() {
                     self.processes.update(cx, |processes, cx| processes.finish(id, cx));
                 }
@@ -253,12 +278,7 @@ impl LanguageServers {
                 cx.notify();
             }
             Event::StateChanged(_) => {}
-            // Showing them comes next.
-            Event::Diagnostics(path) => {
-                let diagnostics = self.running[index].client.diagnostics(&path);
-                let messages: Vec<_> = diagnostics.iter().map(|diagnostic| (&diagnostic.range, &diagnostic.info.message)).collect();
-                log::debug!("diagnostics of {}: {messages:?}", path.display());
-            }
+            Event::Diagnostics(path) => self.show_diagnostics(&path, cx),
             Event::Progress(token, progress) => self.progressed(index, token, progress, cx),
             Event::Message(kind, message) => {
                 // `createNotification`.
