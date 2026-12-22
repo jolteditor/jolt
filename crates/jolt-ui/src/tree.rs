@@ -1447,7 +1447,7 @@ impl<T: TreeId> Tree<T> {
             inset_right: 0.,
         };
         let theme = cx.theme();
-        let focused = self.focus_handle.is_focused(window) || self.always_focused;
+        let focused = crate::popup_window::has_focus(&self.focus_handle, window) || self.always_focused;
         let selected = self.is_selected(&row.id);
         let hovered = self.hovered.as_ref() == Some(&row.id);
         // `DefaultTreeUI.setBackground`: the selection's, the hover's, or the tree's.
@@ -1706,9 +1706,9 @@ impl<T: TreeId> Tree<T> {
         let focused = if self.selection_always_focused {
             true
         } else if self.always_focused {
-            window.is_window_active()
+            crate::popup_window::is_active(window, cx)
         } else {
-            self.focus_handle.contains_focused(window, cx)
+            crate::popup_window::contains_focus(&self.focus_handle, window, cx)
         };
         let theme = cx.theme();
         let foreground = tree::foreground(theme);

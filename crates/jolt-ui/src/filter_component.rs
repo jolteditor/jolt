@@ -125,7 +125,7 @@ impl RenderOnce for FilterComponent {
             if self.enabled { (theme.color_or("Label.infoForeground", 0x868A91), label) } else { (disabled, disabled) };
         let hovered_name = if dark { label } else { theme.color_or("TextArea.foreground", 0x000000) };
         let hovered_value = if dark { label } else { theme.color_or("TextField.foreground", 0x000000) };
-        let focused = self.focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && self.enabled;
+        let focused = self.focus.as_ref().is_some_and(|focus| crate::popup_window::has_focus(focus, window)) && self.enabled;
         let focus_color = theme.color_chain(&["Component.focusedBorderColor", "Component.focusColor"], 0x3574F0);
         let group: SharedString = format!("filter-{:?}", self.id).into();
         let height = metrics.height as f32;

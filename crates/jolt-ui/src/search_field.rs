@@ -141,7 +141,7 @@ impl SearchFieldWithExtension {
 impl RenderOnce for SearchFieldWithExtension {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // `SearchFieldWithExtension.hasFocus`: the text field's focus.
-        let focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).is_focused(window));
+        let focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let border = theme.color_or("Component.borderColor", 0x40434A);

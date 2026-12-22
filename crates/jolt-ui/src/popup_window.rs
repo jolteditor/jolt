@@ -11,7 +11,12 @@
 //! left empty. Otherwise the content draws the border (`PopupBorder`): a rectangle a pixel wide
 //! inside its bounds, which the rounded window clips at the corners.
 
-use gpui::{App, Hsla, Window};
+use std::cell::RefCell;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, Bounds, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window, WindowId, div, point, px,
+};
 
 use crate::ActiveTheme;
 
@@ -20,6 +25,10 @@ use crate::ActiveTheme;
 pub enum PopupCornerType {
     /// `IdeaPopupMenuUI.CORNER_RADIUS` (`PopupMenu.borderCornerRadius`).
     RoundedWindow,
+    /// `ToolTip.borderCornerRadius`.
+    RoundedTooltip,
+    /// `ToolTip.multilineBorderCornerRadius`.
+    RoundedMultilineTooltip,
     None,
 }
 
@@ -27,8 +36,14 @@ pub enum PopupCornerType {
 pub fn corner_radius(corner: PopupCornerType, cx: &App) -> f32 {
     match corner {
         PopupCornerType::RoundedWindow => cx.theme().int("PopupMenu.borderCornerRadius", 8) as f32,
+        PopupCornerType::RoundedTooltip => tooltip_radius(cx),
+        PopupCornerType::RoundedMultilineTooltip => cx.theme().int("ToolTip.multilineBorderCornerRadius", tooltip_radius(cx) as i32) as f32,
         PopupCornerType::None => 0.,
     }
+}
+
+fn tooltip_radius(cx: &App) -> f32 {
+    cx.theme().int("ToolTip.borderCornerRadius", 4) as f32
 }
 
 /// Whether the window draws a popup's border itself (`AbstractPopup.show`: on macOS in a dark
@@ -42,10 +57,111 @@ pub fn content_border(border: Option<Hsla>, cx: &App) -> Option<Hsla> {
     border.filter(|_| !window_draws_border(cx))
 }
 
+/// Whether a popup's default border takes room in its content (`PopupBorder.Factory.create`): not
+/// on macOS, where the window's shadow has a rim, unless the theme asks for one.
+fn paints_default_border(cx: &App) -> bool {
+    !cfg!(target_os = "macos") || cx.theme().bool("Popup.paintBorder", false)
+}
+
+/// [`content_border`] for a popup showing the default border.
+pub fn default_content_border(cx: &App) -> Option<Hsla> {
+    content_border(paints_default_border(cx).then(|| default_border(cx)), cx)
+}
+
+/// The room a border the content draws takes on each side (`PopupBorder.getBorderInsets`).
+pub fn border_inset(border: Option<Hsla>) -> f32 {
+    if border.is_some() { 1. } else { 0. }
+}
+
+/// Where a popup asked for at `origin` goes: `AbstractPopup.show` moves it up and left by the
+/// border the content draws, for the content in it to start there.
+pub fn shown_at(origin: Point<Pixels>, border: Option<Hsla>) -> Point<Pixels> {
+    let inset = px(border_inset(border));
+    origin - point(inset, inset)
+}
+
+/// A popup's content inside the border it draws, if it does (`MyContentPanel`).
+pub fn bordered(border: Option<Hsla>, content: impl IntoElement) -> Div {
+    div()
+        .size_full()
+        .when_some(border, |frame, color| frame.border_1().border_color(color))
+        .child(div().relative().size_full().child(content))
+}
+
+/// Where `showInCenterOf` puts a popup `size` large, over `owner`, in whole pixels. It centers the
+/// content's preferred size before the window takes over the border, whose room still counts.
+pub fn centered(owner: Bounds<Pixels>, size: Size<f32>, cx: &App) -> Point<Pixels> {
+    let taken_over = if paints_default_border(cx) && window_draws_border(cx) { 2. } else { 0. };
+    let half = |owner: Pixels, size: f32| px(((f32::from(owner) - size - taken_over) / 2.).floor());
+    owner.origin + point(half(owner.size.width, size.width), half(owner.size.height, size.height))
+}
+
 /// `JBUI.CurrentTheme.Popup.borderColor(true)`: a popup's border when it shows one with no
 /// color of its own.
 pub fn default_border(cx: &App) -> Hsla {
     cx.theme().color_or("Popup.borderColor", 0x43454A)
+}
+
+thread_local! {
+    /// The owners of the popups that have the focus, one for each popup.
+    static OWNERS: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Held while a popup with the focus shows, for its owner to stay active.
+pub struct Owned(WindowId);
+
+impl Owned {
+    pub fn by(owner: &Window) -> Self {
+        let owner = owner.window_handle().window_id();
+        OWNERS.with_borrow_mut(|owners| owners.push(owner));
+        Self(owner)
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        OWNERS.with_borrow_mut(|owners| {
+            if let Some(index) = owners.iter().position(|owner| *owner == self.0) {
+                owners.remove(index);
+            }
+        });
+    }
+}
+
+/// Whether a popup of `window`'s has the focus.
+pub fn owns_popup(window: WindowId) -> bool {
+    OWNERS.with_borrow(|owners| owners.contains(&window))
+}
+
+/// `Window.isActive`: whether a frame or dialog has the focus, or a popup it owns does. A popup's
+/// window (a plain `Window`) is never the active one: its nearest owner that is a frame or a
+/// dialog stays so, though its components lose the focus.
+pub fn is_active(window: &Window, cx: &App) -> bool {
+    let handle = window.window_handle();
+    // The system's main window, which a popup never becomes on macOS (`configure`); elsewhere the
+    // popup is the active window and its owner is known from `Owned`.
+    window.is_window_active() || cx.active_window() == Some(handle) || owns_popup(handle.window_id())
+}
+
+/// `Component.hasFocus`: focused, in the window that has the focus.
+pub fn has_focus(focus: &FocusHandle, window: &Window) -> bool {
+    focus.is_focused(window) && window.is_window_active()
+}
+
+/// [`has_focus`], for `focus` or anything in it (`UIUtil.isFocusAncestor`).
+pub fn contains_focus(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+    focus.contains_focused(window, cx) && window.is_window_active()
+}
+
+/// `setNormalWindowLevel(true)`: the popup's window lies among the normal ones, behind another
+/// app's that comes to the front, rather than over them all.
+pub fn normal_level(window: &Window) {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = crate::drag_image::native_window(window) {
+        native.setLevel(objc2_app_kit::NSNormalWindowLevel);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
 }
 
 /// Makes a newly opened window a heavyweight popup's: borderless with the system's shadow,
@@ -53,8 +169,13 @@ pub fn default_border(cx: &App) -> Hsla {
 /// the runtime gives it. Only macOS is styled; Windows 11's rounded corners and border color
 /// (DWM) aren't ported.
 pub fn configure(window: &Window, corner: PopupCornerType, border: Option<Hsla>, cx: &App) {
+    configure_mouse(window, corner, border, false, cx)
+}
+
+/// [`configure`] for a window that, when `click_through`, leaves the mouse to what is under it.
+pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: Option<Hsla>, click_through: bool, cx: &App) {
     let radius = (corner != PopupCornerType::None).then(|| corner_radius(corner, cx));
-    crate::drag_image::make_popup(window, radius, true, false, cx);
+    crate::drag_image::make_popup(window, radius, true, click_through, cx);
     if let Some(color) = border.filter(|_| window_draws_border(cx)) {
         crate::drag_image::border_layer(window, 1., color);
     }

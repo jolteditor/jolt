@@ -347,6 +347,11 @@ impl TextField {
         self.style = Some(style);
     }
 
+    /// `Component.hasFocus`: focused, in the window that has the focus.
+    pub fn has_focus(&self, window: &Window) -> bool {
+        self.is_focused(window) && window.is_window_active()
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }
@@ -714,7 +719,7 @@ impl Render for TextField {
         }
         use gpui::prelude::FluentBuilder as _;
         let enabled = self.enabled;
-        let focused = enabled && self.focus_handle.is_focused(window);
+        let focused = enabled && self.has_focus(window);
         let entity = cx.entity();
         let text = self.text.clone();
         let placeholder = self.placeholder.clone();

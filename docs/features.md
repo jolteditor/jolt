@@ -126,15 +126,26 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 #### Popup windows
 
-- **Works:** Search Everywhere, the branches popup and its menus, list popups, validation popups
-  and message dialogs are windows of their own, styled as JBR styles them: borderless, system
-  shadow, rounded to `PopupMenu.borderCornerRadius`, the border on the window in dark themes.
-- **Checked on screen:** against the reference, the Checkout message dialog among them.
+- **Works:**
+  - Every popup is a window of its own, with the system's shadow and the corners and border JBR
+    gives it: menus, list popups, name popups, validation popups, help tooltips, a toolbar's
+    overflow, the stripe's drag image and its tip, Search Everywhere, message dialogs.
+  - Menus, tooltips and a toolbar's overflow never take the focus.
+  - The owner stays active under its popup (window buttons, rows, stripe button), its fields and
+    trees lose the focus.
+- **Checked on screen against the reference:**
+  - Name popup with its error, branches popup: bounds, in Islands Dark and Light.
+  - Stripe drag image, its tip, a toolbar's overflow, a button's tooltip (Islands Dark).
+  - Find in Files' menu and Copy popup.
 - **Missing:**
+  - Focusless menus and overflow popups off macOS: a click can activate them.
+  - A toolbar's overflow aligned right in a tool window on the right.
+  - A toolbar button staying highlighted while its popup is open.
+  - A real mouse on menus, and dragging a name popup, are unchecked.
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
   - Windows 11 rounded corners and border color (DWM).
-  - Light themes' chrome is unchecked.
+  - Light themes are checked only for the popups named above.
 
 #### Message dialogs
 

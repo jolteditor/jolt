@@ -16,7 +16,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, SharedString,
+    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled, Window, WindowHandle, canvas, div, px, size,
 };
 use jolt_ui::combo_box::Flat;
@@ -157,11 +157,10 @@ impl<T: GitOption> Options<T> {
                 icon_when_any: false,
             }),
             keep_open: true,
-            own_window: true,
             ..Default::default()
         };
         let entries = options.entries();
-        let popup = cx.new(|cx| ListPopup::new(Some(title.into()), entries, Point::default(), cx).with_style(style));
+        let popup = cx.new(|cx| ListPopup::new(Some(title.into()), entries, cx).with_style(style));
         let popup_size = popup.read(cx).size_for_window(window, cx);
         let origin = window.bounds().origin + gpui::point(bounds.origin.x, bounds.origin.y + bounds.size.height + px(LINK_POPUP_GAP));
         let window_options = gpui::WindowOptions {

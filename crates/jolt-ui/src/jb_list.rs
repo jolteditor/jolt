@@ -114,7 +114,7 @@ impl JbList {
             return None;
         }
         let width = (self.cell_width.as_ref()?)(row, window, cx);
-        let focused = self.focus_handle.contains_focused(window, cx);
+        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let selected = self.selected == Some(row);
         let theme = cx.theme();
         let background = if selected { list_selection_background(theme) } else { theme.color_or("List.background", 0x2B2D30) };
@@ -247,7 +247,7 @@ pub fn selection_foreground(theme: &crate::Theme, focused: bool) -> gpui::Hsla {
 impl Render for JbList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.expandable_track(window, cx);
-        let focused = self.focus_handle.contains_focused(window, cx);
+        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let theme = cx.theme();
         let background = theme.color_or("List.background", 0x2B2D30);
         // `IdeBorderFactory.createBorder()`: a `SideBorder` of `JBColor.border()` on every side.

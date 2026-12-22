@@ -726,10 +726,11 @@ impl BranchesPopup {
         let header = DRAG_AREA_HEIGHT + 2. * DRAG_AREA_BORDER + search_field::HEIGHT;
         let height = MIN_HEIGHT.max(header + TREE_TOP + rows as f32 * row_height + extra);
         let bounds = window.bounds();
-        // `showCenteredInCurrentWindow`, at whole pixels, unless placed.
-        let origin = bounds.origin
-            + position
-                .unwrap_or_else(|| point(((bounds.size.width - px(width)) / 2.).floor(), ((bounds.size.height - px(height)) / 2.).floor()));
+        // `showCenteredInCurrentWindow`, unless placed.
+        let origin = match position {
+            Some(position) => bounds.origin + position,
+            None => jolt_ui::popup_window::centered(bounds, size(width, height), cx),
+        };
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(width), px(height))))),
             titlebar: None,
@@ -951,8 +952,8 @@ impl BranchesPopup {
         }
         self.close_submenu(cx);
         let entries = branch_menu(ty, &name, (ty, &name), &self.shared.borrow().model.refs, cx);
-        let style = ListStyle { own_window: true, nested: true, ..Default::default() };
-        let list = cx.new(|cx| ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style));
+        let style = ListStyle { nested: true, ..Default::default() };
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
         let list_size = list.read(cx).size_for_window(window, cx);
         let Some(row_top) = self.tree.read(cx).selected_row_top() else { return };
         let bounds = window.bounds();
@@ -1040,8 +1041,8 @@ impl BranchesPopup {
         let Some(row_top) = step.read(cx).selected_row_top(cx) else { return };
         let Ok(parent_bounds) = parent.update(cx, |_, window, _| window.bounds()) else { return };
         let entries = branch_menu(RefType::Remote, &tracked, (RefType::Local, &local), &self.shared.borrow().model.refs, cx);
-        let style = ListStyle { own_window: true, nested: true, ..Default::default() };
-        let list = cx.new(|cx| ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style));
+        let style = ListStyle { nested: true, ..Default::default() };
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
         let Ok(list_size) = parent.update(cx, |_, window, cx| list.read(cx).size_for_window(window, cx)) else { return };
         let origin = point(parent_bounds.origin.x + parent_bounds.size.width - px(STEP_X_PADDING), parent_bounds.origin.y + px(row_top));
         let options = gpui::WindowOptions {
@@ -1307,10 +1308,7 @@ impl BranchesPopup {
             return;
         }
         let settings = self.shared.borrow().model.settings();
-        let list = cx.new(|cx| {
-            ListPopup::new(None, settings_entries(settings), gpui::Point::default(), cx)
-                .with_style(ListStyle { own_window: true, ..Default::default() })
-        });
+        let list = cx.new(|cx| ListPopup::new(None, settings_entries(settings), cx).with_style(ListStyle { ..Default::default() }));
         let list_size = list.read(cx).size_for_window(window, cx);
         let bounds = window.bounds();
         let toolbar_x = f32::from(bounds.size.width) - SEARCH_RIGHT - (TOOLBAR_LEFT + 2. * jolt_ui::action_toolbar::BUTTON_WIDTH);
@@ -1423,7 +1421,7 @@ impl Render for BranchesPopup {
         let theme = cx.theme();
         let background = theme.color_chain(&["Popup.background", "List.background"], 0x26282C);
         // The border on the window in a dark theme, else the content's (`popup_window`).
-        let border = jolt_ui::popup_window::content_border(Some(jolt_ui::popup_window::default_border(cx)), cx);
+        let border = jolt_ui::popup_window::default_content_border(cx);
         let placeholder = "Search for branches and actions";
         let toolbar = ActionToolbar::new("branches-popup-toolbar")
             .insets_x(TOOLBAR_LEFT, 0.)

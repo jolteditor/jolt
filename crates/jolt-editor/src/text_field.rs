@@ -93,7 +93,7 @@ impl Focusable for EditorTextField {
 
 impl Render for EditorTextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.editor.focus_handle(cx).contains_focused(window, cx);
+        let focused = jolt_ui::popup_window::contains_focus(&self.editor.focus_handle(cx), window, cx);
         let theme = cx.theme();
         let background = theme.color_or("TextField.background", 0x191A1C);
         // `DarculaUIUtil.getOutlineColor`.

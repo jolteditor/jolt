@@ -1240,7 +1240,7 @@ impl GitLogView {
                 let style = if root { style } else { ListStyle { min_width: 0., ..style } };
                 let ad = root.then(|| format!("Press {shortcut} to clear the filter"));
                 cx.new(|cx| {
-                    let popup = ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style);
+                    let popup = ListPopup::new(None, entries, cx).with_style(style);
                     // `FlatSpeedSearchPopup`: typing filters the Branch and User popups.
                     let popup = if matches!(kind, FilterKind::Branch | FilterKind::User) { popup.with_speed_search() } else { popup };
                     let popup = match ad {
@@ -2963,7 +2963,7 @@ impl GitLogView {
     fn row_background(&self, index: usize, window: &Window, cx: &App) -> Hsla {
         let theme = cx.theme();
         if self.selection.contains(index) {
-            return if self.table_focus.is_focused(window) {
+            return if jolt_ui::popup_window::has_focus(&self.table_focus, window) {
                 theme.color_chain(&["VersionControl.Log.Commit.selectionBackground", "List.selectionBackground"], 0x2E436E)
             } else {
                 theme.color_chain(&["VersionControl.Log.Commit.selectionInactiveBackground", "List.selectionInactiveBackground"], 0x393B40)
@@ -3148,7 +3148,7 @@ impl GitLogView {
         let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
         let table_background = jolt_ui::current_theme::tool_window::background(theme);
         // `VcsLogGraphTable.getSelectionBackground`: focused or not.
-        let selection = if self.table_focus.is_focused(window) {
+        let selection = if jolt_ui::popup_window::has_focus(&self.table_focus, window) {
             theme.color_chain(&["VersionControl.Log.Commit.selectionBackground", "List.selectionBackground"], 0x2E436E)
         } else {
             theme.color_chain(&["VersionControl.Log.Commit.selectionInactiveBackground", "List.selectionInactiveBackground"], 0x393B40)

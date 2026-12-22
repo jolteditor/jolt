@@ -7,20 +7,20 @@
 
 //! The popup that asks for a new item's name (`NewItemPopupUtil.createNewItemPopup` with
 //! `NewItemSimplePopupPanel`): a title, a borderless field with "Name" in it until something is
-//! typed, centered in the window. Enter checks the name and applies it, or shows why not; Escape
+//! typed, in a window of its own centered in its owner. Enter checks the name and applies it, or shows why not; Escape
 //! or a click outside cancels.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, px,
 };
 
-use crate::popup_menu::popup_frame;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::text_metrics::java_string_width;
 use crate::title_panel::TitlePanel;
-use crate::{ActiveTheme, FontMetrics, PerformAction};
+use crate::validation_popup::ValidationTooltip;
+use crate::{ActiveTheme, PerformAction};
 
 /// The field's height in the New UI, its columns (`setColumns(30)`) and its left inset.
 const FIELD_HEIGHT: f32 = 32.;
@@ -36,13 +36,6 @@ const ERROR_INSET: f32 = 3.;
 const OUTLINE_INSET: f32 = 2.;
 const OUTLINE_WIDTH: f32 = 2.;
 const OUTLINE_RADIUS: f32 = 4.;
-/// The validation hint (`ComponentValidator.getBorder`, `empty(4, 8)`) and its gap above the field.
-const HINT_TOP: f32 = 4.;
-const HINT_SIDE: f32 = 8.;
-const HINT_GAP: f32 = 6.;
-/// `ValidationTooltip.maxWidth`.
-const HINT_MAX_WIDTH: f32 = 384.;
-
 pub enum InputPopupEvent {
     Applied(String),
     Dismissed,
@@ -64,6 +57,8 @@ pub struct InputPopup {
     field: Entity<TextField>,
     /// What is wrong with the name (`setError`, `setWarning`).
     message: Option<InputMessage>,
+    /// The message's popup, over the field.
+    hint: std::rc::Rc<ValidationTooltip>,
     /// The message follows the name as it is typed, rather than showing on Enter and going once
     /// the name changes.
     live: bool,
@@ -97,7 +92,15 @@ impl InputPopup {
             this.message = if this.live { (this.validate)(field.read(cx).text()) } else { None };
             cx.notify();
         });
-        Self { title: title.into(), field, message: None, live, validate: Box::new(validate), _subscription: subscription }
+        Self {
+            title: title.into(),
+            field,
+            message: None,
+            hint: std::rc::Rc::new(ValidationTooltip::at_left()),
+            live,
+            validate: Box::new(validate),
+            _subscription: subscription,
+        }
     }
 
     pub fn initial_value(&self, value: &str, cx: &mut App) {
@@ -138,14 +141,103 @@ impl InputPopup {
     }
 }
 
+/// Opens `popup` in a window of its own centered in `parent` (`showCenteredInCurrentWindow`). It
+/// is dismissed as another of the app's windows takes the focus (`setCancelOnClickOutside`), but
+/// stays while the app is inactive (`setCancelOnWindowDeactivation(false)`), and closes itself once
+/// it has an answer.
+pub fn show(popup: Entity<InputPopup>, parent: &mut Window, cx: &mut App) {
+    let size = popup.read(cx).size(parent, cx);
+    let inset = 2. * crate::popup_window::border_inset(crate::popup_window::default_content_border(cx));
+    let size = gpui::size(size.width + inset, size.height + inset);
+    let origin = crate::popup_window::centered(parent.bounds(), size, cx);
+    let mut bounds = Bounds::new(crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx)), size.map(px));
+    if let Some(display) = parent.display(cx) {
+        crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
+    }
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: true,
+        kind: gpui::WindowKind::PopUp,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    // Coming back to the app by a click on the owner is a click outside too.
+    popup.update(cx, |_, cx| {
+        cx.observe_window_activation(parent, |_, window, cx| {
+            if window.is_window_active() {
+                cx.emit(InputPopupEvent::Dismissed);
+            }
+        })
+        .detach();
+    });
+    let owned = std::cell::Cell::new(Some(crate::popup_window::Owned::by(parent)));
+    let shown: std::rc::Rc<std::cell::Cell<Option<gpui::AnyWindowHandle>>> = Default::default();
+    let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (window, closed) = (shown.clone(), answered.clone());
+    cx.subscribe(&popup, move |popup, _, cx| {
+        owned.take();
+        closed.set(true);
+        popup.read(cx).hint.clone().close(cx);
+        if let Some(window) = window.take() {
+            cx.defer(move |cx| _ = window.update(cx, |_, window, _| window.remove_window()));
+        }
+    })
+    .detach();
+    let task = cx.open_window(options, move |window, cx| {
+        // A heavyweight popup (`AbstractPopup.show`), showing the default border.
+        let border = crate::popup_window::default_border(cx);
+        crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+        crate::popup_window::normal_level(window);
+        popup.update(cx, |_, cx| {
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    return;
+                }
+                // Which window is active is known once the activation settles.
+                let own = window.window_handle();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    this.update(cx, |_, cx| {
+                        let left = own.update(cx, |_, window, _| !window.is_window_active()).unwrap_or(false);
+                        if left && cx.active_window().is_some() {
+                            cx.emit(InputPopupEvent::Dismissed);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            })
+            .detach();
+            // The hint keeps its place over the field as the title is dragged.
+            cx.observe_window_bounds(window, |this, _, cx| {
+                this.hint.close(cx);
+                cx.notify();
+            })
+            .detach();
+        });
+        let focus = popup.focus_handle(cx);
+        window.focus(&focus, cx);
+        popup
+    });
+    cx.spawn(async move |cx| {
+        let Ok(window) = task.await else { return };
+        if answered.get() {
+            cx.update(|cx| _ = window.update(cx, |_, window, _| window.remove_window()));
+        } else {
+            shown.set(Some(window.into()));
+        }
+    })
+    .detach();
+}
+
 impl Render for InputPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = self.size(window, cx);
-        let viewport = window.viewport_size();
-        // `showCenteredInCurrentWindow`.
-        let x = ((f32::from(viewport.width) - size.width) / 2.).floor();
-        let y = ((f32::from(viewport.height) - size.height) / 2.).floor();
-        let focused = window.is_window_active() && self.field.read(cx).is_focused(window);
+        let focused = self.field.read(cx).has_focus(window);
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
@@ -181,61 +273,24 @@ impl Render for InputPopup {
                     .right(px(inset + MARGIN))
                     .child(self.field.clone()),
             );
-        let hint = self.message.clone().map(|message| {
-            let theme = cx.theme();
-            let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
-            let (error, hint_background, hint_border, hint_foreground) = match message {
-                InputMessage::Error(error) => (
-                    error,
-                    theme.color_or("ValidationTooltip.errorBackground", 0x5E3838),
-                    theme.color_or("ValidationTooltip.errorBorderColor", 0xBD5757),
-                    theme.color_chain(&["ValidationTooltip.errorForeground", "Label.foreground"], 0xD1D3D9),
-                ),
-                InputMessage::Warning(warning) => (
-                    warning,
-                    theme.color_or("ValidationTooltip.warningBackground", 0x5E4D33),
-                    theme.color_or("ValidationTooltip.warningBorderColor", 0x9E7A3D),
-                    theme.color_chain(&["ValidationTooltip.warningForeground", "Label.foreground"], 0xD1D3D9),
-                ),
-            };
-            // `convertMessage`: a message wider than the maximum wraps at it.
-            let text_width = f32::from(java_string_width(&error, &font, font_size, window));
-            let wraps = text_width > HINT_MAX_WIDTH;
-            // The pane's preferred width counts the caret's (`BasicTextUI.getPreferredSize`).
-            let width = HINT_SIDE + text_width.min(HINT_MAX_WIDTH) + HINT_SIDE + 1.;
-            // `setMessage`: the hint's bottom 6 pixels above the field's text area.
-            let bottom = y + header + inset - HINT_GAP;
-            let (frame, border) = popup_frame(hint_background, cx);
-            div().absolute().left(px(x)).bottom(viewport.height - px(bottom)).child(
-                frame.border_color(hint_border).w(px(width)).font(font.clone()).text_size(font_size).child(
-                    div()
-                        .m(px(-border))
-                        .w(px(width))
-                        .px(px(HINT_SIDE))
-                        .py(px(HINT_TOP))
-                        .line_height(px(metrics.height as f32))
-                        .text_color(hint_foreground)
-                        .when(!wraps, |text| text.whitespace_nowrap())
-                        .child(error),
-                ),
-            )
+        let border = crate::popup_window::border_inset(crate::popup_window::default_content_border(cx));
+        // `setMessage`: the hint's bottom 6 pixels above the field's text area.
+        let message = self.message.clone().map(|message| match message {
+            InputMessage::Error(text) => (text.to_string(), false),
+            InputMessage::Warning(text) => (text.to_string(), true),
         });
-        let (frame, border) = popup_frame(background, cx);
+        self.hint.show(message, gpui::point(px(border), px(border + header)), inset, window, cx);
+        // `setMovable(true)`: the title moves the popup.
+        let title = title.id("title").on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());
+        let content = div().child(title).child(field);
         div()
             .key_context("InputPopup")
             .on_action(cx.listener(Self::perform))
             .size_full()
             .relative()
-            .child(
-                div().absolute().left(px(x)).top(px(y)).child(
-                    frame
-                        .w(px(size.width))
-                        .h(px(size.height))
-                        .font(font.clone())
-                        .text_size(font_size)
-                        .child(div().ml(px(-border)).mt(px(-border)).w(px(size.width)).child(title).child(field)),
-                ),
-            )
-            .children(hint)
+            .bg(background)
+            .font(font)
+            .text_size(font_size)
+            .child(crate::popup_window::bordered(crate::popup_window::default_content_border(cx), content))
     }
 }

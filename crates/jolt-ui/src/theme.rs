@@ -212,6 +212,10 @@ impl Theme {
         self.defaults.int(key).unwrap_or(default)
     }
 
+    pub fn bool(&self, key: &str, default: bool) -> bool {
+        self.defaults.bool(key).unwrap_or(default)
+    }
+
     pub fn float(&self, key: &str, default: f32) -> f32 {
         self.defaults.float(key).unwrap_or(default)
     }

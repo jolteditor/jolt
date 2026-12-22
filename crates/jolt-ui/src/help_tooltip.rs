@@ -4,6 +4,7 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java
 // - platform/platform-impl/src/com/intellij/ide/IdeTooltipManager.kt
 
+use crate::popup_window::PopupCornerType;
 use crate::{ActiveTheme, Insets};
 use gpui::{
     App, AppContext as _, Bounds, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString,
@@ -402,16 +403,8 @@ impl State {
                     f32::from(size.height),
                     owner
                 );
-                // The window reaches past the tooltip as far as its shadow, which it paints with
-                // its outline as the system draws them for IntelliJ's popup
-                // (`popup_frame_with_radius`).
-                let margin = SHADOW_MARGIN;
-                let window_rect = Bounds::new(
-                    rect.origin - point(px(margin.left), px(margin.top)),
-                    gpui::size(rect.size.width + px(margin.left + margin.right), rect.size.height + px(margin.top + margin.bottom)),
-                );
                 let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(window_rect)),
+                    window_bounds: Some(WindowBounds::Windowed(rect)),
                     titlebar: None,
                     focus: false,
                     kind: WindowKind::PopUp,
@@ -430,8 +423,10 @@ impl State {
             }
             let view_state = state.clone();
             let task = cx.open_window(options, move |window, cx| {
-                let click_through = tooltip.link.is_none();
-                crate::drag_image::make_popup(window, None, false, click_through, cx);
+                // `initPopupBuilder`: a heavyweight popup with the system's shadow and rim, and no
+                // border of its own (no theme sets `ToolTip.paintBorder`).
+                let layout = TipLayout::of(&tooltip, window, cx);
+                crate::popup_window::configure_mouse(window, layout.corner(), None, tooltip.link.is_none(), cx);
                 cx.new(|_| TooltipWindow { tooltip, state: view_state })
             });
             cx.spawn(async move |cx| {
@@ -473,8 +468,7 @@ struct TooltipWindow {
 impl gpui::Render for TooltipWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tooltip = &self.tooltip;
-        let link = tooltip.link.as_ref().map(|link| &link.text);
-        let layout = TipLayout::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx);
+        let layout = TipLayout::of(tooltip, window, cx);
         // The link's action hides the tooltip first (`MyActionLink.hidePopup`).
         let on_link = tooltip.link.as_ref().map(|link| {
             let (action, state) = (link.action.clone(), self.state.clone());
@@ -503,19 +497,8 @@ impl gpui::Render for TooltipWindow {
                     })
                     .ok();
             })
-            .child(div().absolute().left(px(SHADOW_MARGIN.left)).top(px(SHADOW_MARGIN.top)).child(panel))
+            .child(panel)
     }
-}
-
-/// How far a tooltip's window reaches past it for the shadow `popup_menu::frame_with` paints (8
-/// pixels of blur, 4 down) and the outline 2 pixels out: twice the blur, and the offset below.
-const SHADOW_MARGIN: Edges = Edges { left: 16., top: 16., right: 16., bottom: 20. };
-
-struct Edges {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
 }
 
 /// `ScreenUtil.moveToFit`: `rect` moved inside `container`, its right and bottom edges first.
@@ -698,13 +681,13 @@ impl TipLayout {
         )
     }
 
-    /// The window's corners: a tooltip's (`PopupCornerType.RoundedTooltip`:
-    /// `ToolTip.borderCornerRadius`), or a multiline one's (`RoundedMultilineTooltip`:
-    /// `ToolTip.multilineBorderCornerRadius`, else the same).
-    fn radius(&self, cx: &App) -> f32 {
-        let t = cx.theme();
-        let radius = t.int("ToolTip.borderCornerRadius", 4);
-        (if self.multiline { t.int("ToolTip.multilineBorderCornerRadius", radius) } else { radius }) as f32
+    fn of(tooltip: &HelpTooltip, window: &Window, cx: &App) -> Self {
+        let link = tooltip.link.as_ref().map(|link| &link.text);
+        Self::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx)
+    }
+
+    fn corner(&self) -> PopupCornerType {
+        if self.multiline { PopupCornerType::RoundedMultilineTooltip } else { PopupCornerType::RoundedTooltip }
     }
 
     /// The rows in a column, each a Swing label.
@@ -754,40 +737,41 @@ impl TipLayout {
         ))
     }
 
-    fn render(self, cx: &App) -> gpui::Div {
-        self.render_with_link(None, false, cx)
-    }
-
     /// The panel, its link running `on_link` when clicked, marked unported when it does nothing.
     fn render_with_link(self, on_link: Option<LinkAction>, unported_link: bool, cx: &App) -> gpui::Div {
         let t = cx.theme();
         let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
-        // The window's border is drawn over the content, so it takes a pixel of the insets.
-        let (frame, border) = crate::popup_menu::popup_frame_with_radius(bg, self.radius(cx), cx);
         let insets = self.insets;
         // The window is the panel's preferred size, whatever room its owner has (gpui's
         // `anchored` is a flex row that would shrink it).
         let window_size = self.size();
-        frame
+        div()
+            .bg(bg)
             .flex_none()
             .w(window_size.width)
             .h(window_size.height)
-            .pt(px(insets.top as f32 - border))
-            .pb(px(insets.bottom as f32 - border))
-            .pl(px(insets.left as f32 - border))
-            .pr(px(insets.right as f32 - border))
+            .pt(px(insets.top as f32))
+            .pb(px(insets.bottom as f32))
+            .pl(px(insets.left as f32))
+            .pr(px(insets.right as f32))
             .child(self.rows_element(on_link, unported_link, cx))
     }
 }
 
-/// A help tooltip with a title alone (`HelpTooltip.setTitle`), as it paints once shown.
-pub fn panel(label: SharedString, window: &Window, cx: &gpui::App) -> gpui::Div {
-    panel_with_shortcut(label, None, window, cx)
+/// A help tooltip with a title alone (`HelpTooltip.setTitle`, `createTipPanel`), for a popup its
+/// owner places.
+pub struct TipPanel(pub SharedString);
+
+impl TipPanel {
+    pub fn size(&self, window: &Window, cx: &App) -> gpui::Size<Pixels> {
+        TipLayout::new(&self.0, None, None, None, window, cx).size()
+    }
 }
 
-/// A help tooltip with a title and its shortcut (`HelpTooltip.setShortcut`).
-pub fn panel_with_shortcut(label: SharedString, shortcut: Option<SharedString>, window: &Window, cx: &gpui::App) -> gpui::Div {
-    TipLayout::new(&label, shortcut.as_ref(), None, None, window, cx).render(cx)
+impl gpui::Render for TipPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        TipLayout::new(&self.0, None, None, None, window, cx).render_with_link(None, false, cx)
+    }
 }
 
 /// The help tooltip shared by toolbar buttons and status widgets: a title shown below the pointer.

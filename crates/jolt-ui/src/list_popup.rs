@@ -21,7 +21,6 @@ use gpui::{
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, point, px,
 };
 
-use crate::popup_menu::{fit, popup_frame};
 use crate::text_metrics::java_string_width;
 use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme, FontMetrics, icon};
@@ -265,7 +264,8 @@ pub struct ListStyle {
     pub search_hint: Option<&'static str>,
     pub min_width: f32,
     pub background: Option<gpui::Hsla>,
-    /// Where its bottom goes when it doesn't fit below its position.
+    /// Where its bottom goes, in its owner's window, when it doesn't fit below its position on the
+    /// screen.
     pub above: Option<f32>,
     /// A border around each separator (`createSeparator`'s, vertical and horizontal).
     pub separator_border: (f32, f32),
@@ -275,8 +275,6 @@ pub struct ListStyle {
     pub colored_renderer: Option<ColoredRenderer>,
     /// Choosing an item leaves the popup open (a list whose items toggle).
     pub keep_open: bool,
-    /// The popup fills a window of its own, rather than lying over its owner's window.
-    pub own_window: bool,
     /// A step of a popup that has a parent (`WizardPopup`'s child): Left closes it, as Escape does.
     pub nested: bool,
     /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
@@ -388,7 +386,6 @@ pub struct ListPopup {
     /// and the popup's size when typing began, which it keeps.
     speed_search: Option<SpeedSearch>,
     /// Where it shows, in the window (`showInBestPositionFor`).
-    position: Point<Pixels>,
     focus_handle: FocusHandle,
     /// The list's scroll pane (`WizardPopup.createPopupComponent`) and its bar.
     scroll: gpui::ScrollHandle,
@@ -404,7 +401,7 @@ impl Focusable for ListPopup {
 }
 
 impl ListPopup {
-    pub fn new(title: Option<SharedString>, entries: Vec<ListEntry>, position: Point<Pixels>, cx: &mut Context<Self>) -> Self {
+    pub fn new(title: Option<SharedString>, entries: Vec<ListEntry>, cx: &mut Context<Self>) -> Self {
         OPEN_LISTS.with_borrow_mut(|lists| {
             lists.retain(|list| list.upgrade().is_some());
             lists.push(cx.weak_entity());
@@ -426,7 +423,6 @@ impl ListPopup {
             ad_text: None,
             on_action: None,
             speed_search: None,
-            position,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -762,8 +758,8 @@ impl ListPopup {
         cx.notify();
     }
 
-    /// The list in its scroll pane, `height` tall or filling the popup's rest.
-    fn list_pane(&self, rows: Vec<gpui::AnyElement>, height: Option<f32>, cx: &App) -> gpui::Div {
+    /// The list in its scroll pane, filling the popup's rest.
+    fn list_pane(&self, rows: Vec<gpui::AnyElement>, cx: &App) -> gpui::Div {
         let content = div()
             .id("list-popup-scroll")
             .size_full()
@@ -775,10 +771,7 @@ impl ListPopup {
         } else {
             div().relative().child(content)
         };
-        match height {
-            Some(height) => pane.flex_none().w_full().h(px(height)),
-            None => pane.flex_1().min_h_0().w_full(),
-        }
+        pane.flex_1().min_h_0().w_full()
     }
 
     fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -819,7 +812,9 @@ impl ListPopup {
     }
 
     pub fn size_for_window(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
-        self.size(window, cx)
+        let border = 2. * crate::popup_window::border_inset(crate::popup_window::default_content_border(cx));
+        let size = self.size(window, cx);
+        gpui::size(size.width + border, size.height + border)
     }
 
     /// The pattern the speed search holds, if any.
@@ -1225,17 +1220,6 @@ fn search_geometry(cx: &App) -> (gpui::Edges<Pixels>, gpui::Edges<Pixels>, f32) 
 impl Render for ListPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = self.size(window, cx);
-        let viewport = window.viewport_size();
-        let below = point(f32::from(self.position.x), f32::from(self.position.y));
-        let position = match self.style.above {
-            Some(bottom) if below.y + size.height > f32::from(viewport.height) => point(below.x, bottom - size.height),
-            _ => below,
-        };
-        let origin = if self.style.own_window {
-            point(0., 0.)
-        } else {
-            fit(position, size, gpui::size(f32::from(viewport.width), f32::from(viewport.height)))
-        };
         let theme = cx.theme();
         let background = self.style.background.unwrap_or_else(|| theme.color_chain(&["Popup.background", "List.background"], 0x26282C));
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);
@@ -1420,45 +1404,6 @@ impl Render for ListPopup {
             })
             .collect();
         let header = self.title.clone().map(|title| TitlePanel::new(title, false).render(width, window, cx));
-        if self.style.own_window {
-            // The list's empty text (`JBList`'s `StatusText`), when nothing matches the pattern.
-            let nothing = self.entries.is_empty().then(|| {
-                let taken = self.pattern().map_or(0., |_| search_geometry(cx).2);
-                let owner = gpui::size(width, size.height - taken);
-                crate::status_text::status_text(crate::status_text::NOTHING_TO_SHOW.into(), owner, true, window, cx)
-            });
-            // A window of its own (`HeavyWeightWindow`), rounded by the runtime; its border on the
-            // window in a dark theme, else the content's (`popup_window`).
-            let border = crate::popup_window::content_border(Some(crate::popup_window::default_border(cx)), cx);
-            return div()
-                .track_focus(&self.focus_handle)
-                .key_context(self.key_contexts().as_str())
-                .when(self.on_action.is_some(), |d| d.on_action(cx.listener(Self::perform)))
-                .on_key_down(cx.listener(Self::on_key_down))
-                .size_full()
-                .relative()
-                .bg(background)
-                .font(font)
-                .text_size(font_size)
-                // The content's center (the list, which the popup's size can leave room below) and
-                // its south (the ad, `setFooterComponent`).
-                .child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .when_some(header, |list, header| list.child(header))
-                        .children(self.pattern().map(|pattern| {
-                            render_pattern_field(pattern.to_owned(), self.entries.is_empty(), width, cx.entity().downgrade(), cx)
-                        }))
-                        .child(self.list_pane(rows, None, cx).children(nothing))
-                        .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
-                )
-                // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
-                .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
-                .into_any_element();
-        }
-        let (frame, border) = popup_frame(background, cx);
         let filter = self.search.clone().map(|field| {
             let (outer, input, height) = search_geometry(cx);
             let search = crate::field_extensions::Extension::search(false);
@@ -1478,6 +1423,15 @@ impl Render for ListPopup {
                     .child(div().flex_1().min_w_0().h_full().child(field)),
             )
         });
+        // The list's empty text (`JBList`'s `StatusText`), when nothing matches the pattern.
+        let nothing = self.entries.is_empty().then(|| {
+            let taken = self.pattern().map_or(0., |_| search_geometry(cx).2);
+            let owner = gpui::size(width, size.height - taken);
+            crate::status_text::status_text(crate::status_text::NOTHING_TO_SHOW.into(), owner, true, window, cx)
+        });
+        // A window of its own (`HeavyWeightWindow`), rounded by the runtime; its border on the
+        // window in a dark theme, else the content's (`popup_window`).
+        let border = crate::popup_window::default_content_border(cx);
         div()
             .when(self.search.is_some(), |d| d.on_action(cx.listener(Self::search_action)))
             .track_focus(&self.focus_handle)
@@ -1486,21 +1440,25 @@ impl Render for ListPopup {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .child(
-                div().absolute().left(px(origin.x)).top(px(origin.y)).child(
-                    frame.w(px(width)).h(px(size.height)).font(font).text_size(font_size).child(
-                        div()
-                            .ml(px(-border))
-                            .mt(px(-border))
-                            .w(px(width))
-                            .when_some(header, |list, header| list.child(header))
-                            .children(filter)
-                            .child(self.list_pane(rows, Some(self.list_height(cx)), cx))
-                            .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
-                    ),
-                ),
-            )
-            .into_any_element()
+            .bg(background)
+            .font(font)
+            .text_size(font_size)
+            // The content's center (the list, which the popup's size can leave room below) and
+            // its south (the ad, `setFooterComponent`).
+            .child(crate::popup_window::bordered(
+                border,
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .when_some(header, |list, header| list.child(header))
+                    .children(filter)
+                    .children(self.pattern().map(|pattern| {
+                        render_pattern_field(pattern.to_owned(), self.entries.is_empty(), width, cx.entity().downgrade(), cx)
+                    }))
+                    .child(self.list_pane(rows, cx).children(nothing))
+                    .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
+            ))
     }
 }
 
@@ -1623,7 +1581,7 @@ impl PopupWindow {
         cx: &mut App,
     ) -> Self {
         use gpui::AppContext as _;
-        let popup = cx.new(|cx| ListPopup::new(title, entries, Point::default(), cx).with_style(style));
+        let popup = cx.new(|cx| ListPopup::new(title, entries, cx).with_style(style));
         Self::open_popup(
             popup,
             origin,
@@ -1669,7 +1627,7 @@ impl PopupWindow {
         on_close: impl FnOnce(Option<SharedString>, &mut App) + 'static,
         cx: &mut App,
     ) -> Self {
-        popup.update(cx, |popup, _| popup.style.own_window = true);
+        let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
         let size = popup.read(cx).size_for_window(parent, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
@@ -1683,9 +1641,11 @@ impl PopupWindow {
             ..Default::default()
         };
         let handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>> = std::rc::Rc::default();
+        let owned = std::rc::Rc::new(std::cell::Cell::new(focus.then(|| crate::popup_window::Owned::by(parent))));
         let close = {
             let handle = handle.clone();
             move |cx: &mut App| {
+                owned.take();
                 if let Some(window) = handle.take() {
                     cx.defer(move |cx| {
                         window.update(cx, |_, window, _| window.remove_window()).ok();
@@ -1724,6 +1684,8 @@ impl PopupWindow {
                         was_active = true;
                     } else if was_active {
                         left_close(cx);
+                        // The owner may have stopped being active with it (`is_active`).
+                        cx.refresh_windows();
                     }
                 })
                 .detach();
@@ -1762,6 +1724,7 @@ struct ChainState {
     /// Each step's popup and its window, the root first (`WizardPopup` and its children).
     steps: Vec<(gpui::Entity<ListPopup>, Option<gpui::WindowHandle<ListPopup>>)>,
     closed: bool,
+    owned: Option<crate::popup_window::Owned>,
     on_event: Option<ChainHandler>,
     on_closed: Option<ClosedHandler>,
 }
@@ -1787,6 +1750,7 @@ impl PopupChain {
         let chain = Self(std::rc::Rc::new(std::cell::RefCell::new(ChainState {
             steps: Vec::new(),
             closed: false,
+            owned: Some(crate::popup_window::Owned::by(parent)),
             on_event: Some(std::rc::Rc::new(on_event)),
             on_closed: Some(Box::new(on_closed)),
         })));
@@ -1810,7 +1774,7 @@ impl PopupChain {
     }
 
     fn open_window(&self, popup: gpui::Entity<ListPopup>, origin: Point<Pixels>, size: gpui::Size<f32>, cx: &mut App) {
-        popup.update(cx, |popup, _| popup.style.own_window = true);
+        let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
         let level = {
             let mut state = self.0.borrow_mut();
             state.steps.push((popup.clone(), None));
@@ -1865,6 +1829,7 @@ impl PopupChain {
                         cx.defer(move |cx| {
                             if !chain.any_active(cx) {
                                 chain.close(cx);
+                                cx.refresh_windows();
                             }
                         });
                     }
@@ -1935,6 +1900,7 @@ impl PopupChain {
                 return;
             }
             state.closed = true;
+            state.owned = None;
             state.on_event = None;
             state.on_closed.take()
         };

@@ -100,7 +100,7 @@ fn clickable(element: Div, widget: ToolbarWidget, on_click: &WidgetClick) -> Div
 
 pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let active = window.is_window_active();
+    let active = jolt_ui::popup_window::is_active(window, cx);
     let run_color = run_widget::run_icon_color(theme);
     let icon_color = run_widget::icon_color(theme);
     let texts = compressed_texts(model, window, cx);

@@ -333,7 +333,7 @@ impl Render for CalendarPane {
         let selection = theme.color_or("ComboBox.selectionBackground", 0x2A4371);
         let focus_color = theme.color_or("TabbedPane.focus", 0xFFFFFF);
         let button_foreground = theme.color_or("Button.foreground", 0xD1D3D9);
-        let focused = self.focus.is_focused(window);
+        let focused = crate::popup_window::has_focus(&self.focus, window);
         let (_, left, _, right) = PANE_INSETS;
         let (pane_width, _) = Self::preferred_size(self.label_year, window, cx);
         let width = pane_width - left - right;

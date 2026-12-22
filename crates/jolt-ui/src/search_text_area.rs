@@ -176,7 +176,7 @@ impl SearchTextArea {
 impl RenderOnce for SearchTextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (frame, style) = (self.frame, self.style);
-        let focused = self.editor.read(cx).is_focused(window);
+        let focused = self.editor.read(cx).has_focus(window);
         let theme = crate::ActiveTheme::theme(cx);
         // `DarculaUIUtil.COMPONENT_ARC`.
         let arc = theme.int("Component.arc", 8) as f32;

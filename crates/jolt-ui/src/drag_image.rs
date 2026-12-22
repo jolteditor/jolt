@@ -129,7 +129,18 @@ pub fn detached_bounds(
 /// DockManagerImpl.DragImageDialog sets a transparency ratio of 0.1.
 pub const DIALOG_OPACITY: f32 = 1. - 0.1;
 
+/// How a drag's window looks.
+#[derive(Clone, Copy)]
+pub struct DragLook {
+    /// The whole window's opacity (`Window.setOpacity`), its shadow and rim with it.
+    pub opacity: f32,
+    pub shadow: bool,
+    /// `WindowRoundedCornersManager.setRoundedCorners`.
+    pub radius: Option<f32>,
+}
+
 pub struct DragWindow {
+    look: DragLook,
     handle: Cell<Option<AnyWindowHandle>>,
     position: Cell<Bounds<Pixels>>,
     platform: Platform,
@@ -178,10 +189,28 @@ impl DragWindow {
         source: &Window,
         cx: &mut Context<T>,
     ) -> Option<Rc<Self>> {
+        use crate::ActiveTheme;
+        let radius = cx.theme().is_islands().then(|| f32::from(crate::popup_menu::window_corner_radius(cx.theme())));
+        let look = DragLook { opacity: DIALOG_OPACITY, shadow: false, radius };
+        Self::open_at(content, Bounds::new(source.mouse_position() - center(size), size), look, source, cx)
+    }
+
+    /// Opens it at `bounds` in `source`.
+    pub fn open_at<T: 'static, V: Render + 'static>(
+        content: Entity<V>,
+        bounds: Bounds<Pixels>,
+        look: DragLook,
+        source: &Window,
+        cx: &mut Context<T>,
+    ) -> Option<Rc<Self>> {
         let platform = Platform::new(source, cx)?;
-        let origin = source.mouse_position() - center(size);
-        let image =
-            Rc::new(Self { handle: Cell::new(None), position: Cell::new(Bounds::new(Platform::screen(source, origin)?, size)), platform });
+        let Bounds { origin, size } = bounds;
+        let image = Rc::new(Self {
+            look,
+            handle: Cell::new(None),
+            position: Cell::new(Bounds::new(Platform::screen(source, origin)?, size)),
+            platform,
+        });
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(source.bounds().origin + origin, size))),
             titlebar: None,
@@ -194,20 +223,15 @@ impl DragWindow {
             ..Default::default()
         };
         let weak = Rc::downgrade(&image);
-        #[cfg(target_os = "macos")]
-        let radius = {
-            use crate::ActiveTheme;
-            cx.theme().is_islands().then(|| crate::popup_menu::window_corner_radius(cx.theme()))
-        };
         let task = cx.open_window(options, move |window, _| {
             // WindowRoundedCornersManager rounds the entire dialog, including
             // any image that paints all the way into its corners.
             #[cfg(target_os = "macos")]
-            if let Some(radius) = radius {
-                round_corners(window, f32::from(radius));
+            if let Some(radius) = look.radius {
+                round_corners(window, radius);
             }
             if let Some(image) = weak.upgrade() {
-                image.platform.place(window, image.position.get(), true);
+                image.platform.place(window, image.position.get(), Some(image.look));
             }
             content
         });
@@ -217,7 +241,7 @@ impl DragWindow {
             let _ = cx.update(|cx| {
                 if let Some(image) = weak.upgrade() {
                     image.handle.set(Some(handle.into()));
-                    let _ = handle.update(cx, |_, window, _| image.platform.place(window, image.position.get(), false));
+                    let _ = handle.update(cx, |_, window, _| image.platform.place(window, image.position.get(), None));
                 } else {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
@@ -239,14 +263,17 @@ impl DragWindow {
         self.handle.get().is_some()
     }
     pub fn move_to(&self, source: &Window, pointer: Point<Pixels>, size: Size<Pixels>, cx: &mut App) {
-        let origin = pointer - center(size);
-        let Some(position) = Platform::screen(source, origin) else { return };
-        let position = Bounds::new(position, size);
+        self.place(source, Bounds::new(pointer - center(size), size), cx)
+    }
+    /// Moves it to `bounds` in `source`.
+    pub fn place(&self, source: &Window, bounds: Bounds<Pixels>, cx: &mut App) {
+        let Some(position) = Platform::screen(source, bounds.origin) else { return };
+        let position = Bounds::new(position, bounds.size);
         if self.position.replace(position) == position {
             return;
         }
         if let Some(handle) = self.handle.get() {
-            let _ = handle.update(cx, |_, window, _| self.platform.place(window, position, false));
+            let _ = handle.update(cx, |_, window, _| self.platform.place(window, position, None));
         }
     }
 }
@@ -329,11 +356,19 @@ pub(crate) fn make_popup(window: &Window, radius: Option<f32>, shadow: bool, cli
     let _ = (shadow, click_through, cx);
 }
 
+/// Keeps popups' windows (`WindowKind::PopUp`) from becoming the main one, as AWT's `Window` never
+/// does, unlike `Frame` and `Dialog`: their owner stays that, its window buttons colored.
+pub(crate) fn init() {
+    #[cfg(target_os = "macos")]
+    unfocusable::patch_panels();
+}
+
 /// Makes a newly opened popup window unable to take focus (`MovablePopup`'s window, whose
 /// `setFocusableWindowState` stays false): a click on it leaves the owner the key window, so the
 /// owner keeps its active look and its focus. GPUI's windows can all become key: the window is
 /// marked, and its class answers `canBecomeKeyWindow` and `canBecomeMainWindow` with NO for a
 /// marked window, as it did before for the others.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub(crate) fn make_unfocusable(window: &Window) {
     #[cfg(target_os = "macos")]
     if let Some(native) = Platform::view(window).and_then(|v| v.window()) {
@@ -364,7 +399,11 @@ mod unfocusable {
     unsafe extern "C-unwind" fn can_become(this: *mut AnyObject, sel: Sel) -> Bool {
         // SAFETY: AppKit asks a live window, on the main thread.
         unsafe {
-            if !ffi::objc_getAssociatedObject(this, mark_key()).is_null() {
+            let popup = || {
+                let mask: objc2_app_kit::NSWindowStyleMask = objc2::msg_send![this, styleMask];
+                mask.contains(objc2_app_kit::NSWindowStyleMask::NonactivatingPanel)
+            };
+            if !ffi::objc_getAssociatedObject(this, mark_key()).is_null() || (sel == sel!(canBecomeMainWindow) && popup()) {
                 return Bool::NO;
             }
             // The original of the nearest patched class (a subclass, such as one KVO makes,
@@ -392,7 +431,22 @@ mod unfocusable {
         // signature (their type encoding is the originals').
         unsafe {
             ffi::objc_setAssociatedObject(window, mark_key(), window, ffi::OBJC_ASSOCIATION_ASSIGN);
-            let class = ffi::object_getClass(window) as *mut AnyClass;
+            patch(ffi::object_getClass(window) as *mut AnyClass);
+        }
+    }
+
+    /// Patches GPUI's panel class, before a popup opens: opening it makes it the main window.
+    pub(super) fn patch_panels() {
+        if let Some(class) = AnyClass::get(c"GPUIPanel") {
+            // SAFETY: as in `mark`.
+            unsafe { patch(class as *const AnyClass as *mut AnyClass) }
+        }
+    }
+
+    /// Replaces `class`'s `canBecomeKeyWindow` and `canBecomeMainWindow`, once.
+    unsafe fn patch(class: *mut AnyClass) {
+        // SAFETY: the caller's.
+        unsafe {
             let replacement: Imp = std::mem::transmute::<CanBecome, Imp>(can_become);
             let Ok(mut originals) = ORIGINAL.lock() else { return };
             let originals = originals.get_or_insert_with(HashMap::new);
@@ -433,22 +487,25 @@ impl Platform {
         let p = view.window()?.convertPointToScreen(view.convertPoint_toView(p, None));
         Some(point(px(p.x as f32), px(p.y as f32)))
     }
-    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: bool) {
+    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: Option<DragLook>) {
         let Some(native) = Self::view(window).and_then(|v| v.window()) else { return };
-        if init {
+        if let Some(look) = init {
             native.setIgnoresMouseEvents(true);
             // Apply the alpha once to the composited image, including text.
-            native.setAlphaValue(DIALOG_OPACITY.into());
+            native.setAlphaValue(look.opacity.into());
         }
         self.queue_move(bounds, move |bounds| {
             use objc2_foundation::{NSPoint, NSRect, NSSize};
-            if init {
+            if let Some(look) = init {
                 // DragImageDialog is undecorated. GPUI uses Titled even for
                 // titlebar: None, so AppKit otherwise clips the themed corners
                 // again with its larger panel radius.
                 use objc2_app_kit::NSWindowStyleMask;
                 native.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
-                native.setHasShadow(false);
+                native.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+                native.setOpaque(false);
+                native.setHasShadow(look.shadow);
+                native.invalidateShadow();
             }
             let top = NSPoint::new(f32::from(bounds.origin.x) as f64, f32::from(bounds.origin.y) as f64);
             let size = NSSize::new(f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64);
@@ -478,13 +535,13 @@ impl Platform {
         let ok = unsafe { windows_sys::Win32::Graphics::Gdi::ClientToScreen(h.hwnd.get() as _, &mut p) };
         (ok != 0).then(|| point(px(p.x as f32), px(p.y as f32)))
     }
-    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: bool) {
+    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: Option<DragLook>) {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let Some(RawWindowHandle::Win32(h)) = raw(window) else { return };
         let hwnd = h.hwnd.get() as _;
         // SAFETY: the borrowed popup HWND is valid for this UI-thread callback.
         unsafe {
-            if init {
+            if init.is_some() {
                 let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
                 SetWindowLongW(hwnd, GWL_EXSTYLE, (style | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED) as i32);
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
@@ -522,7 +579,7 @@ impl Platform {
     fn screen(source: &Window, origin: Point<Pixels>) -> Option<Point<Pixels>> {
         Some((source.bounds().origin + origin) * source.scale_factor())
     }
-    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: bool) {
+    fn place(&self, window: &Window, bounds: Bounds<Pixels>, init: Option<DragLook>) {
         use x11rb::{
             connection::Connection,
             protocol::{
@@ -532,7 +589,7 @@ impl Platform {
         };
         let Some(RawWindowHandle::Xcb(h)) = raw(window) else { return };
         let id = h.window.get();
-        if init {
+        if init.is_some() {
             let _ = self.connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[]);
         }
         let scale = window.scale_factor();

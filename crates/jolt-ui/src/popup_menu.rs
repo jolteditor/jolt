@@ -19,9 +19,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored, deferred,
-    div, point, px,
+    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, anchored, deferred, div, point,
+    px,
 };
 
 use crate::text_metrics::{java_string_width, painter_string_width};
@@ -383,16 +383,11 @@ pub struct PopupMenu {
     armed: Vec<Option<usize>>,
     /// Dropping the task cancels the pending open when the pointer or keyboard moves on.
     pending_submenu: Option<gpui::Task<()>>,
-    focus_handle: FocusHandle,
+    /// The open levels' windows, in order.
+    windows: Vec<LevelWindow>,
 }
 
 impl EventEmitter<PopupMenuEvent> for PopupMenu {}
-
-impl Focusable for PopupMenu {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
 
 impl PopupMenu {
     /// A menu to show at a window position, as a click shows one.
@@ -401,7 +396,13 @@ impl PopupMenu {
             menus.retain(|menu| menu.upgrade().is_some());
             menus.push(cx.weak_entity());
         });
-        Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, focus_handle: cx.focus_handle() }
+        cx.on_release(|menu, cx| {
+            for window in menu.windows.drain(..) {
+                window.close(cx);
+            }
+        })
+        .detach();
+        Self { entries: tidy(entries), position, armed: vec![None], pending_submenu: None, windows: Vec::new() }
     }
 
     /// The mouse left the menus: the deepest level's item is disarmed unless it opened a
@@ -482,15 +483,17 @@ impl PopupMenu {
             .unwrap_or_default()
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// A key pressed in the owner's window while the menu shows (`MenuKeyboardHelper`, which takes
+    /// them without the focus). The menu keeps every key from the owner.
+    fn key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
         self.pending_submenu = None;
         // The deepest open level takes the keys (`BasicPopupMenuUI`'s actions on the last popup).
         let level = self.armed.len() - 1;
         let navigable = self.navigable(level);
         let current = self.armed[level];
-        match event.keystroke.key.as_str() {
+        match keystroke.key.as_str() {
             "down" | "up" if !navigable.is_empty() => {
-                let down = event.keystroke.key == "down";
+                let down = keystroke.key == "down";
                 let position = current.and_then(|current| navigable.iter().position(|&i| i == current));
                 let next = match (position, down) {
                     (None, true) => 0,
@@ -533,35 +536,21 @@ impl PopupMenu {
                     cx.emit(PopupMenuEvent::Dismissed);
                 }
             }
-            _ => return,
+            _ => {}
         }
-        cx.stop_propagation();
     }
 
     /// One level's panel (`JBPopupMenu`): the items and separators in the popup's insets on its
-    /// background, in rounded corners with a 1 pixel border (`Popup.borderColor`, as the JBR
-    /// draws a dark theme's popup menu window).
-    fn render_level(&self, level: usize, entries: &[MenuEntry], window: &Window, cx: &mut Context<Self>) -> (AnyElement, gpui::Size<f32>) {
+    /// background.
+    fn render_level(&self, level: usize, entries: &[MenuEntry], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let colors = Colors::new(theme);
-        // BegMenuItemUI.getPreferredSize measures with the component's integer metrics.
         // BegMenuItemUI.paint and IdeaMenuUI.paint call UISettings.setupAntialiasing
         // before laying out and painting the text, including the right-aligned shortcut.
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
         let painter = crate::fonts::painter_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let text_width = |text: &str| f32::from(java_string_width(text, &font, size, window));
-        // `IdeaPopupMenuUI.hideEmptyIcon`: the gutter shows when an item of the menu has an icon.
-        let gutter =
-            if entries.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.icon != MenuIcon::None)) { GUTTER } else { 0. };
-        let width = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                MenuEntry::Item(item) => Some(item_width(item, gutter, &text_width)),
-                MenuEntry::Separator => None,
-            })
-            .fold(0., f32::max);
+        let (gutter, width) = item_widths(entries, window, cx);
         let baseline = metrics.label_baseline(ITEM_INSET_Y as i32, (ITEM_HEIGHT - 2. * ITEM_INSET_Y) as i32);
         let armed = self.armed.get(level).copied().flatten();
         let mut rows = Vec::new();
@@ -667,54 +656,174 @@ impl PopupMenu {
                 }
             }
         }
-        let panel_width = width + 2. * POPUP_INSET_X;
-        let panel_height = rows_height(entries) + 2. * POPUP_INSET_Y;
-        // The border, where there is one, takes the place of a pixel of the insets.
-        let (frame, in_border) = popup_frame(colors.background, cx);
-        let panel = frame
+        // The border, where the content draws it, takes the place of a pixel of the insets.
+        let border = colors.content_border();
+        let in_border = if border.is_some() { 1. } else { 0. };
+        div()
             .id(("popup-menu-panel", level))
-            .w(px(panel_width))
+            .size_full()
+            .bg(colors.background)
+            .when_some(border, |panel, color| panel.border_1().border_color(color))
             .py(px(POPUP_INSET_Y - in_border))
             .px(px(POPUP_INSET_X - in_border))
             .font(painter)
             .text_size(size)
             .children(rows)
-            .into_any_element();
-        (panel, gpui::size(panel_width, panel_height))
+            .into_any_element()
     }
 }
 
-impl Render for PopupMenu {
+/// A level's panel in its window (`HeavyWeightWindow`).
+struct MenuLevel {
+    menu: gpui::WeakEntity<PopupMenu>,
+    level: usize,
+}
+
+impl Render for MenuLevel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
-        let bounds = gpui::size(f32::from(viewport.width), f32::from(viewport.height));
-        let mut panels = Vec::new();
-        // Where the next level opens: the armed item's bounds in the window.
+        let level = self.level;
+        let panel = self.menu.upgrade().and_then(|menu| {
+            menu.update(cx, |menu, cx| {
+                let entries = menu.level_entries(level)?.to_vec();
+                Some(menu.render_level(level, &entries, window, cx))
+            })
+        });
+        div().size_full().children(panel)
+    }
+}
+
+/// Where a level's window is, on the screen, and which submenu it shows.
+#[derive(Clone, PartialEq)]
+struct LevelPlace {
+    path: Vec<Option<usize>>,
+    bounds: gpui::Bounds<Pixels>,
+}
+
+/// A level's window; none while it opens.
+struct LevelWindow {
+    place: LevelPlace,
+    handle: Option<gpui::WindowHandle<MenuLevel>>,
+}
+
+impl LevelWindow {
+    fn close(self, cx: &mut App) {
+        if let Some(handle) = self.handle {
+            cx.defer(move |cx| _ = handle.update(cx, |_, window, _| window.remove_window()));
+        }
+    }
+}
+
+impl PopupMenu {
+    /// Where the open levels show, on the screen of the owner's `window`.
+    fn places(&self, window: &Window, cx: &App) -> Vec<LevelPlace> {
+        let origin = window.bounds().origin.map(f32::from);
+        // `adjustPopupLocationToFitScreen`: the invoker's screen less its insets.
+        let screen = window.display(cx).map_or(window.bounds(), |display| display.visible_bounds()).map(f32::from);
+        let mut places = Vec::new();
+        // Where the next level opens: the armed item's bounds.
         let mut invoker: Option<gpui::Bounds<f32>> = None;
         for level in 0..self.armed.len() {
-            let Some(entries) = self.level_entries(level).map(<[MenuEntry]>::to_vec) else { break };
-            if entries.is_empty() {
-                break;
-            }
-            let (panel, size) = self.render_level(level, &entries, window, cx);
-            let origin = match invoker {
-                None => popup_origin(point(f32::from(self.position.x), f32::from(self.position.y)), size, bounds),
-                Some(item) => submenu_origin(item, size, bounds),
+            let Some(entries) = self.level_entries(level).filter(|entries| !entries.is_empty()) else { break };
+            let size = level_size(entries, window, cx);
+            let at = match invoker {
+                None => popup_origin(point(origin.x + f32::from(self.position.x), origin.y + f32::from(self.position.y)), size, screen),
+                Some(item) => submenu_origin(item, size, screen),
             };
-            panels.push(div().absolute().left(px(origin.x)).top(px(origin.y)).child(panel).into_any_element());
+            places.push(LevelPlace { path: self.armed[..level].to_vec(), bounds: gpui::Bounds::new(at.map(px), size.map(px)) });
             invoker = self.armed[level].map(|index| gpui::Bounds {
-                origin: point(origin.x + POPUP_INSET_X, origin.y + POPUP_INSET_Y + rows_height(&entries[..index])),
+                origin: point(at.x + POPUP_INSET_X, at.y + POPUP_INSET_Y + rows_height(&entries[..index])),
                 size: gpui::size(size.width - 2. * POPUP_INSET_X, ITEM_HEIGHT),
             });
         }
-        div()
-            .track_focus(&self.focus_handle)
-            .key_context("PopupMenu")
-            .on_key_down(cx.listener(Self::on_key_down))
-            .size_full()
-            .relative()
-            .children(panels)
+        places
     }
+
+    /// Opens the windows of the levels that show, and closes the others'.
+    fn update_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let places = self.places(window, cx);
+        let keep = self.windows.iter().zip(&places).take_while(|(shown, place)| shown.place == **place).count();
+        for closed in self.windows.drain(keep..) {
+            closed.close(cx);
+        }
+        let display_id = window.display(cx).map(|display| display.id());
+        for (level, place) in places.into_iter().enumerate().skip(keep) {
+            let options = gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(place.bounds)),
+                titlebar: None,
+                focus: false,
+                kind: gpui::WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: gpui::WindowBackgroundAppearance::Transparent,
+                display_id,
+                ..Default::default()
+            };
+            self.windows.push(LevelWindow { place: place.clone(), handle: None });
+            let menu = cx.weak_entity();
+            let entity = cx.entity();
+            let task = cx.open_window(options, move |window, cx| {
+                let border = Colors::new(cx.theme()).border;
+                // `IdeaPopupMenuUI.installDefaults`: the runtime draws a dark theme's border.
+                crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+                // `PopupFactory`'s windows can't take the focus (`setFocusableWindowState(false)`).
+                crate::drag_image::make_unfocusable(window);
+                cx.new(|cx| {
+                    cx.observe(&entity, |_, _, cx| cx.notify()).detach();
+                    MenuLevel { menu, level }
+                })
+            });
+            cx.spawn(async move |menu, cx| {
+                let Ok(handle) = task.await else { return };
+                let kept = menu.update(cx, |menu, _| match menu.windows.get_mut(level) {
+                    Some(shown) if shown.place == place && shown.handle.is_none() => {
+                        shown.handle = Some(handle);
+                        true
+                    }
+                    _ => false,
+                });
+                // The menu moved on or closed while the window opened.
+                if !kept.unwrap_or(false) {
+                    handle.update(cx, |_, window, _| window.remove_window()).ok();
+                }
+            })
+            .detach();
+        }
+    }
+}
+
+/// The menu in its owner's window, which keeps the focus. What shows is in windows of its own, as a
+/// `JBPopupMenu` is never lightweight (`setLightWeightPopupEnabled(false)`).
+impl Render for PopupMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.defer_in(window, |menu, window, cx| menu.update_windows(window, cx));
+        gpui::Empty
+    }
+}
+
+/// A gutter's width, where the menu has one (`IdeaPopupMenuUI.hideEmptyIcon`: it shows when an item
+/// of the menu has an icon), and the items' width.
+fn item_widths(entries: &[MenuEntry], window: &Window, cx: &App) -> (f32, f32) {
+    let theme = cx.theme();
+    // BegMenuItemUI.getPreferredSize measures with the component's integer metrics.
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let text_width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+    let gutter =
+        if entries.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.icon != MenuIcon::None)) { GUTTER } else { 0. };
+    let width = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(item_width(item, gutter, &text_width)),
+            MenuEntry::Separator => None,
+        })
+        .fold(0., f32::max);
+    (gutter, width)
+}
+
+/// A level's window's size.
+fn level_size(entries: &[MenuEntry], window: &Window, cx: &App) -> gpui::Size<f32> {
+    let (_, width) = item_widths(entries, window, cx);
+    gpui::size(width + 2. * POPUP_INSET_X, rows_height(entries) + 2. * POPUP_INSET_Y)
 }
 
 /// The height of a run of entries.
@@ -722,33 +831,38 @@ fn rows_height(entries: &[MenuEntry]) -> f32 {
     entries.iter().map(|entry| if matches!(entry, MenuEntry::Separator) { SEPARATOR_HEIGHT } else { ITEM_HEIGHT }).sum()
 }
 
-/// A menu shown at a point (`JPopupMenu.show`): moved inside the window
-/// (`adjustPopupLocationToFitScreen`, the window standing in for the screen), then up by its top
-/// inset and a pixel (`fixPopupLocation`).
-fn popup_origin(at: Point<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<f32> {
-    let fitted = fit(at, size, bounds);
+/// A menu shown at a point (`JPopupMenu.show`): moved inside the screen
+/// (`adjustPopupLocationToFitScreen`), then up by its top inset and a pixel (`fixPopupLocation`).
+fn popup_origin(at: Point<f32>, size: gpui::Size<f32>, screen: gpui::Bounds<f32>) -> Point<f32> {
+    let fitted = fit_screen(at, size, screen);
     point(fitted.x, fitted.y - POPUP_INSET_Y - 1.)
 }
 
 /// A submenu (`JMenu.getPopupMenuOrigin`): right of its item, or left when it does not fit there and
 /// the left has more room; down from the item's top, or up from its bottom likewise. Then moved
-/// inside the window, and up by half the top inset (`fixPopupLocation`), a pixel less on macOS.
-fn submenu_origin(item: gpui::Bounds<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<f32> {
+/// inside the screen, and up by half the top inset (`fixPopupLocation`), a pixel less on macOS.
+fn submenu_origin(item: gpui::Bounds<f32>, size: gpui::Size<f32>, screen: gpui::Bounds<f32>) -> Point<f32> {
     let (x_offset, y_offset) = SUBMENU_OFFSET;
     let mut x = item.size.width + x_offset;
-    if item.origin.x + x + size.width >= bounds.width && bounds.width - item.size.width < 2. * item.origin.x {
+    let from = item.origin - screen.origin;
+    if from.x + x + size.width >= screen.size.width && screen.size.width - item.size.width < 2. * from.x {
         x = -x_offset - size.width;
     }
     let mut y = y_offset;
-    if item.origin.y + y + size.height >= bounds.height && bounds.height - item.size.height < 2. * item.origin.y {
+    if from.y + y + size.height >= screen.size.height && screen.size.height - item.size.height < 2. * from.y {
         y = item.size.height - y_offset - size.height;
     }
-    let fitted = fit(point(item.origin.x + x, item.origin.y + y), size, bounds);
+    let fitted = fit_screen(point(item.origin.x + x, item.origin.y + y), size, screen);
     let mac = if cfg!(target_os = "macos") { 1. } else { 0. };
     point(fitted.x, fitted.y - (POPUP_INSET_Y / 2.).floor() + mac)
 }
 
 /// `JPopupMenu.adjustPopupLocationToFitScreen`.
+fn fit_screen(at: Point<f32>, size: gpui::Size<f32>, screen: gpui::Bounds<f32>) -> Point<f32> {
+    fit(at - screen.origin, size, screen.size) + screen.origin
+}
+
+/// The same in a window standing in for the screen, from its corner.
 pub(crate) fn fit(at: Point<f32>, size: gpui::Size<f32>, bounds: gpui::Size<f32>) -> Point<f32> {
     let mut at = at;
     if at.x + size.width > bounds.width {
@@ -806,11 +920,14 @@ type PopupCallback = std::rc::Rc<dyn Fn(&mut App)>;
 
 struct OpenPopup {
     window: gpui::AnyWindowHandle,
-    view: gpui::AnyView,
+    /// What shows in the window; none for a popup in a window of its own.
+    view: Option<gpui::AnyView>,
     dismiss: PopupCallback,
     mouse_out: Option<PopupCallback>,
     previous: Option<FocusHandle>,
     _subscription: gpui::Subscription,
+    /// A menu's keys and closing as its owner is left.
+    _menu: Option<[gpui::Subscription; 2]>,
 }
 
 impl ContextMenu {
@@ -859,14 +976,30 @@ impl ContextMenu {
         let out = popup.clone();
         let open = OpenPopup {
             window: window.window_handle(),
-            view: popup.clone().into(),
+            view: Some(popup.clone().into()),
+            _menu: None,
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed))),
             mouse_out: Some(std::rc::Rc::new(move |cx| out.update(cx, |menu, cx| menu.mouse_out(cx)))),
-            previous: window.focused(cx),
+            previous: None,
             _subscription: subscription,
         };
-        window.focus(&popup.focus_handle(cx), cx);
         menu(view).open = Some(open);
+        let keys = popup.downgrade();
+        let owner = window.window_handle();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == owner {
+                cx.stop_propagation();
+                keys.update(cx, |menu, cx| menu.key(&event.keystroke, cx)).ok();
+            }
+        });
+        // Leaving the window closes the menu (`UngrabEvent`).
+        let left = popup.downgrade();
+        let subscription = cx.observe_window_activation(window, move |_, window, cx| {
+            if !window.is_window_active() {
+                left.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed)).ok();
+            }
+        });
+        menu(view).open.as_mut().expect("just opened")._menu = Some([keys, subscription]);
         cx.notify();
     }
 
@@ -915,7 +1048,7 @@ impl ContextMenu {
     ) {
         use crate::list_popup::{ListPopup, ListPopupEvent};
         let popup = cx.new(|cx| {
-            let list = ListPopup::new(title, entries, position, cx).with_style(style);
+            let list = ListPopup::new(title, entries, cx).with_style(style);
             if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
         });
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
@@ -928,14 +1061,32 @@ impl ContextMenu {
         let dismiss = popup.clone();
         let open = OpenPopup {
             window: window.window_handle(),
-            view: popup.clone().into(),
+            view: None,
+            _menu: None,
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed))),
             mouse_out: None,
             previous: window.focused(cx),
             _subscription: subscription,
         };
-        window.focus(&popup.focus_handle(cx), cx);
         menu(view).open = Some(open);
+        // `AbstractPopup.show` fits the window on the screen (`ScreenUtil.moveToFit`).
+        let size = popup.read(cx).size_for_window(window, cx).map(px);
+        let mut bounds = gpui::Bounds::new(window.bounds().origin + position, size);
+        if let Some(display) = window.display(cx) {
+            let screen = display.visible_bounds();
+            if let Some(bottom) = style.above.filter(|_| bounds.bottom() > screen.bottom()) {
+                bounds.origin.y = window.bounds().origin.y + px(bottom) - bounds.size.height;
+            }
+            crate::help_tooltip::move_to_fit(&mut bounds, screen);
+        }
+        // Left without a choice, it closes as Escape closes it.
+        let left = popup.downgrade();
+        let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
+            if chosen.is_none() {
+                left.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed)).ok();
+            }
+        };
+        crate::list_popup::PopupWindow::open_popup(popup, bounds.origin, window, on_close, cx);
         cx.notify();
     }
 
@@ -960,14 +1111,15 @@ impl ContextMenu {
         let dismiss = popup.clone();
         let open = OpenPopup {
             window: window.window_handle(),
-            view: popup.clone().into(),
+            view: None,
+            _menu: None,
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(InputPopupEvent::Dismissed))),
             mouse_out: None,
-            previous: window.focused(cx),
+            previous: None,
             _subscription: subscription,
         };
-        window.focus(&popup.focus_handle(cx), cx);
         menu(view).open = Some(open);
+        crate::input_popup::show(popup, window, cx);
         cx.notify();
     }
 
@@ -995,11 +1147,12 @@ impl ContextMenu {
 
     /// The popup over the window while it shows.
     pub fn render(&self, window: &Window) -> Option<AnyElement> {
-        self.open.as_ref().filter(|open| open.window == window.window_handle()).map(|open| {
+        self.open.as_ref().filter(|open| open.window == window.window_handle()).and_then(|open| {
+            let view = open.view.clone()?;
             let dismiss = open.dismiss.clone();
             let out = open.mouse_out.clone();
-            window_overlay(
-                open.view.clone(),
+            Some(window_overlay(
+                view,
                 move |cx| dismiss(cx),
                 move |cx| {
                     if let Some(out) = &out {
@@ -1007,7 +1160,7 @@ impl ContextMenu {
                     }
                 },
                 window,
-            )
+            ))
         })
     }
 }
@@ -1025,9 +1178,10 @@ pub fn overlay(menu: &gpui::Entity<PopupMenu>, window: &Window) -> impl IntoElem
     )
 }
 
-/// A popup over the whole window, the view `content` laying itself out in window coordinates: a
-/// press anywhere outside it calls `on_dismiss`, and the mouse moving outside it `on_mouse_out`.
-pub fn window_overlay(
+/// What catches the owner window's mouse while a menu is open, the menu itself in a window of its
+/// own (its view `content`, rendered here, only opens it): a press calls `on_dismiss`, and the mouse
+/// moving `on_mouse_out`. Not a way to show a popup in the frame.
+fn window_overlay(
     content: gpui::AnyView,
     on_dismiss: impl Fn(&mut App) + Clone + 'static,
     on_mouse_out: impl Fn(&mut App) + 'static,
@@ -1053,77 +1207,6 @@ pub fn window_overlay(
     )
     .with_priority(10)
     .into_any_element()
-}
-
-/// A popup window's frame (`OurPopupFactory`, `WindowRoundedCornersManager`): its background, its
-/// corners, border and shadow as the platform draws them; and the border's width, which takes a
-/// pixel of the content's insets.
-pub fn popup_frame(background: Hsla, cx: &App) -> (gpui::Div, f32) {
-    frame(background, Colors::new(cx.theme()), cx)
-}
-
-/// [`popup_frame`] for a popup given its own border color (`ComponentPopupBuilder.setBorderColor`).
-pub fn popup_frame_with_border(background: Hsla, border: Hsla, cx: &App) -> (gpui::Div, f32) {
-    let mut colors = Colors::new(cx.theme());
-    colors.border = border;
-    colors.menu_border = border;
-    frame(background, colors, cx)
-}
-
-/// [`popup_frame`] for a window with its own corner radius (`WindowRoundedCornersManager` with a
-/// `PopupCornerType`, such as a tooltip's `ToolTip.borderCornerRadius`).
-pub fn popup_frame_with_radius(background: Hsla, radius: f32, cx: &App) -> (gpui::Div, f32) {
-    frame_with(background, Colors::new(cx.theme()), Some(radius), cx)
-}
-
-fn frame(background: Hsla, colors: Colors, cx: &App) -> (gpui::Div, f32) {
-    frame_with(background, colors, None, cx)
-}
-
-fn frame_with(background: Hsla, colors: Colors, radius: Option<f32>, cx: &App) -> (gpui::Div, f32) {
-    let mut chrome = Chrome::new(cx.theme().is_dark(), &colors);
-    if let (Some(radius), true) = (radius, chrome.radius > 0.) {
-        chrome.radius = radius;
-    }
-    let border = if chrome.border.is_some() { 1. } else { 0. };
-    let frame = div()
-        .occlude()
-        .bg(background)
-        .when_some(chrome.border, |panel, color| panel.border_1().border_color(color))
-        .rounded(px(chrome.radius))
-        .when(chrome.shadow, |panel| {
-            // The window's system shadow, fitted to a screen capture of the reference build's
-            // popup: a Gaussian of 8 pixels, 30% black at its core, 4 pixels down.
-            panel.shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.30),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(8.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-        })
-        .when(chrome.system_frame, |panel| {
-            // Children sit inside the border, which paints over them: the outline goes two pixels
-            // out, a pixel outside the border, and the inner highlight just inside it.
-            let ring = |inset: f32, radius: f32, color: Hsla| {
-                div()
-                    .absolute()
-                    .left(px(inset))
-                    .top(px(inset))
-                    .right(px(inset))
-                    .bottom(px(inset))
-                    .rounded(px(radius))
-                    .border_1()
-                    .border_color(color)
-            };
-            let r = chrome.radius;
-            panel.child(ring(-2., r + 1., gpui::hsla(0., 0., 0., SYSTEM_OUTLINE_ALPHA))).child(ring(
-                0.,
-                r - 1.,
-                gpui::hsla(0., 0., 1., SYSTEM_INNER_HIGHLIGHT_ALPHA),
-            ))
-        });
-    (frame, border)
 }
 
 /// The item's preferred width (`BegMenuItemUI.getPreferredSize`): the text, the shortcut and 7
@@ -1235,41 +1318,6 @@ fn mac_key_text(key: &str) -> String {
     }
 }
 
-/// The popup window's corners, border and shadow (`OurPopupFactory.getPopup`), which the OS draws
-/// where windows can be rounded (`WindowRoundedCornersManager`): on macOS a radius of
-/// `PopupMenu.borderCornerRadius`, with a 1 pixel `Popup.borderColor` in dark themes; on Windows 11
-/// the "full" preset (8) with that border in every theme. Elsewhere (X11) the window is square and
-/// `DarculaPopupMenuBorder` paints `Menu.borderColor` (`PopupMenu.borderWidth`, 1).
-struct Chrome {
-    radius: f32,
-    border: Option<Hsla>,
-    shadow: bool,
-    /// macOS's dark window frame over the border JBR draws: a black outline just outside the
-    /// window and a faint white highlight on its outer two pixels inside.
-    system_frame: bool,
-}
-
-impl Chrome {
-    fn new(dark: bool, colors: &Colors) -> Self {
-        if cfg!(target_os = "macos") {
-            // macOS lays its highlight over the border JBR draws.
-            let border = colors.border.blend(gpui::hsla(0., 0., 1., SYSTEM_HIGHLIGHT_ALPHA));
-            Self { radius: CORNER_RADIUS, border: dark.then_some(border), shadow: true, system_frame: dark }
-        } else if cfg!(target_os = "windows") {
-            Self { radius: CORNER_RADIUS, border: Some(colors.border), shadow: true, system_frame: false }
-        } else {
-            Self { radius: 0., border: Some(colors.menu_border), shadow: false, system_frame: false }
-        }
-    }
-}
-
-/// The window frame macOS draws around a dark popup window, as a screen capture of the reference
-/// build shows it: an outline 86% black a pixel outside, a highlight 8% white on the border pixel
-/// and about 1% on the pixel inside it.
-const SYSTEM_OUTLINE_ALPHA: f32 = 0.86;
-const SYSTEM_HIGHLIGHT_ALPHA: f32 = 0.08;
-const SYSTEM_INNER_HIGHLIGHT_ALPHA: f32 = 0.012;
-
 /// The menu's colors (`IdeaPopupMenuUI`, `BegMenuItemUI` and the theme's `MenuItem` keys).
 struct Colors {
     background: Hsla,
@@ -1285,6 +1333,17 @@ struct Colors {
 }
 
 impl Colors {
+    /// A menu's border where its content draws it, not the runtime on its window.
+    fn content_border(&self) -> Option<Hsla> {
+        if cfg!(target_os = "macos") {
+            None
+        } else if cfg!(target_os = "windows") {
+            Some(self.border)
+        } else {
+            Some(self.menu_border)
+        }
+    }
+
     fn new(theme: &crate::Theme) -> Self {
         Self {
             background: theme.color_chain(&["PopupMenu.background", "Menu.background"], 0x26282C),
@@ -1322,7 +1381,7 @@ mod tests {
 
     #[test]
     fn placed_as_intellij_places_them() {
-        let screen = gpui::size(1728., 1117.);
+        let screen = gpui::Bounds { origin: point(0., 0.), size: gpui::size(1728., 1117.) };
         // Shown at a click at (640, 387): IntelliJ's popup shows at (640, 380).
         assert_eq!(popup_origin(point(640., 387.), gpui::size(289., 247.), screen), point(640., 380.));
         // Near the bottom it moves up into the screen, then up by 7.

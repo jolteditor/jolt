@@ -244,7 +244,7 @@ impl ComboBox {
         };
         let selected = self.selected.to_string();
         let popup = cx.new(|cx| {
-            let mut popup = ListPopup::new(None, entries, gpui::Point::default(), cx).with_style(style).with_speed_search();
+            let mut popup = ListPopup::new(None, entries, cx).with_style(style).with_speed_search();
             popup.select_initially(&selected, cx);
             popup
         });
@@ -670,8 +670,8 @@ impl Render for ComboBox {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).is_focused(window));
-        let focused = self.enabled && (self.focus_handle.is_focused(window) || self.open || editor_focused);
+        let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
+        let focused = self.enabled && ((self.focus_handle.is_focused(window) && window.is_window_active()) || self.open || editor_focused);
         // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the
         // insets and `ComboBox.padding` (1 above and below), its text centered as Swing centers.
         let value_baseline = metrics.label_baseline(body_top as i32 + 1, BODY_HEIGHT as i32 - 2);

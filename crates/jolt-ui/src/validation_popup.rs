@@ -68,20 +68,24 @@ fn colors(warning: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
 
 impl ValidationPopup {
     /// Opens the popup for a component whose top left is at `origin` in `parent` and whose top
-    /// inset is `top_inset`.
+    /// inset is `top_inset`, `offset_x` in from its left.
     pub fn open(
         message: &str,
         warning: bool,
+        offset_x: f32,
         origin: Point<Pixels>,
         top_inset: f32,
         parent: &Window,
         cx: &mut App,
     ) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
         let (lines, width, height) = layout(message, warning, parent, cx);
+        let drawn = crate::popup_window::content_border(Some(colors(warning, cx).1), cx);
+        let border = 2. * crate::popup_window::border_inset(drawn);
+        let window_size = size(px(width + border), px(height + border));
         let parent_origin = parent.bounds().origin;
-        let position = point(parent_origin.x + origin.x + px(OFFSET_X), parent_origin.y + origin.y + px(top_inset - GAP_ABOVE - height));
+        let position = point(parent_origin.x + origin.x + px(offset_x), parent_origin.y + origin.y + px(top_inset - GAP_ABOVE - height));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(position, size(px(width), px(height))))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(crate::popup_window::shown_at(position, drawn), window_size))),
             titlebar: None,
             focus: false,
             kind: WindowKind::PopUp,
@@ -95,6 +99,7 @@ impl ValidationPopup {
             // A heavyweight popup (`ComponentValidator.createPopup`): its own border color.
             let (_, border, _) = colors(warning, cx);
             crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+            crate::drag_image::make_unfocusable(window);
             cx.new(|_| Self { lines, warning })
         })
     }
@@ -127,22 +132,22 @@ impl Render for ValidationPopup {
                 );
             }
         }
-        div()
-            .size_full()
-            .relative()
-            .bg(background)
-            .child(content)
-            // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
-            .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
+        div().size_full().relative().bg(background).child(crate::popup_window::bordered(border, content))
     }
 }
 
 /// A component's validation popup as `ComponentValidator` keeps it: shown while a message is
 /// wanted (the component has the focus and is invalid), replaced when the message changes, and
 /// closed otherwise. A popup that opens after another change outdated it closes again.
-#[derive(Default)]
 pub struct ValidationTooltip {
     state: std::rc::Rc<std::cell::RefCell<TooltipState>>,
+    offset_x: f32,
+}
+
+impl Default for ValidationTooltip {
+    fn default() -> Self {
+        Self { state: Default::default(), offset_x: OFFSET_X }
+    }
 }
 
 #[derive(Default)]
@@ -152,6 +157,11 @@ struct TooltipState {
 }
 
 impl ValidationTooltip {
+    /// One level with its component's left (`NewItemSimplePopupPanel.setMessage`).
+    pub fn at_left() -> Self {
+        Self { offset_x: 0., ..Default::default() }
+    }
+
     /// Shows `wanted` (the message and whether it warns) for a component at `origin` in `parent`,
     /// or nothing.
     pub fn show(&self, wanted: Option<(String, bool)>, origin: Point<Pixels>, top_inset: f32, parent: &Window, cx: &mut App) {
@@ -165,13 +175,14 @@ impl ValidationTooltip {
         };
         let state = self.state.clone();
         let parent = parent.window_handle();
+        let offset_x = self.offset_x;
         cx.defer(move |cx| {
             if let Some(old) = old {
                 old.update(cx, |_, window, _| window.remove_window()).ok();
             }
             let Some((message, warning)) = wanted.clone() else { return };
             let Ok(task) =
-                cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, origin, top_inset, window, cx))
+                cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, offset_x, origin, top_inset, window, cx))
             else {
                 return;
             };

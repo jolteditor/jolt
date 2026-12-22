@@ -299,7 +299,7 @@ impl Table {
             return None;
         }
         let width = (self.cell_width.clone()?)(row, column, window, cx);
-        let focused = self.focus_handle.contains_focused(window, cx);
+        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let theme = cx.theme();
         let selected = self.selection.contains(row);
         let state = CellState {
@@ -883,7 +883,8 @@ impl Table {
         self.expandable_track(window, cx);
         // `RenderingUtil.isFocused`: with `ALWAYS_PAINT_SELECTION_AS_FOCUSED`, while its window is
         // active.
-        let focused = (self.look.always_focused && window.is_window_active()) || self.focus_handle.contains_focused(window, cx);
+        let focused = (self.look.always_focused && crate::popup_window::is_active(window, cx))
+            || crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let widths = self.column_widths(size.width);
         let header = self.look.header.then(|| self.render_header(&widths, cx));
         let range = self.scrollbar.read(cx).range();

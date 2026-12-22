@@ -12,8 +12,9 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement as _, Styled,
-    Window, anchored, deferred, div, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, Render, RenderOnce, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, point, px,
 };
 
 use crate::ActiveTheme;
@@ -106,29 +107,153 @@ impl Item {
     }
 }
 
-/// Whether the overflow popup is open and hovered.
+/// The overflow popup (`myPopup`), while it shows.
 #[derive(Default)]
 struct ToolbarState {
-    popup: bool,
-    /// The mouse is over the expand icon's space (`myAutoPopupRec`), or over the popup.
-    over_expand: bool,
-    over_popup: bool,
+    popup: Option<OverflowPopup>,
+}
+
+struct OverflowPopup {
+    view: Entity<PopupToolbar>,
+    /// Its window, once open.
+    window: Option<WindowHandle<PopupToolbar>>,
+    /// Where it shows on the screen, and the toolbar and the expand icon's space it showed for.
+    bounds: Bounds<Pixels>,
+    toolbar: Bounds<Pixels>,
+    expand: Bounds<Pixels>,
 }
 
 impl ToolbarState {
-    /// The popup closes once the mouse is over neither it nor the expand icon's space
-    /// (`setCancelOnMouseOutCallback`). Checked after the frame, as the popup taking the mouse
-    /// from the space below it reaches both in turn.
-    fn close_unless_over(state: &gpui::Entity<ToolbarState>, cx: &mut App) {
-        let state = state.clone();
-        cx.defer(move |cx| {
-            state.update(cx, |state, cx| {
-                if state.popup && !state.over_expand && !state.over_popup {
-                    state.popup = false;
-                    cx.notify();
+    /// `hidePopup`.
+    fn close(&mut self, cx: &mut App) {
+        if let Some(window) = self.popup.take().and_then(|popup| popup.window) {
+            cx.defer(move |cx| _ = window.update(cx, |_, window, _| window.remove_window()));
+        }
+    }
+
+    /// `setCancelOnMouseOutCallback`: the popup closes once the mouse, at `pointer` on the screen,
+    /// is over neither it nor the expand icon's space, unless a popup of its own is open
+    /// (`isActionPopupStackEmpty`).
+    fn mouse_moved(&mut self, pointer: Point<Pixels>, cx: &mut App) {
+        let Some(popup) = &self.popup else { return };
+        let parent = popup.window.is_some_and(|window| crate::popup_window::owns_popup(window.window_id()));
+        if !parent && !popup.expand.contains(&pointer) && !popup.bounds.contains(&pointer) {
+            self.close(cx);
+        }
+    }
+}
+
+/// `showAutoPopup`: shows `items`, laid out in full in a horizontal toolbar with this one's border
+/// and background, at `bounds` on the screen, in a popup window that takes no focus.
+fn show_auto_popup(
+    state: &Entity<ToolbarState>,
+    items: Vec<Item>,
+    bounds: Bounds<Pixels>,
+    toolbar: Bounds<Pixels>,
+    expand: Bounds<Pixels>,
+    owner: &mut Window,
+    cx: &mut App,
+) {
+    if state.read(cx).popup.is_some() {
+        return;
+    }
+    let border = crate::popup_window::default_content_border(cx);
+    let inset = px(2. * crate::popup_window::border_inset(border));
+    let mut bounds = Bounds::new(crate::popup_window::shown_at(bounds.origin, border), bounds.size + gpui::size(inset, inset));
+    // `setMovable(true)`: fitted on the screen.
+    if let Some(display) = owner.display(cx) {
+        crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
+    }
+    let view =
+        cx.new(|_| PopupToolbar { items, state: state.downgrade(), owner: owner.window_handle(), owner_origin: owner.bounds().origin });
+    state.update(cx, |state, _| state.popup = Some(OverflowPopup { view: view.clone(), window: None, bounds, toolbar, expand }));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let root = view.clone();
+    let task = cx.open_window(options, move |window, cx| {
+        let border = crate::popup_window::default_border(cx);
+        crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+        // `setFocusable(false)`.
+        crate::drag_image::make_unfocusable(window);
+        root
+    });
+    let state = state.downgrade();
+    cx.spawn(async move |cx| {
+        let Ok(window) = task.await else { return };
+        cx.update(|cx| {
+            let kept = state.update(cx, |state, _| match &mut state.popup {
+                Some(popup) if popup.view == view => {
+                    popup.window = Some(window);
+                    true
                 }
+                _ => false,
             });
+            if !kept.unwrap_or(false) {
+                window.update(cx, |_, window, _| window.remove_window()).ok();
+            }
         });
+    })
+    .detach();
+}
+
+/// `PopupToolbar`: the toolbar in the popup. Its actions run in the toolbar's own window.
+struct PopupToolbar {
+    items: Vec<Item>,
+    state: gpui::WeakEntity<ToolbarState>,
+    owner: AnyWindowHandle,
+    owner_origin: Point<Pixels>,
+}
+
+impl Render for PopupToolbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shift = window.bounds().origin - self.owner_origin;
+        let items: Vec<AnyElement> = self
+            .items
+            .iter()
+            .cloned()
+            .map(|item| match item {
+                Item::Button(button) => Item::Button(Box::new(button.for_owner(self.owner, shift))),
+                item => item,
+            })
+            .map(|item| item.render(false, window, cx))
+            .collect();
+        let background = cx.theme().color_or("Panel.background", 0x191A1C);
+        let content = div()
+            .id("toolbar-popup")
+            .size_full()
+            .px(px(INSET_X))
+            .flex()
+            .items_center()
+            .children(items)
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    let pointer = window.bounds().origin + window.mouse_position();
+                    this.state.update(cx, |state, cx| state.mouse_moved(pointer, cx)).ok();
+                }
+            }))
+            // `onOtherActionPerformed`: it closes as an action runs, but for one that opened a
+            // popup of its own.
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    let (own, state) = (window.window_handle().window_id(), this.state.clone());
+                    cx.defer(move |cx| {
+                        if !crate::popup_window::owns_popup(own) {
+                            state.update(cx, |state, cx| state.close(cx)).ok();
+                        }
+                    });
+                }),
+            );
+        div().size_full().bg(background).child(crate::popup_window::bordered(crate::popup_window::default_content_border(cx), content))
     }
 }
 
@@ -215,7 +340,10 @@ impl ActionToolbar {
 
 impl RenderOnce for ActionToolbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ToolbarState::default());
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            cx.on_release(|state: &mut ToolbarState, cx| state.close(cx)).detach();
+            ToolbarState::default()
+        });
         let vertical = self.vertical;
         let container = div().flex_none();
         let container =
@@ -232,12 +360,43 @@ impl RenderOnce for ActionToolbar {
             };
             let visible = Self::visible_count(left, length - right_length);
             let overflows = visible < left.len();
-            let popup = overflows && state.read(cx).popup;
+            let origin = window.bounds().origin;
+            let on_screen = Bounds::new(origin + bounds.origin, bounds.size);
+            // The popup's: a horizontal toolbar's holds the whole group, over this one; a vertical
+            // toolbar's holds the actions that don't fit, at its left with its bottom on this
+            // one's.
+            let shown: Vec<Item> = if vertical {
+                left[visible..].to_vec()
+            } else {
+                self.items.iter().filter(|item| !matches!(item, Item::Spacer)).cloned().collect()
+            };
+            let popup_size =
+                gpui::size(px(shown.iter().map(Item::length).sum::<f32>() + 2. * INSET_X), px(if vertical { HEIGHT } else { self.height }));
+            let popup_origin = if vertical { point(on_screen.left(), on_screen.bottom() - popup_size.height) } else { on_screen.origin };
+            // It closes as the toolbar moves, changes size or fits, and as its window is left.
+            let gone = state
+                .read(cx)
+                .popup
+                .as_ref()
+                .is_some_and(|popup| !overflows || popup.toolbar != on_screen || !crate::popup_window::is_active(window, cx));
+            if gone {
+                state.update(cx, |state, cx| state.close(cx));
+            }
+            let popup = state.read(cx).popup.as_ref().map(|popup| popup.view.clone());
+            if let Some(view) = &popup {
+                let items = shown.clone();
+                view.update(cx, |view, cx| {
+                    view.items = items;
+                    cx.notify();
+                });
+            }
             let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
             if overflows {
                 // `paintComponent`: the icon at the end of the space past the last item shown, a
                 // pixel in, centered across the toolbar; the mouse over that space shows the popup.
                 let hover = state.clone();
+                let expand: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
+                let measured = expand.clone();
                 let space = div().id("toolbar-expand").flex_1().flex();
                 let space = if vertical {
                     space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
@@ -247,14 +406,25 @@ impl RenderOnce for ActionToolbar {
                 row.push(
                     space
                         .child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON)))
-                        .on_hover(move |hovered, _, cx| {
-                            hover.update(cx, |state, cx| {
-                                state.over_expand = *hovered;
-                                state.popup |= *hovered;
-                                cx.notify();
-                            });
-                            if !*hovered {
-                                ToolbarState::close_unless_over(&hover, cx);
+                        .relative()
+                        .child(gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().inset_0())
+                        .on_hover(move |hovered, window, cx| {
+                            let origin = window.bounds().origin;
+                            if *hovered {
+                                let expand = expand.get();
+                                let expand = Bounds::new(origin + expand.origin, expand.size);
+                                show_auto_popup(
+                                    &hover,
+                                    shown.clone(),
+                                    Bounds::new(popup_origin, popup_size),
+                                    on_screen,
+                                    expand,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                let pointer = origin + window.mouse_position();
+                                hover.update(cx, |state, cx| state.mouse_moved(pointer, cx));
                             }
                         })
                         .into_any_element(),
@@ -263,52 +433,21 @@ impl RenderOnce for ActionToolbar {
             let right: Vec<AnyElement> = right.iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
             row.extend(right);
             let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
-            toolbar.when(vertical, |d| d.py(px(INSET_Y)).flex_col()).children(row).when(popup, |toolbar| {
-                // `ActionToolbarImpl.showAutoPopup`: a horizontal `PopupToolbar` laid out without
-                // hiding anything, with this toolbar's border and background. A horizontal
-                // toolbar's holds the whole group, over this one; a vertical toolbar's holds the
-                // actions that don't fit, at its left with its bottom on this one's. It closes as
-                // the mouse leaves both it and the expand icon's space, or an action runs.
-                // The window's border lies within its bounds, over the toolbar's border.
-                let (frame, border) = crate::popup_menu::popup_frame(cx.theme().color_or("Panel.background", 0x191A1C), cx);
-                let close = state.clone();
-                let leave = state.clone();
-                let shown: Vec<Item> = if vertical {
-                    left[visible..].to_vec()
-                } else {
-                    self.items.iter().filter(|item| !matches!(item, Item::Spacer)).cloned().collect()
-                };
-                let items: Vec<AnyElement> = shown.into_iter().map(|item| item.render(false, window, cx)).collect();
-                let frame = frame.id("toolbar-popup").px(px(INSET_X - border)).flex().items_center();
-                let frame = if vertical { frame.py(px(INSET_Y - border)) } else { frame.h(px(self.height)) };
-                let placed = if vertical {
-                    anchored().anchor(gpui::Anchor::BottomLeft).position(bounds.bottom_left())
-                } else {
-                    anchored().position(bounds.origin)
-                };
+            let moved = state.clone();
+            toolbar.when(vertical, |d| d.py(px(INSET_Y)).flex_col()).children(row).when(popup.is_some(), |toolbar| {
+                // The mouse anywhere else in the window (`setCancelOnMouseOutCallback`).
                 toolbar.child(
-                    deferred(
-                        placed.child(
-                            frame
-                                .children(items)
-                                .on_hover(move |hovered, _, cx| {
-                                    leave.update(cx, |state, cx| {
-                                        state.over_popup = *hovered;
-                                        cx.notify();
-                                    });
-                                    if !*hovered {
-                                        ToolbarState::close_unless_over(&leave, cx);
-                                    }
-                                })
-                                .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                                    close.update(cx, |state, cx| {
-                                        state.popup = false;
-                                        cx.notify();
-                                    });
-                                }),
-                        ),
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, cx| {
+                                let pointer = window.bounds().origin + event.position;
+                                moved.update(cx, |state, cx| state.mouse_moved(pointer, cx));
+                            });
+                        },
                     )
-                    .with_priority(1),
+                    .absolute()
+                    .size_0(),
                 )
             })
         }))

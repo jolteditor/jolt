@@ -281,7 +281,7 @@ impl Render for NewBranchDialog {
         let field_width = self.field_width(window, cx);
         let (form, _, _) = layout_dialog(self.rows(field_width, window, cx), window, cx);
         // `ComponentValidator`: the popup shows while the field has the focus.
-        let focused = self.field.focus_handle(cx).contains_focused(window, cx);
+        let focused = jolt_ui::popup_window::contains_focus(&self.field.focus_handle(cx), window, cx);
         let wanted = validation.filter(|_| focused).map(|validation| (validation.message, validation.warning));
         self.tooltip.show(wanted, self.field_origin.get(), 0., window, cx);
         div().size_full().child(form)

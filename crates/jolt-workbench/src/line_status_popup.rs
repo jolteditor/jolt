@@ -427,7 +427,7 @@ impl LineStatusPopup {
         let theme = cx.theme();
         let text = field.message.read(cx).text();
         let below = Self::actions_below(&text);
-        let focused = gpui::Focusable::focus_handle(field.message.read(cx), cx).contains_focused(window, cx);
+        let focused = jolt_ui::popup_window::contains_focus(&gpui::Focusable::focus_handle(field.message.read(cx), cx), window, cx);
         // `Spec.INPUT_BACKGROUND`: the scheme's background, inside the border too.
         let background = jolt_ui::current_theme::editor::background(theme);
         let arc = theme.int("Component.arc", 8) as f32;

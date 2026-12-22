@@ -14,6 +14,9 @@
 
 use super::*;
 use gpui::{Bounds, Point, point, size};
+use jolt_ui::drag_image::{DragLook, DragWindow};
+use jolt_ui::help_tooltip::TipPanel;
+use jolt_ui::popup_window;
 
 /// The ids `stripe_bounds` holds the stripe columns' bounds under.
 pub(super) const LEFT_COLUMN: &str = "stripe-column-left";
@@ -45,6 +48,7 @@ pub(super) struct StripeDrag {
     /// The pointer's offset in the dragged image's stripe cell (`initialOffset`).
     pub grab: Point<Pixels>,
     pub target: Option<DropTarget>,
+    pub tooltip: Option<Entity<DropTooltip>>,
 }
 
 /// Where a dragged tool window would go: its side and half (`setSideToolAndAnchor`), its place
@@ -54,7 +58,7 @@ pub(super) struct DropTarget {
     pub anchor: Anchor,
     pub split: bool,
     pub slot: usize,
-    pub area: gpui::Bounds<Pixels>,
+    pub area: Bounds<Pixels>,
 }
 
 /// `ToolWindowDropArea`: a side's drop area and its two halves, the tool windows' components
@@ -112,45 +116,101 @@ impl DropArea {
 }
 
 /// The dragged button's image (`createStripeButtonDragImage`): its icon on
-/// `ToolWindow.Button.DragAndDrop.buttonFloatingBackground`, in a stripe cell `shift`ed from where
-/// gpui draws the drag.
+/// `ToolWindow.Button.DragAndDrop.buttonFloatingBackground`, the size of the button's area inside
+/// the icon padding.
+struct StripeButtonImage {
+    icon: &'static str,
+    left: bool,
+}
+
+impl StripeButtonImage {
+    fn size(theme: &Theme, left: bool) -> gpui::Size<Pixels> {
+        let cell = tool_window::stripe::button_size(theme);
+        let padding = tool_window::stripe::icon_padding(theme, left);
+        size(cell.width - padding.left - padding.right, cell.height - padding.top - padding.bottom)
+    }
+}
+
+impl Render for StripeButtonImage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let area = Self::size(theme, self.left);
+        div()
+            .w(area.width)
+            .h(area.height)
+            .bg(theme.color_or("ToolWindow.Button.DragAndDrop.buttonFloatingBackground", 0x393B40))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(self.icon).size(tool_window::stripe::icon_size(theme)))
+    }
+}
+
+/// The image following the pointer in a window of its own (`DragImageDialog`), `grab` from its
+/// top left (`initialOffset`); where there can be none (Wayland), in the frame.
 pub(super) struct StripeDragImage {
-    pub icon: &'static str,
-    pub left: bool,
-    pub shift: Point<Pixels>,
+    image: Entity<StripeButtonImage>,
+    popup: Option<std::rc::Rc<DragWindow>>,
+    left: bool,
+    grab: Point<Pixels>,
+    /// Where gpui holds the drag, from the pointer.
+    offset: Point<Pixels>,
+}
+
+impl StripeDragImage {
+    pub fn start(
+        icon: &'static str,
+        left: bool,
+        grab: Point<Pixels>,
+        offset: Point<Pixels>,
+        window: &Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let image = cx.new(|_| StripeButtonImage { icon, left });
+        cx.new(|cx| {
+            // `isRoundedTabDuringDrag`: round corners with the islands (`PopupCornerType.RoundedWindow`),
+            // and a dialog's shadow.
+            let theme = cx.theme();
+            let radius = theme.is_islands().then(|| popup_window::corner_radius(popup_window::PopupCornerType::RoundedWindow, cx));
+            let look = DragLook { opacity: THUMB_OPACITY, shadow: true, radius };
+            let bounds = Bounds::new(window.mouse_position() - grab, StripeButtonImage::size(theme, left));
+            let popup = DragWindow::open_at(image.clone(), bounds, look, window, cx);
+            Self { image, popup, left, grab, offset }
+        })
+    }
 }
 
 impl Render for StripeDragImage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let cell = tool_window::stripe::button_size(theme);
-        let padding = tool_window::stripe::icon_padding(theme, self.left);
-        let background = theme.color_or("ToolWindow.Button.DragAndDrop.buttonFloatingBackground", 0x393B40);
-        let area = size(cell.width - padding.left - padding.right, cell.height - padding.top - padding.bottom);
-        let image = if theme.is_islands() {
-            // `isRoundedTabDuringDrag`: a window with round corners (`PopupCornerType.RoundedWindow`)
-            // and the system's frame and shadow, without a border of its own, `THUMB_OPACITY`
-            // opaque under the frame.
-            // The system's highlight lies over the content's edge, which the frame blends into the
-            // border color it is given; the window's opacity takes the system's frame and shadow too.
-            let (frame, _) = jolt_ui::popup_menu::popup_frame_with_border(background, background, cx);
-            frame.opacity(THUMB_OPACITY)
-        } else {
-            // Filled square, in a plain window.
-            div().bg(background).opacity(THUMB_OPACITY)
-        };
-        div().relative().w(cell.width).h(cell.height).ml(self.shift.x).mt(self.shift.y).child(
-            image
-                .absolute()
-                .left(padding.left)
-                .top(padding.top)
-                .w(area.width)
-                .h(area.height)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(self.icon).size(tool_window::stripe::icon_size(theme))),
-        )
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `relocateImageView`: drawn again on each move of the drag.
+        let size = StripeButtonImage::size(cx.theme(), self.left);
+        if let Some(popup) = &self.popup {
+            popup.place(window, Bounds::new(window.mouse_position() - self.grab, size), cx);
+        }
+        let shift = self.offset - self.grab;
+        div().when(self.popup.is_none(), |d| {
+            d.child(div().w(size.width).h(size.height).ml(shift.x).mt(shift.y).opacity(THUMB_OPACITY).child(self.image.clone()))
+        })
+    }
+}
+
+/// The tip naming the drop's place (`dropTooltipPopup`), a popup beside the image.
+pub(super) struct DropTooltip {
+    title: String,
+    tip: Entity<TipPanel>,
+    popup: Option<std::rc::Rc<DragWindow>>,
+}
+
+impl DropTooltip {
+    fn show(title: String, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) -> Entity<Self> {
+        let tip = cx.new(|_| TipPanel(title.clone().into()));
+        cx.new(|cx| {
+            // `HelpTooltip.initPopupBuilder`.
+            let radius = Some(popup_window::corner_radius(popup_window::PopupCornerType::RoundedTooltip, cx));
+            let look = DragLook { opacity: 1., shadow: true, radius };
+            let popup = DragWindow::open_at(tip.clone(), bounds, look, window, cx);
+            Self { title, tip, popup }
+        })
     }
 }
 
@@ -168,7 +228,7 @@ impl Workbench {
 
     /// The drag starts: its image's offset, and the button hidden from its stripe (`startDrag`).
     pub(super) fn start_stripe_drag(&mut self, id: &'static str, grab: Point<Pixels>, cx: &mut Context<Self>) {
-        self.stripe_drag = Some(StripeDrag { id, position: Point::default(), grab, target: None });
+        self.stripe_drag = Some(StripeDrag { id, position: Point::default(), grab, target: None, tooltip: None });
         cx.notify();
     }
 
@@ -179,6 +239,7 @@ impl Workbench {
         if drag.position != position || drag.target != target {
             drag.position = position;
             drag.target = target;
+            self.relocate_drop_tooltip(window, cx);
             cx.notify();
         }
     }
@@ -390,11 +451,9 @@ impl Workbench {
             };
             drop(bounds);
             let own = match tool.anchor {
-                Anchor::Left => gpui::Bounds::new(point(left_column.right(), left_column.top()), size(left, left_column.size.height)),
-                Anchor::Right => {
-                    gpui::Bounds::new(point(right_column.left() - right, right_column.top()), size(right, right_column.size.height))
-                }
-                Anchor::Bottom => gpui::Bounds::new(point(px(0.), left_column.bottom() - bottom), size(viewport.width, bottom)),
+                Anchor::Left => Bounds::new(point(left_column.right(), left_column.top()), size(left, left_column.size.height)),
+                Anchor::Right => Bounds::new(point(right_column.left() - right, right_column.top()), size(right, right_column.size.height)),
+                Anchor::Bottom => Bounds::new(point(px(0.), left_column.bottom() - bottom), size(viewport.width, bottom)),
             };
             if own.contains(&drag.position) {
                 return;
@@ -408,23 +467,16 @@ impl Workbench {
             .unwrap_or_else(|| size(px(DEFAULT_TOOL_WINDOW_SIZE), px(DEFAULT_TOOL_WINDOW_SIZE)));
         let origin = window.bounds().origin + drag.position - drag.grab;
         if let Some(tool) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
-            tool.floating_bounds = Some(gpui::Bounds::new(origin, size));
+            tool.floating_bounds = Some(Bounds::new(origin, size));
         }
         self.float_tool(id, window, cx);
         self.show_tool_window(id, window, cx);
     }
 
-    /// The drop's highlights over the frame: the area the tool window would dock in
-    /// (`DropAreaHighlightComponent` in `ToolWindow.DragAndDrop.areaBackground`, rounded as the
-    /// islands are) and the tooltip naming it beside the dragged image (`getDropTooltipTitle`).
-    pub(super) fn render_stripe_drag_overlay(&self, window: &Window, cx: &App) -> Option<AnyElement> {
-        let drag = self.stripe_drag.as_ref()?;
-        let target = drag.target?;
+    /// Where a tip `tip` large goes for the drop on `target`: beside the image, on the side away
+    /// from the target's edge.
+    fn drop_tooltip_bounds(&self, drag: &StripeDrag, target: DropTarget, tip: gpui::Size<Pixels>, cx: &App) -> Bounds<Pixels> {
         let theme = cx.theme();
-        let area_background = theme.color_or("ToolWindow.DragAndDrop.areaBackground", 0x366ACF);
-        // `createDropAreaShape` with `TabsUtil.getDropAreaArc`: the islands' arc, a diameter, none
-        // without islands.
-        let arc = if theme.is_islands() { px(theme.int("Island.arc", 16) as f32) / 2. } else { px(0.) };
         let cell = tool_window::stripe::button_size(theme);
         let left_side = matches!((target.anchor, target.split), (Anchor::Left, _) | (Anchor::Bottom, false));
         // The image is the dragged button's area, inside its own stripe's icon padding.
@@ -434,27 +486,68 @@ impl Workbench {
             .find(|tw| tw.id == drag.id)
             .is_none_or(|tw| tw.anchor == Anchor::Left || (tw.anchor == Anchor::Bottom && !tw.split));
         let padding = tool_window::stripe::icon_padding(theme, source_left);
-        let image = gpui::Bounds::new(
+        let image = Bounds::new(
             drag.position - drag.grab + point(padding.left, padding.top),
             size(cell.width - padding.left - padding.right, cell.height - padding.top - padding.bottom),
         );
-        // `ToolWindowMoveAction.getToolWindowMoveActionText`: the place's name.
-        let place = match (target.anchor, target.split) {
-            (Anchor::Left, false) => "Left Top",
-            (Anchor::Left, true) => "Left Bottom",
-            (Anchor::Bottom, false) => "Bottom Left",
-            (Anchor::Bottom, true) => "Bottom Right",
-            (Anchor::Right, true) => "Right Bottom",
-            (Anchor::Right, false) => "Right Top",
-        };
-        let tooltip = jolt_ui::help_tooltip::panel(format!("Move to {place}").into(), window, cx);
-        let viewport = window.viewport_size();
-        let row = div().absolute().top(image.top()).h(image.size.height).flex().items_center();
-        let row = if left_side {
-            row.left(image.right() + px(TOOLTIP_GAP))
-        } else {
-            row.right(viewport.width - image.left() + px(TOOLTIP_GAP)).justify_end()
-        };
+        let y = image.top() + px((f32::from(image.size.height - tip.height) / 2.).trunc());
+        let x = if left_side { image.right() + px(TOOLTIP_GAP) } else { image.left() - px(TOOLTIP_GAP) - tip.width };
+        Bounds::new(point(x, y), tip)
+    }
+
+    /// `relocate`'s tooltip: shown for the target's place, again for another, moved with the image.
+    fn relocate_drop_tooltip(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = &self.stripe_drag else { return };
+        let tooltip = drag.target.map(|target| {
+            // `ToolWindowMoveAction.getToolWindowMoveActionText`: the place's name.
+            let place = match (target.anchor, target.split) {
+                (Anchor::Left, false) => "Left Top",
+                (Anchor::Left, true) => "Left Bottom",
+                (Anchor::Bottom, false) => "Bottom Left",
+                (Anchor::Bottom, true) => "Bottom Right",
+                (Anchor::Right, true) => "Right Bottom",
+                (Anchor::Right, false) => "Right Top",
+            };
+            let title = format!("Move to {place}");
+            match drag.tooltip.clone().filter(|tooltip| tooltip.read(cx).title == title) {
+                Some(tooltip) => {
+                    let (tip, popup) = (tooltip.read(cx).tip.clone(), tooltip.read(cx).popup.clone());
+                    let size = tip.read(cx).size(window, cx);
+                    let bounds = self.drop_tooltip_bounds(drag, target, size, cx);
+                    if let Some(popup) = popup {
+                        popup.place(window, bounds, cx);
+                    }
+                    tooltip
+                }
+                None => {
+                    let size = TipPanel(title.clone().into()).size(window, cx);
+                    let bounds = self.drop_tooltip_bounds(drag, target, size, cx);
+                    DropTooltip::show(title, bounds, window, cx)
+                }
+            }
+        });
+        if let Some(drag) = &mut self.stripe_drag {
+            drag.tooltip = tooltip;
+        }
+    }
+
+    /// The drop's highlights over the frame: the area the tool window would dock in
+    /// (`DropAreaHighlightComponent` in `ToolWindow.DragAndDrop.areaBackground`, rounded as the
+    /// islands are) and the tooltip naming it beside the dragged image (`getDropTooltipTitle`).
+    pub(super) fn render_stripe_drag_overlay(&self, cx: &App) -> Option<AnyElement> {
+        let drag = self.stripe_drag.as_ref()?;
+        let target = drag.target?;
+        let theme = cx.theme();
+        let area_background = theme.color_or("ToolWindow.DragAndDrop.areaBackground", 0x366ACF);
+        // `createDropAreaShape` with `TabsUtil.getDropAreaArc`: the islands' arc, a diameter, none
+        // without islands.
+        let arc = if theme.is_islands() { px(theme.int("Island.arc", 16) as f32) / 2. } else { px(0.) };
+        // The tip, where it can't have a window.
+        let tooltip = drag.tooltip.as_ref().map(|tooltip| tooltip.read(cx)).filter(|tooltip| tooltip.popup.is_none());
+        let tooltip = tooltip.map(|tooltip| {
+            let bounds = self.drop_tooltip_bounds(drag, target, gpui::Size::default(), cx);
+            div().absolute().left(bounds.left()).top(bounds.top()).child(tooltip.tip.clone())
+        });
         Some(
             div()
                 .absolute()
@@ -471,7 +564,7 @@ impl Workbench {
                         .rounded(arc)
                         .bg(area_background),
                 )
-                .child(row.child(tooltip))
+                .children(tooltip)
                 .into_any_element(),
         )
     }

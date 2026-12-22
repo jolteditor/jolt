@@ -97,6 +97,7 @@ use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 
 /// Loads the bundled fonts and makes `theme_id` the active theme. Call once at startup.
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
+    drag_image::init();
     fonts::load(cx);
     scrollbar::watch_style(cx);
     combo_box::bind_keys(cx);

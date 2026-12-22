@@ -2411,7 +2411,8 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
                         // A modal dialog over the popup (Replace All's question) isn't leaving it.
                         let modal = jolt_ui::dialog::modal_dialogs() > 0;
                         // `hideAllPopups`: a list that is open closes first.
-                        let listing = [&this.module, &this.custom_scope].iter().any(|combo| combo.read(cx).is_open());
+                        let listing =
+                            this.history.is_open() || [&this.module, &this.custom_scope].iter().any(|combo| combo.read(cx).is_open());
                         if !this.pinned && !this.choosing && !listing && !modal && cx.active_window().is_some_and(|active| active != own) {
                             cx.emit(FindEvent::Close);
                         }

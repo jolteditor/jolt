@@ -893,7 +893,7 @@ impl Workbench {
         let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let pending = generation.clone();
         let popup = cx.new(|cx| {
-            ListPopup::new(Some("Theme".into()), entries, gpui::Point::default(), cx)
+            ListPopup::new(Some("Theme".into()), entries, cx)
                 .with_style(ListStyle { numbering: true, ..Default::default() })
                 .with_selected(&initial)
                 .with_on_select(move |id, cx| {
@@ -3421,7 +3421,7 @@ impl Workbench {
             )
             // `ToolWindowDragHelper.startDrag`: the button's image where the button was, the point
             // pressed under the pointer. gpui starts the drag a few pixels on, from where it is then.
-            .on_drag(docking::ToolDrag(id), move |_, offset, _, cx| {
+            .on_drag(docking::ToolDrag(id), move |_, offset, window, cx| {
                 let grab = workbench
                     .update(cx, |this, cx| {
                         let cell = this.stripe_bounds.borrow().get(id).copied();
@@ -3433,7 +3433,9 @@ impl Workbench {
                         grab
                     })
                     .unwrap_or(offset);
-                cx.new(|_| stripe_drag::StripeDragImage { icon: drag_icon, left, shift: offset - grab })
+                // `initialOffset`: from the image, which is the button inside its icon padding.
+                let padding = tool_window::stripe::icon_padding(cx.theme(), left);
+                stripe_drag::StripeDragImage::start(drag_icon, left, grab - gpui::point(padding.left, padding.top), offset, window, cx)
             })
             .on_mouse_down(
                 MouseButton::Right,
@@ -3513,10 +3515,15 @@ impl Workbench {
             .when(!in_float, |header| {
                 let (workbench, drag_icon, cell) = (cx.weak_entity(), tw.icon, tool_window::stripe::button_size(theme));
                 let left = tw.anchor != Anchor::Right && !(tw.anchor == Anchor::Bottom && tw.split);
-                header.on_drag(docking::ToolDrag(id), move |_, offset, _, cx| {
-                    let grab = gpui::point(cell.width / 4., cell.height / 4.);
+                header.on_drag(docking::ToolDrag(id), move |_, offset, window, cx| {
+                    let padding = tool_window::stripe::icon_padding(cx.theme(), left);
+                    let grab = gpui::point(
+                        padding.left + ((cell.width - padding.left - padding.right) / 4.).floor(),
+                        padding.top + ((cell.height - padding.top - padding.bottom) / 4.).floor(),
+                    );
                     workbench.update(cx, |this, cx| this.start_stripe_drag(id, grab, cx)).ok();
-                    cx.new(|_| stripe_drag::StripeDragImage { icon: drag_icon, left, shift: offset - grab })
+                    let padding = tool_window::stripe::icon_padding(cx.theme(), left);
+                    stripe_drag::StripeDragImage::start(drag_icon, left, grab - gpui::point(padding.left, padding.top), offset, window, cx)
                 })
             })
             // `ToolWindowContentUi`'s `PopupHandler` on the header's empty space and title.
@@ -4350,7 +4357,7 @@ impl Render for Workbench {
                     .child(self.render_stripe(Anchor::Right, window, cx)),
             )
             .child(status_bar)
-            .children(self.render_stripe_drag_overlay(window, cx))
+            .children(self.render_stripe_drag_overlay(cx))
             .children(self.context_menu.render(window))
             .children(blocker)
     }

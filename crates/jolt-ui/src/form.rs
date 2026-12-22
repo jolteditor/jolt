@@ -143,7 +143,7 @@ impl BorderedField {
 
 impl RenderOnce for BorderedField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focused = self.field.read(cx).is_focused(window);
+        let focused = self.field.read(cx).has_focus(window);
         let mut style = field_style(cx);
         if let Some(font) = self.font.clone() {
             style.font = font;

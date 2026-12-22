@@ -194,6 +194,24 @@ impl ActionButton {
         self
     }
 
+    /// The button in another window than its owner's (a toolbar's popup, `shift` from the owner's
+    /// origin): its clicks run in the owner's window, with bounds there.
+    pub(crate) fn for_owner(mut self, owner: gpui::AnyWindowHandle, shift: gpui::Point<Pixels>) -> Self {
+        self.on_click = self.on_click.map(|handler| -> ClickHandler {
+            std::rc::Rc::new(move |event, _, cx| {
+                let (handler, event) = (handler.clone(), event.clone());
+                cx.defer(move |cx| _ = owner.update(cx, |_, window, cx| handler(&event, window, cx)));
+            })
+        });
+        self.on_click_bounds = self.on_click_bounds.map(|handler| -> BoundsHandler {
+            std::rc::Rc::new(move |bounds, _, cx| {
+                let (handler, bounds) = (handler.clone(), gpui::Bounds::new(bounds.origin + shift, bounds.size));
+                cx.defer(move |cx| _ = owner.update(cx, |_, window, cx| handler(&bounds, window, cx)));
+            })
+        });
+        self
+    }
+
     /// A click given the button's window bounds, for a popup group's button, whose popup shows
     /// underneath it (`ActionButton.showActionGroupPopup`).
     pub fn on_click_bounds(mut self, handler: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
