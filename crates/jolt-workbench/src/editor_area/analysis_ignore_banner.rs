@@ -29,13 +29,15 @@ pub(super) fn shows(path: &Path, cx: &App) -> bool {
     path.file_name().is_some_and(|name| name == FILE_NAME) && cx.try_global::<Dismissed>().is_some_and(|dismissed| !dismissed.0)
 }
 
-/// The banner over the editor of the group `side`, `tabs_above` it or not.
-pub(super) fn render(side: usize, tabs_above: bool) -> impl IntoElement + use<> {
+/// The banner over the editor of the group `side`, `tabs_above` it or not, below another unless it
+/// is the `first`.
+pub(super) fn render(side: usize, tabs_above: bool, first: bool) -> impl IntoElement + use<> {
     let text = format!("Patterns listed in {FILE_NAME} are excluded from analysis and search. Version control is not affected.");
-    EditorNotificationPanel::new(format!("analysis-ignore-banner-{side}"), Status::Warning, text).tabs_above(tabs_above).on_close(
-        |_, _, cx| {
+    EditorNotificationPanel::new(format!("analysis-ignore-banner-{side}"), Status::Warning, text)
+        .tabs_above(tabs_above)
+        .place(first, true)
+        .on_close(|_, _, cx| {
             AppProperties::set(DISMISSED_KEY, true.into());
             cx.update_global::<Dismissed, _>(|dismissed, _| dismissed.0 = true);
-        },
-    )
+        })
 }

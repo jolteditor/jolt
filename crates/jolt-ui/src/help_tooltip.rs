@@ -572,7 +572,8 @@ fn html_lines(html: &str) -> Vec<String> {
 }
 
 /// Breaks `text` into lines at most `max` wide at its spaces, as an HTML label in a `<div
-/// width=max>` does; non-breaking spaces hold words together.
+/// width=max>` does; non-breaking spaces hold words together. A
+/// word wider than `max` keeps a line of its own.
 fn wrap(text: &str, max: Pixels, measure: &impl Fn(&str) -> Pixels) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split(' ').filter(|word| !word.is_empty()) {
@@ -624,8 +625,10 @@ impl TipLayout {
             let mut wrapped = Vec::new();
             for line in lines {
                 if measure(&line) > max_width {
-                    width = width.max(max_width);
-                    wrapped.extend(wrap(&line, max_width, &measure));
+                    multiline = true;
+                    let lines = wrap(&line, max_width, &measure);
+                    width = lines.iter().map(|line| measure(line)).fold(width.max(max_width), Pixels::max);
+                    wrapped.extend(lines);
                 } else {
                     width = width.max(measure(&line));
                     wrapped.push(line);

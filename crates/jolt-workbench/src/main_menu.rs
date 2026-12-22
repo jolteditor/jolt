@@ -65,6 +65,11 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
     if let Some((_, checked)) = state.search.project_view.iter().find(|(option, _)| *option == id) {
         return Some(MenuPresentation { checked: *checked, visible: true, enabled: true, text: text.to_owned(), unported: false });
     }
+    // `ShowTrustProjectDialogAction.update`.
+    if id == "ShowTrustProjectDialog" {
+        let untrusted = state.root.as_deref().is_some_and(|root| !jolt_settings::trusted_projects::is_trusted(root));
+        return Some(MenuPresentation { checked: false, visible: untrusted, enabled: untrusted, text: text.to_owned(), unported: false });
+    }
     present_action(id, text, state.search.editor, state)
 }
 

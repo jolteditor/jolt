@@ -648,11 +648,21 @@ impl EditorArea {
         };
         let options = TabOptions::get(cx);
         // `EditorCompositePanel`: the banners over the editor.
-        let content = match selected.filter(|&i| super::analysis_ignore_banner::shows(&self.tabs[i].path, cx)) {
-            Some(_) => {
+        let content = match selected.filter(|&i| self.has_banner(&self.tabs[i], cx)) {
+            Some(index) => {
                 let above = !options.vertical() && !options.after() && !options.hidden();
-                let banner = super::analysis_ignore_banner::render(side, above);
-                div().size_full().flex().flex_col().child(banner).child(div().flex_1().min_h_0().child(content)).into_any_element()
+                let ignore = super::analysis_ignore_banner::shows(&self.tabs[index].path, cx);
+                let untrusted = !jolt_settings::trusted_projects::is_trusted(&self.root);
+                let trust = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side, above, !ignore));
+                let ignore = ignore.then(|| super::analysis_ignore_banner::render(side, above, !untrusted));
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(trust)
+                    .children(ignore)
+                    .child(div().flex_1().min_h_0().child(content))
+                    .into_any_element()
             }
             None => content,
         };

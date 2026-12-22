@@ -111,14 +111,32 @@ impl FontMetrics {
     }
 }
 
+/// What UI text is measured with: a window, or the app before there is one (a dialog's size, when
+/// it is the first window).
+pub trait TextSource {
+    fn fonts(&self) -> &gpui::TextSystem;
+}
+
+impl TextSource for gpui::Window {
+    fn fonts(&self) -> &gpui::TextSystem {
+        self.text_system()
+    }
+}
+
+impl TextSource for gpui::App {
+    fn fonts(&self) -> &gpui::TextSystem {
+        self.text_system()
+    }
+}
+
 /// `FontMetrics.stringWidth` with the metrics IntelliJ's UI uses. With integer metrics
 /// (`FRACTIONALMETRICS_OFF`, a default screen at 1x on macOS) each glyph's advance is rounded to
 /// whole pixels, then summed: Inter's "9888 results" at 13 is 8+8+8+8+4+5+8+7+8+3+5+7 = 79, where
 /// its exact advances sum to 77.6. With fractional ones (a Retina default screen,
 /// `fonts::ui_fractional_metrics`) the exact advances are summed and the sum rounded
 /// (`FontDesignMetrics.stringWidth`).
-pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
-    let id = window.text_system().resolve_font(font);
+pub fn java_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &impl TextSource) -> Pixels {
+    let id = window.fonts().resolve_font(font);
     let width: f32 = text.chars().map(|ch| java_char_advance(ch, id, font, size, window)).sum();
     px(if crate::fonts::ui_fractional_metrics() { (width + 0.5).floor() } else { width })
 }
@@ -154,8 +172,8 @@ pub fn java_text_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpu
 /// the font's, or for a character the font has no glyph for, the glyph of the font the platform
 /// substitutes (Java asks CoreText on macOS: Inter has no glyph for the mnemonic marker U+001B,
 /// for which CoreText picks Hiragino Sans).
-fn java_char_advance(ch: char, id: gpui::FontId, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> f32 {
-    let exact = match window.text_system().advance(id, size, ch) {
+fn java_char_advance(ch: char, id: gpui::FontId, font: &gpui::Font, size: Pixels, window: &impl TextSource) -> f32 {
+    let exact = match window.fonts().advance(id, size, ch) {
         Ok(advance) => f32::from(advance.width),
         Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
     };

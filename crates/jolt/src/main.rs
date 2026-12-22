@@ -8,7 +8,7 @@ mod platform;
 
 use std::path::PathBuf;
 
-use gpui::{App, TaskExt as _};
+use gpui::App;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -40,7 +40,7 @@ fn main() {
         cx.observe_global::<jolt_settings::GitOptions>(sync_vcs_settings).detach();
 
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() && !jolt_workbench::is_opening(cx) {
                 cx.quit();
             }
         })
@@ -48,17 +48,13 @@ fn main() {
 
         // Development restarts can leave the current application in front.
         let focus = !(cfg!(feature = "debug-port") && std::env::var("JOLT_BACKGROUND").as_deref() == Ok("1"));
-        let window = jolt_workbench::open_project(root.clone(), focus, cx);
         let files = files.clone();
-        cx.spawn(async move |cx| {
-            let window = window.await?;
-            window.update(cx, |workbench, window, cx| {
-                for file in files {
-                    workbench.open_file(file, window, cx);
-                }
-            })
-        })
-        .detach_and_log_err(cx);
+        let open_files = move |workbench: &mut jolt_workbench::Workbench, window: &mut gpui::Window, cx: &mut gpui::Context<_>| {
+            for file in files {
+                workbench.open_file(file, window, cx);
+            }
+        };
+        jolt_workbench::open_project(root.clone(), focus, open_files, cx);
         #[cfg(feature = "debug-port")]
         debug_port::start(cx);
         if focus {

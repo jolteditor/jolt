@@ -131,7 +131,7 @@ impl EditorArea {
 
     /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read
     /// again (`LineStatusTrackerManager` on `VcsBaseContentProviderListener`).
-    pub(super) fn reload_line_status_bases(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_line_status_bases(&mut self, cx: &mut Context<Self>) {
         self.line_status.bases.clear();
         let mut paths: Vec<PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone()).collect();
         paths.dedup();

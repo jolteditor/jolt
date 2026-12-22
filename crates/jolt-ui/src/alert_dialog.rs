@@ -36,9 +36,9 @@ const BUTTON_TEXT_PADDING: f32 = 20.;
 const CHECK_BOX_TOP: f32 = 4.;
 const CHECK_BOX_BUTTONS_GAP: f32 = 22. - button::INSETS;
 
-actions!(alert_dialog, [CancelAlert, ConfirmAlert]);
+actions!(alert_dialog, [CancelAlert, ConfirmAlert, FocusPreviousButton, FocusNextButton]);
 
-const KEY_CONTEXT: &str = "AlertDialog";
+pub const KEY_CONTEXT: &str = "AlertDialog";
 
 /// Escape and Enter, and Tab and Shift+Tab through the dialog's components (`DialogWrapper`'s
 /// focus traversal, as [`crate::dialog`]'s).
@@ -51,6 +51,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", ConfirmAlert, Some(KEY_CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-enter", ConfirmAlert, Some(KEY_CONTEXT)),
+        // `DialogWrapper.registerKeyboardShortcuts`: Close Active Window's shortcut cancels too, and
+        // Left and Right go round the buttons while one has the focus.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-w", CancelAlert, Some(KEY_CONTEXT)),
+        KeyBinding::new("left", FocusPreviousButton, Some(KEY_CONTEXT)),
+        KeyBinding::new("right", FocusNextButton, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", crate::dialog::FocusNextComponent, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", crate::dialog::FocusPreviousComponent, Some(KEY_CONTEXT)),
     ]);
@@ -70,6 +76,90 @@ fn preferred_focus(options: &[SharedString], default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// `DialogWrapper.focusButton`: from the button of `buttons`, in the order they show, that has the
+/// focus to the next one or the one before, round the ends; nothing when none has it.
+pub fn focus_button(buttons: &[FocusHandle], next: bool, window: &mut Window, cx: &mut App) {
+    let Some(focused) = buttons.iter().position(|button| button.is_focused(window)) else { return };
+    let step = if next { 1 } else { buttons.len() - 1 };
+    window.focus(&buttons[(focused + step) % buttons.len()], cx);
+}
+
+/// Where an alert goes (`setInitialLocationCallback`): on macOS centered across `parent`, the
+/// window's root pane, the widths' difference halved in whole pixels, and a quarter of the way down
+/// it, truncated; without a parent centered on the screen (`setLocationRelativeTo`).
+fn initial_bounds(size: gpui::Size<gpui::Pixels>, parent: Option<Bounds<gpui::Pixels>>, cx: &App) -> Bounds<gpui::Pixels> {
+    let halved = |from: gpui::Pixels, outer: gpui::Pixels, inner: gpui::Pixels| {
+        px((f32::from(from) as i32 + (f32::from(outer) as i32 - f32::from(inner) as i32) / 2) as f32)
+    };
+    let origin = match parent {
+        Some(parent) => {
+            let quarter = (f32::from(parent.origin.y) + f32::from(parent.size.height) * 0.25).trunc();
+            point(halved(parent.origin.x, parent.size.width, size.width), px(quarter))
+        }
+        None => {
+            let screen = cx.primary_display().map(|display| display.visible_bounds()).unwrap_or_default();
+            point(halved(screen.origin.x, screen.size.width, size.width), halved(screen.origin.y, screen.size.height, size.height))
+        }
+    };
+    Bounds::new(origin, size)
+}
+
+/// Opens an alert's window (`AlertDialog`, `TrustAlertDialog.installAlertChrome`): modal,
+/// undecorated, rounded and shadowed, over `parent` or on the screen. `build` makes its content,
+/// which draws [`window_border`] over itself and has [`drag_area`] under it.
+pub fn open_window<V: Render + 'static>(
+    size: gpui::Size<gpui::Pixels>,
+    parent: Option<Bounds<gpui::Pixels>>,
+    focus: bool,
+    build: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static,
+    cx: &mut App,
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<V>>> {
+    let window_options = WindowOptions {
+        focus,
+        window_bounds: Some(WindowBounds::Windowed(initial_bounds(size, parent, cx))),
+        // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
+        titlebar: None,
+        // `MyDialog` is a modal `JDialog`: a normal window, above the windows it blocks.
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let modal = crate::dialog::ModalGuard::new();
+    cx.open_window(window_options, move |window, cx| {
+        crate::owned_window::decorate_window_header(window, cx);
+        // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the
+        // root pane's border on the window in a dark theme.
+        let border = crate::popup_window::default_border(cx);
+        crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+        let dialog = build(window, cx);
+        modal.hold_for(&dialog, cx);
+        crate::dialog::enter_modal(window, &dialog, cx);
+        dialog
+    })
+}
+
+/// The root pane's border (`PopupBorder.Factory.create(true, true)`, none on macOS), a rectangle a
+/// pixel wide inside the content, over it, where `WindowRoundedCornersManager.configure` doesn't
+/// move it to the window (`popup_window`).
+pub fn window_border(cx: &App) -> Option<impl IntoElement + use<>> {
+    let border = crate::popup_window::default_content_border(cx)?;
+    Some(div().absolute().inset_0().border_1().border_color(border))
+}
+
+/// The panels of an alert, by which it is dragged (its `MouseDragHelper`): what is over them and
+/// isn't a panel keeps the press to itself ([`not_draggable`]).
+pub fn drag_area() -> impl IntoElement {
+    div().absolute().inset_0().on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move())
+}
+
+/// Keeps a press on `element` from dragging the alert.
+pub fn not_draggable<E: InteractiveElement>(element: E) -> E {
+    element.occlude()
+}
+
 /// The icon at the dialog's left (`getIcon`: `General.*Dialog`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertIcon {
@@ -80,7 +170,7 @@ pub enum AlertIcon {
 }
 
 impl AlertIcon {
-    fn path(self) -> &'static str {
+    pub fn path(self) -> &'static str {
         match self {
             Self::Information => "expui/general/informationDialog.svg",
             Self::Question => "expui/general/questionDialog.svg",
@@ -243,35 +333,10 @@ impl AlertDialog {
             + button::HEIGHT
             + BOTTOM;
         let window_size = size(px(width), px(height));
-        // macOS (`setInitialLocationCallback`): centered across the window's root pane, the
-        // widths' difference halved in whole pixels, and a quarter of the way down it, truncated.
-        let parent_bounds = parent.bounds();
-        let (parent_x, parent_y) = (f32::from(parent_bounds.origin.x) as i32, f32::from(parent_bounds.origin.y));
-        let spare = f32::from(parent_bounds.size.width) as i32 - width as i32;
-        let origin = point(px((parent_x + spare / 2) as f32), px((parent_y + f32::from(parent_bounds.size.height) * 0.25).trunc()));
-        let bounds = Bounds::new(origin, window_size);
-        let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
-            titlebar: None,
-            // `MyDialog` is a modal `JDialog`: a normal window, above the windows it blocks.
-            kind: WindowKind::Normal,
-            is_movable: true,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
         let AlertOptions { title, options, default, icon, help, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
         let (option_count, preferred) = (options.len(), preferred_focus(&options, default));
-        let modal = crate::dialog::ModalGuard::new();
-        cx.open_window(window_options, move |window, cx| {
-            crate::owned_window::decorate_window_header(window, cx);
-            // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the
-            // root pane's border on the window in a dark theme.
-            let border = crate::popup_window::default_border(cx);
-            crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+        let build = move |window: &mut Window, cx: &mut App| {
             let dialog = cx.new(|cx| Self {
                 title,
                 lines,
@@ -287,11 +352,9 @@ impl AlertDialog {
             });
             let focus = dialog.read(cx).button_focus.get(preferred).cloned().unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
-            modal.hold_for(&dialog, cx);
-            crate::dialog::enter_modal(window, &dialog, cx);
             dialog
-        })
-        .detach();
+        };
+        open_window(window_size, Some(parent.bounds()), true, build, cx).detach();
     }
 
     fn close(&mut self, choice: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,6 +362,15 @@ impl AlertDialog {
             on_close(choice, self.checked, cx);
         }
         window.remove_window();
+    }
+
+    /// [`focus_button`] in the order the buttons show (`myButtonMap`, made in that order).
+    fn focus_button(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut buttons = self.button_focus.clone();
+        if cfg!(target_os = "macos") {
+            buttons.reverse();
+        }
+        focus_button(&buttons, next, window, cx);
     }
 
     fn cancel(&mut self, _: &CancelAlert, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,9 +388,6 @@ impl Render for AlertDialog {
         let background = theme.color_chain(&["AlertDialog.background", "Panel.background"], 0x26282C);
         let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        // The root pane's `PopupBorder`, which `WindowRoundedCornersManager.configure` moves to the
-        // window in a dark theme (`popup_window`).
-        let border = crate::popup_window::content_border(Some(crate::popup_window::default_border(cx)), cx);
         let title = title_metrics(cx);
         let message = message_metrics(cx);
         let text_x = LEFT + ICON_SIZE + ICON_GAP;
@@ -335,7 +404,7 @@ impl Render for AlertDialog {
             let this = cx.weak_entity();
             let first = lines.first().cloned().unwrap_or_default();
             let rest: Vec<SharedString> = lines.iter().skip(1).cloned().collect();
-            div().absolute().left(px(left)).top(px(check_box_top)).child(
+            not_draggable(div()).absolute().left(px(left)).top(px(check_box_top)).child(
                 crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).more_lines(rest).on_toggle(
                     move |checked, _, cx| {
                         this.update(cx, |this, cx| {
@@ -350,7 +419,7 @@ impl Render for AlertDialog {
         // `AlertDialog`'s layout: the help button under the icon, centered on the buttons' row.
         let help = self.help.then(|| {
             let help_size = crate::button::HELP_SIZE;
-            div()
+            not_draggable(div())
                 .absolute()
                 .left(px(LEFT + (ICON_SIZE - help_size) / 2.))
                 .top(px(buttons_top + ((button::HEIGHT - help_size) / 2.).trunc()))
@@ -365,7 +434,7 @@ impl Render for AlertDialog {
             let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
             let width = button_width(&self.options[index], window, cx);
             let label = crate::mnemonic::dialog_button_label(&self.options[index]);
-            let element = div()
+            let element = not_draggable(div())
                 .w(px(width))
                 .flex_none()
                 .flex()
@@ -383,7 +452,7 @@ impl Render for AlertDialog {
         let size = theme.ui_font_size;
         let line = |text: SharedString, top: f32, metrics: FontMetrics, weight: FontWeight| {
             let size = if weight == FontWeight::BOLD { size + px(1.) } else { size };
-            div()
+            not_draggable(div())
                 .absolute()
                 .left(px(text_x))
                 .top(metrics.top_for_baseline(metrics.label_baseline(top as i32, metrics.height)))
@@ -398,6 +467,8 @@ impl Render for AlertDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|this, _: &FocusPreviousButton, window, cx| this.focus_button(false, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusNextButton, window, cx| this.focus_button(true, window, cx)))
             .on_action(|_: &crate::dialog::FocusNextComponent, window, cx| window.focus_next(cx))
             .on_action(|_: &crate::dialog::FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .size_full()
@@ -405,8 +476,18 @@ impl Render for AlertDialog {
             .bg(background)
             .font(font)
             .text_color(foreground)
-            .child(div().absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
+            .child(drag_area())
+            .child(not_draggable(div()).absolute().left(px(LEFT)).top(px(TOP)).child(crate::icon(self.icon.path()).size(px(ICON_SIZE))))
             .child(line(self.title.clone(), TOP, title, FontWeight::BOLD))
+            // The message's text pane, over the panel.
+            .child(
+                not_draggable(div())
+                    .absolute()
+                    .left(px(text_x))
+                    .right(px(RIGHT))
+                    .top(px(message_top))
+                    .h(px(self.lines.len() as f32 * message.height as f32)),
+            )
             .children(
                 self.lines.iter().enumerate().map(|(index, text)| {
                     line(text.clone(), message_top + index as f32 * message.height as f32, message, FontWeight::NORMAL)
@@ -415,8 +496,6 @@ impl Render for AlertDialog {
             .children(check_box)
             .child(div().absolute().right(px(RIGHT)).top(px(buttons_top)).flex().children(buttons))
             .children(help)
-            // The window's border, over the content's outer pixels as the system draws it.
-            // `PopupBorder`: a rectangle a pixel wide inside the content, over it.
-            .children(border.map(|border| div().absolute().inset_0().border_1().border_color(border)))
+            .children(window_border(cx))
     }
 }

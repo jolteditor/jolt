@@ -208,7 +208,7 @@ impl CommitView {
         })
         .detach();
         let view = cx.weak_entity();
-        let repository_root = Repository::discover(&root).map_or_else(|| root.clone(), |repository| repository.root().to_path_buf());
+        let repository_root = Repository::locate(&root).map_or_else(|| root.clone(), |repository| repository.root().to_path_buf());
         let stage = Stage::default();
         let changes_layout = TreeLayout::with_insets(cx, TREE_INSET_X, 1. + TREE_INSET_Y, TREE_INSET_Y);
         let changes_tree = cx.new(|cx| {
@@ -299,6 +299,8 @@ impl CommitView {
     /// Reads the repository's status again (`ChangesView.Refresh`), off the main thread: the
     /// changes, or the staging area's records.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // There is one once the project is trusted, or `git init` made it.
+        self.repository = self.repository.take().or_else(|| Repository::discover(&self.root));
         let Some(repository) = self.repository.clone() else { return };
         let staging = self.staging;
         let task = cx.background_spawn(async move {

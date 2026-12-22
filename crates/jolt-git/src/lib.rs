@@ -47,6 +47,17 @@ pub fn set_executable(path: Option<PathBuf>) {
     *EXECUTABLE.write().unwrap_or_else(|e| e.into_inner()) = path;
 }
 
+/// Whether git may run for a path, see [`set_trust_check`].
+static TRUST_CHECK: RwLock<Option<fn(&Path) -> bool>> = RwLock::new(None);
+
+/// Sets which paths [`Repository::discover`] finds a repository for. Git runs programs a
+/// repository's configuration names (`core.fsmonitor`, hooks, filters), so it must not run in a
+/// project the user doesn't trust (`NewMappings.updateActiveVcses`,
+/// `ExecutableValidator.isExecutableValid`). Without a check, every path has one.
+pub fn set_trust_check(check: fn(&Path) -> bool) {
+    *TRUST_CHECK.write().unwrap_or_else(|e| e.into_inner()) = Some(check);
+}
+
 /// The git executable commands run (`GitExecutableManager.getPathToGit`).
 pub fn executable() -> PathBuf {
     EXECUTABLE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| PathBuf::from("git"))
@@ -481,9 +492,16 @@ pub fn cleanup_error_prefixes(message: &str) -> String {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Repository {
-    /// The repository `path` is in: the nearest ancestor with a `.git` directory, or a `.git`
-    /// file pointing to one (a worktree or submodule).
+    /// The repository `path` is in, unless the project isn't trusted ([`set_trust_check`]).
     pub fn discover(path: &Path) -> Option<Self> {
+        let check = *TRUST_CHECK.read().unwrap_or_else(|e| e.into_inner());
+        if check.is_some_and(|trusted| !trusted(path)) { None } else { Self::locate(path) }
+    }
+
+    /// The repository `path` is in, trusted or not, only for reading its place and its files: run
+    /// no git command in it. It is the nearest ancestor with a `.git` directory, or a `.git` file
+    /// pointing to one (a worktree or submodule).
+    pub fn locate(path: &Path) -> Option<Self> {
         let mut dir = Some(path);
         while let Some(current) = dir {
             let dot_git = current.join(".git");

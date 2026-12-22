@@ -146,7 +146,7 @@ impl Button {
     }
 
     /// `DarculaButtonUI.getPreferredSize`: 14 pixels each side of the text, at least 78.
-    pub fn width(label: &str, window: &Window, cx: &App) -> f32 {
+    pub fn width(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let text = f32::from(java_string_width(label, &font, theme.ui_font_size, window));
@@ -419,7 +419,8 @@ impl RenderOnce for HelpButton {
             .relative()
             .flex_none()
             .size(px(28.))
-            .child(div().absolute().left(px(3.)).top(px(3.)).size(px(22.)).rounded_full().border_1().border_color(border))
+            // The outline, a pixel wide, is centered on the circle's edge.
+            .child(div().absolute().left(px(2.5)).top(px(2.5)).size(px(23.)).rounded_full().border_1().border_color(border))
             .child(div().absolute().left(px(6.)).top(px(6.)).child(crate::icon("expui/general/help.svg")))
     }
 }

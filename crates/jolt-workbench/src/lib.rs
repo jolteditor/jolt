@@ -53,6 +53,7 @@ mod status_bar;
 mod structure_chooser;
 mod tag_dialog;
 mod tool_window;
+mod trusted_projects;
 mod unique_names;
 mod unstash_dialog;
 mod update_process;
@@ -117,6 +118,8 @@ pub fn init(cx: &mut App) {
     jolt_ui::table::bind_keys(cx);
     jolt_ui::text_field::bind_keys(cx);
     find_files::load_settings(cx);
+    jolt_settings::trusted_projects::init(cx);
+    jolt_git::set_trust_check(jolt_settings::trusted_projects::is_trusted);
 }
 
 /// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or
@@ -145,7 +148,7 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
         window.update(cx, |_, window, _| window.activate_window()).ok();
         return;
     }
-    open_project(root, true, cx).detach();
+    open_project(root, true, |_, _, _| {}, cx);
 }
 
 /// Where the window buttons go in a title bar row of `height`: centered in it vertically.
@@ -153,8 +156,53 @@ pub(crate) fn traffic_light_position(height: gpui::Pixels) -> gpui::Point<gpui::
     point(px(14.), (height - px(14.)) / 2.)
 }
 
-/// Opens a window for the project at `root`.
-pub fn open_project(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
+/// The projects on their way to a window: asked about, or their window opening.
+#[derive(Default)]
+struct Opening(usize);
+
+impl gpui::Global for Opening {}
+
+/// Whether a project is about to open: the app doesn't quit without a window then.
+pub fn is_opening(cx: &App) -> bool {
+    cx.try_global::<Opening>().is_some_and(|opening| opening.0 > 0)
+}
+
+/// Opens a window for the project at `root` (`ProjectManagerImpl.openProjectAsync`), once the user
+/// has said whether they trust it (`checkTrustedState`), and gives it to `opened`. The question
+/// goes over the active window. Declining it opens nothing: without another window the app quits,
+/// where IntelliJ shows its welcome screen.
+pub fn open_project(
+    root: PathBuf,
+    focus: bool,
+    opened: impl FnOnce(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) + 'static,
+    cx: &mut App,
+) {
+    let parent = cx.active_window().and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
+    let path = root.clone();
+    let answered = move |opens: bool, cx: &mut App| {
+        if !opens {
+            return;
+        }
+        cx.default_global::<Opening>().0 += 1;
+        let window = open_window(path, focus, cx);
+        cx.spawn(async move |cx| {
+            let result = window.await.and_then(|window| window.update(cx, opened));
+            cx.update(|cx| {
+                cx.default_global::<Opening>().0 -= 1;
+                if let Err(error) = result {
+                    log::error!("cannot open the project: {error:#}");
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                }
+            });
+        })
+        .detach();
+    };
+    trusted_projects::confirm_opening(root, parent, focus, answered, cx);
+}
+
+fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let toolbar_height = toolbar_theme::height(cx.theme());
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.

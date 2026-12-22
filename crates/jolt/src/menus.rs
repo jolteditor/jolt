@@ -19,6 +19,7 @@ const APP_MENU_ACTIONS: &[&str] = &["Exit", "About"];
 const IMPLEMENTED: &[&str] = &[
     "Exit",
     "ShowSettings",
+    "ShowTrustProjectDialog",
     "OpenFile",
     "SaveAll",
     "Synchronize",

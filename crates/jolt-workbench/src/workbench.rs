@@ -73,6 +73,8 @@ pub struct Workbench {
     project_view: Entity<ProjectView>,
     commit_view: Entity<CommitView>,
     log_view: Entity<GitLogView>,
+    /// Whether the project is trusted (`IsProjectTrustedCacheService`).
+    trusted: bool,
     editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
@@ -286,6 +288,8 @@ impl Workbench {
             }
             cx.notify();
         });
+        let trusted = jolt_settings::trusted_projects::is_trusted(&root);
+        cx.observe_global::<jolt_settings::trusted_projects::TrustChanged>(|this, cx| this.trust_changed(cx)).detach();
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
@@ -479,10 +483,11 @@ impl Workbench {
             file_clipboard: None,
             toolbar: MainToolbarModel {
                 project_name,
-                branch: current_branch(&root).map(Into::into),
+                branch: current_branch(&root).filter(|_| trusted).map(Into::into),
                 stored_color: main_toolbar::stored_color_index(&root),
             },
             root,
+            trusted,
             focus_handles: layout::default_layout()
                 .iter()
                 .filter(|tw| tw.id != layout::PROJECT)
@@ -2437,6 +2442,12 @@ impl Workbench {
     /// one it doesn't know.
     pub(crate) fn perform_vcs_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match id {
+            // `ShowTrustProjectDialogAction`: enabled in a project that isn't trusted.
+            "ShowTrustProjectDialog" => {
+                if !self.trusted {
+                    crate::trusted_projects::confirm_loading(self.root.clone(), window, cx);
+                }
+            }
             "Git.Fetch" => self.fetch(window, cx),
             "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => self.abort_operation(id, window, cx),
             "Git.Merge.Commit" => self.merge_commit(window, cx),
@@ -3272,7 +3283,7 @@ impl Workbench {
     /// A stripe button click: shows and activates a hidden tool window (hiding the one sharing its
     /// place), activates a visible one, and hides the active one, returning focus to the editor.
     fn stripe_button_clicked(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };
+        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id && self.available(tw)).cloned() else { return };
         // A floating tool window shows in its window, leaving the docked ones as they are.
         if let Some(float) = self.floating.get(id).copied() {
             if float.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false) {
@@ -3295,7 +3306,7 @@ impl Workbench {
     /// `ToolWindowManager.showToolWindow`: the tool window shown, hiding the one in its place,
     /// without taking the focus. False when it floats, its window opened instead.
     pub(super) fn make_visible(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return false };
+        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id && self.available(tw)).cloned() else { return false };
         if id == "Commit" && !target.visible {
             self.commit_view.update(cx, |view, cx| view.refresh(cx));
         }
@@ -3376,9 +3387,32 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Whether the tool window exists in this project: Git's only in a trusted one
+    /// (`VcsToolWindowFactory.canBeAvailableInProject`).
+    pub(super) fn available(&self, tool: &ToolWindowInfo) -> bool {
+        self.trusted || !matches!(tool.id, "Commit" | VCS_TOOL_WINDOW)
+    }
+
+    /// The project was trusted, or no longer is (`TrustedProjectsListener`): the banner goes, and
+    /// Git starts or stops (`NewMappings`).
+    fn trust_changed(&mut self, cx: &mut Context<Self>) {
+        let trusted = jolt_settings::trusted_projects::is_trusted(&self.root);
+        if self.trusted == trusted {
+            return;
+        }
+        self.trusted = trusted;
+        self.refresh_branch(cx);
+        self.editors.update(cx, |editors, cx| {
+            editors.reload_line_status_bases(cx);
+            cx.notify();
+        });
+        self.project_view.update(cx, |view, cx| view.refresh(cx));
+        cx.notify();
+    }
+
     fn visible(&self, anchor: Anchor) -> Vec<&ToolWindowInfo> {
         let mut visible: Vec<&ToolWindowInfo> =
-            self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible && !tw.floating).collect();
+            self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible && !tw.floating && self.available(tw)).collect();
         visible.sort_by_key(|tw| tw.split);
         visible
     }
@@ -3391,7 +3425,7 @@ impl Workbench {
         // The dragged tool window leaves its stripe while it moves (`startDrag`).
         let dragged = self.stripe_drag.as_ref().map(|drag| drag.id);
         let target = self.stripe_drag.as_ref().and_then(|drag| drag.target);
-        let on_stripe = |tw: &&ToolWindowInfo| tw.on_stripe && Some(tw.id) != dragged;
+        let on_stripe = |tw: &&ToolWindowInfo| tw.on_stripe && self.available(tw) && Some(tw.id) != dragged;
         let dropping_here = target.is_some_and(|t| t.anchor == top_anchor);
         let top: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && !tw.split).filter(on_stripe).collect();
         let top_split: Vec<_> = self.tool_windows.iter().filter(|tw| tw.anchor == top_anchor && tw.split).filter(on_stripe).collect();
@@ -3516,7 +3550,7 @@ impl Workbench {
         let mut windows: Vec<(&'static str, SharedString, &'static str, Option<SharedString>)> = self
             .tool_windows
             .iter()
-            .filter(|tw| !tw.on_stripe)
+            .filter(|tw| !tw.on_stripe && self.available(tw))
             // The Find tool window isn't available before it has a tab.
             .filter(|tw| tw.id != layout::FIND || !self.usage_views.read(cx).tabs().is_empty())
             .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx)))
@@ -5185,7 +5219,7 @@ impl Workbench {
                 t.visible = true;
             }
         }
-        for id in self.tool_windows.iter().filter(|t| t.floating && t.visible).map(|t| t.id).collect::<Vec<_>>() {
+        for id in self.tool_windows.iter().filter(|t| t.floating && t.visible && self.available(t)).map(|t| t.id).collect::<Vec<_>>() {
             cx.defer_in(window, move |this, window, cx| this.open_floating(id, window, cx));
         }
     }

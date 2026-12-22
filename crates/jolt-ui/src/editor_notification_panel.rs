@@ -6,7 +6,7 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Banner, CurrentTheme.Editor.Notification)
 
 //! A banner over an editor (`EditorNotificationPanel`), in the rounded frame the Islands themes
-//! give it: an icon and a text on the status's background, and a close button.
+//! give it: an icon and a text on the status's background, links and a close button.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use gpui::{
 
 use crate::current_theme::editor_tabs;
 use crate::help_tooltip::HelpTooltip;
+use crate::hyperlink_label::HyperlinkLabel;
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics, Insets, icon};
 
@@ -27,7 +28,8 @@ const ICON: f32 = 16.;
 const ICON_TEXT_GAP: f32 = 8.;
 /// The label's border on the right.
 const LABEL_RIGHT: f32 = 20.;
-/// The close button's panel's border on the left, and `HorizontalLayout`'s gap in it.
+/// `HorizontalLayout`'s gap between the links, and in the close button's panel, whose border on
+/// the left is as wide.
 const LINKS_GAP: f32 = 16.;
 
 /// `EditorNotificationPanel.Status`.
@@ -44,18 +46,41 @@ pub struct EditorNotificationPanel {
     status: Status,
     text: SharedString,
     tabs_above: bool,
+    /// Whether it is the first and the last banner over the editor.
+    place: (bool, bool),
+    /// The links at the right (`createActionLabel`): their texts and what they do, none when it
+    /// isn't ported.
+    links: Vec<(SharedString, Option<CloseHandler>)>,
     on_close: Option<CloseHandler>,
 }
 
 impl EditorNotificationPanel {
     /// A banner as wide as its parent.
     pub fn new(id: impl Into<SharedString>, status: Status, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), status, text: text.into(), tabs_above: true, on_close: None }
+        Self { id: id.into(), status, text: text.into(), tabs_above: true, place: (true, true), links: Vec::new(), on_close: None }
     }
 
     /// Whether the tab row is right above the banner (`UISettings.editorTabPlacement`).
     pub fn tabs_above(mut self, above: bool) -> Self {
         self.tabs_above = above;
+        self
+    }
+
+    /// Whether it is the first and the last of the banners over the editor.
+    pub fn place(mut self, first: bool, last: bool) -> Self {
+        self.place = (first, last);
+        self
+    }
+
+    /// `createActionLabel`: a link at the right.
+    pub fn link(mut self, text: impl Into<SharedString>, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.links.push((text.into(), Some(Box::new(handler))));
+        self
+    }
+
+    /// A link whose action isn't ported.
+    pub fn unported_link(mut self, text: impl Into<SharedString>) -> Self {
+        self.links.push((text.into(), None));
         self
     }
 
@@ -81,9 +106,14 @@ impl RenderOnce for EditorNotificationPanel {
         let foreground = or("Banner.foreground", 0x000000, 0xDFE1E5);
         let compact = theme.is_compact();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        // The wrapper's border, of the only banner over the editor.
-        let top = if self.tabs_above { 1. } else { 7. };
-        let (side, bottom) = (if compact { 11. } else { 13. }, 1.);
+        // The wrapper's border (`EditorNotificationPanelWrapper.configure`).
+        let (first, last) = self.place;
+        let top = match (first, self.tabs_above) {
+            (true, true) => 1.,
+            (true, false) => 7.,
+            (false, _) => 4.,
+        };
+        let (side, bottom) = (if compact { 11. } else { 13. }, if last { 1. } else { 4. });
         // The panel's own (`JBUI.CurrentTheme.Editor.Notification.borderInsets`).
         let insets = theme.insets("Editor.Notification.borderInsets", Insets::new(10, 12, 10, 12));
         let row = (metrics.height as f32).max(ICON);
@@ -94,7 +124,21 @@ impl RenderOnce for EditorNotificationPanel {
         let left = side + f32::from(insets.left);
         let right = side + f32::from(insets.right);
         let text_x = left + ICON + ICON_TEXT_GAP;
-        let links = if self.on_close.is_some() { 2. * LINKS_GAP + ICON } else { 0. };
+        let close_width = if self.on_close.is_some() { 2. * LINKS_GAP + ICON } else { 0. };
+        // The links (`ActionHyperlinkLabel`), against the close button's panel.
+        let widths: Vec<f32> = self.links.iter().map(|(text, _)| HyperlinkLabel::width(text, window, cx)).collect();
+        let mut link_right = right + close_width;
+        let mut link_elements = Vec::new();
+        for (index, ((text, handler), width)) in self.links.into_iter().zip(&widths).enumerate().rev() {
+            let link = HyperlinkLabel::new(SharedString::from(format!("{}-link-{index}", self.id)), text);
+            let link = match handler {
+                Some(handler) => link.on_click(handler).into_any_element(),
+                None => crate::unported::wrap(link, true),
+            };
+            link_elements.push(div().absolute().right(px(link_right)).top(px(top + f32::from(insets.top))).child(link));
+            link_right += width + LINKS_GAP;
+        }
+        let links = close_width + widths.iter().sum::<f32>() + LINKS_GAP * widths.len().saturating_sub(1) as f32;
         let row_y = top + f32::from(insets.top);
         let icon_y = row_y + ((row - ICON) / 2.).floor();
 
@@ -160,6 +204,7 @@ impl RenderOnce for EditorNotificationPanel {
             .child(frame(0.5).border_1().border_color(border))
             .child(div().absolute().left(px(left)).top(px(icon_y)).child(icon(image)))
             .child(label)
+            .children(link_elements)
             .children(close)
     }
 }

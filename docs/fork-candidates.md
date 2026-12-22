@@ -1121,3 +1121,25 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   used. The text doesn't wrap, so a narrow page cuts it off.
 - **Jolt:** `SystemShortcuts::conflicts`, `render_conflicts` in `crates/jolt-settings/src/pages/keymap.rs`.
 - **Fork:** name the most used actions first, and wrap the text.
+
+### Enter trusts a project while Preview in Safe Mode has the focus
+
+- **IntelliJ:** `TrustedProjectStartupDialog` focuses "Preview in Safe Mode" (`FOCUSED_ACTION`), but
+  Enter presses the default button, "Trust Project" (`Button.defaultButtonFollowsFocus` is false). The
+  safe answer looks chosen and the other one is given.
+- **Jolt:** `StartupDialog` in `crates/jolt-workbench/src/trusted_projects.rs`, and `AlertDialog`.
+- **Fork:** let Enter press the focused button, at least here.
+
+### The trust question's texts are Tab stops without a sign of it
+
+- **IntelliJ:** the title and the message of `TrustAlertDialog` take the focus for screen readers, so
+  Tab seems to do nothing twice.
+- **Jolt:** `StartupDialog::texts` in `crates/jolt-workbench/src/trusted_projects.rs`.
+- **Fork:** make them focusable only with a screen reader on.
+
+### A folder's tooltip goes by the average character
+
+- **IntelliJ:** the trust question's `TooltipMouseAdapter` finds the character under the mouse as if
+  all were as wide, in the plain font, though the name is bold, so the area is off by some pixels.
+- **Jolt:** `tooltip_range` in `crates/jolt-workbench/src/trusted_projects.rs`.
+- **Fork:** use the name's real bounds.

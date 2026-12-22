@@ -46,6 +46,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | [Tool windows](#tool-windows) | Stripes, islands, docking, floating, drag between stripes | Partial |
 | [Status bar](#status-bar) | Widgets, breadcrumbs, encoding and line separator | Partial |
 | [Notifications](#notifications) | Balloons for events and errors | Partial |
+| [Trusted projects](#trusted-projects) | The trust question, safe mode and its banner | Partial |
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
 | [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
 | UI font | Custom UI font and size | Ported |
@@ -184,10 +185,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 - **Works:** icon, title, wrapped message, "do not ask" check box and buttons, sized and placed as
   `AlertDialog` does; mnemonics size the buttons; the dialog widens to its buttons; focus, Tab,
-  Space and Enter.
+  Space, Enter, Left and Right, ⌘W; dragging by the panels.
 - **Checked on screen:** the Checkout alert and the Remove Remote question, placement included.
 - **Missing:**
-  - The help button.
+  - The help button's action.
   - Fallback-font measuring off macOS.
   - The File Cache Conflict and Move confirmations aren't ports (their texts and options differ).
 
@@ -405,6 +406,29 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Works:** balloons, raised only by Git.
 - **Missing:** balloons past the visible maximum are dropped; the Notifications tool window is
   empty; the balloon's Settings opens an empty page.
+
+#### Trusted projects
+
+- **Works:**
+  - Opening a project not seen before asks "Trust and Open Project?": trust it, trust all projects
+    in its folder, preview it in safe mode, or don't open it. The answer is kept in
+    `trusted-paths.json`; the nearest folder with an answer counts.
+  - In safe mode Git doesn't run, so nothing in the repository's configuration does: no Commit or
+    Git tool window, branch, change bars or file colors. The banner's "Trust project…" and the
+    action of that name ask again, and trusting brings them all back at once.
+  - The folder's path in a tooltip over its name, Tab order, arrows, Space, Enter, Escape.
+- **Missing:**
+  - The Trusted Locations settings page, and forgetting an answer.
+  - Trust of single files, and the Windows Defender check box.
+  - The help button and "Read more"; the help button isn't a Tab stop. Selecting the texts.
+  - The "Error loading project" notice, as Jolt loads no project configuration files.
+  - The toolbar's "Version Control" widget in safe mode.
+  - No welcome screen: declining the only project quits.
+- **Checked:** both dialogs, dark and light, on screen with their shadows; ticked, long names, the
+  tooltip; the banner wide, narrow, hovered and over another. A repository with a `core.fsmonitor`
+  script: it runs only once trusted.
+- **Not checked:** dragging with a real mouse; Enter and the Tab order in the reference (from the
+  source); Windows and Linux.
 
 #### Recent projects
 

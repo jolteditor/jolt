@@ -364,6 +364,7 @@ pub struct GitLogView {
     regex: bool,
     match_case: bool,
     error: Option<SharedString>,
+    project_root: PathBuf,
     root_name: String,
     /// The project's folder in the repository, for the changes' module node.
     module: PathBuf,
@@ -409,8 +410,11 @@ impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let repository = Repository::discover(&root);
-        let module =
-            repository.as_ref().and_then(|repository| root.strip_prefix(repository.root()).ok()).map(Path::to_path_buf).unwrap_or_default();
+        let module = Repository::locate(&root)
+            .as_ref()
+            .and_then(|repository| root.strip_prefix(repository.root()).ok())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         let view = cx.weak_entity();
         // The branches panel's tree, a pixel below its search field.
         let branches_layout = TreeLayout::with_insets(cx, 12., 5., 4.);
@@ -510,6 +514,7 @@ impl GitLogView {
         let details_scroll = ScrollHandle::new();
         let table_scroll = UniformListScrollHandle::new();
         let mut view = Self {
+            project_root: root,
             root_name,
             module,
             branches_tree,
@@ -613,6 +618,8 @@ impl GitLogView {
 
     /// Reads the log again, off the main thread.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // There is one once the project is trusted, or `git init` made it.
+        self.repository = self.repository.take().or_else(|| Repository::discover(&self.project_root));
         let Some(repository) = self.repository.clone() else { return };
         self.loading = true;
         self.path_commits = None;

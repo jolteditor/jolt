@@ -1640,6 +1640,9 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
 /// The project's files from `root`: what git tracks and what it doesn't ignore, or, outside a
 /// repository, every file under the root but hidden folders.
 pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
+    if jolt_git::Repository::discover(root).is_none() {
+        return folder_files(root);
+    }
     let output = std::process::Command::new(jolt_git::executable())
         .args(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"])
         .current_dir(root)
@@ -1654,6 +1657,9 @@ pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
 
 /// The files under `root` that git tracks.
 pub(crate) fn tracked_files(root: &std::path::Path) -> Vec<String> {
+    if jolt_git::Repository::discover(root).is_none() {
+        return Vec::new();
+    }
     let output =
         std::process::Command::new(jolt_git::executable()).args(["-c", "core.quotepath=false", "ls-files"]).current_dir(root).output();
     match output {

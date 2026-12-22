@@ -1551,8 +1551,7 @@ impl EditorArea {
         let vertical = TabOptions::get(cx).vertical();
         let bottom_line = !self.selected(side).and_then(|index| self.tabs.get(index)).is_some_and(|tab| {
             let content = tab.mirrors.get(&side).filter(|_| tab.side != side).unwrap_or(&tab.content);
-            analysis_ignore_banner::shows(&tab.path, cx)
-                || matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar())
+            self.has_banner(tab, cx) || matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar())
         });
         let tabs: Vec<_> = (0..self.tabs.len())
             .filter(|&i| self.tabs[i].in_side(side))
@@ -1629,6 +1628,12 @@ impl EditorArea {
             })
     }
 
+    /// Whether a banner shows over the tab's file: the project isn't trusted, or it is an
+    /// `.analysisignore`. A comparison isn't a file of the project.
+    fn has_banner(&self, tab: &EditorTab, cx: &App) -> bool {
+        !tab.is_diff() && (!jolt_settings::trusted_projects::is_trusted(&self.root) || analysis_ignore_banner::shows(&tab.path, cx))
+    }
+
     fn render_notice(&self, text: SharedString, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
         div().size_full().flex().items_center().justify_center().text_color(editor::empty_text_foreground(theme)).child(text)
@@ -1670,7 +1675,7 @@ impl Render for EditorArea {
             }
         }
         for tab in &self.tabs {
-            let above = analysis_ignore_banner::shows(&tab.path, cx);
+            let above = self.has_banner(tab, cx);
             for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
                 if let TabContent::Editor(editor) = content {
                     Editor::set_header_above(editor, above, cx);

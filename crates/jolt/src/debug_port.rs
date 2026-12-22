@@ -8,6 +8,7 @@
 //! - `cursor`: the cursor requested at the mouse position (the system cursor is absent from PNGs).
 //! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
 //!   or dispatch a named action to the focused element.
+//! - `openproject PATH`: opens another project, as Open does.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
 //! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`.
 //! - `menu PATH`: writes the entries of the popup menus and list popups alive, newest first, as
@@ -354,6 +355,11 @@ impl State {
                     // quit: quits the application as its menu does, saving its state.
                     cx.defer(|cx| cx.quit());
                     return Ok("ok".into());
+                }
+                "openproject" => {
+                    // openproject PATH: opens another project, as Open does.
+                    let root = args.join(" ");
+                    cx.defer(move |cx| jolt_workbench::open_or_activate(root.into(), cx));
                 }
                 "unsaved" => {
                     // unsaved: the files with unsaved changes in the window's editors, `|`-separated.

@@ -9,7 +9,7 @@
 
 use gpui::{App, Font, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, px};
 
-use crate::text_metrics::{FontMetrics, java_string_width};
+use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
 
 /// A span of text in one font and color.
 #[derive(Clone)]
@@ -61,7 +61,7 @@ struct Unit {
 }
 
 /// Lays `runs` out in `width`, at `size`, breaking words longer than a line when `break_words`.
-pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window: &Window, cx: &App) -> Vec<Line> {
+pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window: &impl TextSource, cx: &App) -> Vec<Line> {
     let measure = |text: &str, font: &Font| f32::from(java_string_width(text, font, size, window));
     // Break opportunities as the JDK's line `BreakIterator` finds them; a newline breaks the line.
     let mut units: Vec<Unit> = Vec::new();

@@ -65,7 +65,7 @@ pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEn
         .take(MAX_RECENT_COUNT)
         .map(|path| Project {
             name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            branch: jolt_git::Repository::discover(&path).and_then(|repository| repository.current_branch()),
+            branch: jolt_git::Repository::locate(&path).and_then(|repository| repository.current_branch()),
             opened: open.contains(&path),
             path,
         })

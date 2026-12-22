@@ -221,7 +221,7 @@ impl Workbench {
         let ids = self
             .tool_windows
             .iter()
-            .filter(|tw| tw.anchor == anchor && tw.split == split && tw.on_stripe && Some(tw.id) != except)
+            .filter(|tw| tw.anchor == anchor && tw.split == split && tw.on_stripe && self.available(tw) && Some(tw.id) != except)
             .map(|tw| tw.id);
         if anchor == Anchor::Bottom { ids.rev().collect() } else { ids.collect() }
     }

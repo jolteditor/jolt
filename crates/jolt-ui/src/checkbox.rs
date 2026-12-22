@@ -56,6 +56,8 @@ pub struct CheckBox {
     radio: bool,
     /// The text's lines after the first, when it wraps (multi-line `<html>` text).
     more_lines: Vec<SharedString>,
+    /// The part of the text in bold (`<b>` in `<html>` text).
+    bold: Option<std::ops::Range<usize>>,
     on_toggle: Option<ToggleHandler>,
 }
 
@@ -83,6 +85,7 @@ impl CheckBox {
             focus: None,
             radio: false,
             more_lines: Vec::new(),
+            bold: None,
             on_toggle: None,
         }
     }
@@ -96,6 +99,47 @@ impl CheckBox {
     pub fn more_lines(mut self, lines: Vec<SharedString>) -> Self {
         self.more_lines = lines;
         self
+    }
+
+    /// Shows `range` of the text in bold (`<html>` text with `<b>`).
+    pub fn bold(mut self, range: std::ops::Range<usize>) -> Self {
+        self.bold = Some(range);
+        self
+    }
+
+    /// The preferred width with `range` of the text in bold.
+    pub fn width_with_bold(label: &str, range: std::ops::Range<usize>, window: &Window, cx: &App) -> f32 {
+        let last = Self::pieces(label, Some(range), window, cx).pop();
+        ICON_SIZE + TEXT_GAP + last.map_or(0., |(_, _, x, width)| x + width)
+    }
+
+    /// The text in pieces of one weight, each with its place and width (an HTML view's glyph
+    /// views, each measured by itself).
+    fn pieces(
+        label: &str,
+        bold: Option<std::ops::Range<usize>>,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(SharedString, gpui::FontWeight, f32, f32)> {
+        let theme = cx.theme();
+        let bold = bold.unwrap_or(label.len()..label.len());
+        let mut x = 0.;
+        [
+            (0..bold.start, gpui::FontWeight::NORMAL),
+            (bold.clone(), gpui::FontWeight::BOLD),
+            (bold.end..label.len(), gpui::FontWeight::NORMAL),
+        ]
+        .into_iter()
+        .filter(|(range, _)| !range.is_empty())
+        .map(|(range, weight)| {
+            let font = gpui::Font { weight, ..crate::fonts::ui_font(&theme.ui_font_family) };
+            let text = &label[range];
+            let width = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+            let piece = (SharedString::from(text.to_owned()), weight, x, width);
+            x += width;
+            piece
+        })
+        .collect()
     }
 
     /// The height with `lines` of text: one line's is the icon's, more lines' their text inside
@@ -145,7 +189,8 @@ impl CheckBox {
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
         let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
-        let width = Self::width(&self.label, window, cx);
+        let pieces = Self::pieces(&self.label, self.bold.clone(), window, cx);
+        let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |(_, _, x, width)| x + width);
         let theme = cx.theme();
         let icon = icon_path(self.radio, self.checked, self.enabled, focused);
         let color =
@@ -180,19 +225,19 @@ impl CheckBox {
             .h(px(Self::height(lines, cx)))
             .child(div().absolute().left_0().top(px(icon_top)).child(crate::icon(icon).size(px(ICON_SIZE))))
             .children(more)
-            .child(
+            .children(pieces.into_iter().map(|(text, weight, x, _)| {
                 div()
                     .absolute()
-                    .left(px(ICON_SIZE + TEXT_GAP))
+                    .left(px(ICON_SIZE + TEXT_GAP + x))
                     .top(metrics.top_for_baseline(BASELINE))
                     .h(metrics.line_height())
                     .line_height(metrics.line_height())
-                    .font(crate::fonts::ui_font(&theme.ui_font_family))
+                    .font(gpui::Font { weight, ..crate::fonts::ui_font(&theme.ui_font_family) })
                     .text_size(theme.ui_font_size)
                     .text_color(color)
                     .whitespace_nowrap()
-                    .child(self.label),
-            );
+                    .child(text)
+            }));
         check = match focus {
             Some(focus) => crate::button::with_focus(check, focus, None),
             None => check.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
