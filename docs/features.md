@@ -611,11 +611,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     kept open. It is the default button, and Enter's action.
   - Replace All: after `showReplaceAllConfirmDialog`'s question (for more than one file), every
     usage in the scope, past the results' limit too.
-  - The panel's own shortcuts: the options' and scopes' mnemonics (⌃⌥ or ⌥ with the letter on
-    macOS), ⌥⇧⏎ for Replace All, ⌥⇧⌫ to reset the filters, Escape and Enter from any control.
+  - The panel's own shortcuts: the mnemonics of the options, scopes, File mask, Open results in new
+    tab and Replace All (⌃⌥ or ⌥ with the letter on macOS), ⌥⇧⏎ for Replace All, ⌥⇧⌫ to reset the filters, Escape and Enter from any control.
   - The scopes row: In Project, Module, Directory and Scope toggles (`ActionButtonWithText`, their
     mnemonics) and the scope's card.
   - The results' empty text (`message.type.search.query`, Searching…, Nothing found).
+  - Errors (`getValidationInfo`): a missing directory, an empty or ";" separated file mask and a
+    malformed replacement outline their field (not the replace field), and show in a popup over it
+    when it has the focus.
+  - File masks as IntelliJ reads them: any case, "!" excludes. With a mask and no text to find, the
+    files themselves are the results.
   - The results: a `JBTable` with no header, rows `List.rowHeight` tall, drawn by
     `UsageTableCellRenderer`. That is the usage's text from `ChunkExtractor` (indent skipped,
     long lines cut around the match), its match marked, and the file and line on the right, dimmed
@@ -691,6 +696,9 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The replace state: both fields focused and not, their options selected, the buttons, Replace
     All's tooltip and its question, the rows after a Replace, the window's level.
   - The emptied results after Replace, with an option used.
+  - The error popups' sizes and texts, and their places over the replace and mask fields. Over the
+    directory field the place is from the source only. Their shadow on screen isn't checked.
+  - The mnemonics. ⌃⌥B is left alone, as in IntelliJ: the macOS keymap has it for Previous Word.
   - The Directory scope: its controls, a folder that isn't there, nothing found without
     subdirectories and the link that turns them on.
   - The window's first size and place, its smallest size in both states, and 1000×800.
@@ -739,13 +747,11 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Missing:**
   - Results showing as they are found: they come a page at a time.
   - Scrolling the results by a drag past the list's edge.
-  - The error popup on the replace field for a malformed replacement (`ComponentValidator`).
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
     Hierarchy, and each changelist's.
   - The module and scope lists near the screen's edge: not moved to fit.
   - The Directory combo box's list is drawn inside its window, so a wide one moves left to fit.
-  - The File mask and Open results in new tab mnemonics.
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
@@ -753,7 +759,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - In a file too large for highlighting, the filter finds no comments or strings.
   - The history lists' type-to-select (`BasicListUI`).
   - ⇧⌘F and ⇧⌘R in the popup ignore the preview's selection.
-  - Custom scopes, mask exclusions, pinning across sessions.
+  - Custom scopes, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).
 

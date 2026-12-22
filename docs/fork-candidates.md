@@ -970,3 +970,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`ListWithFilter`).
 - **Jolt:** `FindHistory::show` in `crates/jolt-editor/src/search_bar.rs`.
 - **Fork:** size the list to its texts, end cut ones with an ellipsis, and leave blank ones out.
+
+### An error that replaces another keeps the first one's popup and outline
+
+- **IntelliJ:** `ComponentValidator.updateInfo` only resets for another message when its height differs.
+  When a File mask error turns into a Directory one, the popup stays over the mask with the new text,
+  and the mask's outline stays red.
+- **Jolt:** not reproduced: the popup and the outline move to the new error's field
+  (`crates/jolt-workbench/src/find_files/validation.rs`).
+- **Fork:** nothing to do.
