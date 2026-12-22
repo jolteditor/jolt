@@ -61,6 +61,7 @@ pub struct ActionButton {
     pushed: Option<(Hsla, Hsla)>,
     disabled: bool,
     stroke: Option<Hsla>,
+    badge: Option<Hsla>,
     dropdown: bool,
     /// The press reaches the parent, which drags the button (`MouseDragHelper.setComponentDraggable`).
     draggable: bool,
@@ -101,6 +102,7 @@ impl ActionButton {
             pushed: None,
             disabled: false,
             stroke: None,
+            badge: None,
             dropdown: false,
             on_click: None,
             on_click_bounds: None,
@@ -182,6 +184,14 @@ impl ActionButton {
         self
     }
 
+    /// Shows the icon with the live indicator (`BadgeIconSupplier.getLiveIndicatorIcon`): a green dot.
+    pub fn live(mut self, live: bool, cx: &App) -> Self {
+        let theme = cx.theme();
+        let green = theme.color_or("IconBadge.successBackground", if theme.is_dark() { 0x5FAD65 } else { 0x55A76A });
+        self.badge = live.then_some(green);
+        self
+    }
+
     /// Marks the button as opening a popup: a small triangle in the icon's bottom right corner
     /// (`ActionButtonLook.paintDownArrow`, one pixel right of and below the icon).
     pub fn dropdown(mut self, dropdown: bool) -> Self {
@@ -242,6 +252,9 @@ impl ActionButton {
         let mut icon = icon(self.icon).size(self.icon_size);
         if let Some(color) = self.stroke {
             icon = icon.stroke(color);
+        }
+        if let Some(color) = self.badge {
+            icon = icon.badge(color);
         }
         let group = SharedString::from(format!("action-button-{}", self.id));
         let mut look = div()

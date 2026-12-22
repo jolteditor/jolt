@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/core-api/src/com/intellij/openapi/editor/DefaultLanguageHighlighterColors.java (the keys and their fallbacks)
+// - platform/usageView/src/com/intellij/usages/ChunkExtractor.java (isHighlightedAsComment, isHighlightedAsString)
 // - java/java-frontback-psi-impl/src/com/intellij/ide/highlighter/JavaHighlightingColors.java
 // - json/src/com/intellij/json/highlighting/JsonSyntaxHighlighterFactory.java
 // - plugins/yaml/src/YAMLHighlighter.java
@@ -64,6 +65,17 @@ const CAPTURES: &[(&str, Keys)] = &[
     ("variable.parameter", &["DEFAULT_PARAMETER", IDENTIFIER]),
     ("yaml.key", &["YAML_SCALAR_KEY", "DEFAULT_KEYWORD"]),
 ];
+
+/// Whether `keys` are a comment's (`ChunkExtractor.isHighlightedAsComment`, which follows the
+/// fallbacks too).
+pub fn is_comment(keys: Keys) -> bool {
+    keys.iter().any(|key| matches!(*key, "DEFAULT_DOC_COMMENT" | "DEFAULT_LINE_COMMENT" | "DEFAULT_BLOCK_COMMENT"))
+}
+
+/// Whether `keys` are a string's or an escape's in one (`ChunkExtractor.isHighlightedAsString`).
+pub fn is_string(keys: Keys) -> bool {
+    keys.iter().any(|key| matches!(*key, "DEFAULT_STRING" | "DEFAULT_VALID_STRING_ESCAPE" | "DEFAULT_INVALID_STRING_ESCAPE"))
+}
 
 /// The keys of a capture, or none for one that sets no attributes (`@embedded`).
 pub(crate) fn keys(capture: &str) -> Option<Keys> {

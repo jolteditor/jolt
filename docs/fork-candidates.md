@@ -924,3 +924,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   label, which leaves the line breaks out: `same.txtsame.txt`. The copied text is right.
 - **Jolt** does the same (`context_menus::copy_row`).
 - **Fork:** separate the paths with a comma, or show the first and a count.
+
+### An icon moves when it gets a badge
+
+- **IntelliJ:** `HoledIcon` grows by what its dot reaches past the icon (16 to 18 pixels), and a button
+  centers the larger icon: the filter icon moves a pixel left and down when a filter is on.
+- **Jolt** does the same (`jolt_ui::icon`'s `Badge::combined_bounds`).
+- **Fork:** keep the icon in place and let the dot reach past it.

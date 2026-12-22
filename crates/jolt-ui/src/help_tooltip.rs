@@ -609,9 +609,11 @@ impl TipLayout {
         let mut width = px(0.);
         let mut multiline = false;
         // A component (`Header` or `Paragraph`): its lines, each as wide as Swing measures it
-        // (integer glyph advances).
+        // (`BoundWidthLabel`).
         let mut component = |lines: Vec<String>, shortcut: Option<&SharedString>, font_size: Pixels, color| {
-            let measure = |text: &str| crate::text_metrics::java_string_width(text, &font, font_size, window);
+            // The labels are HTML: `SwingUtilities.layoutCompoundLabel` cuts the view's
+            // `getPreferredSpan` to an integer.
+            let measure = |text: &str| px(crate::text_metrics::java_text_width(text, &font, font_size, window).floor());
             let mut wrapped = Vec::new();
             for line in lines {
                 if measure(&line) > max_width {

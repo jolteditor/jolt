@@ -1,3 +1,9 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/core-ui/src/ui/BadgeIcon.kt
+// - platform/core-ui/src/ui/BadgeDotProvider.kt
+// - platform/core-ui/src/ui/icons/HoledIcon.kt
+
 //! Icons: SVGs from `jolt-icons`, recolored for the active theme and rasterized at the
 //! window's scale factor. gpui's own `svg()` element paints a single color, which would flatten
 //! IntelliJ's multicolor icons, so icons are rendered to images instead.
@@ -28,6 +34,8 @@ struct Style {
     disabled: bool,
     /// Drawn as a stroke icon in this color (`toStrokeIcon`), as `0xRRGGBBAA`.
     stroke: Option<u32>,
+    /// The color of the dot in its corner (`BadgeIcon`), as `0xRRGGBBAA`.
+    badge: Option<u32>,
 }
 
 /// Rendered icons by path, scale factor and style, for one theme generation.
@@ -49,6 +57,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette().clone());
     let gray_filter = theme.gray_filter();
     let spinning = crate::spinning_icon::frame_svg(path, theme);
+    let badge = Badge::new(theme);
 
     let cache = cx.default_global::<IconCache>();
     if cache.generation != generation {
@@ -71,10 +80,18 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     };
     let image = svg.and_then(|svg| {
         let svg = if style.disabled { jolt_icons::gray_out(&svg, &gray_filter).into_owned() } else { svg.into_owned() };
+        let svg = match style.badge {
+            Some(color) => badge.draw(&svg, f32::from(size), color),
+            None => svg,
+        };
         let renderer = cx.svg_renderer();
         let factor = supersampling(device_size);
-        let large = device_size * factor;
-        let exact = SvgSize::ExactSize(gpui::size(DevicePixels(large), DevicePixels(large)));
+        let bounds = if style.badge.is_some() {
+            badge.combined_bounds(f32::from(size))
+        } else {
+            gpui::Bounds::new(gpui::point(0., 0.), gpui::size(f32::from(size), f32::from(size)))
+        };
+        let exact = SvgSize::ExactSize(bounds.size.map(|side| DevicePixels((side * scale).round() as i32 * factor)));
         renderer
             .parse_svg(&svg)
             .and_then(|parsed| renderer.render_parsed(&parsed, exact))
@@ -87,6 +104,74 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     }
     cx.default_global::<IconCache>().images.insert(key, image.clone());
     image
+}
+
+/// `BadgeDotProvider`: a badge's dot, in shares of the icon's size.
+#[derive(Clone, Copy)]
+struct Badge {
+    x: f32,
+    y: f32,
+    radius: f32,
+    border: f32,
+}
+
+impl Badge {
+    fn new(theme: &Theme) -> Self {
+        let share = |key, default| theme.float(key, default) / 20.;
+        Self {
+            x: share("IconBadge.dotX", 16.5),
+            y: share("IconBadge.dotY", 3.5),
+            radius: share("IconBadge.dotRadius", 3.5),
+            border: share("IconBadge.borderWidth", 1.5),
+        }
+    }
+
+    /// `HoledIcon.combinedBounds`: the icon, `size` large at the origin, and the hole's whole
+    /// pixels, which reach past it. The badged icon is as large as both.
+    fn combined_bounds(&self, size: f32) -> gpui::Bounds<f32> {
+        let (x, y, radius) = (size * self.x, size * self.y, size * (self.radius + self.border));
+        let (left, top) = ((x - radius).floor().min(0.), (y - radius).floor().min(0.));
+        let (right, bottom) = ((x + radius).ceil().max(size), (y + radius).ceil().max(size));
+        gpui::Bounds::new(gpui::point(left, top), gpui::size(right - left, bottom - top))
+    }
+
+    /// `HoledIcon.paintIcon`: the icon `svg`, drawn `size` large, with the dot in `color` over it
+    /// and a hole cut around the dot, filling the combined bounds.
+    fn draw(&self, svg: &[u8], size: f32, color: u32) -> Vec<u8> {
+        let text = String::from_utf8_lossy(svg);
+        let Some(start) = text.find("<svg") else { return svg.to_vec() };
+        let bounds = self.combined_bounds(size);
+        let (left, top, width, height) = (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
+        let (x, y) = (size * self.x, size * self.y);
+        let (hole, dot) = (size * (self.radius + self.border), size * self.radius);
+        let (rgb, alpha) = (color >> 8, (color & 0xFF) as f32 / 255.);
+        // The icon at its size, whatever its own is.
+        let icon = sized(&text[start..], size);
+        let area = format!(r#"x="{left}" y="{top}" width="{width}" height="{height}""#);
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{left} {top} {width} {height}"><mask id="badge-hole" maskUnits="userSpaceOnUse" {area}><rect {area} fill="white"/><circle cx="{x}" cy="{y}" r="{hole}" fill="black"/></mask><g mask="url(#badge-hole)">{icon}</g><circle cx="{x}" cy="{y}" r="{dot}" fill="#{rgb:06x}" fill-opacity="{alpha}"/></svg>"##
+        )
+        .into_bytes()
+    }
+}
+
+/// The `<svg>` element at the start of `svg` made `size` large, its drawing scaled to that by its
+/// view box, which it is given from its width and height if it has none.
+fn sized(svg: &str, size: f32) -> String {
+    let end = svg.find('>').unwrap_or(svg.len());
+    let mut tag = svg[..end].to_owned();
+    let mut take = |name: &str| {
+        let start = tag.find(&format!(" {name}=\""))?;
+        let value = start + name.len() + 3;
+        let close = value + tag[value..].find('"')?;
+        let taken = tag[value..close].to_owned();
+        tag.replace_range(start..close + 1, "");
+        Some(taken)
+    };
+    let (width, height, view) = (take("width"), take("height"), take("viewBox"));
+    let side = |side: Option<String>| side.map_or("16".to_owned(), |side| side.trim_end_matches("px").to_owned());
+    let view = view.unwrap_or_else(|| format!("0 0 {} {}", side(width), side(height)));
+    format!(r#"{tag} width="{size}" height="{size}" viewBox="{view}"{}"#, &svg[end..])
 }
 
 /// How many times larger an icon is rasterized: Marlin's 8 subpixel rows (`subPixel_log2_Y` 3),
@@ -172,6 +257,13 @@ impl Icon {
         self
     }
 
+    /// Adds a dot in `color` at the top right, the icon cut out around it
+    /// (`IconManager.withIconBadge`). The dot reaches past the icon, which grows by that.
+    pub fn badge(mut self, color: Hsla) -> Self {
+        self.style.badge = Some(color_to_u32(color));
+        self
+    }
+
     /// Draws the icon as outlines in `color` (`toStrokeIcon`), as IntelliJ does for icons on a
     /// colored background, such as a selected tool window button.
     pub fn stroke(mut self, color: Hsla) -> Self {
@@ -183,7 +275,13 @@ impl Icon {
 impl RenderOnce for Icon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match render_icon(&self.path, self.size, self.style, window, cx) {
-            Some(image) => img(ImageSource::Render(image)).size(self.size).flex_none().into_any_element(),
+            Some(image) => {
+                let size = match self.style.badge {
+                    Some(_) => Badge::new(cx.theme()).combined_bounds(f32::from(self.size)).size.map(px),
+                    None => gpui::size(self.size, self.size),
+                };
+                img(ImageSource::Render(image)).w(size.width).h(size.height).flex_none().into_any_element()
+            }
             None => div().size(self.size).flex_none().into_any_element(),
         }
     }
@@ -192,6 +290,17 @@ impl RenderOnce for Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_badge_enlarges_its_icon() {
+        let badge = Badge { x: 16.5 / 20., y: 3.5 / 20., radius: 3.5 / 20., border: 1.5 / 20. };
+        let bounds = badge.combined_bounds(16.);
+        assert_eq!((bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height), (0., -2., 18., 18.));
+        assert_eq!(
+            sized(r#"<svg width="13" height="13" fill="none"><path/></svg>"#, 16.),
+            r#"<svg fill="none" width="16" height="16" viewBox="0 0 13 13"><path/></svg>"#
+        );
+    }
 
     #[test]
     fn averaging_weights_colors_by_coverage() {

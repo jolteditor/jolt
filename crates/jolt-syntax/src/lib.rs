@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
-pub use keys::Keys;
+pub use keys::{Keys, is_comment, is_string};
 pub use language::Language;
 
 /// Embedded texts in embedded texts are followed this deep (Markdown, its HTML, its scripts).

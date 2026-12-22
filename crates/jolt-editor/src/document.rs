@@ -172,6 +172,31 @@ impl Document {
         spans
     }
 
+    /// The byte ranges of the text's comments, parsing it if need be.
+    pub fn comments(&self) -> Vec<std::ops::Range<usize>> {
+        self.tokens(jolt_syntax::is_comment)
+    }
+
+    /// The byte ranges of the text's string literals, the escapes in them included.
+    pub fn string_literals(&self) -> Vec<std::ops::Range<usize>> {
+        self.tokens(jolt_syntax::is_string)
+    }
+
+    fn tokens(&self, wanted: fn(jolt_syntax::Keys) -> bool) -> Vec<std::ops::Range<usize>> {
+        let Some(syntax) = self.syntax.as_ref().filter(|syntax| syntax.parse(&self.rope, None)) else { return Vec::new() };
+        let mut tokens: Vec<std::ops::Range<usize>> = Vec::new();
+        for span in syntax.highlights(&self.rope, 0..self.rope.len_bytes()) {
+            if !wanted(span.keys) {
+                continue;
+            }
+            match tokens.last_mut() {
+                Some(last) if last.end == span.range.start => last.end = span.range.end,
+                _ => tokens.push(span.range),
+            }
+        }
+        tokens
+    }
+
     /// The text of line `index` without its line break.
     pub fn line(&self, index: usize) -> String {
         self.line_slice(index, 0, usize::MAX)

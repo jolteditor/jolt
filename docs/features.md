@@ -641,6 +641,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     edges and corners (`WindowResizeListenerEx`), no smaller than four results and the preview's title.
   - Files of the same name show the folders that differ (`UniqueVFilePathBuilder`), and a long name
     its two ends.
+  - The filter button and ⌃⌥F (`MyShowFilterPopupAction`): Anywhere, In or Except Comments, String
+    Literals or both; a green dot while one is on. Comments and strings come from tree-sitter.
   - The results' context menu (`FindInFiles.Results.ContextMenu`): Copy Path/Reference for the
     selected files. As in IntelliJ, a right click doesn't select the row (on Windows it does).
   - Its place and size are remembered per project and screen (`WindowStateServiceImpl`), another
@@ -681,6 +683,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     for a malformed one. A bad pattern and an empty match. The error alerts in Jolt only.
   - The same names, a long name, the context menu, and the Copy popup for one and two files. The menu's
     and the popup's shadows on screen not checked.
+  - The filter button: its tooltip, popup, icon with the dot, and Nothing found's options. The
+    matches themselves in Jolt only (the reference has no lexer for Rust).
 - **Differs:**
   - Project Files leaves out git-ignored files, as In Project does. IntelliJ leaves out only
     excluded folders.
@@ -709,7 +713,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
-  - Open in Find Window, the filter button (search context) and Open results in new tab do nothing.
+  - Open in Find Window and Open results in new tab do nothing.
+  - In a file too large for highlighting, the filter finds no comments or strings.
   - Custom scopes, mask exclusions, pinning across sessions.
   - Form text fields, combo boxes and the tag and merge message areas still draw gpui's rounded
     borders (move them onto `jolt_ui::darcula`).

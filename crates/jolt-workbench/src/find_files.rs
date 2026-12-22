@@ -10,7 +10,11 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Focusable as _, Window, div, prelude::*, px};
-use jolt_editor::{Document, Opened, SearchOptions, search::Search};
+use jolt_editor::{
+    Document, Opened, SearchOptions,
+    search::{Search, SearchContext},
+};
+use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
@@ -139,6 +143,27 @@ fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
         Opened::Text(doc) => Some(doc),
         _ => None,
     }
+}
+
+/// The action whose shortcut opens the filter popup (`MyShowFilterPopupAction`).
+const SHOW_FILTER_POPUP: &str = "ShowFilterPopup";
+
+/// A text of `FindBundle`.
+fn find_message(key: &str, cx: &App) -> String {
+    jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).map(|text| text.to_string()).unwrap_or_default()
+}
+
+/// `FindInProjectUtil.getPresentableName`.
+fn context_name(context: SearchContext, cx: &App) -> String {
+    let key = match context {
+        SearchContext::Any => "find.context.anywhere.scope.label",
+        SearchContext::InComments => "find.context.in.comments.scope.label",
+        SearchContext::InStringLiterals => "find.context.in.literals.scope.label",
+        SearchContext::ExceptComments => "find.context.except.comments.scope.label",
+        SearchContext::ExceptStringLiterals => "find.context.except.literals.scope.label",
+        SearchContext::ExceptCommentsAndStringLiterals => "find.context.except.comments.and.literals.scope.label",
+    };
+    find_message(key, cx)
 }
 
 const SERVICE_KEY: &str = "find.popup";
@@ -675,6 +700,8 @@ pub(super) struct FindFiles {
     mask: Entity<jolt_ui::combo_box::ComboBox>,
     mask_on: bool,
     options: SearchOptions,
+    /// Where the filter button (`myFilterContextButton`) was last painted: its popup shows under it.
+    filter_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// `MyPinAction` (`UISettings.pinFindInPath`) and the Open results in new tab check box
     /// (`FindSettings.isShowResultsInSeparateView`).
     pinned: bool,
@@ -888,6 +915,7 @@ impl FindFiles {
             mask,
             mask_on: false,
             options: SearchOptions { regex: multiline, ..Default::default() },
+            filter_button: Default::default(),
             pinned: false,
             new_tab: false,
             hits: Arc::default(),
@@ -1218,6 +1246,9 @@ impl FindFiles {
             // `cbFileFilter`'s text without its colon.
             let (text, shortcut) = option_text("find.popup.filemask", cx);
             used.push((text.replace(':', ""), shortcut));
+        }
+        if self.options.context != SearchContext::Any {
+            used.push((find_message("message.nothingFound.context.filter", cx), String::new()));
         }
         let not_recursive = self.scope == Scope::Directory && !self.recursive;
         // The dot is a fragment of its own, measured apart (`emptyText.appendText(".")`).
@@ -1911,6 +1942,10 @@ impl FindFiles {
 
     /// Runs the panel's shortcut for `stroke`, if it has one.
     fn custom_shortcut(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if jolt_ui::popup_menu::ActionKeystrokes::matches(SHOW_FILTER_POPUP, stroke, cx) {
+            self.show_filter_popup(window, cx);
+            return true;
+        }
         let modifiers = &stroke.modifiers;
         let key = stroke.key.as_str();
         if modifiers.alt && modifiers.shift && !modifiers.control && !modifiers.platform {
@@ -1992,7 +2027,29 @@ impl FindFiles {
         self.options.case_sensitive = false;
         self.options.whole_words = false;
         self.options.regex = false;
+        self.options.context = SearchContext::Any;
         self.search(cx);
+    }
+
+    /// `MyShowFilterPopupAction`: the search contexts under the filter button, the one in use checked.
+    fn show_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = SearchContext::ALL
+            .into_iter()
+            .map(|context| {
+                let item = ListItem::new(format!("{context:?}"), context_name(context, cx));
+                ListEntry::Item(if context == self.options.context { item.checked() } else { item })
+            })
+            .collect();
+        // `AbstractPopup.defaultPointUnderneathOf`, for an `ActionButton`.
+        let button = self.filter_button.get();
+        let position = gpui::point(button.left() + px(2.), button.bottom());
+        let chosen = |this: &mut Self, id: gpui::SharedString, _: &mut Window, cx: &mut Context<Self>| {
+            if let Some(context) = SearchContext::ALL.into_iter().find(|context| *id == format!("{context:?}")) {
+                this.options.context = context;
+                this.search(cx);
+            }
+        };
+        jolt_ui::popup_menu::ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
     }
 
     /// The results (`myPreviewSplitter`, vertical at a third): the table in its scroll pane (an
@@ -2189,7 +2246,29 @@ impl FindFiles {
                     .left(px(filter_x))
                     .top(px(button_y))
                     // `ActionButton`s at `DEFAULT_MINIMUM_BUTTON_SIZE`.
-                    .child(ActionButton::new("find-filter", "expui/general/filter.svg").size(px(button)).unported()),
+                    .child(
+                        ActionButton::new("find-filter", "expui/general/filter.svg")
+                            .size(px(button))
+                            .live(self.options.context != SearchContext::Any, cx)
+                            .help(
+                                jolt_ui::help_tooltip::HelpTooltip::new(find_message("find.popup.show.filter.popup", cx))
+                                    .shortcut(jolt_ui::popup_menu::ActionShortcuts::text(SHOW_FILTER_POPUP, cx)),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.show_filter_popup(window, cx))),
+                    )
+                    .child(
+                        gpui::canvas(
+                            {
+                                let bounds = self.filter_button.clone();
+                                move |area, _, _| bounds.set(area)
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    ),
             )
             .child(held(div()).absolute().left(px(pin_x)).top(px(button_y)).child(
                 ActionButton::new("find-pin", "expui/general/pin.svg").size(px(button)).on_click(cx.listener(|this, _, _, cx| {

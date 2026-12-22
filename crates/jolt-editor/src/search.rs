@@ -3,6 +3,8 @@
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/LivePreviewController.java (MATCHES_LIMIT)
 // - platform/lang-impl/src/com/intellij/find/FindModel.java (the options)
 // - platform/lang-impl/src/com/intellij/find/impl/FindManagerBase.java (getStringToReplace)
+// - platform/lang-impl/src/com/intellij/find/impl/CommentsAndLiteralsSearcher.java
+// - platform/lang-impl/src/com/intellij/find/impl/FindExceptCommentsOrLiteralsData.java
 // - platform/lang-impl/src/com/intellij/find/impl/PreserveCaseUtil.java
 
 //! Searching a document as the editor's find bar does: plain text or a regular expression, with or
@@ -15,6 +17,30 @@ use crate::document::Document;
 /// `LivePreviewController.MATCHES_LIMIT`: the most matches a live search looks for.
 pub const MATCHES_LIMIT: usize = 10_000;
 
+/// Where in a file's syntax matches count (`FindModel.SearchContext`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchContext {
+    #[default]
+    Any,
+    InComments,
+    InStringLiterals,
+    ExceptComments,
+    ExceptStringLiterals,
+    ExceptCommentsAndStringLiterals,
+}
+
+impl SearchContext {
+    /// In the order the filter popups list them.
+    pub const ALL: [Self; 6] = [
+        Self::Any,
+        Self::InComments,
+        Self::InStringLiterals,
+        Self::ExceptComments,
+        Self::ExceptStringLiterals,
+        Self::ExceptCommentsAndStringLiterals,
+    ];
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SearchOptions {
     pub case_sensitive: bool,
@@ -22,6 +48,7 @@ pub struct SearchOptions {
     pub regex: bool,
     /// Replacements take the case of the text they replace (`FindModel.isPreserveCase`).
     pub preserve_case: bool,
+    pub context: SearchContext,
 }
 
 /// A compiled search.
@@ -51,12 +78,97 @@ impl Search {
     /// The matches as character ranges, at most `limit`.
     pub fn find_all(&self, document: &Document, limit: usize) -> Vec<(usize, usize)> {
         let text = document.contents();
-        self.regex
-            .find_iter(&text)
-            .filter(|m| !m.is_empty())
-            .take(limit)
-            .map(|m| (document.byte_to_char(m.start()), document.byte_to_char(m.end())))
-            .collect()
+        let characters = |(start, end)| (document.byte_to_char(start), document.byte_to_char(end));
+        let (comments, strings) = match self.options.context {
+            SearchContext::Any => {
+                return self
+                    .regex
+                    .find_iter(&text)
+                    .filter(|m| !m.is_empty())
+                    .take(limit)
+                    .map(|m| characters((m.start(), m.end())))
+                    .collect();
+            }
+            context @ (SearchContext::InComments | SearchContext::InStringLiterals) => {
+                let in_tokens = self.find_in_tokens(document, &text, context == SearchContext::InComments, limit);
+                return in_tokens.into_iter().map(characters).collect();
+            }
+            SearchContext::ExceptComments => (true, false),
+            SearchContext::ExceptStringLiterals => (false, true),
+            SearchContext::ExceptCommentsAndStringLiterals => (true, true),
+        };
+        // `FindExceptCommentsOrLiteralsData`: the matches found inside the excluded tokens are
+        // skipped, so one that only starts or ends in such a token stays.
+        let mut skip = Vec::new();
+        for (excluded, in_comments) in [(comments, true), (strings, false)] {
+            if excluded {
+                skip.extend(self.find_in_tokens(document, &text, in_comments, usize::MAX));
+            }
+        }
+        skip.sort_unstable();
+        let skipped = |start: usize, end: usize| {
+            // The nearest range starting at or before the match, and those further back while they
+            // still reach it (`test`).
+            let before = skip.partition_point(|range| range.0 <= start);
+            for &(skip_start, skip_end) in skip[..before].iter().rev() {
+                if skip_start <= start && (start <= skip_end || skip_end >= end) {
+                    return true;
+                }
+                if skip_end <= start {
+                    break;
+                }
+            }
+            false
+        };
+        let mut matches = Vec::new();
+        let mut from = 0;
+        while matches.len() < limit
+            && let Some(found) = self.regex.find_at(&text, from)
+        {
+            // `findStringLoop`: on from the next character after a match that doesn't count.
+            let next = |at: usize| at + text[at..].chars().next().map_or(1, char::len_utf8);
+            if found.is_empty() || skipped(found.start(), found.end()) {
+                from = next(found.start());
+            } else {
+                matches.push(characters((found.start(), found.end())));
+                from = found.end();
+            }
+            if from > text.len() {
+                break;
+            }
+        }
+        matches
+    }
+
+    /// `CommentsAndLiteralsSearcher`: the matches inside the comments or the string literals of
+    /// `text`, `document`'s, in bytes. A match is looked for in each token by itself; a file in no
+    /// known language has none.
+    fn find_in_tokens(&self, document: &Document, text: &str, in_comments: bool, limit: usize) -> Vec<(usize, usize)> {
+        // Reading the syntax costs far more than looking for the text: not for a file without it.
+        // A regular expression can match a token without matching the text (`^`).
+        if !self.options.regex && !self.regex.is_match(text) {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for token in if in_comments { document.comments() } else { document.string_literals() } {
+            let (mut start, mut end) = (token.start, token.end);
+            // The quotes aren't searched.
+            if !in_comments && let Some(quote @ (b'"' | b'\'')) = text.as_bytes().get(start).copied() {
+                while start < end && text.as_bytes()[start] == quote {
+                    start += 1;
+                    if start < end && text.as_bytes()[end - 1] == quote {
+                        end -= 1;
+                    }
+                }
+            }
+            for found in self.regex.find_iter(&text[start..end]).filter(|found| !found.is_empty()) {
+                if matches.len() == limit {
+                    return matches;
+                }
+                matches.push((start + found.start(), start + found.end()));
+            }
+        }
+        matches
     }
 
     pub fn options(&self) -> SearchOptions {
@@ -234,6 +346,30 @@ mod tests {
         let regex = SearchOptions { regex: true, ..Default::default() };
         assert_eq!(find("a1 b22 c333", r"\d+", regex), vec![(1, 2), (4, 6), (8, 11)]);
         assert!(Search::new("(", regex).unwrap().is_err());
+    }
+
+    #[test]
+    fn contexts() {
+        // "x" in a comment, a string, code, a string with an escape, and a raw string.
+        let text = "// é x\nlet a = \"x\"; x;\nlet b = \"\\n x\";\n";
+        let mut document = Document::from_text(text);
+        let in_context = |document: &Document, query: &str, context| {
+            Search::new(query, SearchOptions { context, ..Default::default() }).unwrap().unwrap().find_all(document, MATCHES_LIMIT)
+        };
+        // A file in no known language has no comments or strings.
+        assert!(in_context(&document, "x", SearchContext::InComments).is_empty());
+        assert_eq!(in_context(&document, "x", SearchContext::ExceptComments).len(), 4);
+        document.set_language(std::path::Path::new("a.rs"));
+        let (comment, string, code, escaped) = ((5, 6), (16, 17), (20, 21), (35, 36));
+        assert_eq!(in_context(&document, "x", SearchContext::Any), [comment, string, code, escaped]);
+        assert_eq!(in_context(&document, "x", SearchContext::InComments), [comment]);
+        assert_eq!(in_context(&document, "x", SearchContext::InStringLiterals), [string, escaped]);
+        assert_eq!(in_context(&document, "x", SearchContext::ExceptComments), [string, code, escaped]);
+        assert_eq!(in_context(&document, "x", SearchContext::ExceptStringLiterals), [comment, code]);
+        assert_eq!(in_context(&document, "x", SearchContext::ExceptCommentsAndStringLiterals), [code]);
+        // The quotes are no part of what is searched, so a match with them isn't in the string.
+        assert!(in_context(&document, "\"x\"", SearchContext::InStringLiterals).is_empty());
+        assert_eq!(in_context(&document, "\"x\"", SearchContext::ExceptStringLiterals), [(15, 18)]);
     }
 
     #[test]
