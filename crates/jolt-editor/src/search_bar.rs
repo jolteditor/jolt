@@ -33,7 +33,7 @@ use gpui::{
 };
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
-use jolt_ui::search_text_area::{self, SearchTextArea};
+use jolt_ui::search_text_area::{self, Rows, SearchTextArea};
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, icon};
@@ -42,8 +42,6 @@ use crate::Editor;
 use crate::search::{MATCHES_LIMIT, SearchContext, SearchOptions};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 
-/// One row of the bar: the 22 pixel buttons of a field or toolbar with their insets.
-const ROW: f32 = 34.;
 /// The fields' border in Islands (`updateTextComponentBorder`): (2, 3) plus the empty insets
 /// (`SEARCH_FIELD_EMPTY_INSETS`, 3), its ring painted on those (`paintComponentBorder`).
 const FIELD_FRAME: search_text_area::Frame = search_text_area::Frame { top: 5., left: 6., bottom: 5., right: 6. };
@@ -143,6 +141,11 @@ impl FindHistory {
 }
 
 pub struct SearchBar {
+    /// The widths of the fields' widest lines and the widest a field's viewport gets, as last laid out.
+    text_widths: [f32; 2],
+    text_cap: f32,
+    /// The height the editor has made room for.
+    shown_height: Pixels,
     history: jolt_ui::popup_menu::ContextMenu,
     editor: WeakEntity<Editor>,
     search: Entity<TextField>,
@@ -167,27 +170,35 @@ impl SearchBar {
     pub fn new(editor: WeakEntity<Editor>, replace_mode: bool, text: &str, options: SearchOptions, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
-            field.set_text(text, cx);
-            // The occurrences move on Up and Down.
+            field.set_multiline(cx);
             field.claim_keys(&["up", "down"]);
+            field.set_text(text, cx);
             field
         });
         let replace = cx.new(|cx| {
             let mut field = TextField::new(cx);
+            field.set_multiline(cx);
             field.claim_keys(&["up", "down"]);
             field
         });
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Changed => this.schedule_search(cx),
+                TextFieldEvent::Changed => {
+                    this.resized(cx);
+                    this.schedule_search(cx)
+                }
             }),
             cx.subscribe(&replace, |this, _, _: &TextFieldEvent, cx| {
                 this.replace_text_changed(cx);
+                this.resized(cx);
                 cx.notify();
             }),
         ];
-        Self {
+        let mut bar = Self {
             history: Default::default(),
+            shown_height: px(0.),
+            text_widths: [0.; 2],
+            text_cap: f32::MAX,
             editor,
             search,
             replace,
@@ -200,12 +211,52 @@ impl SearchBar {
             filter_button: Default::default(),
             more_button: Default::default(),
             _subscriptions: subscriptions,
-        }
+        };
+        bar.shown_height = bar.height(cx);
+        bar
     }
 
-    /// The bar's height: the wrapper's border around one row, or two in replace mode.
-    pub fn height(&self) -> Pixels {
-        px(TOP * 2. + ROW * if self.replace_mode { 2. } else { 1. })
+    /// The bar's height: the wrapper's border around the search field, and the replace field in the replace mode.
+    pub fn height(&self, cx: &App) -> Pixels {
+        let replace = if self.replace_mode { self.row_height(1, cx) } else { 0. };
+        px(TOP * 2. + self.row_height(0, cx) + replace)
+    }
+
+    /// A field's rows. Its viewport is as wide as the text, up to `text_cap` (from the last layout).
+    fn rows(&self, index: usize, cx: &App) -> Rows {
+        let theme = cx.theme();
+        let field = if index == 0 { &self.search } else { &self.replace };
+        let line = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32;
+        Rows::new(field.read(cx), FIELD_STYLE, line, self.text_widths[index], self.text_cap, cx)
+    }
+
+    fn row_height(&self, index: usize, cx: &App) -> f32 {
+        SearchTextArea::height_with_rows(FIELD_FRAME, FIELD_STYLE, self.rows(index, cx))
+    }
+
+    /// Has the editor make room for the bar's new height, once it is free.
+    fn resized(&mut self, cx: &mut Context<Self>) {
+        let bar = cx.weak_entity();
+        cx.defer(move |cx| {
+            bar.update(cx, |bar, cx| {
+                let height = bar.height(cx);
+                let delta = height - std::mem::replace(&mut bar.shown_height, height);
+                if delta != px(0.) {
+                    bar.editor.update(cx, |editor, cx| editor.header_resized(delta, cx)).ok();
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    pub(crate) fn shown_height(&self) -> Pixels {
+        self.shown_height
+    }
+
+    /// `FindModel.isMultiline`: either field holds several lines.
+    fn is_multiline(&self, cx: &App) -> bool {
+        self.search.read(cx).line_count() > 1 || self.replace.read(cx).line_count() > 1
     }
 
     pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
@@ -226,6 +277,7 @@ impl SearchBar {
             self.model_changed(cx);
         }
         self.replace_text_changed(cx);
+        self.resized(cx);
         self.focus_search(window, cx);
         cx.notify();
     }
@@ -241,6 +293,7 @@ impl SearchBar {
         self.replace_mode = replace;
         self.search.update(cx, |field, cx| field.set_text(&text, cx));
         self.replace_text_changed(cx);
+        self.resized(cx);
         self.focus_search(window, cx);
         let bar = cx.entity();
         cx.defer(move |cx| bar.update(cx, |bar, cx| bar.model_changed(cx)));
@@ -274,7 +327,6 @@ impl SearchBar {
         });
         if let Ok(Some(new_text)) = new_text
             && new_text != text
-            && !new_text.contains('\n')
         {
             self.search.update(cx, |field, cx| field.set_text(&new_text, cx));
         }
@@ -465,6 +517,23 @@ impl SearchBar {
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let in_replace = self.replace.read(cx).is_focused(window);
         match action.id.as_ref() {
+            // `SearchTextArea.getNewLineKeystroke`: Shift with Command or Control, and Enter.
+            "EditorCompleteStatement" => {
+                let field = if in_replace { &self.replace } else { &self.search };
+                field.update(cx, |field, cx| field.insert_break(cx));
+            }
+            // Command or Control with Enter in the search field: to the editor, or closing the bar when empty.
+            "EditorSplitLine" if !in_replace => {
+                if self.search.read(cx).text().is_empty() {
+                    cx.emit(SearchBarEvent::Close);
+                } else {
+                    self.remember(cx);
+                    self.editor.update(cx, |editor, cx| window.focus(&gpui::Focusable::focus_handle(editor, cx), cx)).ok();
+                }
+            }
+            // `PrevNextOccurrenceAction.getSingleLineShortcuts`: these step only with a line in each field.
+            "EditorEnter" if !in_replace && self.is_multiline(cx) => {}
+            "EditorStartNewLine" | "EditorUp" | "EditorDown" if self.is_multiline(cx) => {}
             // `SearchReplaceComponent`: Enter replaces in the replace field.
             "EditorEnter" if in_replace => self.replace_current(window, cx),
             // `NextOccurrenceAction`/`PrevOccurrenceAction`: Enter and Down, Shift+Enter and Up.
@@ -663,7 +732,6 @@ impl Render for SearchBar {
         let family = theme.ui_font_family.clone();
         let width = self.editor.upgrade().map_or(px(800.), |editor| editor.read(cx).view_width());
         let width = f32::from(width);
-        let height = f32::from(self.height());
 
         let search_text = self.search.read(cx).text().to_owned();
         let replace_text = self.replace.read(cx).text().to_owned();
@@ -691,11 +759,20 @@ impl Render for SearchBar {
         let splitter = width - 2. * SIDE - MODE_PANEL;
         let cap = (splitter - right_pref - 1. - ALL_ICONS).max(MIN_TEXT);
         let columns = 12. * text_width("m", ui_size, window, cx);
-        let text_box = |text: &str| columns.max(text_width(text, ui_size, window, cx) + 1.).min(cap);
-        let field_pref =
-            |text: &str, extras| SearchTextArea::preferred_width(FIELD_FRAME, FIELD_STYLE, text_box(text), !text.is_empty(), extras);
-        let search_pref = field_pref(&search_text, 3);
-        let replace_pref = field_pref(&replace_text, 1);
+        // `JBTextArea.getPreferredSize`: the widest line.
+        let widest = |text: &str| text.split('\n').map(|line| text_width(line, ui_size, window, cx)).fold(0., f32::max);
+        let text_widths = [widest(&search_text), widest(&replace_text)];
+        (self.text_widths, self.text_cap) = (text_widths, cap);
+        self.resized(cx);
+        let height = f32::from(self.height(cx));
+        let rows = [self.rows(0, cx), self.rows(1, cx)];
+        let row_heights = [self.row_height(0, cx), self.row_height(1, cx)];
+        let text_box = |index: usize| columns.max(text_widths[index]).min(cap) + rows[index].bar_width();
+        let field_pref = |index: usize, text: &str, extras| {
+            SearchTextArea::preferred_width(FIELD_FRAME, FIELD_STYLE, text_box(index), !text.is_empty(), extras)
+        };
+        let search_pref = field_pref(0, &search_text, 3);
+        let replace_pref = field_pref(1, &replace_text, 1);
         let left_pref = if self.replace_mode { search_pref.max(replace_pref) } else { search_pref };
         // `Splitter.doLayout`: the first size is never negative; the right side, 6 pixels in,
         // takes the rest.
@@ -752,16 +829,12 @@ impl Render for SearchBar {
         bar = bar.child(mode_button.on_click(cx.listener(|this, _, window, cx| {
             let replace = !this.replace_mode;
             this.set_mode(replace, window, cx);
-            if let Some(editor) = this.editor.upgrade() {
-                let delta = if replace { ROW } else { -ROW };
-                editor.update(cx, |editor, cx| editor.header_resized(px(delta), cx));
-            }
         })));
 
         // The fields (`SearchTextArea`), each clipped to its bounds as Swing clips a component's
         // painting.
-        let rows: &[(usize, f32)] = if self.replace_mode { &[(0, TOP), (1, TOP + ROW)] } else { &[(0, TOP)] };
-        for &(index, fy) in rows {
+        let places: &[(usize, f32)] = if self.replace_mode { &[(0, TOP), (1, TOP + row_heights[0])] } else { &[(0, TOP)] };
+        for &(index, fy) in places {
             let (field, text) = if index == 0 { (&self.search, &search_text) } else { (&self.replace, &replace_text) };
             let history = search_text_area::history_tooltip(index == 0, cx).install_on(
                 field_button(("history", index), "expui/inline/searchHistory.svg", false, &colors),
@@ -802,14 +875,20 @@ impl Render for SearchBar {
                 window,
                 cx,
             );
+            let break_field = field.clone();
+            let new_line = new_line.on_click(move |_, window, cx| {
+                break_field.update(cx, |field, cx| field.insert_break(cx));
+                TextField::focus(&break_field, window, cx);
+            });
             let mut area = SearchTextArea::new(
                 SharedString::from(format!("search-field-{index}")),
                 field.clone(),
                 FIELD_FRAME,
                 FIELD_STYLE,
                 history,
-                jolt_ui::unported::Unported::unported(new_line),
+                new_line,
             )
+            .rows(rows[index])
             .clear(clear);
             if index == 0 {
                 // `ToggleMatchCase` (FindBundle's `find.case.sensitive`, not the popup's
@@ -837,7 +916,7 @@ impl Render for SearchBar {
             // A press on the field outside its buttons puts the caret in it.
             let focus_field = field.clone();
             bar = bar.child(
-                placed(fx, fy, field_width, ROW)
+                placed(fx, fy, field_width, row_heights[index])
                     .overflow_hidden()
                     .id(("field-box", index))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| TextField::focus(&focus_field, window, cx))
@@ -927,7 +1006,8 @@ impl Render for SearchBar {
         // dimmed text.
         if self.replace_mode {
             let mut x = 0.;
-            let y = ROW + 2.;
+            // Below the find toolbar, which is as high as a field with one row, however many rows the fields have.
+            let y = SearchTextArea::height(FIELD_FRAME, FIELD_STYLE) + 2.;
             for (index, (text, button_width)) in replace_buttons.into_iter().enumerate() {
                 let text_w = text_width(text, small_size, window, cx);
                 let baseline = metrics.string_y(30);

@@ -21,10 +21,12 @@
 
 use std::ops::Range;
 
+use crate::scrollbar::{Axis, ScrollRange, Scrollbar};
 use gpui::{
-    App, Bounds, Context, CursorStyle, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render,
-    ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, size,
+    App, AppContext as _, Bounds, Context, CursorStyle, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, Font, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
+    Point, Render, ShapedLine, SharedString, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point,
+    px, size,
 };
 
 use crate::{ActiveTheme, FontMetrics, PerformAction};
@@ -205,6 +207,14 @@ pub fn describe_focused(window: &Window, cx: &App) -> Option<String> {
     })
 }
 
+/// The text as last painted.
+struct Layout {
+    bounds: Bounds<Pixels>,
+    /// Each line's first byte in the text, and its glyphs.
+    lines: Vec<(usize, ShapedLine)>,
+    line_height: Pixels,
+}
+
 pub struct TextField {
     text: String,
     /// Character indexes.
@@ -215,8 +225,19 @@ pub struct TextField {
     focus_handle: FocusHandle,
     scroll_x: Pixels,
     style: Option<TextFieldStyle>,
-    /// The text's bounds and shaped line at the last paint, for hit testing.
-    layout: Option<(Bounds<Pixels>, ShapedLine)>,
+    /// Holds several lines, as a `JTextArea` (see [`Self::set_multiline`]).
+    multiline: bool,
+    scroll_y: Pixels,
+    /// A text area's insets above and below its text, scrolled with it.
+    insets: (Pixels, Pixels),
+    /// A text area's scroll bars, vertical and horizontal (its owner places them).
+    bars: Option<[Entity<Scrollbar>; 2]>,
+    /// The caret moved: the next paint scrolls to it.
+    reveal: bool,
+    /// Where moves up and down keep to (`Caret.setMagicCaretPosition`).
+    magic_x: Option<Pixels>,
+    /// The text's bounds and shaped lines at the last paint, for hit testing.
+    layout: Option<Layout>,
     dragging: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -260,6 +281,12 @@ impl TextField {
             placeholder: SharedString::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll_x: px(0.),
+            multiline: false,
+            scroll_y: px(0.),
+            insets: (px(0.), px(0.)),
+            bars: None,
+            reveal: false,
+            magic_x: None,
             style: None,
             enabled: true,
             layout: None,
@@ -276,6 +303,71 @@ impl TextField {
         }
     }
 
+    /// Keeps line breaks and shows each line on its own, as a `JTextArea`.
+    pub fn set_multiline(&mut self, cx: &mut Context<Self>) {
+        self.multiline = true;
+        let bar = |axis: Axis, cx: &mut Context<Self>| {
+            let field = cx.weak_entity();
+            cx.new(move |_| {
+                Scrollbar::new(axis, false, move |offset, _, cx| {
+                    field
+                        .update(cx, |field, cx| {
+                            match axis {
+                                Axis::Vertical => field.scroll_y = offset,
+                                Axis::Horizontal => field.scroll_x = offset,
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                })
+            })
+        };
+        self.bars = Some([bar(Axis::Vertical, cx), bar(Axis::Horizontal, cx)]);
+    }
+
+    pub(crate) fn bars(&self) -> Option<[Entity<Scrollbar>; 2]> {
+        self.bars.clone()
+    }
+
+    pub(crate) fn set_insets(&mut self, insets: (Pixels, Pixels)) {
+        self.insets = insets;
+    }
+
+    /// How many lines the text has (`JTextArea.getLineCount`).
+    pub fn line_count(&self) -> usize {
+        if self.multiline { self.text.matches('\n').count() + 1 } else { 1 }
+    }
+
+    /// `DefaultEditorKit.InsertBreakAction`: a line break in place of the selection.
+    pub fn insert_break(&mut self, cx: &mut Context<Self>) {
+        let (start, end) = self.selection();
+        self.replace(start, end, "\n", cx);
+    }
+
+    /// The line around the character `index`: its first character and its end, before the line break.
+    fn line_at(&self, index: usize) -> (usize, usize) {
+        if !self.multiline {
+            return (0, self.len());
+        }
+        let chars: Vec<char> = self.text.chars().collect();
+        let start = chars[..index].iter().rposition(|ch| *ch == '\n').map_or(0, |at| at + 1);
+        let end = chars[index..].iter().position(|ch| *ch == '\n').map_or(chars.len(), |at| index + at);
+        (start, end)
+    }
+
+    /// `NextVisualPositionAction` up or down: to the next line, keeping to where the first such move started.
+    fn move_line(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let byte = self.byte(self.caret);
+        let Some(layout) = &self.layout else { return };
+        let line = layout.lines.iter().rposition(|(start, _)| *start <= byte).unwrap_or(0);
+        let x = self.magic_x.unwrap_or_else(|| layout.lines[line].1.x_for_index(byte - layout.lines[line].0));
+        let next = if down { line + 1 } else { line.wrapping_sub(1) };
+        let target = layout.lines.get(next).map(|(start, shaped)| start + shaped.closest_index_for_x(x));
+        let target = target.map_or(self.caret, |byte| self.text[..byte.min(self.text.len())].chars().count());
+        self.move_to(target, extend, cx);
+        self.magic_x = Some(x);
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -286,6 +378,7 @@ impl TextField {
         self.anchor = Some(0);
         self.caret = self.len();
         self.marked = None;
+        self.reveal = true;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
     }
@@ -377,7 +470,7 @@ impl TextField {
 
     fn replace(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
         // Line breaks are not part of a single-line field.
-        let text = text.replace(['\n', '\r'], " ");
+        let text = if self.multiline { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.replace(['\n', '\r'], " ") };
         let (start_byte, end_byte) = (self.byte(start), self.byte(end));
         if end > start {
             self.undo.push(Edit::Remove { offset: start, text: self.text[start_byte..end_byte].to_owned() });
@@ -398,13 +491,15 @@ impl TextField {
 
     /// The keys the owner handles itself: the field passes them on (as a key listener of the
     /// owner's takes them before the field's bindings in Swing), to the keymap's actions and the
-    /// owner's own bindings. Names as gpui writes them: "up", "down", "pageup".
+    /// owner's own bindings, while it has one line (`ScrollingUtil.isMultiline`). Names as gpui writes them: "up", "down", "pageup".
     pub fn claim_keys(&mut self, keys: &[&'static str]) {
         self.claimed.extend_from_slice(keys);
     }
 
     /// `DefaultCaret`: a move shows the caret and starts its blink over.
     fn show_caret(&mut self, cx: &mut Context<Self>) {
+        self.reveal = true;
+        self.magic_x = None;
         self.caret_visible = true;
         self.blink_epoch += 1;
         self.blinking = false;
@@ -440,7 +535,7 @@ impl TextField {
     /// A key of the field's input map (`TextField.focusInputMap`), as `DefaultEditorKit` and
     /// Aqua's actions do it.
     fn on_key(&mut self, key: &TextFieldKey, _: &mut Window, cx: &mut Context<Self>) {
-        if self.claimed.iter().any(|claimed| *claimed == key.key.as_ref()) {
+        if self.line_count() == 1 && self.claimed.iter().any(|claimed| *claimed == key.key.as_ref()) {
             cx.propagate();
             return;
         }
@@ -448,6 +543,7 @@ impl TextField {
         let (start, end) = self.selection();
         let has_selection = start != end;
         let len = self.len();
+        let (line_start, line_end) = self.line_at(self.caret);
         match key.action.as_ref() {
             // `NextVisualPositionAction`: a selection collapses to the side moved toward.
             "caret-backward" if has_selection => self.move_to(start, false, cx),
@@ -460,16 +556,22 @@ impl TextField {
             "caret-next-word" => self.move_to(next_word(&chars, self.caret), false, cx),
             "selection-previous-word" => self.move_to(previous_word(&chars, self.caret), true, cx),
             "selection-next-word" => self.move_to(next_word(&chars, self.caret), true, cx),
-            // One line: its start and end are the text's, as are a page up and down's.
-            "caret-begin-line" | "caret-begin" => self.move_to(0, false, cx),
-            "caret-end-line" | "caret-end" => self.move_to(len, false, cx),
+            // A text area's Up and Down (`TextArea.focusInputMap`).
+            _ if self.multiline && matches!(key.key.as_ref(), "up" | "down" | "shift-up" | "shift-down") => {
+                self.move_line(key.key.ends_with("down"), key.key.starts_with("shift"), cx);
+                return;
+            }
+            "caret-begin-line" => self.move_to(line_start, false, cx),
+            "caret-end-line" => self.move_to(line_end, false, cx),
+            "selection-begin-line" => self.move_to(line_start, true, cx),
+            "selection-end-line" => self.move_to(line_end, true, cx),
+            "caret-begin" => self.move_to(0, false, cx),
+            "caret-end" => self.move_to(len, false, cx),
             // Aqua's page moves in one line: none, and with Shift a selection to the start,
             // either way (`VerticalPageAction` finds the start for a point a page off the line).
             "aqua-page-up" | "aqua-page-down" => {}
-            "selection-begin-line" | "selection-begin" | "selection-page-up" | "selection-page-down" | "selection-page-left" => {
-                self.move_to(0, true, cx)
-            }
-            "selection-end-line" | "selection-end" | "selection-page-right" => self.move_to(len, true, cx),
+            "selection-begin" | "selection-page-up" | "selection-page-down" | "selection-page-left" => self.move_to(0, true, cx),
+            "selection-end" | "selection-page-right" => self.move_to(len, true, cx),
             "select-all" => self.select_all(cx),
             "unselect" => self.move_to(self.caret, false, cx),
             "copy-to-clipboard" | "cut-to-clipboard" if has_selection => {
@@ -569,6 +671,7 @@ impl TextField {
         let len = chars.len();
         let (start, end) = self.selection();
         let has_selection = start != end;
+        let (line_start, line_end) = self.line_at(self.caret);
         let next_word = |from: usize| crate::words::next_word_end(len, at, from).unwrap_or(len);
         let previous_word = |from: usize| crate::words::previous_word_start(at, from);
         match action.id.as_ref() {
@@ -576,11 +679,20 @@ impl TextField {
             "EditorNextWordWithSelection" => self.move_to(next_word(self.caret), true, cx),
             "EditorPreviousWord" => self.move_to(previous_word(self.caret), false, cx),
             "EditorPreviousWordWithSelection" => self.move_to(previous_word(self.caret), true, cx),
-            "EditorLineStart" | "EditorTextStart" => self.move_to(0, false, cx),
-            "EditorLineStartWithSelection" | "EditorTextStartWithSelection" => self.move_to(0, true, cx),
-            "EditorLineEnd" | "EditorTextEnd" => self.move_to(len, false, cx),
-            "EditorLineEndWithSelection" | "EditorTextEndWithSelection" => self.move_to(len, true, cx),
-            "$SelectAll" | "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => self.select_all(cx),
+            id @ ("EditorUp" | "EditorDown" | "EditorUpWithSelection" | "EditorDownWithSelection") if self.line_count() > 1 => {
+                self.move_line(id.starts_with("EditorDown"), id.ends_with("Selection"), cx);
+                return;
+            }
+            "EditorLineStart" => self.move_to(line_start, false, cx),
+            "EditorLineStartWithSelection" => self.move_to(line_start, true, cx),
+            "EditorLineEnd" => self.move_to(line_end, false, cx),
+            "EditorLineEndWithSelection" => self.move_to(line_end, true, cx),
+            "EditorTextStart" => self.move_to(0, false, cx),
+            "EditorTextStartWithSelection" => self.move_to(0, true, cx),
+            "EditorTextEnd" => self.move_to(len, false, cx),
+            "EditorTextEndWithSelection" => self.move_to(len, true, cx),
+            "$SelectAll" => self.select_all(cx),
+            "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => self.select_range(line_start, line_end, cx),
             "EditorBackSpace" | "EditorHungryBackSpace" if has_selection => self.replace(start, end, "", cx),
             "EditorBackSpace" | "EditorHungryBackSpace" => {
                 if self.caret > 0 {
@@ -600,12 +712,15 @@ impl TextField {
                     self.replace(self.caret, to, "", cx);
                 }
             }
-            // The line, its start or its end: the field's text holds one line.
-            "EditorDeleteLine" if len > 0 => self.replace(0, len, "", cx),
-            "EditorDeleteToLineStart" if self.caret > 0 => self.replace(0, self.caret, "", cx),
-            "EditorDeleteToLineEnd" if self.caret < len => self.replace(self.caret, len, "", cx),
+            // The line with its line break, its start or its end.
+            "EditorDeleteLine" if len > 0 => {
+                let from = if line_end == len { line_start.saturating_sub(1) } else { line_start };
+                self.replace(from, (line_end + 1).min(len), "", cx)
+            }
+            "EditorDeleteToLineStart" if self.caret > line_start => self.replace(line_start, self.caret, "", cx),
+            "EditorDeleteToLineEnd" if self.caret < line_end => self.replace(self.caret, line_end, "", cx),
             "EditorCutLineEnd" | "EditorCutLineBackward" => {
-                let (from, to) = if action.id.as_ref() == "EditorCutLineEnd" { (self.caret, len) } else { (0, self.caret) };
+                let (from, to) = if action.id.as_ref() == "EditorCutLineEnd" { (self.caret, line_end) } else { (line_start, self.caret) };
                 if to > from {
                     crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
                     self.replace(from, to, "", cx);
@@ -636,7 +751,7 @@ impl TextField {
             }
             // Without a selection the editor's copy and cut take the caret's line.
             "$Copy" | "$Cut" => {
-                let (from, to) = if has_selection { (start, end) } else { (0, len) };
+                let (from, to) = if has_selection { (start, end) } else { (line_start, (line_end + 1).min(len)) };
                 if to > from {
                     crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
                     if action.id.as_ref() == "$Cut" {
@@ -660,8 +775,10 @@ impl TextField {
     }
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
-        let Some((bounds, shaped)) = &self.layout else { return self.caret };
-        let byte = shaped.closest_index_for_x(position.x - bounds.origin.x + self.scroll_x);
+        let Some(layout) = &self.layout else { return self.caret };
+        let row = ((position.y - layout.bounds.origin.y - self.insets.0 + self.scroll_y) / layout.line_height).floor().max(0.) as usize;
+        let (start, shaped) = &layout.lines[row.min(layout.lines.len() - 1)];
+        let byte = start + shaped.closest_index_for_x(position.x - layout.bounds.origin.x + self.scroll_x);
         self.text[..byte.min(self.text.len())].chars().count()
     }
 
@@ -679,8 +796,9 @@ impl TextField {
                 self.show_caret(cx);
             }
             count if count >= 3 => {
-                self.anchor = Some(0);
-                self.caret = self.len();
+                let (start, end) = self.line_at(index);
+                self.anchor = Some(start);
+                self.caret = end;
                 self.show_caret(cx);
             }
             _ => {
@@ -726,6 +844,9 @@ impl Render for TextField {
         let (start, end) = self.selection();
         let (start_byte, end_byte, caret_byte) = (self.byte(start), self.byte(end), self.byte(self.caret));
         let scroll_x = self.scroll_x;
+        let (top_inset, bottom_inset) = self.insets;
+        let ranges = self.bars.as_ref().map(|bars| [bars[0].read(cx).range(), bars[1].read(cx).range()]);
+        let (multiline, scroll_y, reveal) = (self.multiline, self.scroll_y, std::mem::take(&mut self.reveal));
         let align_right = self.align_right;
         let empty_text = self.empty_text;
         let fixed_baseline = self.baseline;
@@ -759,6 +880,16 @@ impl Render for TextField {
                         .on_action(cx.listener(Self::perform))
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                         .on_mouse_move(cx.listener(Self::on_mouse_move))
+                        .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                            let row = this.layout.as_ref().map_or(px(16.), |layout| layout.line_height);
+                            if this.multiline {
+                                let delta = event.delta.pixel_delta(row);
+                                this.scroll_y -= delta.y;
+                                this.scroll_x -= delta.x;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
                         .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
                 })
                 .child(
@@ -797,18 +928,26 @@ impl Render for TextField {
                                 strikethrough: None,
                             };
                             // Text being composed is underlined (the input method's highlight).
-                            let runs = match marked.filter(|_| !text.is_empty()) {
-                                Some((start, end)) if start < end && end <= shown.len() => vec![
-                                    run(start, None),
-                                    run(end - start, Some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false })),
-                                    run(shown.len() - end, None),
-                                ]
-                                .into_iter()
-                                .filter(|run| run.len > 0)
-                                .collect(),
-                                _ => vec![run(shown.len(), None)],
-                            };
-                            let shaped = window.text_system().shape_line(shown.into(), style.font_size, &runs, None);
+                            let marked = marked.filter(|_| !text.is_empty());
+                            let mut lines = Vec::new();
+                            let mut line_start = 0;
+                            let parts: Vec<&str> = if multiline { shown.split('\n').collect() } else { vec![&shown] };
+                            for part in parts {
+                                let clamp = |byte: usize| byte.clamp(line_start, line_start + part.len()) - line_start;
+                                let (from, to) = marked.map_or((0, 0), |(from, to)| (clamp(from), clamp(to)));
+                                let underline = UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false };
+                                let runs = if from < to {
+                                    vec![run(from, None), run(to - from, Some(underline)), run(part.len() - to, None)]
+                                } else {
+                                    vec![run(part.len(), None)]
+                                };
+                                let runs: Vec<_> = runs.into_iter().filter(|run| run.len > 0 || part.is_empty()).collect();
+                                let shaped = window.text_system().shape_line(part.to_owned().into(), style.font_size, &runs, None);
+                                lines.push((line_start, shaped));
+                                line_start += part.len() + 1;
+                            }
+                            let widest = lines.iter().map(|(_, shaped)| shaped.width).fold(px(0.), Pixels::max);
+                            let caret_line = lines.iter().rposition(|(start, _)| *start <= caret_byte).unwrap_or(0);
                             let height = f32::from(bounds.size.height) as i32;
                             let baseline = match fixed_baseline {
                                 Some(baseline) => baseline,
@@ -820,27 +959,58 @@ impl Render for TextField {
                             // less the rounded ascent, not the glyphs' exact one.
                             let line_top = bounds.origin.y + px((baseline - metrics.ascent) as f32);
                             // Right-aligned text ends a caret's width before the edge.
-                            let align = if align_right { (bounds.size.width - shaped.width - px(1.)).max(px(0.)) } else { px(0.) };
+                            let align = if align_right { (bounds.size.width - widest - px(1.)).max(px(0.)) } else { px(0.) };
                             // The view scrolls to keep the caret, a pixel wide, in it
                             // (`JTextField.scrollRectToVisible` through its visibility model), and no
                             // further than the text needs.
-                            let caret_x = if text.is_empty() { px(0.) } else { shaped.x_for_index(caret_byte) };
+                            let (caret_start, caret_shaped) = &lines[caret_line];
+                            let caret_x = if text.is_empty() { px(0.) } else { caret_shaped.x_for_index(caret_byte - caret_start) };
                             let room = bounds.size.width - px(1.);
-                            let mut scroll_x = scroll_x.min((shaped.width + px(1.) - bounds.size.width).max(px(0.)));
-                            if caret_x - scroll_x > room {
+                            let mut scroll_x = scroll_x.min((widest + px(1.) - bounds.size.width).max(px(0.)));
+                            if multiline && !reveal {
+                                scroll_x = scroll_x.max(px(0.));
+                            } else if caret_x - scroll_x > room {
                                 scroll_x = caret_x - room;
                             } else if caret_x < scroll_x {
                                 scroll_x = caret_x;
                             }
                             let x = bounds.origin.x + align - scroll_x;
+                            // The rows below each other, `JTextArea.getRowHeight` apart, scrolled to the caret's after
+                            // it moved.
+                            let row_height = px(metrics.height as f32);
+                            let mut scroll_y = scroll_y;
+                            if reveal {
+                                let row = top_inset + row_height * caret_line as f32;
+                                scroll_y = scroll_y.min(row).max(row + row_height - bounds.size.height);
+                            }
+                            let content = top_inset + row_height * lines.len() as f32 + bottom_inset;
+                            let last = (content - bounds.size.height).max(px(0.));
+                            let scroll_y = if lines.len() > 1 { scroll_y.clamp(px(0.), last) } else { px(0.) };
+                            let (top, line_top) = (top + top_inset - scroll_y, line_top + top_inset - scroll_y);
+                            if let Some([vertical, horizontal]) = &ranges {
+                                vertical.set(ScrollRange { content, viewport: bounds.size.height, offset: scroll_y });
+                                horizontal.set(ScrollRange { content: widest + px(1.), viewport: bounds.size.width, offset: scroll_x });
+                            }
                             if focused && start_byte != end_byte && !text.is_empty() {
                                 // `FieldView.modelToView`: the line's rectangle, as tall as the font
                                 // (`FontMetrics.getHeight`, with its leading).
-                                let (x0, x1) = (shaped.x_for_index(start_byte), shaped.x_for_index(end_byte));
-                                window.paint_quad(fill(
-                                    Bounds::new(point(x + x0, line_top), size(x1 - x0, px(metrics.height as f32))),
-                                    style.selection,
-                                ));
+                                for (row, (start, shaped)) in lines.iter().enumerate() {
+                                    let line_end = start + shaped.len();
+                                    if end_byte < *start || start_byte > line_end {
+                                        continue;
+                                    }
+                                    let x0 = shaped.x_for_index(start_byte.max(*start) - start);
+                                    // A line whose break is selected too is filled to the right edge.
+                                    let x1 = if end_byte > line_end {
+                                        (bounds.origin.x + bounds.size.width - x).max(x0)
+                                    } else {
+                                        shaped.x_for_index(end_byte - start)
+                                    };
+                                    window.paint_quad(fill(
+                                        Bounds::new(point(x + x0, line_top + row_height * row as f32), size(x1 - x0, row_height)),
+                                        style.selection,
+                                    ));
+                                }
                             }
                             if empty_text && text.is_empty() && !style.top_aligned {
                                 // Darcula's margin (2) less the colored component's ipad (1) on each
@@ -856,28 +1026,35 @@ impl Render for TextField {
                                     size(bounds.size.width + px(2. * IPAD_X), bounds.size.height),
                                 );
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                    shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                    lines[0].1.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                                 });
                             } else if show_placeholder && style.top_aligned {
                                 // A text area's empty text (`StatusText`) is a colored component's,
                                 // its text border a pixel below the first line's top.
-                                shaped.paint(point(x, top + px(1.)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                lines[0].1.paint(point(x, top + px(1.)), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
                             } else {
-                                shaped.paint(point(x, top), metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                for (row, (_, shaped)) in lines.iter().enumerate() {
+                                    let origin = point(x, top + row_height * row as f32);
+                                    shaped.paint(origin, metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                                }
                             }
                             if focused && caret_visible {
                                 // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
                                 // as the font (`FontMetrics.getHeight`), a pixel wide.
                                 window.paint_quad(fill(
-                                    Bounds::new(point(x + caret_x, line_top), size(px(1.), px(metrics.height as f32))),
+                                    Bounds::new(
+                                        point(x + caret_x, line_top + row_height * caret_line as f32),
+                                        size(px(1.), px(metrics.height as f32)),
+                                    ),
                                     style.caret,
                                 ));
                             }
                             let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
-                            let layout = if text.is_empty() { None } else { Some((text_bounds, shaped)) };
+                            let layout = (!text.is_empty()).then_some(Layout { bounds: text_bounds, lines, line_height: row_height });
                             entity.update(cx, |this, _| {
                                 this.layout = layout;
                                 this.scroll_x = scroll_x;
+                                this.scroll_y = scroll_y;
                             });
                         },
                     )
@@ -950,10 +1127,16 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (_, shaped) = self.layout.as_ref()?;
+        let layout = self.layout.as_ref()?;
         let byte = self.byte(utf16_to_char(&self.text, range.start));
-        let x = element_bounds.origin.x + shaped.x_for_index(byte) - self.scroll_x;
-        Some(Bounds::new(point(x, element_bounds.origin.y), size(px(1.), element_bounds.size.height)))
+        let row = layout.lines.iter().rposition(|(start, _)| *start <= byte)?;
+        let (start, shaped) = &layout.lines[row];
+        let x = element_bounds.origin.x + shaped.x_for_index(byte - start) - self.scroll_x;
+        if layout.lines.len() == 1 {
+            return Some(Bounds::new(point(x, element_bounds.origin.y), size(px(1.), element_bounds.size.height)));
+        }
+        let y = element_bounds.origin.y + self.insets.0 + layout.line_height * row as f32 - self.scroll_y;
+        Some(Bounds::new(point(x, y), size(px(1.), layout.line_height)))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {

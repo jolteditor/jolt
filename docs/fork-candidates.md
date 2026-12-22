@@ -939,3 +939,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   up. `Below` mirrors it correctly.
 - **Jolt:** `balloon::place` (`position_change_shift`).
 - **Fork:** move the target to the line's other edge.
+
+### Search fields keep room for scroll bars that take none
+
+- **IntelliJ:** `JBScrollPane.Layout.preferredLayoutSize` adds a needed bar's thickness even when the bar lies
+  over the content (macOS's overlay style), so a search field with a long line has 14 empty pixels below its
+  text, and one with more than three lines 14 at its right.
+- **Jolt:** `jolt_ui::search_text_area::Rows`.
+- **Fork:** add the room only for bars that take it.

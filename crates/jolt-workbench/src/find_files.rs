@@ -504,6 +504,19 @@ fn replace_selected_text(selected: usize) -> String {
     if selected < 2 { "Replace".to_owned() } else { format!("Replace {selected} Occurrences") }
 }
 
+/// `myNavigationHintLabel`: how to move through the results while the text to find has several lines, as Up and Down then
+/// move its caret.
+fn navigation_hint_text(text: &str, cx: &gpui::App) -> Option<String> {
+    if !text.contains('\n') {
+        return None;
+    }
+    let shortcut = |id| jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
+    let (next, previous) = (shortcut("FindNext")?, shortcut("FindPrevious")?);
+    let key = "label.use.0.and.1.to.select.usages";
+    jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[next.as_ref(), previous.as_ref()], cx)
+        .map(|text| text.to_string())
+}
+
 /// `myOKHintLabel`: `KeymapUtil.getKeystrokeText(ENTER_WITH_MODIFIERS)`, Enter with Command on
 /// macOS (`MacKeymapUtil`'s symbols), with Control elsewhere.
 fn ok_hint_text() -> String {
@@ -821,12 +834,14 @@ impl FindFiles {
         .detach();
         let replacement = cx.new(|cx| {
             let mut field = TextField::new(cx);
+            field.set_multiline(cx);
             // The results move on Up and Down.
             field.claim_keys(&["up", "down"]);
             field
         });
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx);
+            field.set_multiline(cx);
             field.claim_keys(&["up", "down"]);
             field
         });
@@ -846,14 +861,6 @@ impl FindFiles {
         // (`initByModel`): `LangFindSettingsImpl`'s masks for IntelliJ IDEA's primary language.
         let masks: Vec<gpui::SharedString> = RECENT_FILE_MASKS.iter().rev().map(|mask| (*mask).into()).collect();
         let mask = cx.new(|cx| jolt_ui::combo_box::ComboBox::editable(masks, RECENT_FILE_MASKS[RECENT_FILE_MASKS.len() - 1], cx));
-        // The shared single-line field can also show a multiline selection as a
-        // literal regex. Keep Windows and Unix line breaks interchangeable.
-        let multiline = query.contains(['\n', '\r']);
-        let query = if multiline {
-            query.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(regex::escape).collect::<Vec<_>>().join(r"\r?\n")
-        } else {
-            query
-        };
         field.update(cx, |f, cx| f.set_text(&query, cx));
         mask.update(cx, |combo, cx| combo.set_enabled(false, cx));
         cx.subscribe(&field, |this, _, _, cx| this.search(cx)).detach();
@@ -903,7 +910,7 @@ impl FindFiles {
             field,
             mask,
             mask_on: false,
-            options: SearchOptions { regex: multiline, ..Default::default() },
+            options: SearchOptions::default(),
             filter_button: Default::default(),
             pinned: false,
             new_tab: false,
@@ -1760,6 +1767,11 @@ impl FindFiles {
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         match action.id.as_ref() {
             "EditorEscape" => cx.emit(FindEvent::Close),
+            // `SearchTextArea.getNewLineKeystroke`.
+            "EditorCompleteStatement" => {
+                let field = if self.replacement.read(cx).is_focused(window) { &self.replacement } else { &self.field };
+                field.update(cx, |field, cx| field.insert_break(cx));
+            }
             // `MyEnterAction`: in the replace state, the Replace button.
             "EditorEnter" if self.replace => self.replace_selected(window, cx),
             "EditorTab" if self.replace => TextField::focus(&self.replacement, window, cx),
@@ -1813,6 +1825,22 @@ impl FindFiles {
         );
     }
 
+    /// A text area's rows, in a viewport `viewport` wide.
+    fn text_rows(
+        field: &TextField,
+        style: jolt_ui::search_text_area::Style,
+        viewport: f32,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> jolt_ui::search_text_area::Rows {
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
+        let line = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).height as f32;
+        let widest = field.text().split('\n').map(width).fold(0., f32::max);
+        jolt_ui::search_text_area::Rows::new(field, style, line, widest, viewport, cx)
+    }
+
     /// `mySearchTextArea` (index 0) or `myReplaceTextArea` (1), in the border
     /// `configureTextAreaComponent` gives them (5, 3): the history button, the clear and new line
     /// buttons, then the extra actions (`setExtraActions`): Match case, Words and Regex for the
@@ -1823,6 +1851,7 @@ impl FindFiles {
         selected: gpui::Hsla,
         (selected_hovered, selected_pressed): (gpui::Hsla, gpui::Hsla),
         fg: gpui::Hsla,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> jolt_ui::search_text_area::SearchTextArea {
         use jolt_ui::search_text_area::{FieldBorder, SearchTextArea, Style};
@@ -1834,15 +1863,21 @@ impl FindFiles {
                 let field = if index == 0 { this.field.clone() } else { this.replacement.clone() };
                 jolt_editor::FindHistory::show(this, |a| &mut a.history, index, field, window, cx);
             }));
-        // `NewLineAction`: multiline search isn't ported.
+        let break_field = editor.clone();
         let new_line = ActionButton::new(("find-new-line", index), "expui/inline/newLine.svg")
             .help(jolt_ui::search_text_area::new_line_tooltip(cx))
-            .unported();
+            .on_click(move |_, window, cx| {
+                break_field.update(cx, |field, cx| field.insert_break(cx));
+                TextField::focus(&break_field, window, cx);
+            });
         // `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the
         // clear button's room.
         let style = Style { islands: false, border: FieldBorder::SearchArea, reserve_clear: true };
         let clear = (!editor.read(cx).text().is_empty())
             .then(|| SearchTextArea::clear_button(if index == 0 { "find-clear" } else { "replace-clear" }, editor.clone()));
+        let width = f32::from(window.viewport_size().width) - 2. - 2. * TEXT_AREA_WRAPPER.1;
+        let viewport = SearchTextArea::viewport_width(frame, style, width, clear.is_some(), if index == 0 { 3 } else { 1 });
+        let rows = Self::text_rows(editor.read(cx), style, viewport, window, cx);
         let mut area = SearchTextArea::new(
             if index == 0 { "find-field" } else { "replace-field" },
             editor,
@@ -1851,6 +1886,7 @@ impl FindFiles {
             SearchTextArea::button(history),
             SearchTextArea::button(new_line),
         )
+        .rows(rows)
         .clear(clear);
         let options: &[(&str, &str, fn(&mut SearchOptions) -> &mut bool)] = if index == 0 {
             &[
@@ -2356,7 +2392,11 @@ impl FindFiles {
         let search_width =
             jolt_ui::search_text_area::SearchTextArea::preferred_width(frame, style, SEARCH_COLUMNS * width("m", &font), false, 3)
                 + 2. * wrap_x;
-        let search_height = 2. * wrap_y + jolt_ui::search_text_area::SearchTextArea::height(frame, style);
+        let area_height = |field: &Entity<TextField>| {
+            // Its viewport isn't laid out yet.
+            let rows = Self::text_rows(field.read(cx), style, f32::MAX, window, cx);
+            2. * wrap_y + jolt_ui::search_text_area::SearchTextArea::height_with_rows(frame, style, rows)
+        };
         let scopes = scopes_insets(cx);
         let cards = (DIRECTORY_COMBO_WIDTH + FIXED_SIZE_BUTTON + RECURSIVE_TOOLBAR)
             .max(SCOPE_COMBO_WIDTH)
@@ -2383,8 +2423,8 @@ impl FindFiles {
             header_width.max(search_width).max(scopes_width).max(bottom_width),
             // The replace area's wrapper, the area hidden in the find state.
             header_height
-                + search_height
-                + if self.replace { search_height } else { 2. * wrap_y }
+                + area_height(&self.field)
+                + if self.replace { area_height(&self.replacement) } else { 2. * wrap_y }
                 + scopes_height
                 + results
                 + bottom_height,
@@ -2524,8 +2564,8 @@ impl Render for FindFiles {
         let selected_hovered = theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9);
         let selected_pressed = theme.color_or("SearchOption.selectedPressedBackground", 0x2F5EB9);
         let fg = theme.color_or("Label.foreground", 0xD1D3D9);
-        let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, cx);
-        let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, cx));
+        let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, window, cx);
+        let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, window, cx));
         let has_hits = !self.hits.is_empty() && !self.first_pass();
         // `getValidationInfo`: something to search for, a regular expression that reads as one and
         // doesn't match the empty string, and a replacement that isn't malformed.
@@ -2634,6 +2674,21 @@ impl Render for FindFiles {
                     }
                 }),
             ))
+            .children(navigation_hint_text(self.field.read(cx).text(), cx).map(|hint| {
+                // A label in the small font (`JBUI.Fonts.smallFont`, `UIUtil.getFontSize`).
+                let size = (theme.ui_font_size - px(2.)).max(px(11.));
+                let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+                let top = px(offset(metrics.height as f32)) + metrics.top_for_baseline(metrics.label_baseline(0, metrics.height));
+                div()
+                    .flex_none()
+                    .self_start()
+                    .ml(px(gap))
+                    .mt(top)
+                    .text_size(size)
+                    .line_height(metrics.line_height())
+                    .text_color(disabled)
+                    .child(hint)
+            }))
             .child(div().flex_1())
             .child(
                 div().flex_none().self_start().mt(hint_top).line_height(metrics.line_height()).text_color(disabled).child(ok_hint_text()),

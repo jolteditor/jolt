@@ -8,6 +8,7 @@
 //! in a grid (`setExtraActions`).
 
 use crate::action_button::ActionButton;
+use crate::scrollbar;
 use crate::text_field::TextField;
 use gpui::{
     AnyElement, App, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
@@ -22,10 +23,10 @@ const ICONS_RIGHT: f32 = 8.;
 /// The extra actions' grid: `GridLayout(1, n, 4, 0)` in `emptyRight(2)`.
 const EXTRA_GAP: f32 = 4.;
 const EXTRA_RIGHT: f32 = 2.;
-/// The text pane's border (`EMPTY_SCROLL_BORDER`: `empty(2, 0, 2, 2)`), and a text area's line.
+/// The text pane's border (`EMPTY_SCROLL_BORDER`: `empty(2, 0, 2, 2)`).
 const SCROLL_TOP: f32 = 2.;
 const SCROLL_RIGHT: f32 = 2.;
-const TEXT_HEIGHT: f32 = 18.;
+const SCROLL_BOTTOM: f32 = 2.;
 
 /// `SearchReplaceComponent.SEARCH_FIELD_EMPTY_INSETS`: around the find bar's ring.
 const SEARCH_FIELD_EMPTY_INSETS: f32 = 3.;
@@ -63,6 +64,41 @@ pub struct Style {
     pub reserve_clear: bool,
 }
 
+/// The rows a field shows, and the scroll bars it needs.
+#[derive(Clone, Copy, Default)]
+pub struct Rows {
+    pub height: f32,
+    /// The text area's insets above and below the rows.
+    insets: (f32, f32),
+    vertical_bar: bool,
+    horizontal_bar: bool,
+}
+
+impl Rows {
+    /// `field`'s rows, each `line_height`, its widest line `text` wide in a viewport `viewport` wide.
+    ///
+    /// `JBScrollPane.Layout.preferredLayoutSize` makes room for a bar once the text is larger than the viewport
+    /// (`tracksViewportWidth`), though an overlay bar takes none in the layout.
+    pub fn new(field: &TextField, style: Style, line_height: f32, text: f32, viewport: f32, cx: &App) -> Self {
+        /// `ide.find.max.rows`.
+        const MAX_ROWS: usize = 3;
+        let lines = field.line_count();
+        // The text area's border.
+        let insets = if cfg!(target_os = "macos") {
+            if style.islands { (1., 0.) } else { (3., 2.) }
+        } else {
+            let dark = crate::ActiveTheme::theme(cx).is_dark();
+            (if line_height <= 16. { 2. } else { 1. }, if lines > 1 { 2. } else { f32::from(u8::from(dark)) })
+        };
+        Self { height: lines.min(MAX_ROWS) as f32 * line_height, insets, vertical_bar: lines > MAX_ROWS, horizontal_bar: text > viewport }
+    }
+
+    /// The room a vertical bar adds to the field's preferred width.
+    pub fn bar_width(&self) -> f32 {
+        if self.vertical_bar { f32::from(scrollbar::THICKNESS) } else { 0. }
+    }
+}
+
 #[derive(IntoElement)]
 pub struct SearchTextArea {
     id: SharedString,
@@ -74,6 +110,7 @@ pub struct SearchTextArea {
     new_line: AnyElement,
     extras: Vec<AnyElement>,
     background: Option<Hsla>,
+    rows: Rows,
 }
 
 impl SearchTextArea {
@@ -97,6 +134,7 @@ impl SearchTextArea {
             new_line: new_line.into_any_element(),
             extras: Vec::new(),
             background: None,
+            rows: Rows::default(),
         }
     }
 
@@ -109,6 +147,12 @@ impl SearchTextArea {
     /// An extra action after the icons (`setExtraActions`).
     pub fn extra(mut self, button: impl IntoElement) -> Self {
         self.extras.push(button.into_any_element());
+        self
+    }
+
+    /// The rows shown.
+    pub fn rows(mut self, rows: Rows) -> Self {
+        self.rows = rows;
         self
     }
 
@@ -130,10 +174,21 @@ impl SearchTextArea {
         })
     }
 
-    /// The field's height: a button in the icons' insets, in the border.
+    /// The field's height with one row: a button in the icons' insets, in the border.
     pub fn height(frame: Frame, style: Style) -> f32 {
+        Self::height_with_rows(frame, style, Rows::default())
+    }
+
+    /// The field's height: the higher of the icons and the text pane showing `rows`, in the border.
+    pub fn height_with_rows(frame: Frame, style: Style, rows: Rows) -> f32 {
         let (top, bottom) = Self::icons_border(style);
-        frame.top + (top + BUTTON + bottom) + frame.bottom
+        let pane = SCROLL_TOP
+            + rows.insets.0
+            + rows.height
+            + rows.insets.1
+            + SCROLL_BOTTOM
+            + if rows.horizontal_bar { f32::from(scrollbar::THICKNESS) } else { 0. };
+        frame.top + (top + BUTTON + bottom).max(pane) + frame.bottom
     }
 
     /// `createHistoryButtonBorder` in the New UI: `empty(1, 3, 1, 8)` with islands, else
@@ -148,11 +203,6 @@ impl SearchTextArea {
         if style.islands { (1., 1.) } else { (2., 2.) }
     }
 
-    /// The text area's top inset: 1 with islands, else 3 (`myTextArea`'s border).
-    fn text_inset(style: Style) -> f32 {
-        if style.islands { 1. } else { 3. }
-    }
-
     /// The width the icons and extra actions take at the right.
     pub fn icons_width(style: Style, clear: bool, extras: usize) -> f32 {
         let clear = if clear || style.reserve_clear { BUTTON } else { 0. };
@@ -164,6 +214,11 @@ impl SearchTextArea {
     /// the text pane holding `text` pixels of text, and the icons, 3 between each.
     pub fn preferred_width(frame: Frame, style: Style, text: f32, clear: bool, extras: usize) -> f32 {
         Self::text_x(frame, style) + text + SCROLL_RIGHT + GAP + Self::icons_width(style, clear, extras) + frame.right
+    }
+
+    /// The width of the text's viewport in a field `width` wide.
+    pub fn viewport_width(frame: Frame, style: Style, width: f32, clear: bool, extras: usize) -> f32 {
+        width - Self::preferred_width(frame, style, 0., clear, extras)
     }
 
     /// Where the text starts from the field's left.
@@ -235,11 +290,32 @@ impl RenderOnce for SearchTextArea {
             extras = extras.child(extra);
         }
         let clear_slot = (self.clear.is_some() || style.reserve_clear).then(|| div().w(px(BUTTON)).h(px(BUTTON)).children(self.clear));
+        // The scroll pane: an opaque bar takes its room from the viewport, an overlay one lies over it.
+        self.editor.update(cx, |field, _| field.set_insets((px(self.rows.insets.0), px(self.rows.insets.1))));
+        let mut pane = div().relative().size_full();
+        let mut viewport = div().absolute().top_0().left_0().right_0().bottom_0();
+        if let Some([vertical, horizontal]) = self.editor.read(cx).bars() {
+            let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
+            if legacy && self.rows.vertical_bar {
+                viewport = viewport.right(scrollbar::THICKNESS);
+            }
+            if legacy && self.rows.horizontal_bar {
+                viewport = viewport.bottom(scrollbar::THICKNESS);
+            }
+            pane = pane
+                .child(viewport.child(self.editor.clone()))
+                .when(self.rows.vertical_bar, |pane| pane.child(scrollbar::overlay(&vertical, scrollbar::Axis::Vertical, false)))
+                .when(self.rows.horizontal_bar, |pane| {
+                    pane.child(scrollbar::overlay(&horizontal, scrollbar::Axis::Horizontal, self.rows.vertical_bar))
+                });
+        } else {
+            pane = pane.child(viewport.child(self.editor.clone()));
+        }
         div()
             .id(self.id.clone())
             .relative()
             .w_full()
-            .h(px(SearchTextArea::height(frame, style)))
+            .h(px(SearchTextArea::height_with_rows(frame, style, self.rows)))
             .when_some(self.background, |d, bg| d.bg(bg))
             .child(ring)
             .child(div().absolute().left(px(frame.left + history_left)).top(px(frame.top + history_top)).child(self.history))
@@ -248,9 +324,9 @@ impl RenderOnce for SearchTextArea {
                     .absolute()
                     .left(px(text_x))
                     .right(px(frame.right + icons_width + GAP + SCROLL_RIGHT))
-                    .top(px(frame.top + SCROLL_TOP + SearchTextArea::text_inset(style)))
-                    .h(px(TEXT_HEIGHT))
-                    .child(self.editor.clone()),
+                    .top(px(frame.top + SCROLL_TOP))
+                    .bottom(px(frame.bottom + SCROLL_BOTTOM))
+                    .child(pane),
             )
             .child(
                 div()

@@ -448,12 +448,16 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - More popup: Add Selection for Next Occurrence (⌃G), Unselect Occurrence (⌃⇧G), Select All
     Occurrences (⌃⌘G, ⌥Enter), Scroll to Results During Typing.
   - Past the last match a hint says so, and the next step goes on from the other end.
+  - Several lines in the fields: the New Line button and ⇧⌘Enter, up to three rows, then a scroll bar;
+    a longer line gets one too. Up and Down then move the caret. Find takes a selection of several lines.
+  - A match over several lines is outlined as one shape. ⌘Enter goes from the search field to the editor.
 - **Checked:** the balloon's size and place, the disabled buttons, the filter popup, the frames of
   matches in a selection, the strikeout and the stripe marks (Islands Dark). The More popup and the
   hint above and below, by the windows' contents only (the screen was locked). Replace in a selection,
-  Include, Replace Error and the More popup's actions in Jolt only.
+  Include, Replace Error and the More popup's actions in Jolt only. The fields' size with one to four
+  lines, a long line and in the replace mode; the keys in them and dragging their bars in Jolt only.
 - **Missing:**
-  - The new line button and More's Open Results in Find Window do nothing; Find with several lines selected keeps the last text.
+  - More's Open Results in Find Window does nothing.
   - The filter and More buttons don't stay highlighted while their popups are open.
   - Scroll to Results During Typing isn't saved between sessions.
   - Undoing a Replace All forgets the exclusions between its matches.
@@ -698,6 +702,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     for a malformed one. A bad pattern and an empty match. The error alerts in Jolt only.
   - The same names, a long name, the context menu, and the Copy popup for one and two files. The menu's
     and the popup's shadows on screen not checked.
+  - Several lines and a long line in the search field: its size, the results, and the hint naming Find
+    Next's and Previous's keys. The replace field's in Jolt only.
   - The filter button: its tooltip, popup, icon with the dot, and Nothing found's options. The
     matches themselves in Jolt only (the reference has no lexer for Rust).
 - **Differs:**
@@ -724,7 +730,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The module and scope lists near the screen's edge: not moved to fit.
   - Recent directories and searches are shared by all projects and forgotten on quit.
   - The Directory combo box's list is drawn inside its window, so a wide one moves left to fit.
-  - The File mask and Open results in new tab mnemonics; multiline text (the New Line button).
+  - The File mask and Open results in new tab mnemonics.
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.

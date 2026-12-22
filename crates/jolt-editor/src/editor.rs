@@ -1384,12 +1384,14 @@ impl Editor {
     /// `FindUtil.configureFindModel`: the text to look for, the selected one or `last`, and whether only the
     /// selection is searched, as Replace does for one of several lines.
     fn configure_search(&self, replace: bool, regex: bool, last: String) -> (String, bool) {
+        /// `editor.max.search.selection.length`: a longer text isn't put in the field.
+        const MAX_SELECTION_LENGTH: usize = 10_000;
+        let last = if last.contains('\n') { String::new() } else { last };
         match self.selected_text().filter(|text| !text.is_empty()) {
-            Some(text) if text.contains('\n') => {
-                // Finding a text of several lines needs a field that shows them.
-                if replace { (String::new(), true) } else { (last, false) }
-            }
-            Some(text) if regex => (regex::escape(&text), false),
+            Some(text) if text.contains('\n') && replace => (String::new(), true),
+            Some(text) if text.chars().count() > MAX_SELECTION_LENGTH => (last, false),
+            // `StringUtil.escapeToRegexp` writes line breaks out.
+            Some(text) if regex => (regex::escape(&text).replace('\n', "\\n"), false),
             Some(text) => (text, false),
             None => (last, false),
         }
@@ -1431,14 +1433,11 @@ impl Editor {
     /// leaves the selection alone.
     fn open_search(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(bar) = self.search_bar.clone() {
-            let before = bar.read(cx).height();
             let (last, options) = bar.read(cx).query(cx);
             let (text, in_selection) = self.configure_search(replace, options.regex, last);
             self.set_search_in_selection(in_selection);
             // Later: the bar searches this editor.
             bar.update(cx, |bar, cx| bar.configure(replace, text, window, cx));
-            let delta = bar.read(cx).height() - before;
-            self.header_resized(delta, cx);
             return;
         }
         let settings = cx.try_global::<FindSettings>().cloned().unwrap_or_default();
@@ -1450,7 +1449,7 @@ impl Editor {
         self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
             SearchBarEvent::Close => this.close_search(window, cx),
         }));
-        let height = bar.read(cx).height();
+        let height = bar.read(cx).shown_height();
         bar.update(cx, |bar, cx| bar.focus_search(window, cx));
         // The first search leaves the selection alone (`initLivePreview`).
         let error = self.set_search(&text, settings.options, false, cx).err();
@@ -1468,7 +1467,7 @@ impl Editor {
         self.hint = None;
         bar.update(cx, |bar, cx| bar.remember(cx));
         self._search_bar_events = None;
-        let height = bar.read(cx).height();
+        let height = bar.read(cx).shown_height();
         self.search = None;
         self.search_in_selection = false;
         self.search_not_found = false;
@@ -3475,7 +3474,17 @@ impl Frame {
             // `EditorLivePreviewPresentation.selectionAttributes`.
             let selected = (&self.selected_matches[..], self.colors.selected_match_frame, 1.);
             for (ranges, color, radius) in frames.into_iter().chain([selected]).chain(current) {
-                for &(start, end) in ranges {
+                for &(start, mut end) in ranges {
+                    // A whole line with its line break is outlined as the line alone.
+                    if end == (Position { line: start.line + 1, column: 0 }) && start.column == 0 {
+                        end = Position { line: start.line, column: self.document.line_len(start.line) };
+                    }
+                    if end.line > start.line {
+                        if let Some(lines) = self.outline(start, end, first, last, bounds, text_area, window) {
+                            paint_outline(lines, radius > 0., color, window);
+                        }
+                        continue;
+                    }
                     for row in self.rows(start, end, first, last, bounds, text_area, false, window) {
                         if row.right <= row.left {
                             continue;
@@ -3775,6 +3784,46 @@ impl Frame {
         rows
     }
 
+    /// The outline of a range over several lines, or none while it is out of view (`EditorPainter.paintBorderEffect`).
+    fn outline(
+        &self,
+        start: Position,
+        end: Position,
+        first: usize,
+        last: usize,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        window: &Window,
+    ) -> Option<Outline> {
+        if end.line < first || start.line > last {
+            return None;
+        }
+        let row = |line| self.rows(start, end, line + usize::from(line > start.line), line, bounds, text_area, false, window).pop();
+        let (leading, trailing) = (row(start.line)?, row(end.line)?);
+        // `adjustedLogicalRangeToVisualRanges`: the lines are drawn inside the range, unless it is empty.
+        let inside = |left: f32, right: f32| if left == right { (left - 1., right) } else { (left, right - 1.) };
+        // `rows` ends a line that goes on with its line break.
+        let stub = self.metrics.space_width;
+        let min_x = f32::from(text_area.origin.x - self.scroll.x);
+        let leading_range = inside(leading.left, leading.right - stub);
+        let mut trailing_range = inside(trailing.left, trailing.right);
+        // An empty range at the text's start goes the other way.
+        if trailing.left == trailing.right && trailing.left <= min_x {
+            trailing_range = (trailing.left, trailing.right + 1.);
+        }
+        // `XCorrector.maxX`: the widest line but the last, of those in view.
+        let lines = self.rows(start, end, first, last.min(end.line - 1), bounds, text_area, false, window);
+        let widest = lines.iter().map(|row| row.right - stub - 1.).fold(leading_range.1, f32::max);
+        Some(Outline {
+            leading: (leading_range.0, leading.top),
+            trailing: (trailing_range.0, trailing_range.1, trailing.top),
+            min_x,
+            max_x: widest.max(trailing_range.1),
+            inner_lines: end.line > start.line + 1,
+            line_height: f32::from(self.line_height) - 1.,
+        })
+    }
+
     /// Fills rows as rounded shapes (`BackgroundOutline`), clipped to the text area.
     fn fill_rows(&self, rows: &[Row], color: Hsla, text_area: Bounds<Pixels>, window: &mut Window) {
         let radius = if self.rounded { corner_radius(self.metrics.line_height as f32) } else { 0. };
@@ -3825,6 +3874,72 @@ fn scroll_ranges(
         offset: scroll.x,
     };
     (vertical, horizontal)
+}
+
+/// The lines around a range over several lines: where its first line starts and its top, where its last line starts and
+/// ends and its top, and the sides of the lines between.
+struct Outline {
+    leading: (f32, f32),
+    trailing: (f32, f32, f32),
+    min_x: f32,
+    max_x: f32,
+    inner_lines: bool,
+    /// The line height less the line drawn.
+    line_height: f32,
+}
+
+/// `EditorPainter.paintBorderEffect` over several lines; `rounded` leaves the corners out (`UIUtil.drawLinePickedOut`).
+fn paint_outline(outline: Outline, rounded: bool, color: Hsla, window: &mut Window) {
+    let Outline { leading: (start, leading_top), trailing: (last_start, last_end, trailing_top), .. } = outline;
+    let Outline { min_x, max_x, inner_lines, line_height, .. } = outline;
+    let mut line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        let (x1, x2) = (x1.trunc(), x2.trunc());
+        let picked = if rounded { 1. } else { 0. };
+        let (dx, dy) = if x1 == x2 { (0., picked) } else { (picked, 0.) };
+        let (left, right) = (x1.min(x2) + dx, x1.max(x2) - dx);
+        let (mut top, mut bottom) = (y1.min(y2) + dy, y1.max(y2) - dy);
+        // `LinePainter2D` takes a line's ends in either order.
+        if bottom < top {
+            std::mem::swap(&mut top, &mut bottom);
+        }
+        let (left, right) = (left.min(right), left.max(right));
+        window.paint_quad(fill(Bounds::new(point(px(left), px(top)), size(px(right - left + 1.), px(bottom - top + 1.))), color));
+    };
+    let leading_bottom = leading_top + line_height;
+    let trailing_bottom = trailing_top + line_height;
+    let left_gap = start - if inner_lines { min_x } else { last_start };
+    let adjust = if left_gap == 0. {
+        2.
+    } else if left_gap > 0. {
+        1.
+    } else {
+        0.
+    };
+    line(start, leading_bottom + adjust, start, leading_top);
+    line(start, leading_top, max_x, leading_top);
+    line(max_x, leading_top, max_x, trailing_top - 1.);
+    line(max_x, trailing_top - 1., last_end, trailing_top - 1.);
+    // Without a step at the right the side goes on.
+    line(last_end, trailing_top + if max_x == last_end { -2. } else { -1. }, last_end, trailing_bottom);
+    line(last_end, trailing_bottom, last_start, trailing_bottom);
+    line(last_start, trailing_bottom, last_start, trailing_top);
+    let mut left = last_start;
+    if inner_lines {
+        if last_start != min_x {
+            line(last_start, trailing_top, last_start, trailing_top - 1.);
+            line(last_start, trailing_top - 1., min_x, trailing_top - 1.);
+            line(min_x, trailing_top - 1., min_x, leading_bottom + 1.);
+        } else {
+            line(min_x, trailing_top, min_x, leading_bottom + 1.);
+        }
+        left = min_x;
+    }
+    if left < start {
+        line(left, leading_bottom + 1., start, leading_bottom + 1.);
+    } else {
+        line(left, leading_bottom + 1., left, leading_bottom);
+        line(left, leading_bottom, start, leading_bottom);
+    }
 }
 
 /// `EditorPainter.getBorderShape`: a one pixel frame inside `row`, its outer corners rounded by
