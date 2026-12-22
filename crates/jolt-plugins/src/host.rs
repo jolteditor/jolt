@@ -1,6 +1,7 @@
 //! What plugins can reach outside their sandbox: the `host` interface of `wit/plugin.wit`.
 
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 use std::thread;
@@ -44,7 +45,7 @@ impl host::Host for Host {
     }
 
     fn which(&mut self, name: String) -> Option<String> {
-        find_program(&name, env::split_paths(&env::var_os("PATH")?))?.into_os_string().into_string().ok()
+        find_program(&name, env::split_paths(jolt_env::variables().get(OsStr::new("PATH"))?))?.into_os_string().into_string().ok()
     }
 
     fn probe(&mut self, command: Command) -> bool {
@@ -77,6 +78,7 @@ fn is_executable(path: &Path) -> bool {
 fn runs(command: &Command, root: &Path, timeout: Duration) -> bool {
     let child = process::Command::new(&command.program)
         .args(&command.args)
+        .envs(jolt_env::variables())
         .envs(command.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)
         .stdin(Stdio::null())

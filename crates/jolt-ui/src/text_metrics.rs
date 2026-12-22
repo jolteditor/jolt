@@ -100,8 +100,12 @@ impl FontMetrics {
     }
 
     /// The line height to give gpui text placed with [`Self::top_for_baseline`].
+    ///
+    /// It is a multiple of half a pixel: gpui rounds the height and the top to the screen's pixels
+    /// each on its own, and at 11 points on a 2x screen the two together put the baseline half way
+    /// between two pixels, from where it could go either way.
     pub fn line_height(&self) -> Pixels {
-        px(self.exact_ascent + self.exact_descent)
+        px(((self.exact_ascent + self.exact_descent) * 2.).floor() / 2.)
     }
 
     /// The top of a gpui text line of [`Self::line_height`] whose baseline is at `baseline`.

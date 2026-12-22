@@ -63,6 +63,10 @@ impl Document {
         self.rope.line_to_char(line) + column.min(self.line_len(line))
     }
 
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
     /// The text between two character indexes.
     pub fn text(&self, start: usize, end: usize) -> String {
         let end = end.min(self.rope.len_chars());

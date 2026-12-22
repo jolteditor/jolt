@@ -142,6 +142,7 @@ impl EditorArea {
             state.dirty = true;
             state.recovery = Arc::new(storage::Recovery::resume(journal));
             tab.file = Some(state);
+            cx.emit(EditorAreaEvent::Reloaded(tab.path.clone()));
             if let TabContent::Editor(ed) = &tab.content {
                 ed.update(cx, |ed, cx| ed.information_hint("Recovered unsaved changes. Review before saving.", cx));
             }
@@ -228,7 +229,7 @@ impl EditorArea {
         state.dirty = false;
         state.clear();
         tab.stamp = stamp(&tab.path);
-        cx.emit(EditorAreaEvent::Saved);
+        cx.emit(EditorAreaEvent::Saved(path));
         cx.notify();
         SaveOutcome::Saved
     }
@@ -353,6 +354,7 @@ impl EditorArea {
                 window.focus(&ed.focus_handle(cx), cx);
             }
         }
+        cx.emit(EditorAreaEvent::Reloaded(path.to_path_buf()));
         cx.notify();
     }
 

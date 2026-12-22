@@ -1,0 +1,12 @@
+[package]
+name = "jolt-env"
+description = "The user's environment variables, read from their shell when Jolt was not started from one."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+tempfile = "3"

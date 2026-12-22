@@ -2,6 +2,7 @@
 
 mod analysis_ignore;
 mod annotate;
+mod background_processes;
 mod branch_actions;
 mod branches_popup;
 mod change_diff;
@@ -22,6 +23,7 @@ mod find_files;
 mod git_operations;
 mod git_options;
 mod island;
+mod language_servers;
 mod line_status_popup;
 mod log_changes;
 mod log_filter;
@@ -34,6 +36,8 @@ mod merge_dialog;
 mod multiline_popup;
 mod new_branch_dialog;
 mod parallel;
+mod process_popup;
+mod progress_panel;
 mod project_view;
 mod project_widget;
 mod pull_dialog;
@@ -252,4 +256,38 @@ pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
     Some(workbench.read(cx).unsaved_files(cx))
+}
+
+/// For the debug port: starts, changes or ends a background task of `window`'s project that does
+/// nothing, from `ID|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION` or `ID` alone, then says what the status
+/// bar has. Cancelling it leaves it stopping until it is ended.
+pub fn debug_progress(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    use background_processes::{ProcessId, Status};
+    thread_local! {
+        static STARTED: std::cell::RefCell<std::collections::HashMap<String, ProcessId>> = Default::default();
+    }
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let (processes, panel) = (workbench.read(cx).processes.clone(), workbench.read(cx).progress_panel.clone());
+    match spec.split('|').collect::<Vec<_>>()[..] {
+        [""] => {}
+        [id] => {
+            let process = STARTED.with_borrow_mut(|started| started.remove(id)).ok_or("no such progress")?;
+            processes.update(cx, |processes, cx| processes.finish(process, cx));
+        }
+        [id, cancellable, title, text, details, fraction] => {
+            let fraction = (!fraction.is_empty()).then(|| fraction.parse()).transpose().map_err(|_| "expected a fraction")?;
+            let status = Status { text: text.to_owned().into(), details: details.to_owned().into(), fraction };
+            let known = STARTED.with_borrow(|started| started.get(id).copied());
+            processes.update(cx, |processes, cx| match known {
+                Some(process) => processes.set_status(process, status, cx),
+                None => {
+                    let cancel = (cancellable == "true").then(|| std::rc::Rc::new(|_: &mut App| {}) as std::rc::Rc<dyn Fn(&mut App)>);
+                    let process = processes.start(title.to_owned(), cancel, status, cx);
+                    STARTED.with_borrow_mut(|started| started.insert(id.to_owned(), process));
+                }
+            });
+        }
+        _ => return Err("expected ID or ID|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION".into()),
+    }
+    Ok(panel.read(cx).describe(cx))
 }

@@ -2333,8 +2333,14 @@ impl Editor {
         self.layout.edit(start, end, text);
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let inserted_lines = text.matches('\n').count();
-        let change =
-            crate::DocumentChange { start: edit_start, end: edit_end, inserted_lines, range: start..end, inserted: text.chars().count() };
+        let change = crate::DocumentChange {
+            start: edit_start,
+            end: edit_end,
+            inserted_lines,
+            range: start..end,
+            inserted: text.chars().count(),
+            text: text.into(),
+        };
         // `myStartSessionSelectionMarker` and `myStartSessionCaretMarker` follow the text.
         let follow = |offset: usize| {
             if offset >= end { offset - (end - start) + text.chars().count() } else { offset.min(start) }
@@ -3160,8 +3166,8 @@ fn moved_ranges(ranges: &[(usize, usize)], change: &crate::DocumentChange) -> Ve
 fn ranges_after_replacing(ranges: &[(usize, usize)], replacements: &[(usize, usize, String)]) -> Vec<(usize, usize)> {
     let at = Position { line: 0, column: 0 };
     replacements.iter().rev().fold(ranges.to_vec(), |ranges, (start, end, text)| {
-        let inserted = text.chars().count();
-        moved_ranges(&ranges, &crate::DocumentChange { start: at, end: at, inserted_lines: 0, range: *start..*end, inserted })
+        let (inserted, text) = (text.chars().count(), text.as_str().into());
+        moved_ranges(&ranges, &crate::DocumentChange { start: at, end: at, inserted_lines: 0, range: *start..*end, inserted, text })
     })
 }
 

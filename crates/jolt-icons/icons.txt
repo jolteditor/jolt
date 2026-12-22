@@ -173,6 +173,10 @@ platform/vcs-log/impl/resources/icons/new/intelliSort.svg
 platform/icons/src/expui/status/info.svg
 platform/icons/src/expui/status/warning.svg
 platform/icons/src/expui/status/error.svg
+platform/icons/src/expui/status/success.svg
+# The buttons that cancel background tasks
+platform/icons/src/expui/progress/stop.svg
+platform/icons/src/expui/progress/stopHovered.svg
 platform/icons/src/expui/general/chevronUp.svg
 platform/icons/src/expui/general/previewHorizontally.svg
 platform/dvcs-impl/shared/resources/icons/new/changesPush@12x12.svg

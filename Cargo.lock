@@ -3072,6 +3072,7 @@ dependencies = [
  "image",
  "jolt-actions",
  "jolt-editor",
+ "jolt-env",
  "jolt-git",
  "jolt-icons",
  "jolt-settings",
@@ -3115,6 +3116,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-env"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "tempfile",
+]
+
+[[package]]
 name = "jolt-git"
 version = "0.1.0"
 dependencies = [
@@ -3135,6 +3145,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "jolt-env",
  "log",
  "lsp-types",
  "percent-encoding",
@@ -3148,6 +3159,7 @@ name = "jolt-plugins"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jolt-env",
  "log",
  "wasmtime",
  "wit-component",
@@ -3244,8 +3256,11 @@ dependencies = [
  "jolt-actions",
  "jolt-diff",
  "jolt-editor",
+ "jolt-env",
  "jolt-git",
  "jolt-icons",
+ "jolt-lsp",
+ "jolt-plugins",
  "jolt-settings",
  "jolt-syntax",
  "jolt-theme",

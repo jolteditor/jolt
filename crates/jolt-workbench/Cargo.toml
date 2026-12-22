@@ -17,8 +17,11 @@ jolt-editor.workspace = true
 jolt-syntax.workspace = true
 jolt-actions.workspace = true
 jolt-diff.workspace = true
+jolt-env.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
+jolt-lsp.workspace = true
+jolt-plugins.workspace = true
 jolt-settings.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
@@ -31,3 +34,6 @@ trash.workspace = true
 
 [target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

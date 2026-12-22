@@ -1143,3 +1143,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   all were as wide, in the plain font, though the name is bold, so the area is off by some pixels.
 - **Jolt:** `tooltip_range` in `crates/jolt-workbench/src/trusted_projects.rs`.
 - **Fork:** use the name's real bounds.
+
+### A background task's shortened text loses its start
+
+- **IntelliJ:** when the task is too long for the status bar, `InlineProgressPanel.doLayout` gives it
+  the panel's whole width but still leaves room for the count, so the first letters are cut off as
+  well as the end.
+- **Jolt:** `shape` in `crates/jolt-workbench/src/progress_panel.rs`.
+- **Fork:** take the count's room off the text's width.
+
+### Tab stops at cancel buttons that aren't there
+
+- **IntelliJ:** the Processes popup's focus order has the button of every task, also of those that
+  can't be cancelled, whose button isn't painted.
+- **Jolt:** `ProcessPopup::key_down` in `crates/jolt-workbench/src/process_popup.rs`.
+- **Fork:** skip them.

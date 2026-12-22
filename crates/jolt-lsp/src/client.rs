@@ -73,6 +73,8 @@ pub struct Progress {
     pub details: Option<String>,
     /// From 0 to 1; none if unknown.
     pub fraction: Option<f64>,
+    /// Whether [`Client::cancel_progress`] can stop it.
+    pub cancellable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,7 +135,8 @@ struct Shared {
     pending: HashMap<i64, Callback>,
     capabilities: ServerCapabilities,
     documents: HashMap<PathBuf, OpenDocument>,
-    progress: HashMap<String, Progress>,
+    /// By the token as text, with the token as the server sent it.
+    progress: HashMap<String, (NumberOrString, Progress)>,
     error_output: String,
 }
 
@@ -188,7 +191,15 @@ impl Client {
 
     /// The work the server is busy with.
     pub fn progress(&self) -> Vec<Progress> {
-        self.lock().progress.values().cloned().collect()
+        self.lock().progress.values().map(|(_, progress)| progress.clone()).collect()
+    }
+
+    /// Asks the server to stop the work with this token (`window/workDoneProgress/cancel`).
+    pub fn cancel_progress(&self, token: &str) {
+        let token = self.lock().progress.get(token).map(|(token, _)| token.clone());
+        if let Some(token) = token {
+            self.notify::<notification::WorkDoneProgressCancel>(WorkDoneProgressCancelParams { token });
+        }
     }
 
     /// Sends a request. Dropping the response before it arrives cancels it.
@@ -528,9 +539,9 @@ impl Client {
 
     /// `notifyProgress`.
     fn progressed(&self, params: ProgressParams) {
-        let token = match params.token {
+        let token = match &params.token {
             NumberOrString::Number(token) => token.to_string(),
-            NumberOrString::String(token) => token,
+            NumberOrString::String(token) => token.clone(),
         };
         let ProgressParamsValue::WorkDone(value) = params.value;
         let fraction = |percentage: Option<u32>| percentage.map(|percentage| (f64::from(percentage) / 100.).clamp(0., 1.));
@@ -539,21 +550,25 @@ impl Client {
             return;
         }
         let progress = match value {
-            WorkDoneProgress::Begin(begin) => {
-                Some(Progress { title: begin.title, details: begin.message, fraction: fraction(begin.percentage) })
-            }
+            WorkDoneProgress::Begin(begin) => Some(Progress {
+                title: begin.title,
+                details: begin.message,
+                fraction: fraction(begin.percentage),
+                cancellable: begin.cancellable.unwrap_or(false),
+            }),
             WorkDoneProgress::Report(report) => {
-                let Some(current) = shared.progress.get(&token) else { return };
+                let Some((_, current)) = shared.progress.get(&token) else { return };
                 Some(Progress {
                     title: current.title.clone(),
                     details: report.message.or_else(|| current.details.clone()),
                     fraction: fraction(report.percentage).or(current.fraction),
+                    cancellable: current.cancellable,
                 })
             }
             WorkDoneProgress::End(_) => None,
         };
         match &progress {
-            Some(progress) => drop(shared.progress.insert(token.clone(), progress.clone())),
+            Some(progress) => drop(shared.progress.insert(token.clone(), (params.token, progress.clone()))),
             None => drop(shared.progress.remove(&token)),
         }
         drop(shared);
@@ -853,13 +868,18 @@ mod tests {
             server.write(json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": 1, "value": value}}));
             server.event()
         };
-        let progress = |details: &str| Some(Progress { title: "Indexing".into(), details: Some(details.into()), fraction: Some(0.5) });
+        let progress = |details: &str| {
+            Some(Progress { title: "Indexing".into(), details: Some(details.into()), fraction: Some(0.5), cancellable: false })
+        };
         let begin = json!({"kind": "begin", "title": "Indexing", "message": "a", "percentage": 50});
         assert_eq!(report(begin), Event::Progress("1".into(), progress("a")));
         assert_eq!(report(json!({"kind": "report", "message": "b"})), Event::Progress("1".into(), progress("b")));
         assert_eq!(client.progress().len(), 1);
+        client.cancel_progress("1");
         assert_eq!(report(json!({"kind": "end"})), Event::Progress("1".into(), None));
         assert!(client.progress().is_empty());
+        let cancel = server.read();
+        assert_eq!((&cancel["method"], &cancel["params"]), (&json!("window/workDoneProgress/cancel"), &json!({"token": 1})));
     }
 
     #[test]

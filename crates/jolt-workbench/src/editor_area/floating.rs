@@ -103,7 +103,7 @@ impl Render for Satellite {
                                     }),
                                 ),
                         )
-                        .child(crate::status_bar::render(vec![], widgets, &owner, window, cx))
+                        .child(crate::status_bar::render(vec![], widgets, &owner, None, window, cx))
                         .children(area.context_menu.render(window))
                         .children(blocker),
                 )

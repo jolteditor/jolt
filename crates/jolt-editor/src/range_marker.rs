@@ -18,6 +18,8 @@ pub struct DocumentChange {
     pub range: Range<usize>,
     /// The new text's length in characters (`getNewLength`).
     pub inserted: usize,
+    /// The new text (`getNewFragment`).
+    pub text: std::sync::Arc<str>,
 }
 
 /// `RangeMarkerImpl.applyChange` for a marker that isn't greedy: `marker` after `change`, or none
@@ -62,7 +64,7 @@ mod tests {
 
     fn change(range: Range<usize>, inserted: usize) -> DocumentChange {
         let at = Position { line: 0, column: 0 };
-        DocumentChange { start: at, end: at, inserted_lines: 0, range, inserted }
+        DocumentChange { start: at, end: at, inserted_lines: 0, range, inserted, text: "x".repeat(inserted).into() }
     }
 
     #[test]

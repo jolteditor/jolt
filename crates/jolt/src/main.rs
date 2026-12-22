@@ -13,6 +13,9 @@ use gpui::App;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    // The shell's environment, for the programs run later: reading it takes a while.
+    jolt_env::load();
+
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
     let root = args.next().unwrap_or_else(|| std::env::current_dir().expect("no current directory"));
     let root = root.canonicalize().unwrap_or(root);

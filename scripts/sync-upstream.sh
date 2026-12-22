@@ -80,8 +80,8 @@ for path in $descriptors; do
   copy "$path" "$actions_dst/$path"
 done
 # UIBundle, IdeBundle, ExecutionBundle, CodeStyleBundle, DvcsBundle, FindBundle, ApplicationBundle,
-# DiffBundle, KeyMapBundle and ProjectConceptBundle hold texts the UI's code sets (tooltips, widget names) beside the descriptors' own bundles.
-bundles="ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle DvcsBundle FindBundle ApplicationBundle DiffBundle KeyMapBundle ProjectConceptBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
+# DiffBundle, KeyMapBundle, LspBundle and ProjectConceptBundle hold texts the UI's code sets (tooltips, widget names) beside the descriptors' own bundles.
+bundles="ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle DvcsBundle FindBundle ApplicationBundle DiffBundle KeyMapBundle LspBundle ProjectConceptBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
   | grep -o 'resource-bundle="messages\.[A-Za-z0-9_]*"' | sed 's/.*messages\.\(.*\)"/\1/' | sort -u)"
 bundles="$(tr ' ' '\n' <<< "$bundles" | sort -u | tr '\n' ' ')"
 all_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- $action_roots)"

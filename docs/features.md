@@ -395,11 +395,24 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     too.
   - Breadcrumbs of the selected tab's file (icons only on module and file).
   - The frame's title from project and tab (`ProjectFrameHelper.updateTitle`).
+  - Background tasks (`InfoAndProgressPanel`): the first one's text and bar, how many more there
+    are, its cancel button, a tooltip; a spinner where there is no room.
+  - The Processes popup (a click on the task, or Show Processes): every task with its bar, details
+    and cancel button. It moves, resizes and keeps its place. Escape, the title's button or the
+    last task's end close it; Tab and Space reach the cancel buttons.
 - **Missing:**
   - Breadcrumbs don't follow the focused component (a tree's selection) and can't be clicked.
   - The indent widget always shows 4 spaces and can't be clicked.
   - Right-click menu listed but not working.
-  - No background progress.
+  - Only language servers and their installation show as background tasks; Git's, search's and
+    others don't yet.
+  - Auto Show of the Processes popup, pausing tasks, the indexing banner in the popup, progress in
+    the Dock icon, the pressed look of widgets, reaching widgets by Tab.
+- **Checked:** the task and the popup against the reference, dark and light: one and several
+  tasks, hovered, stopping, finished, long text, 1400 to 520 wide, the popup's edges on screen.
+- **Not checked:** the popup's title while focused, the hover of the widgets for encoding, line
+  separator and indent (the reference doesn't react to made-up mouse events there), dragging and
+  resizing the popup with a real mouse, a popup that scrolls, Windows and Linux.
 
 #### Notifications
 
@@ -981,7 +994,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 | PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP |
 | [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
 | Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
-| Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP: `jolt-lsp` talks to servers and collects their diagnostics, but the app doesn't use it yet (see [Language server client](#language-server-client)) |
+| Completion, diagnostics and quick fixes | Code insight in the editor | Todo | Through LSP: servers start with the files they are for, but the app doesn't show what they say yet (see [Language server client](#language-server-client)) |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
 | Reformat Code | Formatting a file or selection | Todo | LSP formatting |
@@ -1165,22 +1178,35 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 ## Language server client
 
-`jolt-lsp`, ported from `platform/lsp-impl`. The app doesn't use it yet.
+`jolt-lsp`, ported from `platform/lsp-impl`, and `language_servers.rs` in `jolt-workbench`, which
+runs the servers that the plugins name. So far that is rust-analyzer.
 
 - **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
-  follow edits, requests with cancellation, progress, messages for the user.
+  follow edits, requests with cancellation, progress, messages for the user. In the app:
+  - A server starts with the first open file it is for, once the project is trusted, and stops with
+    the project's window. Excluded and too large files don't count.
+  - Its progress shows in the status bar and can be cancelled if the server allows it.
+  - A crashed server restarts, up to three times in three minutes.
+  - A missing server is offered for installation, saying the command that runs.
+  - Programs get the login shell's environment, also when Jolt is started from the Dock
+    (`jolt-env`).
 - **Missing:**
-  - In the app: asking whether the project is trusted, starting servers, showing errors.
+  - Showing errors in the editor, and everything else that asks a server.
+  - Downloading a server: Download opens its page in the browser.
+  - The language server widget (state, restart, log), settings for servers, servers of one's own.
+  - A server that was installed outside Jolt is found only after the project is reopened.
+  - Git doesn't use the login shell's environment yet.
   - Pulled diagnostics (`textDocument/diagnostic`); published ones only.
   - Capabilities registered later (`client/registerCapability`), watched files, and edits by the
     server (`workspace/applyEdit`). Jolt doesn't announce them, so servers don't rely on them.
   - Settings a server asks for (`workspace/configuration`): always answered with none.
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
-  - Restarting a crashed server, sockets instead of standard streams, the server log view.
+  - Sockets instead of standard streams, the server log view.
 - **Differs:** Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
 - **Checked:** against rust-analyzer 1.100.1, on a small project and on Jolt itself
-  (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`).
-- **Not checked:** running on Windows and Linux; other servers.
+  (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`). In the app: starting, edits, undo,
+  saves, a crash, quitting, an untrusted project, a failed installation.
+- **Not checked:** an installation that succeeds; running on Windows and Linux; other servers.
 
 ## Git (`plugins/git4idea`)
 

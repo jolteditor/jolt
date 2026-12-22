@@ -19,7 +19,7 @@ const EXIT_POLL: Duration = Duration::from_millis(10);
 pub struct ServerCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// Added to Jolt's own environment.
+    /// Added to the user's environment.
     pub env: Vec<(String, String)>,
     /// Where it runs: the project's folder.
     pub folder: PathBuf,
@@ -36,7 +36,11 @@ pub(crate) struct Connection {
 impl ServerCommand {
     pub(crate) fn connect(&self) -> io::Result<Connection> {
         let mut command = Command::new(&self.program);
-        command.args(&self.args).envs(self.env.iter().map(|(name, value)| (name, value))).current_dir(&self.folder);
+        command
+            .args(&self.args)
+            .envs(jolt_env::variables())
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .current_dir(&self.folder);
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {

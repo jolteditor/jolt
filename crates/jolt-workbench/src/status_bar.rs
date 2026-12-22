@@ -6,6 +6,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/IdeStatusBarImpl.kt (size and borders)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/TextPanel.kt (text widgets)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/WidgetEffectRenderer.kt (hover)
+// - platform/lang-impl/src/com/intellij/psi/codeStyle/statusbar/CodeStyleStatusBarPanel.java (the indent)
 // - platform/navbar/frontend/src/ui/NavBarItemComponent.kt and ui.kt (breadcrumbs)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.StatusBar)
 
@@ -34,6 +35,8 @@ const HORIZONTAL_PADDING: f32 = 10.;
 const NAV_ICON_TEXT_GAP: f32 = 4.;
 /// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
 const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
+/// `CodeStyleStatusBarPanel`'s strut, between its icon, which Jolt doesn't show, and its text.
+const INDENT_STRUT: f32 = 4.;
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
 const HOVER_ARC: f32 = 4.;
 
@@ -45,26 +48,54 @@ pub(crate) enum Widget {
     ReadOnly(bool),
 }
 
+/// `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
+/// `TextPanel.computeTextHeight()` with the widget insets.
+pub(crate) fn height(cx: &App) -> f32 {
+    let (_, metrics) = font(cx);
+    (cx.theme().int("StatusBar.topBorderWidth", 1) + content_height(&metrics)) as f32
+}
+
+/// `WidgetEffectRenderer.calcHoverInsetsCorrection`: how far the hover background is from a widget's
+/// edges: the widget's own insets less `StatusBar.Widget.hoverInsets`, which it reaches past the
+/// widget's content.
+pub(crate) fn hover_insets(theme: &Theme) -> Insets {
+    let hover = theme.defaults().insets("StatusBar.Widget.hoverInsets").unwrap_or(Insets::new(3, 4, 1, 4));
+    let correct = |own: i32, hover: i32| (own - hover).max(0);
+    Insets::new(
+        correct(WIDGET_INSETS.top, hover.top),
+        correct(WIDGET_INSETS.left, hover.left),
+        correct(WIDGET_INSETS.bottom, hover.bottom),
+        correct(WIDGET_INSETS.right, hover.right),
+    )
+}
+
+fn font(cx: &App) -> (gpui::Pixels, FontMetrics) {
+    let theme = cx.theme();
+    let size = theme.ui_font_size + px(theme.int("StatusBar.fontSizeOffset", 0) as f32);
+    (size, FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx))
+}
+
+fn content_height(metrics: &FontMetrics) -> i32 {
+    MIN_ICON_HEIGHT.max(metrics.height + WIDGET_INSETS.top + WIDGET_INSETS.bottom)
+}
+
 pub(crate) fn render(
     crumbs: Vec<Crumb>,
     widgets: Vec<Widget>,
     editors: &gpui::Entity<crate::editor_area::EditorArea>,
+    progress: Option<gpui::Entity<crate::progress_panel::ProgressPanel>>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let font_size = cx.theme().ui_font_size + px(cx.theme().int("StatusBar.fontSizeOffset", 0) as f32);
-    let metrics = FontMetrics::new(&cx.theme().ui_font_family.clone(), font_size, FontWeight::NORMAL, cx);
+    let (font_size, metrics) = font(cx);
     let top_border = cx.theme().int("StatusBar.topBorderWidth", 1);
-    let content_height = MIN_ICON_HEIGHT.max(metrics.height + WIDGET_INSETS.top + WIDGET_INSETS.bottom);
+    let content_height = content_height(&metrics);
     let widgets: Vec<_> = widgets
         .into_iter()
         .enumerate()
         .map(|(index, text)| widget(index, text, content_height, &metrics, editors.clone(), window, cx).into_any_element())
         .collect();
     let theme = cx.theme();
-    // `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
-    // `TextPanel.computeTextHeight()` with the widget insets (above).
-
     div()
         .h(px((top_border + content_height) as f32))
         .flex_none()
@@ -74,9 +105,17 @@ pub(crate) fn render(
         .pl(px(HORIZONTAL_PADDING))
         .pr(px(HORIZONTAL_PADDING))
         .text_size(font_size)
-        // `NavBarIdeView`'s crumbs navigate and open popups; these only show the path.
-        .child(jolt_ui::unported::Unported::unported(breadcrumbs(crumbs, &metrics, theme).relative()))
-        .child(div().flex_1())
+        .child(div().flex_1().min_w_0().h(px(content_height as f32)).child(jolt_ui::size_aware::size_aware(move |size, window, cx| {
+            // `InlineLayout`: the background task on the right, the breadcrumbs in what is left.
+            let available = f32::from(size.width);
+            let height = content_height as f32;
+            let panel = progress.and_then(|panel| panel.update(cx, |panel, cx| panel.build(available, height, window, cx)));
+            let (taken, panel) = panel.unzip();
+            let room = (available - taken.unwrap_or(0.)).max(0.);
+            // `NavBarIdeView`'s crumbs navigate and open popups; these only show the path.
+            let crumbs = jolt_ui::unported::Unported::unported(breadcrumbs(crumbs, &metrics, cx.theme()).relative());
+            div().flex().size_full().child(div().flex().flex_none().w(px(room)).overflow_hidden().child(crumbs)).children(panel)
+        })))
         // `rightPanel.border = JBUI.Borders.emptyLeft(1)`.
         .child(div().flex().pl(px(1.)).children(widgets))
 }
@@ -132,8 +171,7 @@ fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div 
 }
 
 /// A text widget (`TextPanel`): the widget insets left and right, the text centered on its logical
-/// bounds over the full status bar height, and a rounded hover background inset by
-/// `StatusBar.Widget.hoverInsets`.
+/// bounds over the full status bar height, and a rounded hover background ([`hover_insets`]).
 fn widget(
     index: usize,
     widget: Widget,
@@ -144,12 +182,13 @@ fn widget(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let hover_insets = theme.defaults().insets("StatusBar.Widget.hoverInsets").unwrap_or(Insets::new(3, 4, 1, 4));
+    let hover_insets = hover_insets(theme);
     let hover_background = status_bar::widget_hover_background(theme);
     let hover_foreground = status_bar::widget_hover_foreground(theme);
     let foreground = status_bar::widget_foreground(theme);
     let group = SharedString::from(format!("status-widget-{index}"));
     let id = ("status-widget", index);
+    let strut = if matches!(widget, Widget::Indent(_)) { INDENT_STRUT } else { 0. };
     let (item, content) = match widget {
         Widget::Position(text) => {
             // `PositionPanel.getTooltipText` and its shortcut, Go to Line's.
@@ -209,7 +248,7 @@ fn widget(
         .h(px(height as f32))
         .flex()
         .flex_none()
-        .pl(px(WIDGET_INSETS.left as f32))
+        .pl(px(WIDGET_INSETS.left as f32 + strut))
         .pr(px(WIDGET_INSETS.right as f32))
         .text_color(foreground)
         .hover(move |s| s.text_color(hover_foreground))

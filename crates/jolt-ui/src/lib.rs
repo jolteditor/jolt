@@ -56,6 +56,7 @@ pub mod on_off_button;
 pub mod owned_window;
 pub mod popup_menu;
 pub mod popup_window;
+pub mod progress_bar;
 pub mod scrollbar;
 pub mod search_field;
 pub mod search_text_area;

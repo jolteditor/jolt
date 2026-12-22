@@ -54,6 +54,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
 | `jolt-syntax` | Syntax trees and highlighting: tree-sitter grammars, their rules and the color scheme keys for them. No gpui dependency | None: replaces IntelliJ's lexers, PSI and TextMate support (the keys are `DefaultLanguageHighlighterColors`') |
 | `jolt-lsp` | The Language Server Protocol client: starts a server, syncs the open files' text, collects diagnostics. No gpui dependency, nothing about any one language | `platform/lsp`, `platform/lsp-impl` |
+| `jolt-env` | The login shell's environment, for the programs Jolt runs. No gpui dependency | `EnvironmentUtil.java`, `ShellEnvironmentReader.java` |
 | `jolt-plugins` | Runs the WebAssembly plugins in `plugins/` (see Plugins below). No gpui dependency | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 

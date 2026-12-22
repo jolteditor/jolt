@@ -272,22 +272,19 @@ pub enum EditorAreaEvent {
     DocumentChanged(PathBuf, Entity<Editor>, jolt_editor::DocumentChange),
     /// Find in Files' "Open in Find Window": the search to show there.
     ShowUsages(crate::find_files::FindRequest),
-    Saved,
+    /// A file was saved.
+    Saved(PathBuf),
+    /// A file's document was read again, or replaced.
+    Reloaded(PathBuf),
     /// An operation here changed the repository (a commit from a change marker's popup): the Git
     /// views read it again.
     VcsChanged,
     /// A tab was right-clicked (`EditorTabbedContainer`'s popup, `EditorTabPopupMenu`).
-    TabContextMenu {
-        index: usize,
-        position: gpui::Point<Pixels>,
-    },
+    TabContextMenu { index: usize, position: gpui::Point<Pixels> },
     /// Escape closed a diff preview, whose tree takes the focus back.
     PreviewClosed(DiffSource),
     /// A file action was chosen in an editor's popup menu, for its file.
-    FileAction {
-        id: gpui::SharedString,
-        path: PathBuf,
-    },
+    FileAction { id: gpui::SharedString, path: PathBuf },
 }
 
 impl gpui::EventEmitter<EditorAreaEvent> for EditorArea {}
@@ -345,6 +342,11 @@ impl EditorArea {
         if colored(self) != before {
             cx.notify();
         }
+    }
+
+    /// Whether the project excludes the file.
+    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
+        self.exclusions.is_excluded(path, false)
     }
 
     /// `NonProjectFilesScope`: an excluded file or one outside the project, but no scratch file

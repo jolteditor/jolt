@@ -20,6 +20,7 @@ const IMPLEMENTED: &[&str] = &[
     "Exit",
     "ShowSettings",
     "ShowTrustProjectDialog",
+    "ShowProcessWindow",
     "OpenFile",
     "SaveAll",
     "Synchronize",

@@ -23,11 +23,18 @@ pub struct TitlePanel {
     /// Popups built by `ComponentPopupBuilder` give the title `EmptyIcon.ICON_0`, which takes no
     /// room but adds the label's icon gap; list popups give it none.
     empty_icon: bool,
+    active: bool,
 }
 
 impl TitlePanel {
     pub fn new(title: impl Into<SharedString>, empty_icon: bool) -> Self {
-        Self { title: title.into(), empty_icon }
+        Self { title: title.into(), empty_icon, active: true }
+    }
+
+    /// `setActive`: whether the popup's window is the active one.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
     }
 
     fn bold(cx: &App) -> (gpui::Font, FontMetrics) {
@@ -61,7 +68,12 @@ impl TitlePanel {
         let view = width as i32 - 2 * SIDE;
         let gap = if self.empty_icon { ICON_GAP } else { 0 };
         let x = SIDE + gap + view / 2 - self.label_width(window, cx) / 2;
-        let color = cx.theme().color_chain(&["Popup.Header.activeForeground", "Label.foreground"], 0xD1D3D9);
+        // `JBUI.CurrentTheme.Popup.headerForeground`.
+        let color = if self.active {
+            cx.theme().color_chain(&["Popup.Header.activeForeground", "Label.foreground"], 0xD1D3D9)
+        } else {
+            cx.theme().color_chain(&["Popup.Header.inactiveForeground", "Label.disabledForeground"], 0x5A5D63)
+        };
         div().h(px(height as f32)).w(px(width)).relative().child(
             div()
                 .absolute()

@@ -68,6 +68,9 @@ pub struct Workbench {
     frame_bounds: gpui::Bounds<Pixels>,
     file_clipboard: Option<(PathBuf, bool)>,
     root: PathBuf,
+    pub(crate) processes: Entity<crate::background_processes::BackgroundProcesses>,
+    pub(crate) progress_panel: Entity<crate::progress_panel::ProgressPanel>,
+    language_servers: Entity<crate::language_servers::LanguageServers>,
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
@@ -455,8 +458,11 @@ impl Workbench {
                 for view in views {
                     view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 }
+                this.language_servers.read(cx).document_changed(path, change);
             }
-            crate::editor_area::EditorAreaEvent::Saved => {
+            crate::editor_area::EditorAreaEvent::Reloaded(path) => this.language_servers.read(cx).document_reloaded(path, cx),
+            crate::editor_area::EditorAreaEvent::Saved(path) => {
+                this.language_servers.read(cx).document_saved(path);
                 this.refresh_vcs(cx);
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
             }
@@ -476,6 +482,13 @@ impl Workbench {
             }
         });
         editors.focus_handle(cx).focus(window, cx);
+        let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
+        let progress_panel = cx.new(|cx| crate::progress_panel::ProgressPanel::new(processes.clone(), root.clone(), cx));
+        cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
+        let language_servers = cx.new(|cx| {
+            let (window, editors, processes) = (window.window_handle(), editors.clone(), processes.clone());
+            crate::language_servers::LanguageServers::new(root.clone(), window, editors, processes, cx)
+        });
 
         let mut workbench = Self {
             floating: Default::default(),
@@ -487,6 +500,9 @@ impl Workbench {
                 stored_color: main_toolbar::stored_color_index(&root),
             },
             root,
+            processes,
+            progress_panel,
+            language_servers,
             trusted,
             focus_handles: layout::default_layout()
                 .iter()
@@ -2442,6 +2458,8 @@ impl Workbench {
     /// one it doesn't know.
     pub(crate) fn perform_vcs_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match id {
+            // `ShowProcessWindowAction`.
+            "ShowProcessWindow" => self.progress_panel.update(cx, |panel, cx| panel.toggle_popup(window, cx)),
             // `ShowTrustProjectDialogAction`: enabled in a project that isn't trusted.
             "ShowTrustProjectDialog" => {
                 if !self.trusted {
@@ -3407,6 +3425,7 @@ impl Workbench {
             cx.notify();
         });
         self.project_view.update(cx, |view, cx| view.refresh(cx));
+        self.language_servers.update(cx, |servers, cx| servers.sync(cx));
         cx.notify();
     }
 
@@ -4166,7 +4185,7 @@ impl Workbench {
                     );
                 }),
             )
-            .child(status_bar::render(crumbs, widgets, &self.editors, window, cx))
+            .child(status_bar::render(crumbs, widgets, &self.editors, Some(self.progress_panel.clone()), window, cx))
     }
 }
 
