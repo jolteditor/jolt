@@ -9,7 +9,7 @@
 // - platform/platform-impl/src/com/intellij/ui/TableHeaderExpandableItemsHandler.java
 
 //! A table with a header (`JBTable` in its scroll pane): the header's column names over the rows,
-//! one row selected at a time, the hovered row highlighted, the columns sharing the width as a
+//! one row selected at a time or several (`setSelectionMode`), the hovered row highlighted, the columns sharing the width as a
 //! `JTable` shares it, and the empty text over a table with no rows. A cell or a column name cut
 //! off at its column's edge shows whole in a hint (`TableExpandableItemsHandler`,
 //! `TableHeaderExpandableItemsHandler`), which `JBTable` installs.
@@ -25,6 +25,7 @@ use gpui::{
 
 use crate::colored_text::ColoredCell;
 use crate::current_theme::table;
+use crate::list_selection::{self, ListSelection};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
@@ -78,6 +79,9 @@ pub struct CellState {
 pub enum TableEvent {
     SelectionChanged(Option<usize>),
     DoubleClicked(usize),
+    /// A press on a table that isn't focusable, for a listener that passes the focus on
+    /// (`transferFocus`).
+    Pressed,
 }
 
 /// A cell, from its row, its column and its state: the renderer reads what the cell shows and
@@ -93,7 +97,12 @@ pub struct Table {
     editable: bool,
     fixed_first: Option<f32>,
     row_count: usize,
-    selected: Option<usize>,
+    selection: ListSelection,
+    /// `ListSelectionModel.MULTIPLE_INTERVAL_SELECTION`: clicks with modifiers and drags select
+    /// several rows.
+    multiple: bool,
+    /// The left button went down on a row and is still down, with whether it toggles.
+    selecting: Option<bool>,
     hovered: Option<usize>,
     /// `setVisibleRowCount`: the rows the preferred height makes room for.
     visible_row_count: usize,
@@ -190,7 +199,9 @@ impl Table {
             editable: false,
             fixed_first: None,
             row_count: 0,
-            selected: None,
+            selection: ListSelection::new(),
+            multiple: false,
+            selecting: None,
             hovered: None,
             visible_row_count: 4,
             viewport_width,
@@ -245,7 +256,7 @@ impl Table {
     /// table's.
     fn row_background(&self, index: usize, focused: bool, cx: &App) -> Hsla {
         let theme = cx.theme();
-        if self.selected == Some(index) {
+        if self.selection.contains(index) {
             table::selection_background(theme, focused)
         } else if self.hovered == Some(index) {
             // `JBTable.prepareRenderer`: a translucent hover painted once, over the table's
@@ -273,7 +284,7 @@ impl Table {
         let width = (self.cell_width.clone()?)(row, column, window, cx);
         let focused = self.focus_handle.contains_focused(window, cx);
         let theme = cx.theme();
-        let selected = self.selected == Some(row);
+        let selected = self.selection.contains(row);
         let state = CellState {
             selected,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
@@ -334,10 +345,11 @@ impl Table {
     fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-        let seen = (self.selected, self.selected_column, self.row_count);
+        let selected = self.selection.single_row();
+        let seen = (selected, self.selected_column, self.row_count);
         if seen != self.expandable_seen {
             self.expandable_seen = seen;
-            let key = self.selected.zip(self.selected_column);
+            let key = selected.zip(self.selected_column);
             self.expandable.selection_change(key, false, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         }
     }
@@ -346,9 +358,11 @@ impl Table {
     pub fn set_row_count(&mut self, rows: usize, cx: &mut Context<Self>) {
         self.row_count = rows;
         self.hovered = None;
-        if self.selected.take().is_some() {
+        self.selecting = None;
+        if !self.selection.is_empty() {
             cx.emit(TableEvent::SelectionChanged(None));
         }
+        self.selection.reset();
         cx.notify();
     }
 
@@ -387,20 +401,79 @@ impl Table {
         if self.look.header { Self::header_height(cx) } else { 0. }
     }
 
-    pub fn selected(&self) -> Option<usize> {
-        self.selected
+    /// `setSelectionMode(MULTIPLE_INTERVAL_SELECTION)`.
+    pub fn set_multiple_selection(&mut self) {
+        self.multiple = true;
     }
 
+    /// `JTable.getSelectedRow`: the first selected row.
+    pub fn selected(&self) -> Option<usize> {
+        self.selection.min()
+    }
+
+    /// The selected rows, with their anchor and lead.
+    pub fn selection(&self) -> &ListSelection {
+        &self.selection
+    }
+
+    /// Selects one row, or none, and shows it.
     pub fn select(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
         let row = row.filter(|row| *row < self.row_count);
-        if row != self.selected {
-            self.selected = row;
-            if let Some(row) = row {
-                self.scroll_handle.scroll_to_item(row, ScrollStrategy::Nearest);
-            }
-            cx.emit(TableEvent::SelectionChanged(row));
-            cx.notify();
+        if let Some(row) = row
+            && self.selection.single_row() != Some(row)
+        {
+            self.scroll_handle.scroll_to_item(row, ScrollStrategy::Nearest);
         }
+        self.set_selection(row.map_or_else(ListSelection::new, ListSelection::single), cx);
+    }
+
+    fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
+        if self.selection != selection {
+            let same_rows = self.selection.rows().eq(selection.rows());
+            self.selection = selection;
+            if !same_rows {
+                cx.emit(TableEvent::SelectionChanged(self.selection.min()));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The rows in their viewport.
+    fn viewport(&self, cx: &App) -> list_selection::Viewport {
+        let handle = &self.scroll_handle.0.borrow().base_handle;
+        list_selection::Viewport {
+            offset: -f32::from(handle.offset().y),
+            height: f32::from(handle.bounds().size.height),
+            row_height: self.effective_height(cx),
+            rows: self.row_count,
+        }
+    }
+
+    fn set_view_offset(&self, offset: f32) {
+        let handle = &self.scroll_handle.0.borrow().base_handle;
+        handle.set_offset(gpui::point(handle.offset().x, px(-offset)));
+    }
+
+    /// An action of the table's action map (`list_selection::perform`), the view following.
+    /// Returns whether it is one.
+    pub fn perform_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+        let (mut selection, mut viewport) = (self.selection.clone(), self.viewport(cx));
+        if !list_selection::perform(action, &mut selection, &mut viewport) {
+            return false;
+        }
+        self.set_view_offset(viewport.offset);
+        self.set_selection(selection, cx);
+        cx.notify();
+        true
+    }
+
+    /// `JTable.changeSelection`: the selection a click on `row` makes, the row brought into view.
+    fn change_selection(&mut self, row: usize, toggle: bool, extend: bool, cx: &mut Context<Self>) {
+        let (mut selection, mut viewport) = (self.selection.clone(), self.viewport(cx));
+        list_selection::change_selection(&mut selection, &mut viewport, row, toggle, extend);
+        self.set_view_offset(viewport.offset);
+        self.set_selection(selection, cx);
+        cx.notify();
     }
 
     /// `JBTable.getRowHeight`: the tallest renderer's (a colored cell's), at least the label font's
@@ -456,17 +529,17 @@ impl Table {
     }
 
     fn select_previous_row(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
-        let row = self.selected.map_or(0, |row| row.saturating_sub(1));
+        let row = self.selected().map_or(0, |row| row.saturating_sub(1));
         self.select(Some(row), cx);
     }
 
     fn select_next_row(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
-        let row = self.selected.map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
+        let row = self.selected().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
         self.select(Some(row), cx);
     }
 
     fn select_next_row_cell(&mut self, _: &SelectNextRowCell, _: &mut Window, cx: &mut Context<Self>) {
-        let row = self.selected.map_or(0, |row| if row + 1 < self.row_count { row + 1 } else { 0 });
+        let row = self.selected().map_or(0, |row| if row + 1 < self.row_count { row + 1 } else { 0 });
         self.select(Some(row), cx);
     }
 
@@ -475,8 +548,22 @@ impl Table {
             cx.stop_propagation();
         } else if self.look.focusable {
             window.focus(&self.focus_handle, cx);
+        } else {
+            cx.emit(TableEvent::Pressed);
         }
-        self.select(Some(row), cx);
+        if cfg!(target_os = "macos") && event.modifiers.control {
+            // A Control click is the popup menu's, which leaves the selection.
+            self.selecting = None;
+            return;
+        }
+        if self.multiple {
+            // The menu shortcut key toggles (`BasicTableUI`'s `isMenuShortcutKeyDown`).
+            let toggle = event.modifiers.secondary(cx);
+            self.selecting = Some(toggle);
+            self.change_selection(row, toggle, event.modifiers.shift, cx);
+        } else {
+            self.select(Some(row), cx);
+        }
         // `DoubleClickListener`.
         if event.click_count == 2 {
             cx.emit(TableEvent::DoubleClicked(row));
@@ -564,7 +651,7 @@ impl Table {
     }
 
     fn render_row(&self, index: usize, widths: &[f32], focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.selected == Some(index);
+        let selected = self.selection.contains(index);
         let hovered = self.look.hover && self.hovered == Some(index);
         let panel = self.look.panel_selection;
         let background = (panel.is_none() && (selected || hovered)).then(|| self.row_background(index, focused, cx));
@@ -650,6 +737,27 @@ impl Table {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
             )
+            // `JBTable.MyMouseListener`: a right press selects its row unless several are selected.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    this.selecting = None;
+                    if this.selection.len() < 2 {
+                        this.select(Some(index), cx);
+                    }
+                }),
+            )
+            // Moving with the button down extends the selection to the row under the pointer
+            // (`mouseDragged`).
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.selecting = None;
+                } else if let Some(toggle) = this.selecting
+                    && this.selection.lead() != Some(index)
+                {
+                    this.change_selection(index, toggle, true, cx);
+                }
+            }))
             .into_any_element()
     }
 }
@@ -742,6 +850,9 @@ impl Table {
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     if this.look.focusable {
                         window.focus(&this.focus_handle, cx)
+                    } else {
+                        // GPUI would focus it.
+                        window.prevent_default();
                     }
                 }),
             )

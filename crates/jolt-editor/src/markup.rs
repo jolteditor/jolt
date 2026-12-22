@@ -12,6 +12,7 @@
 //! error stripe.
 
 use gpui::{App, Hsla, SharedString, Window};
+use jolt_ui::ActiveTheme as _;
 use std::rc::Rc;
 
 /// What a highlighter's background covers (`HighlighterTargetArea`).
@@ -117,6 +118,15 @@ pub struct RangeHighlighter {
 impl RangeHighlighter {
     pub fn new(target: TargetArea, layer: i32) -> Self {
         Self { target, layer, background: None, stripe_color: None, gutter: None, separator: None, gutter_icon: None }
+    }
+
+    /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over a range.
+    pub fn search_result(start: usize, end: usize, layer: i32, cx: &App) -> Self {
+        let attributes = cx.theme().scheme_attributes("SEARCH_RESULT_ATTRIBUTES");
+        let mut highlighter = Self::new(TargetArea::Exact { start, end }, layer);
+        highlighter.background = attributes.as_ref().and_then(|a| a.background).map(jolt_ui::hsla);
+        highlighter.stripe_color = attributes.as_ref().and_then(|a| a.error_stripe).map(jolt_ui::hsla);
+        highlighter
     }
 
     /// The line its gutter icon shows on: the first of its range.

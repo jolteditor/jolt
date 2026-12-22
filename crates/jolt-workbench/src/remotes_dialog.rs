@@ -119,6 +119,7 @@ impl RemotesDialog {
             // `DoubleClickListener`: a remote's row edits it.
             TableEvent::DoubleClicked(_) => this.edit_remote(window, cx),
             TableEvent::SelectionChanged(_) => cx.notify(),
+            TableEvent::Pressed => {}
         })
         .detach();
         let mut dialog = Self { repository: repository.clone(), remotes, table, project_window, on_changed };

@@ -208,6 +208,9 @@ pub enum EditorEvent {
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
+/// `HighlighterLayer.LAST + 1`, over the selection's layer.
+const SEGMENT_LAYER: i32 = 6001;
+
 /// What an editor is for (`EditorKind`), as far as it changes how it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorKind {
@@ -292,6 +295,9 @@ pub struct Editor {
     caret_width: f32,
     /// The range highlighters (`MarkupModel`), by layer, lowest first.
     highlighters: Rc<Vec<crate::markup::RangeHighlighter>>,
+    /// `SelectInEditorManagerImpl`'s highlight, while there is one: the caret it was made at, and
+    /// its listeners.
+    segment: Option<(Position, [gpui::Subscription; 2])>,
     /// `setVerticalScrollbarOrientation(VERTICAL_SCROLLBAR_LEFT)`: the scroll bar at the left and
     /// the gutter at the right, mirrored (`isMirrored`).
     mirrored: bool,
@@ -837,6 +843,7 @@ impl Editor {
             one_line: false,
             caret_width: CARET_WIDTH,
             highlighters: Rc::default(),
+            segment: None,
             mirrored: false,
             viewer: false,
             inspected: true,
@@ -1002,6 +1009,30 @@ impl Editor {
         self.anchor = Some(Position::default());
         let end = Position { line: last_line, column: self.document.line_len(last_line) };
         self.move_caret(end, cx);
+    }
+
+    /// `SelectInEditorManagerImpl.selectInEditor` without the normal selection: the caret at the
+    /// range's start and the range highlighted as a search result, until the caret moves or the
+    /// editor gains the focus.
+    pub fn highlight_segment(&mut self, start: usize, end: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_caret_and_center(start, cx);
+        let moved = cx.observe_self(|this, cx| {
+            if this.segment.as_ref().is_some_and(|(caret, _)| *caret != this.caret) {
+                this.release_segment(cx);
+            }
+        });
+        let focused = cx.on_focus(&self.focus_handle, window, |this, _, cx| this.release_segment(cx));
+        self.segment = Some((self.caret, [moved, focused]));
+        // `HighlighterLayer.LAST + 1`.
+        let highlighter = crate::markup::RangeHighlighter::search_result(start, end, SEGMENT_LAYER, cx);
+        self.set_highlighters(vec![highlighter], cx);
+    }
+
+    /// `releaseAll`.
+    pub fn release_segment(&mut self, cx: &mut Context<Self>) {
+        if self.segment.take().is_some() {
+            self.set_highlighters(Vec::new(), cx);
+        }
     }
 
     /// OpenFileDescriptor navigation uses character offsets in the target document.

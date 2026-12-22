@@ -13,6 +13,7 @@ use jolt_editor::{
     Document, Opened, SearchOptions,
     search::{MATCHES_LIMIT, Search},
 };
+use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
     collections::HashMap,
@@ -27,7 +28,8 @@ use std::{
 type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(super) enum FindEvent {
     Close,
-    Open(PathBuf, usize, usize),
+    /// The usages to open, in the order IntelliJ opens them.
+    Open(Vec<(PathBuf, usize, usize)>),
     /// The replacements to make, and whether the popup closes (Replace All) or stays (Replace).
     Replace(Vec<FileChange>, bool),
 }
@@ -472,6 +474,7 @@ fn results_table(
     // The table sits in `scrollContent`, a panel with the load-more row, not straight in the
     // viewport, so `TableExpandableItemsHandler.isEnabled` is false: no hints for cut-off usages.
     table.set_expandable_items_enabled(false, cx);
+    table.set_multiple_selection();
     table
 }
 
@@ -544,12 +547,13 @@ pub(super) struct FindFiles {
     /// Whether the last search found any usage: the preview shows, and stays once Replace has
     /// removed every row (`myPreviewSplitter`'s second component).
     has_results: bool,
-    selected: usize,
-    /// The selected usage's document, once read.
+    /// The results' selection as the preview last followed it.
+    selection: ListSelection,
+    /// The selected usages' document, once read, when they are all in one file.
     preview: Option<Arc<Document>>,
-    /// `myUsagePreviewPanel`'s editor, its document, and the usage it shows.
+    /// `myUsagePreviewPanel`'s editor, its document, and the usages it shows.
     preview_editor: Option<(Arc<Document>, Entity<jolt_editor::Editor>)>,
-    preview_usage: Option<(Arc<PathBuf>, usize, usize)>,
+    preview_usage: Option<(Arc<PathBuf>, Vec<(usize, usize)>)>,
     cancel: Arc<AtomicBool>,
     job: Option<gpui::Task<()>>,
     preview_job: Option<gpui::Task<()>>,
@@ -677,10 +681,16 @@ impl FindFiles {
         TextField::focus(&field, window, cx);
         let rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>> = Default::default();
         let table = cx.new(|cx| results_table(rows.clone(), root.clone(), cx));
-        cx.subscribe(&table, |this, _, event: &jolt_ui::table::TableEvent, cx| match event {
-            jolt_ui::table::TableEvent::SelectionChanged(Some(row)) if *row != this.selected => this.select(*row, cx),
+        cx.subscribe_in(&table, window, |this, _, event: &jolt_ui::table::TableEvent, window, cx| match event {
+            jolt_ui::table::TableEvent::SelectionChanged(_) => {
+                if *this.table.read(cx).selection() != this.selection {
+                    this.selection_changed(cx);
+                }
+            }
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
-            _ => {}
+            // `transferFocus`: the table is not in the order (`ListFocusTraversalPolicy`), so the
+            // focus goes to the default component, the first: the search field.
+            jolt_ui::table::TableEvent::Pressed => TextField::focus(&this.field, window, cx),
         })
         .detach();
         let mut panel = Self {
@@ -717,7 +727,7 @@ impl FindFiles {
             status: String::new(),
             suggest_regex: true,
             has_results: false,
-            selected: 0,
+            selection: ListSelection::new(),
             preview: None,
             preview_editor: None,
             preview_usage: None,
@@ -739,7 +749,6 @@ impl FindFiles {
         self.preview_job = None;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
-        self.selected = 0;
         self.set_hits(Arc::default(), cx);
         self.preview = None;
         self.status.clear();
@@ -880,6 +889,7 @@ impl FindFiles {
         self.table.update(cx, |table, cx| {
             table.set_row_count(count, cx);
         });
+        self.selection = ListSelection::new();
     }
 
     /// `showEmptyText`: FindBundle `message.type.search.query` before anything is asked for, else
@@ -958,20 +968,34 @@ impl FindFiles {
         lines
     }
 
-    /// Whether the preview shows another document or usage than the selected one.
-    fn preview_outdated(&self) -> bool {
-        let (Some(doc), Some(hit)) = (&self.preview, self.hits.get(self.selected)) else { return false };
-        let shown = self.preview_editor.as_ref().is_some_and(|(shown, _)| Arc::ptr_eq(shown, doc));
-        let usage = self.preview_usage.as_ref().is_some_and(|(path, start, end)| (path, *start, *end) == (&hit.path, hit.start, hit.end));
-        !shown || !usage
+    /// The selected usages, by row.
+    fn selected_hits(&self) -> impl DoubleEndedIterator<Item = &Hit> {
+        self.selection.rows().filter_map(|row| self.hits.get(row))
     }
 
-    /// `UsagePreviewPanel.updateLayout`: an editor on the selected usage's document, made again
-    /// when the document changes (`createEditor`), the usage highlighted and centered
-    /// (`highlight`); and its VCS change markers, as every editor of a tracked file has.
+    /// The selected usages' file and their places in it, unless they are in several files
+    /// (`isOneFileForPreview`).
+    fn previewed(&self) -> Option<(Arc<PathBuf>, Vec<(usize, usize)>)> {
+        let path = self.selected_hits().next()?.path.clone();
+        if self.selected_hits().any(|hit| hit.path != path) {
+            return None;
+        }
+        Some((path, self.selected_hits().map(|hit| (hit.start, hit.end)).collect()))
+    }
+
+    /// Whether the preview shows another document or other usages than the selected ones.
+    fn preview_outdated(&self) -> bool {
+        let (Some(doc), Some(usages)) = (&self.preview, self.previewed()) else { return false };
+        let shown = self.preview_editor.as_ref().is_some_and(|(shown, _)| Arc::ptr_eq(shown, doc));
+        !shown || self.preview_usage.as_ref() != Some(&usages)
+    }
+
+    /// `UsagePreviewPanel.updateLayout`: an editor on the selected usages' document, made
+    /// again when the document changes (`createEditor`), the usages highlighted and the first
+    /// centered (`highlight`); and its VCS change markers, as every editor of a tracked file has.
     fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(doc), Some(hit)) = (self.preview.clone(), self.hits.get(self.selected)) else { return };
-        let usage = (hit.path.clone(), hit.start, hit.end);
+        let (Some(doc), Some(usages)) = (self.preview.clone(), self.previewed()) else { return };
+        let file = usages.0.clone();
         let editor = match &self.preview_editor {
             Some((shown, editor)) if Arc::ptr_eq(shown, &doc) => editor.clone(),
             _ => {
@@ -979,13 +1003,13 @@ impl FindFiles {
                     let mut editor = jolt_editor::Editor::new(doc.clone(), window, cx);
                     editor.set_kind(jolt_editor::EditorKind::Preview, cx);
                     // The file's undo history with its document (`UndoManager` keeps it by file).
-                    if let Some(source) = self.area.upgrade().and_then(|area| area.read(cx).cached_editor(&hit.path)) {
+                    if let Some(source) = self.area.upgrade().and_then(|area| area.read(cx).cached_editor(&file)) {
                         editor.sync_document(&source, cx);
                     }
                     editor
                 });
                 // `UsagePreviewPanel` is made with `isEditor`: its editor edits the file's document.
-                let path = hit.path.clone();
+                let path = file.clone();
                 cx.subscribe(&editor, move |this, editor, event: &jolt_editor::EditorEvent, cx| {
                     let jolt_editor::EditorEvent::DocumentChanged(change) = event else { return };
                     let Some((before, _)) = this.preview_editor.clone().filter(|(_, shown)| *shown == editor) else { return };
@@ -1000,27 +1024,27 @@ impl FindFiles {
                 .detach();
                 self.preview_editor = Some((doc.clone(), editor.clone()));
                 self.preview_usage = None;
-                self.preview_markers = Some(Self::mark_preview(&editor, &hit.path, &doc, cx));
+                self.preview_markers = Some(Self::mark_preview(&editor, &file, &doc, cx));
                 editor
             }
         };
-        if self.preview_usage.as_ref() == Some(&usage) {
+        if self.preview_usage.as_ref() == Some(&usages) {
             return;
         }
-        self.preview_usage = Some(usage);
-        let (start, end) = (hit.start, hit.end);
-        Self::highlight(&editor, start, end, cx);
-        editor.update(cx, |editor, cx| editor.move_caret_and_center(end, cx));
+        Self::highlight(&editor, &usages.1, cx);
+        // The first usage is highlighted last, so that the caret ends up there.
+        if let Some(&(_, end)) = usages.1.first() {
+            editor.update(cx, |editor, cx| editor.move_caret_and_center(end, cx));
+        }
+        self.preview_usage = Some(usages);
     }
 
-    /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usage, on `ADDITIONAL_SYNTAX`.
-    fn highlight(editor: &Entity<jolt_editor::Editor>, start: usize, end: usize, cx: &mut Context<Self>) {
-        let attributes = cx.theme().scheme_attributes("SEARCH_RESULT_ATTRIBUTES");
-        let mut highlighter =
-            jolt_editor::markup::RangeHighlighter::new(jolt_editor::markup::TargetArea::Exact { start, end }, ADDITIONAL_SYNTAX);
-        highlighter.background = attributes.as_ref().and_then(|a| a.background).map(jolt_ui::hsla);
-        highlighter.stripe_color = attributes.as_ref().and_then(|a| a.error_stripe).map(jolt_ui::hsla);
-        editor.update(cx, |editor, cx| editor.set_highlighters(vec![highlighter], cx));
+    /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usages, on `ADDITIONAL_SYNTAX`.
+    fn highlight(editor: &Entity<jolt_editor::Editor>, usages: &[(usize, usize)], cx: &mut Context<Self>) {
+        let highlighters =
+            usages.iter().map(|&(start, end)| jolt_editor::markup::RangeHighlighter::search_result(start, end, ADDITIONAL_SYNTAX, cx));
+        let highlighters = highlighters.collect();
+        editor.update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
     }
 
     /// The preview's VCS change markers, against the text it shows.
@@ -1056,7 +1080,7 @@ impl FindFiles {
             }
             *self.rows.borrow_mut() = self.hits.clone();
         }
-        if self.preview_usage.as_ref().is_some_and(|(shown, _, _)| **shown == path)
+        if self.preview_usage.as_ref().is_some_and(|(shown, _)| **shown == path)
             && let Some((_, editor)) = self.preview_editor.clone()
         {
             if !Arc::ptr_eq(editor.read(cx).document(), &doc) {
@@ -1064,11 +1088,14 @@ impl FindFiles {
             }
             self.preview = Some(doc.clone());
             self.preview_editor = Some((doc.clone(), editor.clone()));
-            if let Some((shown, start, end)) = self.preview_usage.take() {
-                let range = jolt_editor::apply_change(start..end, change).unwrap_or_default();
-                Self::highlight(&editor, range.start, range.end, cx);
+            if let Some((shown, mut usages)) = self.preview_usage.take() {
+                for (start, end) in &mut usages {
+                    let range = jolt_editor::apply_change(*start..*end, change).unwrap_or_default();
+                    (*start, *end) = (range.start, range.end);
+                }
+                Self::highlight(&editor, &usages, cx);
                 self.preview_markers = Some(Self::mark_preview(&editor, &shown, &doc, cx));
-                self.preview_usage = Some((shown, range.start, range.end));
+                self.preview_usage = Some((shown, usages));
             }
         }
         cx.notify();
@@ -1077,8 +1104,8 @@ impl FindFiles {
     /// The file's document was read again from disk.
     pub(super) fn document_reloaded(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.buffers).remove(path);
-        if self.preview_usage.as_ref().is_some_and(|(shown, _, _)| **shown == path) {
-            self.select(self.selected, cx);
+        if self.preview_usage.as_ref().is_some_and(|(shown, _)| **shown == path) {
+            self.selection_changed(cx);
         }
     }
 
@@ -1088,11 +1115,20 @@ impl FindFiles {
         let height = jolt_ui::colored_text::ColoredCell::preferred_height(cx);
         let [top, left, bottom, right] = PREVIEW_TITLE_INSETS;
         let editor_background = jolt_ui::current_theme::editor::background(theme);
-        let Some(hit) = hit else {
-            // `cannotPreviewMessage`: UsageViewBundle `select.the.usage.to.preview`, the panel's
-            // empty text; the title is cleared.
-            let message = jolt_ui::size_aware::size_aware(|size, window, cx| {
-                jolt_ui::status_text::status_text("Select item to preview".into(), size.map(f32::from), true, window, cx)
+        let one_file = hit.is_some_and(|first| self.selected_hits().all(|hit| hit.path == first.path));
+        let Some(hit) = hit.filter(|_| one_file) else {
+            // `cannotPreviewMessage`, the panel's empty text: UsageViewBundle
+            // `select.the.usage.to.preview`, or `several.occurrences.selected`, its second line
+            // secondary text; the title is cleared.
+            let several = hit.is_some();
+            let message = jolt_ui::size_aware::size_aware(move |size, window, cx| {
+                let lines: &[&'static str] = if several {
+                    &["Several files selected.", "Select occurrences from one file to preview."]
+                } else {
+                    &["Select item to preview"]
+                };
+                let lines = lines.iter().map(|line| jolt_ui::status_text::StatusLine::text(*line, cx)).collect();
+                jolt_ui::status_text::status_lines(lines, size.map(f32::from), true, window, cx)
             });
             return div()
                 .size_full()
@@ -1136,14 +1172,43 @@ impl FindFiles {
             .into_any_element()
     }
 
-    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// `setSelectionInterval` with one row, its usage previewed.
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| table.select(Some(row), cx));
+        self.selection_changed(cx);
+    }
+
+    /// An action of the results' action map (`ScrollingUtil`'s, installed on the text areas).
+    fn perform_table_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| table.perform_action(action, cx));
+    }
+
+    /// `findNextAction` and `findPreviousAction`: the row beside the first selected one
+    /// (`getSelectedRow`), alone.
+    fn select_beside(&mut self, action: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.selection.min() else { return };
+        self.table.update(cx, |table, cx| {
+            table.select(Some(row), cx);
+            table.perform_action(action, cx);
+        });
+    }
+
+    /// The results' `ListSelectionListener` (`updatePreview`): the selected usages' file is read
+    /// for the preview, unless they are in several files or there are none (`releaseEditor`).
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        self.selected = index;
-        let Some(hit) = self.hits.get(index) else { return };
-        self.table.update(cx, |table, cx| table.select(Some(index), cx));
-        let path = hit.path.clone();
+        self.selection = self.table.read(cx).selection().clone();
+        let Some((path, _)) = self.previewed() else {
+            if !self.hits.is_empty() {
+                self.preview = None;
+                self.preview_editor = None;
+                self.preview_usage = None;
+                self.preview_job = None;
+            }
+            return;
+        };
         // `myPreviewUpdater`: the same file's preview stays while the next usage is read.
-        if self.preview_usage.as_ref().is_none_or(|(shown, _, _)| *shown != path) {
+        if self.preview_usage.as_ref().is_none_or(|(shown, _)| *shown != path) {
             self.preview = None;
         }
         let buffers = self.buffers.clone();
@@ -1186,18 +1251,20 @@ impl FindFiles {
         changes
     }
 
-    /// `myReplaceSelectedButton`: the selected usage replaced, its row removed
+    /// `myReplaceSelectedButton`: the selected usages replaced, their rows removed
     /// (`tableModel.removeRow`) and the row at its index selected
     /// (`ScrollingUtil.ensureSelectionExists`), the popup left open.
     fn replace_selected(&mut self, cx: &mut Context<Self>) {
-        let row = self.selected;
-        let Some(hit) = self.hits.get(row) else { return };
+        // `getMinSelectionIndex`.
+        let Some(row) = self.selection.min() else { return };
         let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
         let replacement = self.replacement.read(cx).text().to_owned();
-        let changes = self.changes(std::slice::from_ref(hit), &search, &replacement);
+        let changes = self.changes(&self.selected_hits().cloned().collect::<Vec<_>>(), &search, &replacement);
         self.remember(cx);
         let mut hits = (*self.hits).clone();
-        hits.remove(row);
+        for row in self.selection.rows().rev() {
+            hits.remove(row);
+        }
         // The info label keeps its counts (`onRowRemoved` only forgets the row).
         self.set_hits(Arc::new(hits), cx);
         cx.emit(FindEvent::Replace(changes, false));
@@ -1206,7 +1273,8 @@ impl FindFiles {
             this.update(cx, |this, cx| {
                 this.preview_usage = None;
                 if !this.hits.is_empty() {
-                    this.select(row.min(this.hits.len() - 1), cx);
+                    // Past the last row, `ScrollingUtil.ensureSelectionExists` selects the first.
+                    this.select(if row < this.hits.len() { row } else { 0 }, cx);
                 }
                 cx.notify();
             })
@@ -1282,9 +1350,11 @@ impl FindFiles {
     }
 
     fn open(&self, cx: &mut Context<Self>) {
-        if let Some(hit) = self.hits.get(self.selected) {
+        // `getSelectedUsages` goes from the last selected row to the first.
+        let usages: Vec<_> = self.selected_hits().rev().map(|hit| ((*hit.path).clone(), hit.start, hit.end)).collect();
+        if !usages.is_empty() {
             self.remember(cx);
-            cx.emit(FindEvent::Open((*hit.path).clone(), hit.start, hit.end))
+            cx.emit(FindEvent::Open(usages));
         }
     }
 
@@ -1295,8 +1365,14 @@ impl FindFiles {
             "EditorEnter" if self.replace => self.replace_selected(cx),
             "EditorTab" if self.replace => TextField::focus(&self.replacement, window, cx),
             "EditorEnter" => self.open(cx),
-            "EditorDown" | "FindNext" => self.select((self.selected + 1).min(self.hits.len().saturating_sub(1)), cx),
-            "EditorUp" | "FindPrevious" => self.select(self.selected.saturating_sub(1), cx),
+            "FindNext" => self.select_beside("selectNextRow", cx),
+            "FindPrevious" => self.select_beside("selectPreviousRow", cx),
+            // `ScrollingUtil.installActions` on a text component leaves out the home and end keys.
+            "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown" => {
+                if let Some(action) = list_selection::scrolling_action(&action.id) {
+                    self.perform_table_action(action, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -1520,7 +1596,7 @@ impl FindFiles {
             return table.into_any_element();
         }
         let rows = table;
-        let pane = self.preview_pane(self.hits.get(self.selected), cx);
+        let pane = self.preview_pane(self.selected_hits().next(), cx);
         // FindPopupPanel.myPreviewSplitter
         // The divider in `Separator.color`, its ends kept clear of the text fields' border insets
         // (`setBlindZone` with `ComplexPopup.textFieldBorderInsets`).
@@ -2101,10 +2177,10 @@ impl Render for FindFiles {
                 // `myReplaceSelectedButton`, the root pane's default button in the replace state.
                 d.child(div().w(px(gap))).child(held(div()).child(replace_all)).child(div().w(px(gap))).child(
                     held(div()).child(
-                        Button::new("replace-one", replace_selected_text(usize::from(has_hits)))
+                        Button::new("replace-one", replace_selected_text(self.selection.len()))
                             .focus_handle(self.replace_button.clone())
                             .default_button(true)
-                            .enabled(has_hits)
+                            .enabled(!self.selection.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.replace_selected(cx))),
                     ),
                 )

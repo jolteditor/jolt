@@ -1958,11 +1958,25 @@ impl EditorArea {
                     }
                 }
                 FindEvent::Close => this.focus_active(window, cx),
-                FindEvent::Open(path, start, end) => {
+                // `navigateToSelectedUsage`: the first usage navigated to, the others highlighted in
+                // their editors in turn (`highlightInEditor`), each instead of the one before.
+                FindEvent::Open(usages) => {
                     this.remember(cx);
-                    this.open(path.clone(), window, cx);
-                    if let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) {
-                        editor.update(cx, |ed, cx| ed.select_range(*start, *end, cx));
+                    let mut highlighted: Option<Entity<jolt_editor::Editor>> = None;
+                    for (index, (path, start, end)) in usages.iter().enumerate() {
+                        this.open(path.clone(), window, cx);
+                        let Some(TabContent::Editor(editor)) = this.active.map(|i| &this.tabs[i].content) else { continue };
+                        let editor = editor.clone();
+                        if let Some(before) = highlighted.take() {
+                            before.update(cx, |editor, cx| editor.release_segment(cx));
+                        }
+                        if index == 0 {
+                            // `OpenFileDescriptor`: the caret at the usage, nothing selected.
+                            editor.update(cx, |editor, cx| editor.move_caret_and_center(*start, cx));
+                        } else {
+                            editor.update(cx, |editor, cx| editor.highlight_segment(*start, *end, window, cx));
+                            highlighted = Some(editor);
+                        }
                     }
                 }
             }
