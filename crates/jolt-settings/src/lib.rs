@@ -21,6 +21,7 @@ mod shortcut_filtering_panel;
 mod shortcut_text_field;
 mod spotlight;
 mod storage;
+pub mod system_shortcuts;
 mod text;
 mod theme_sync;
 pub mod window_state;

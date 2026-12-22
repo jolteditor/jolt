@@ -5,14 +5,16 @@
 
 //! The user's changes to the keymap, and giving an action a shortcut.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use gpui::{App, Global, Window};
+use gpui::{AnyWindowHandle, App, Global, SharedString, Window};
 use jolt_actions::{ActionSystem, KeyStroke, Shortcut, ShortcutRestrictions};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+use jolt_ui::popup_menu::ActionTexts;
 use serde_json::{Value, json};
 
+use crate::system_shortcuts::SystemShortcuts;
 use crate::{KeymapSchemes, keyboard_shortcut_dialog};
 
 /// The shortcuts of the actions whose shortcuts a keymap of the user's changes, in place of those of
@@ -142,10 +144,13 @@ pub(crate) fn strokes(shortcut: &Shortcut) -> Vec<(bool, bool, bool, bool, &str)
 
 /// `KeymapPanel.addKeyboardShortcut`: asks for a shortcut for the action `id` over `parent`, and
 /// what to do with the other actions that have it; `apply` gets `overrides` with the change.
+/// `selected` is the shortcut to start with; `system_shortcuts` those to warn of.
 pub fn add_keyboard_shortcut(
     id: &str,
     overrides: Overrides,
     bundled: Rc<ActionSystem>,
+    selected: Option<Shortcut>,
+    system_shortcuts: Option<Rc<SystemShortcuts>>,
     parent: &Window,
     apply: impl FnOnce(Overrides, &mut App) + 'static,
     cx: &mut App,
@@ -157,6 +162,7 @@ pub fn add_keyboard_shortcut(
     let system = Rc::new(overrides.applied_to(&bundled));
     let window = parent.window_handle();
     let action = id.to_owned();
+    let system_conflicts = system_shortcuts.clone();
     let chosen = move |chosen: keyboard_shortcut_dialog::Chosen, cx: &mut App| {
         let keyboard_shortcut_dialog::Chosen { shortcut, conflicts, system } = chosen;
         let assign = move |remove: bool, cx: &mut App| {
@@ -169,24 +175,23 @@ pub fn add_keyboard_shortcut(
                     }
                 }
             }
-            overrides.add_to_action(&action, shortcut, &bundled);
-            apply(overrides, cx);
+            // `calculateConflicts`: before the action gets the new shortcut.
+            let of_system = system_conflicts.map(|shortcuts| shortcuts.conflicts_of(&action, &overrides.applied_to(&bundled)));
+            let add = move |remove: Vec<Shortcut>, cx: &mut App| {
+                for shortcut in remove {
+                    overrides.remove(&action, &shortcut, &bundled);
+                }
+                overrides.add_to_action(&action, shortcut, &bundled);
+                apply(overrides, cx);
+            };
+            ask_to_remove(of_system.unwrap_or_default().into(), Vec::new(), window, Box::new(add), cx);
         };
         if !conflicts {
             assign(false, cx);
             return;
         }
-        let message = |key: &str, cx: &App| keyboard_shortcut_dialog::message(key, cx);
         // `showConfirmationDialog`: Yes, No and Cancel.
-        let options = AlertOptions {
-            title: message("conflict.shortcut.dialog.title", cx),
-            message: message("conflict.shortcut.dialog.message", cx),
-            options: ["remove", "keep", "cancel"].map(|name| message(&format!("conflict.shortcut.dialog.{name}.button"), cx)).into(),
-            default: 0,
-            icon: AlertIcon::Warning,
-            do_not_ask: None,
-            help: false,
-        };
+        let options = conflict_alert(keyboard_shortcut_dialog::message("conflict.shortcut.dialog.message", cx), cx);
         let answered = move |choice: Option<usize>, cx: &mut App| match choice {
             Some(0) => assign(true, cx),
             Some(1) => assign(false, cx),
@@ -194,7 +199,46 @@ pub fn add_keyboard_shortcut(
         };
         window.update(cx, |_, window, cx| AlertDialog::show(options, window, answered, cx)).ok();
     };
-    keyboard_shortcut_dialog::show(id, None, restrictions, system, parent, chosen, cx);
+    keyboard_shortcut_dialog::show(id, selected, restrictions, system, system_shortcuts, parent, chosen, cx);
+}
+
+/// The question about a shortcut that is taken: whether to remove it, keep it or cancel.
+fn conflict_alert(message: SharedString, cx: &App) -> AlertOptions {
+    let text = |key: &str| keyboard_shortcut_dialog::message(&format!("conflict.shortcut.dialog.{key}"), cx);
+    AlertOptions {
+        title: text("title"),
+        message,
+        options: ["remove.button", "keep.button", "cancel.button"].map(text).into(),
+        default: 0,
+        icon: AlertIcon::Warning,
+        do_not_ask: None,
+        help: false,
+    }
+}
+
+/// Asks for each of an action's shortcuts that the system has too whether to remove it, then calls
+/// `done` with those to remove. Cancel keeps the shortcut, as Keep does.
+fn ask_to_remove(
+    mut conflicts: VecDeque<(Shortcut, String)>,
+    mut removed: Vec<Shortcut>,
+    window: AnyWindowHandle,
+    done: Box<dyn FnOnce(Vec<Shortcut>, &mut App)>,
+    cx: &mut App,
+) {
+    let Some((shortcut, action)) = conflicts.pop_front() else {
+        done(removed, cx);
+        return;
+    };
+    let text = "message.action.remove.system.assigned.shortcut";
+    let message = ActionTexts::message("messages.IdeBundle", text, &[&shortcut_text(&shortcut), &action], cx).unwrap_or_default();
+    let options = conflict_alert(message, cx);
+    let answered = move |choice: Option<usize>, cx: &mut App| {
+        if choice == Some(0) {
+            removed.push(shortcut);
+        }
+        ask_to_remove(conflicts, removed, window, done, cx);
+    };
+    window.update(cx, |_, window, cx| AlertDialog::show(options, window, answered, cx)).ok();
 }
 
 /// `SeAssignShortcutAction`: gives an action a shortcut in the active keymap, at once.
@@ -208,7 +252,7 @@ pub fn assign_shortcut(id: &str, parent: &Window, cx: &mut App) {
         cx.set_global(schemes);
         crate::save(cx);
     };
-    add_keyboard_shortcut(id, KeymapSchemes::get(cx).edits(), keymaps.bundled, parent, apply, cx);
+    add_keyboard_shortcut(id, KeymapSchemes::get(cx).edits(), keymaps.bundled, None, None, parent, apply, cx);
 }
 
 #[cfg(test)]

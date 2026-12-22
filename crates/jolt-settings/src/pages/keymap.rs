@@ -19,12 +19,13 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point, px,
 };
-use jolt_actions::{ActionDef, ActionSystem, Group, MAC_KEYMAP, Node, Shortcut, ShortcutRestrictions};
+use jolt_actions::{ActionDef, ActionSystem, Group, KeyStroke, MAC_KEYMAP, Node, Shortcut, ShortcutRestrictions};
 use jolt_ui::colored_text::{ColoredCell, Fragment, fragments_width};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
+use jolt_ui::linked_label::{LabelPart, LinkedLabel};
 use jolt_ui::list_popup::from_menu;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem, mac_shortcut_keys, mac_shortcut_text};
 use jolt_ui::shortcut_text::{ShortcutKeys, ShortcutsCell};
@@ -38,6 +39,7 @@ use crate::keymap_schemes::KeymapSchemes;
 use crate::schemes_panel::{Scheme, SchemesEvent, SchemesPanel};
 use crate::search::{is_component_highlighted, marked_ranges};
 use crate::shortcut_filtering_panel::{FilteringEvent, ShortcutFilteringPanel};
+use crate::system_shortcuts::{Conflict, SystemShortcuts};
 
 /// The page's margin (`ConfigurableCardPanel`: `(11, 16, 16, 16)`).
 const TOP: f32 = 11.;
@@ -52,7 +54,7 @@ const LINK_BOTTOM: f32 = 12.;
 const SEPARATOR_HEIGHT: f32 = 3.;
 /// The toolbars' height (`DarculaTextBorder`'s field, which is taller).
 const TOOLBAR_HEIGHT: f32 = 34.;
-/// `FlowLayout(LEFT, 0, 5)`: the system shortcuts' conflicts panel while it is empty.
+/// `FlowLayout(LEFT, 0, 5)`: above and below what the system shortcuts' conflicts panel has.
 const CONFLICTS_GAP: f32 = 5.;
 /// The tree's scroll pane's border.
 const BORDER: f32 = 1.;
@@ -63,6 +65,8 @@ const CHANGE_DELAY: Duration = Duration::from_millis(100);
 const FILTER_DELAY: Duration = Duration::from_millis(300);
 /// The separator between a node's names in its path (`Group.SETTINGS_GROUP_SEPARATOR`).
 const PATH_SEPARATOR: &str = " | ";
+/// `fillConflictsPanel`: how many conflicts are named.
+const NAMED_CONFLICTS: usize = 3;
 /// `JBColor.gray`.
 const GRAY: u32 = 0x808080;
 
@@ -188,11 +192,14 @@ fn starts_with(shortcut: &Shortcut, start: &Shortcut) -> bool {
 }
 
 /// `ActionsTree.reset`'s tree: with a text, the actions that have all its words, or if none has,
-/// any of them; else with a shortcut, those that have one starting with it.
-fn filtered_group(system: &ActionSystem, filter: &str, shortcut: Option<&Shortcut>) -> Group {
+/// any of them; else with a shortcut, those that have one starting with it. With `base`, only
+/// those that have one of its strokes.
+fn filtered_group(system: &ActionSystem, filter: &str, shortcut: Option<&Shortcut>, base: Option<&HashSet<KeyStroke>>) -> Group {
+    // `createKeymapConflictsActionFilter`, combined with the others (`combineWithBaseFilter`).
+    let in_base = |def: &ActionDef| base.is_none_or(|base| system.keymap.shortcuts(&def.id).iter().any(|own| base.contains(&own.first)));
     if !filter.is_empty() {
         let tree = |force: bool| {
-            let accepts = |def: &ActionDef| answers(def, &system.action_name(&def.id), filter, force);
+            let accepts = |def: &ActionDef| in_base(def) && answers(def, &system.action_name(&def.id), filter, force);
             system.filtered_main_group(&accepts, &|name| is_component_highlighted(name, filter, force))
         };
         let tree_of_all = tree(true);
@@ -200,9 +207,11 @@ fn filtered_group(system: &ActionSystem, filter: &str, shortcut: Option<&Shortcu
     }
     match shortcut {
         Some(start) => {
-            let accepts = |def: &ActionDef| system.keymap.shortcuts(&def.id).iter().any(|shortcut| starts_with(shortcut, start));
+            let accepts =
+                |def: &ActionDef| in_base(def) && system.keymap.shortcuts(&def.id).iter().any(|shortcut| starts_with(shortcut, start));
             system.filtered_main_group(&accepts, &|_| false)
         }
+        None if base.is_some() => system.filtered_main_group(&in_base, &|_| false),
         None => system.main_group(),
     }
 }
@@ -247,6 +256,11 @@ pub struct KeymapPage {
     /// Bumped by each change, which replaces a filtering that waits.
     filter_request: u64,
     filtering: Entity<ShortcutFilteringPanel>,
+    system_shortcuts: Rc<SystemShortcuts>,
+    /// The system's shortcuts the selected keymap has too.
+    conflicts: Vec<Conflict>,
+    /// `myShowOnlyConflicts`.
+    only_conflicts: bool,
     menu: ContextMenu,
     width: f32,
     bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -312,6 +326,9 @@ impl KeymapPage {
             applied_filter: String::new(),
             filter_request: 0,
             filtering,
+            system_shortcuts: SystemShortcuts::read().into(),
+            conflicts: Vec::new(),
+            only_conflicts: false,
             menu: ContextMenu::default(),
             width: 0.,
             bounds: Default::default(),
@@ -366,6 +383,9 @@ impl KeymapPage {
             ActionTexts::message("messages.KeyMapBundle", "based.on.keymap.label", &[&parent], cx)
         });
         self.schemes.update(cx, |panel, cx| panel.set_schemes(schemes, selected, info, cx));
+        let edits = self.keymaps.edits();
+        let edited = |id: &str| edits.0.contains_key(id);
+        self.conflicts = self.system_shortcuts.conflicts(&edits.applied_to(&self.bundled), &self.bundled, &edited);
         self.reset_tree(cx);
     }
 
@@ -407,11 +427,16 @@ impl KeymapPage {
 
     /// [`Self::reset_tree`] while the monitor is frozen.
     fn build_tree(&mut self, cx: &mut Context<Self>) {
+        let shortcut = self.filtering.read(cx).shortcut().cloned();
+        self.build_tree_by(shortcut, cx);
+    }
+
+    fn build_tree_by(&mut self, shortcut: Option<Shortcut>, cx: &mut Context<Self>) {
         self.monitor.build += 1;
         let edits = self.keymaps.edits();
         let system = edits.applied_to(&self.bundled);
-        let shortcut = self.filtering.read(cx).shortcut().cloned();
-        let group = filtered_group(&system, &self.applied_filter, shortcut.as_ref());
+        let base = self.only_conflicts.then(|| self.conflicts.iter().map(|conflict| conflict.stroke.clone()).collect());
+        let group = filtered_group(&system, &self.applied_filter, shortcut.as_ref(), base.as_ref());
         let bindings = system.registry.shortcut_bindings.iter().map(|(action, source)| (action.as_str(), source.as_str())).collect();
         let mut builder = ModelBuilder { system: &system, edits: &edits, bindings, rows: HashMap::new() };
         let (roots, _) = builder.children(&group, "");
@@ -525,6 +550,28 @@ impl KeymapPage {
         self.restore(cx);
     }
 
+    /// `showConflictsAction`, and the panel's link to more: whether the tree has only the actions with
+    /// a shortcut of the system. It drops the other filters, though their fields keep them.
+    fn show_only_conflicts(&mut self, only: bool, cx: &mut Context<Self>) {
+        self.only_conflicts = only;
+        self.applied_filter = String::new();
+        self.build_tree_by(None, cx);
+        if only {
+            self.expand_all(cx);
+        } else {
+            self.collapse_all(cx);
+        }
+    }
+
+    /// The system's shortcuts changed (`processSystemShortcutsChanged`).
+    fn read_system_shortcuts(&mut self, cx: &mut Context<Self>) {
+        let shortcuts = SystemShortcuts::read();
+        if shortcuts != *self.system_shortcuts {
+            self.system_shortcuts = shortcuts.into();
+            self.keymap_changed(cx);
+        }
+    }
+
     fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.tree.update(cx, |tree, cx| tree.expand_all(cx));
         let model = self.model.borrow();
@@ -610,7 +657,7 @@ impl KeymapPage {
 
     fn choose(&mut self, action: &str, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
-            ADD_KEYBOARD => self.add_shortcut(action, window, cx),
+            ADD_KEYBOARD => self.add_shortcut(action, None, window, cx),
             REMOVE_ALL => self.edit(|edits, bundled| edits.set(action, Vec::new(), bundled), cx),
             RESET => self.edit(|edits, _| _ = edits.0.remove(action), cx),
             choice => {
@@ -623,12 +670,13 @@ impl KeymapPage {
     }
 
     /// The Add Keyboard Shortcut dialog.
-    fn add_shortcut(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_shortcut(&mut self, action: &str, selected: Option<Shortcut>, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let apply = move |edits: Overrides, cx: &mut App| {
             this.update(cx, |this, cx| this.edit(|old, _| *old = edits, cx)).ok();
         };
-        crate::keymap::add_keyboard_shortcut(action, self.keymaps.edits(), self.bundled.clone(), window, apply, cx);
+        let system = Some(self.system_shortcuts.clone());
+        crate::keymap::add_keyboard_shortcut(action, self.keymaps.edits(), self.bundled.clone(), selected, system, window, apply, cx);
     }
 
     /// `editSelection`: the action's popup, at the mouse or, from the keyboard or the button, in the
@@ -676,6 +724,41 @@ impl KeymapPage {
         }
     }
 
+    /// `fillConflictsPanel`.
+    fn render_conflicts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.conflicts.is_empty() {
+            return None;
+        }
+        let system = self.system();
+        let mut links = Vec::new();
+        for conflict in self.conflicts.iter().take(NAMED_CONFLICTS) {
+            if !links.is_empty() {
+                links.push(LabelPart::Text(", ".into()));
+            }
+            let (id, stroke) = (conflict.actions[0].clone(), conflict.stroke.clone());
+            let text = if system.registry.get(&id).is_some() { system.action_name(&id) } else { id.clone() };
+            links.push(LabelPart::link(
+                text,
+                cx.listener(move |this, _, window, cx| {
+                    // `findKeyboardShortcut`.
+                    let has = |shortcut: &&Shortcut| shortcut.first == stroke || shortcut.second.as_ref() == Some(&stroke);
+                    let shortcut = this.system().keymap.shortcuts(&id).iter().find(has).cloned();
+                    this.add_shortcut(&id, shortcut, window, cx);
+                }),
+            ));
+        }
+        let more = self.conflicts.len().saturating_sub(NAMED_CONFLICTS);
+        let message = if more > 0 {
+            let text = ide_message("more.shortcuts.link.text.with.count", &[&more.to_string()], cx);
+            let more = LabelPart::link(text, cx.listener(|this, _, _, cx| this.show_only_conflicts(true, cx)));
+            LabelPart::message(&ide_message("macos.shortcut.conflict.many", &["{0}", "{1}"], cx), vec![links, vec![more]])
+        } else {
+            LabelPart::message(&ide_message("macos.shortcut.conflict.few", &["{0}"], cx), vec![links])
+        };
+        let advice = ide_message("assign.custom.shortcuts.or.change.the.macos.system.settings", &[], cx);
+        Some(LinkedLabel::new("keymap-conflicts", "expui/status/warning.svg").line(message).line(vec![LabelPart::Text(advice)]))
+    }
+
     fn render_schemes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = jolt_ui::current_theme::window::separator(cx.theme());
         let link = ActionTexts::message("messages.KeyMapBundle", "link.get.more.keymaps.in.0.plugins", &["Settings"], cx);
@@ -713,6 +796,17 @@ impl KeymapPage {
                     .disabled(self.selected_id(cx).is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.show_popup(None, window, cx))),
             );
+        let left = if self.conflicts.is_empty() {
+            left
+        } else {
+            let pressed = jolt_ui::current_theme::action_button::pressed_background(cx.theme());
+            left.button(
+                ActionButton::new("keymap-show-conflicts", "expui/status/warningOutline.svg")
+                    .tooltip(message("keymap.show.system.conflicts", cx))
+                    .pushed(self.only_conflicts, pressed, gpui::transparent_black())
+                    .on_click(cx.listener(|this, _, _, cx| this.show_only_conflicts(!this.only_conflicts, cx))),
+            )
+        };
         let this = cx.weak_entity();
         let find = ActionButton::new("keymap-find-shortcut", "expui/actions/shortcutFilter.svg")
             .tooltip(message("filter.shortcut.action.text", cx))
@@ -840,6 +934,13 @@ impl Render for KeymapPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.bounds.get().size.width == px(0.) {
             self.observe_tree(window, cx);
+            // JBR tells of the change; Jolt looks when the user is back from the system's settings.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.read_system_shortcuts(cx);
+                }
+            })
+            .detach();
         }
         let theme = cx.theme();
         let border = theme.color_or("Borders.color", 0x26282C);
@@ -854,7 +955,7 @@ impl Render for KeymapPage {
                 .child(self.render_schemes(cx))
                 .child(self.render_toolbars(self.width, window, cx))
                 .child(div().flex_1().min_h_0().border(px(BORDER)).border_color(border).child(self.tree.clone()))
-                .child(div().flex_none().h(px(2. * CONFLICTS_GAP)))
+                .child(div().flex_none().w_full().overflow_hidden().py(px(CONFLICTS_GAP)).flex().children(self.render_conflicts(cx)))
                 .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .children(self.menu.render(window)),
         )
@@ -872,15 +973,15 @@ mod tests {
     #[test]
     fn filters_by_text_and_by_shortcut() {
         let system = ActionSystem::load_bundled(MAC_KEYMAP);
-        let copy = filtered_group(&system, "copy", None);
+        let copy = filtered_group(&system, "copy", None, None);
         assert_eq!(names(&copy)[..2], ["Editor Actions", "Main Menu"]);
         assert!(copy.action_path("$Copy", &system).is_some());
         assert!(copy.action_path("SaveAll", &system).is_none());
         // No action has both words, so either will do.
-        assert!(filtered_group(&system, "copy xyzzy", None).action_path("$Copy", &system).is_some());
-        assert!(!filtered_group(&system, "xyzzy", None).has_ids());
+        assert!(filtered_group(&system, "copy xyzzy", None, None).action_path("$Copy", &system).is_some());
+        assert!(!filtered_group(&system, "xyzzy", None, None).has_ids());
         let save = Shortcut::parse("meta S", None).unwrap();
-        let by_shortcut = filtered_group(&system, "", Some(&save));
+        let by_shortcut = filtered_group(&system, "", Some(&save), None);
         assert!(by_shortcut.action_path("SaveAll", &system).is_some());
         assert!(by_shortcut.action_path("$Copy", &system).is_none());
     }

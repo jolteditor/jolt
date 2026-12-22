@@ -17,3 +17,6 @@ jolt-ui.workspace = true
 log.workspace = true
 rust-embed.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFPreferences", "CFString"] }

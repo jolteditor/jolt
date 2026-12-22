@@ -2854,6 +2854,7 @@ dependencies = [
  "jolt-theme",
  "jolt-ui",
  "log",
+ "objc2-core-foundation",
  "rust-embed",
  "serde_json",
 ]

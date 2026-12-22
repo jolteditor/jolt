@@ -348,7 +348,7 @@ pub fn java_hash(text: &str) -> i32 {
 
 /// Puts items in the order a `java.util.HashMap` they were added to one by one lists them: by
 /// their key's place in its table, which doubles from 16 once three quarters full.
-pub(crate) fn sort_as_hash_map<T>(items: &mut [T], key: impl Fn(&T) -> &str) {
+pub fn sort_as_hash_map<T>(items: &mut [T], key: impl Fn(&T) -> &str) {
     let mut capacity = 16;
     while items.len() * 4 > capacity * 3 {
         capacity *= 2;

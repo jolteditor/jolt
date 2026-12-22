@@ -94,6 +94,8 @@ const DEFAULT_GROUP_CLASSES: &[&str] = &[
 #[derive(Default)]
 pub struct ActionRegistry {
     actions: HashMap<String, ActionDef>,
+    /// The actions' places in the order they were first registered in.
+    order: HashMap<String, usize>,
     placements: Vec<Placement>,
     pub keymap_operations: Vec<KeymapOperation>,
     /// Actions that take another's shortcuts (`use-shortcut-of`, `KeymapManagerEx.bindShortcuts`):
@@ -107,6 +109,12 @@ pub struct ActionRegistry {
 impl ActionRegistry {
     pub fn get(&self, id: &str) -> Option<&ActionDef> {
         self.actions.get(id)
+    }
+
+    /// `ActionManagerImpl.registrationOrderComparator`. Ids no action has come last:
+    /// they are of modules Jolt doesn't bundle, which IntelliJ registers after its core ones.
+    pub fn sort_in_registration_order(&self, ids: &mut [&str]) {
+        ids.sort_by_key(|id| (self.order.get(*id).copied().unwrap_or(usize::MAX), *id));
     }
 
     /// Every action and group, in no order.
@@ -165,6 +173,8 @@ impl ActionRegistry {
     /// with `keep-content` an overriding group keeps the children, popup flag and text it replaces.
     fn register(&mut self, mut def: ActionDef, element: Node) -> bool {
         let overrides = element.attribute("overrides") == Some("true");
+        let place = self.order.len();
+        self.order.entry(def.id.clone()).or_insert(place);
         let Some(existing) = self.actions.get(&def.id) else {
             self.actions.insert(def.id.clone(), def);
             return true;

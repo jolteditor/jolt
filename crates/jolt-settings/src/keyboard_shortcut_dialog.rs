@@ -23,6 +23,7 @@ use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActiveTheme as _, FontMetrics, icon};
 
 use crate::shortcut_text_field::{ShortcutTextField, StrokeChanged};
+use crate::system_shortcuts::SystemShortcuts;
 
 /// `createNorthPanel`: its preferred and least width.
 const WIDTH: f32 = 300.;
@@ -89,6 +90,8 @@ impl ActionLabel {
 struct ShortcutContent {
     id: String,
     system: Rc<ActionSystem>,
+    /// The shortcuts of the system that count as conflicts too.
+    system_shortcuts: Option<Rc<SystemShortcuts>>,
     /// `createMainGroup`.
     tree: jolt_actions::Group,
     action: ActionLabel,
@@ -110,6 +113,7 @@ impl ShortcutContent {
         shortcut: Option<Shortcut>,
         restrictions: ShortcutRestrictions,
         system: Rc<ActionSystem>,
+        system_shortcuts: Option<Rc<SystemShortcuts>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (first, second) = (cx.new(ShortcutTextField::new), cx.new(ShortcutTextField::new));
@@ -125,6 +129,7 @@ impl ShortcutContent {
         let mut content = Self {
             id: id.to_owned(),
             system,
+            system_shortcuts,
             tree,
             action,
             first,
@@ -164,6 +169,13 @@ impl ShortcutContent {
             .iter()
             .filter_map(|(id, _)| Some(ActionLabel::new(id, Some(&self.tree.action_path(id, &self.system)?), cx)))
             .collect();
+        // `getSystemShortcutAction`: last, in the group `addSystemActionsIfPresented` adds.
+        let first = self.shortcut.as_ref().map(|shortcut| &shortcut.first);
+        let system_action = self.system_shortcuts.as_ref().zip(first).and_then(|(shortcuts, first)| shortcuts.description(first));
+        if let Some(action) = system_action {
+            let group = ActionTexts::message("messages.IdeBundle", "action.group.macos.shortcuts.text", &[], cx).unwrap_or_default();
+            self.conflicts.push(ActionLabel::new(action, Some(&format!("{group} | {action}")), cx));
+        }
         cx.notify();
     }
 
@@ -299,17 +311,18 @@ impl Render for ShortcutContent {
 }
 
 /// `showAndGet`: asks for the shortcut of the action `id`, starting with `selected` or the first it
-/// has in `system`; `on_ok` gets the one chosen.
+/// has in `system`, with `system_shortcuts` as conflicts too; `on_ok` gets the one chosen.
 pub(crate) fn show(
     id: &str,
     selected: Option<Shortcut>,
     restrictions: ShortcutRestrictions,
     system: Rc<ActionSystem>,
+    system_shortcuts: Option<Rc<SystemShortcuts>>,
     parent: &Window,
     on_ok: impl FnOnce(Chosen, &mut App) + 'static,
     cx: &mut App,
 ) {
-    let content = cx.new(|cx| ShortcutContent::new(id, selected, restrictions, system, cx));
+    let content = cx.new(|cx| ShortcutContent::new(id, selected, restrictions, system, system_shortcuts, cx));
     let (ok, pack, read) = (content.clone(), content.clone(), content.clone());
     let content_size = size(content.read(cx).preferred_width(parent, cx), content.read(cx).height(cx));
     let options = DialogOptions {

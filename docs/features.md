@@ -1114,8 +1114,13 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     expanded and selected.
   - Edit Shortcuts by Enter, double click, the button and right click: add a keyboard shortcut,
     remove one or all, reset.
+  - Conflicts with macOS's shortcuts: the panel below the tree and its links, the toolbar's button,
+    the dialog's list and the question about removing them. Read from macOS's settings, again when
+    the window becomes active.
 - **Missing:**
-  - The conflicts with macOS's shortcuts: the panel below the tree and its toolbar button.
+  - Conflicts with macOS's shortcuts: the notification when one is pressed, and muting them.
+    Selecting and copying the panel's text.
+  - Names actions get in code (Add rule), and actions registered in code (Run, ⌃R).
   - Mouse shortcuts, abbreviations and double-press modifiers: not shown, added or searched.
   - The Tool Windows, External Tools, External Build Systems and Debugger Actions groups; macros and
     quick lists are empty.
@@ -1123,11 +1128,13 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The Get more keymaps link does nothing.
 - **Checked:** pixels with the reference, dark: the plain, expanded and filtered tree, the Edit
   Shortcuts popup and menu, the Find Shortcut popup, the tooltip, the keymap row (chosen, naming,
-  a name in use, a copy), its list and menus. Light: the filtered tree.
+  a name in use, a copy), its list and menus, the conflicts panel (a link hovered), its button on
+  and off, the dialog with a conflict and the question. Light: the filtered tree, the panel.
 - **Differs:**
   - IntelliJ's own name is left out of the keymaps' names and descriptions ("IntelliJ IDEA Classic" is
     "Classic", listed by that name).
   - Keymaps are kept in Jolt's options file, not as an XML file each.
+  - The panel counts one conflict less: ⌃C is the Terminal plugin's.
 - **Not checked:** hints of cut-off rows, the popups' and the keymap row's light looks and the
   descriptions' tooltips against the reference; the
   scroll position right after filtering; Linux and Windows.

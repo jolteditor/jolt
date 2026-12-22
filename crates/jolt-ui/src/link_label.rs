@@ -24,6 +24,7 @@ pub struct LinkLabel {
     text: SharedString,
     color: Option<Hsla>,
     font_size: Option<Pixels>,
+    html: bool,
     /// An icon after the text, a pixel lower (a drop-down link's chevron).
     icon_after: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -31,7 +32,7 @@ pub struct LinkLabel {
 
 impl LinkLabel {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), color: None, font_size: None, icon_after: None, on_click: None }
+        Self { id: id.into(), text: text.into(), color: None, font_size: None, html: false, icon_after: None, on_click: None }
     }
 
     /// The text's color, in place of the theme's link color (`getTextColor` overridden).
@@ -44,6 +45,12 @@ impl LinkLabel {
     /// (`DefaultLinkButtonUI`).
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = Some(size);
+        self
+    }
+
+    /// A link in HTML text: its underline is a line drawn from the text's left to its right.
+    pub fn html(mut self) -> Self {
+        self.html = true;
         self
     }
 
@@ -79,8 +86,10 @@ impl RenderOnce for LinkLabel {
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = f32::from(java_string_width(&self.text, &font, size, window));
         let (width, height) = if self.font_size.is_some() { (text_width, metrics.height as f32) } else { label_size };
-        // `ActionLink`'s underline is as wide as its text.
-        let underline = if self.font_size.is_some() { text_width } else { text_width + 1. };
+        // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too, and
+        // above 1x it is centered on its coordinates.
+        let underline = if self.font_size.is_some() && !self.html { text_width } else { text_width + 1. };
+        let shift = if self.html && !crate::java2d::normalizes(window.scale_factor()) { 0.5 } else { 0. };
         let baseline = metrics.label_baseline(0, height as i32);
         let group = SharedString::from(format!("link-{:?}", self.id));
         let mut link = div()
@@ -107,8 +116,8 @@ impl RenderOnce for LinkLabel {
             .child(
                 div()
                     .absolute()
-                    .left_0()
-                    .top(px((baseline + 1) as f32))
+                    .left(px(-shift))
+                    .top(px((baseline + 1) as f32 - shift))
                     .w(px(underline))
                     .h(px(1.))
                     .bg(color)

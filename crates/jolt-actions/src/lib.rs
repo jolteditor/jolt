@@ -21,7 +21,7 @@ pub use action_tree::{Group, Node};
 pub use bundle::Bundles;
 pub use bundled_keymaps::{default_keymap_name, keymap_description_key, keymap_presentable_name};
 pub use group::{Anchor, Child, GroupChildren};
-pub use keymap::{KeyStroke, Keymap, ResolvedKeymap, Shortcut, java_hash};
+pub use keymap::{KeyStroke, Keymap, ResolvedKeymap, Shortcut, java_hash, sort_as_hash_map};
 pub use menu::{MenuEntry, strip_mnemonic};
 pub use registry::{ActionDef, ActionKind, ActionRegistry, KeymapOperation};
 pub use restrictions::ShortcutRestrictions;
@@ -37,9 +37,16 @@ pub const MAIN_MENU: &str = "MainMenu";
 #[folder = "upstream/"]
 struct Upstream;
 
-/// Descriptors read first, so their groups take the first places, as the core plugin's do.
-const CORE_DESCRIPTORS: &[&str] =
-    &["platform/platform-impl/resources/idea/PlatformActions.xml", "platform/platform-impl/resources/idea/LangActions.xml"];
+/// Descriptors read first, so their actions and groups take the first places: the core action sets
+/// (`CoreActionsPrelude.CORE_ACTION_SET_PATHS`), then the modules the others depend on.
+const CORE_DESCRIPTORS: &[&str] = &[
+    "platform/lang-impl/resources/idea/PriorityEditorLangActions.xml",
+    "platform/platform-impl/resources/idea/PlatformActions.xml",
+    "platform/platform-impl/resources/idea/LangActions.xml",
+    "platform/platform-api/resources/intellij.platform.ide.actions.xml",
+    "platform/platform-impl/resources/intellij.platform.ide.impl.actions.xml",
+    "platform/lang-impl/resources/intellij.platform.lang.impl.actions.xml",
+];
 
 /// The plugin each bundled descriptor belongs to, by scripts/plugin-descriptors.py; the others are
 /// the platform's own.
@@ -139,6 +146,17 @@ impl ActionSystem {
             self.own.replace_shortcuts(id, shortcuts.clone());
         }
         self.keymap = self.own.bound(&self.registry.shortcut_bindings);
+    }
+
+    /// `KeymapImpl.getActionIds`: the actions with a shortcut that starts with `stroke`, in the order
+    /// they were registered in; those in `edited`, the actions the user gave other shortcuts, first
+    /// if the bundled keymap `bundled` has them without it.
+    pub fn action_ids_with<'a>(&'a self, stroke: &KeyStroke, bundled: &ActionSystem, edited: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
+        let has = |system: &ActionSystem, id: &str| system.keymap.shortcuts(id).iter().any(|shortcut| shortcut.first == *stroke);
+        let mut ids: Vec<&str> = self.keymap.action_ids().filter(|id| has(self, id)).collect();
+        self.registry.sort_in_registration_order(&mut ids);
+        ids.sort_by_key(|id| !(edited(id) && !has(bundled, id)));
+        ids
     }
 
     /// `Keymap.getConflicts`: the other actions that a shortcut would clash with if `action_id` had

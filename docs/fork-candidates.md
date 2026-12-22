@@ -1104,3 +1104,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   and clearing a filter expands the group again.
 - **Jolt:** `ExpansionMonitor` in `crates/jolt-settings/src/pages/keymap.rs`.
 - **Fork:** remember the groups by their paths.
+
+### macOS shortcuts with Fn count as conflicts without it
+
+- **IntelliJ:** the system's shortcuts lose their Fn key, so Fn⌃F (Fill, in macOS's window tiling)
+  conflicts with every action on ⌃F, though both work. ⌃←, ⌃→, ⌃↑ and ⌃↓ are named after tiling, not
+  Mission Control and the spaces, which really take them. `SystemShortcuts.readSystem` also has the
+  names for ⇧⌘[ and ⇧⌘] the wrong way round.
+- **Jolt:** `crates/jolt-settings/src/system_shortcuts.rs` (`stroke`, `HOT_KEYS`, `TAB_WINDOWS`).
+- **Fork:** leave out letters with Fn, prefer the shortcuts without it, and swap the two names.
+
+### The conflicts panel names three conflicts at random and is cut off
+
+- **IntelliJ:** `KeymapPanelUi.fillConflictsPanel` names the first three of a `HashMap`, by the hashes
+  of the system shortcuts' ids, each by the first action registered with it, often one that is never
+  used. The text doesn't wrap, so a narrow page cuts it off.
+- **Jolt:** `SystemShortcuts::conflicts`, `render_conflicts` in `crates/jolt-settings/src/pages/keymap.rs`.
+- **Fork:** name the most used actions first, and wrap the text.
