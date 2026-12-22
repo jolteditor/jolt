@@ -1,0 +1,282 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/searchEverywhere/frontend/src/tabs/actions/SeActionItemPresentationRenderer.kt
+// - platform/searchEverywhere/frontend/src/tabs/files/SeTargetItemPresentationRenderer.kt
+// - platform/searchEverywhere/frontend/src/tabs/text/SeTextSearchItemPresentationRenderer.kt
+// - platform/lang-impl/src/com/intellij/find/impl/TextSearchListAgnosticRenderer.java
+// - platform/lang-impl/src/com/intellij/find/impl/FileAndLineTextRenderer.java
+
+//! How Search Everywhere's list draws its rows.
+
+use std::path::Path;
+use std::rc::Rc;
+
+use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE, TEXT_BORDER};
+use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::tree::CellPainter;
+use jolt_ui::{ActiveTheme, FontMetrics};
+
+use super::actions::ActionItem;
+use super::files::FileItem;
+use crate::find_files::Hit;
+
+/// `LcrRow`'s gap between its cells (`DEFAULT_GAP`).
+const LCR_GAP: f32 = 6.;
+/// `UIUtil.getListCellHPadding`: a `ColoredListCellRenderer`'s ipad.
+const LIST_CELL_PADDING: f32 = 7.;
+/// `cutName`: a shorter name is never cut.
+const CUT_NAME_LENGTH: usize = 40;
+
+/// A result (`SeResultListItemRow`).
+#[derive(Clone)]
+pub(super) enum Row {
+    File(FileItem),
+    Action(ActionItem),
+    Text(Hit),
+}
+
+impl Row {
+    /// How well it matches, compared across the providers; text has no weight.
+    pub fn weight(&self) -> i32 {
+        match self {
+            Self::File(file) => file.weight,
+            Self::Action(action) => action.weight,
+            Self::Text(_) => 0,
+        }
+    }
+}
+
+/// `Popup.Selection.leftRightInset` with `Popup.Selection.innerInsets`: where a row's content
+/// starts and ends.
+pub(super) fn content_inset(cx: &App) -> f32 {
+    let theme = cx.theme();
+    let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
+    theme.int("Popup.Selection.leftRightInset", 8) as f32 + f32::from(inner.left)
+}
+
+/// What a row shows at a place: from the left, or up to the right end.
+enum Part {
+    Icon(SharedString, bool),
+    Text(Fragment, Vec<std::ops::Range<usize>>),
+}
+
+/// `listCellRenderer`'s row (`LcrRow`): its cells one after the other `LCR_GAP` apart from the
+/// left, and those aligned right at the end.
+fn lcr_row(left: Vec<Part>, right: Vec<Part>, window: &Window, cx: &App) -> CellPainter {
+    let theme = cx.theme();
+    let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let icon_y = ((row_height - ICON_SIZE) / 2.).floor();
+    // `LcrTextImpl`: a colored component without ipad (its text border around the font's height),
+    // centered in the row rounding down the room above.
+    let cell_height = metrics.height as f32 + 2. * TEXT_BORDER;
+    let cell_top = ((row_height - cell_height + 1.) / 2.).floor();
+    // Each part with where it starts and its width.
+    let lay_out = |parts: Vec<Part>| {
+        let mut x = 0.;
+        let mut placed = Vec::new();
+        for part in parts {
+            let width = match &part {
+                Part::Icon(..) => ICON_SIZE,
+                Part::Text(fragment, _) => jolt_ui::colored_text::fragments_width(std::slice::from_ref(fragment), window, cx).ceil(),
+            };
+            placed.push((part, x, width));
+            x += width + LCR_GAP;
+        }
+        (placed, (x - LCR_GAP).max(0.))
+    };
+    let inset = content_inset(cx);
+    let (left, left_width) = lay_out(left);
+    let (right, right_width) = lay_out(right);
+    let draw = move |parts: &[(Part, f32, f32)]| -> Vec<gpui::AnyElement> {
+        let draw = |(part, x, width): &(Part, f32, f32)| match part {
+            Part::Icon(path, disabled) => {
+                div().absolute().left(px(*x)).top(px(icon_y)).child(jolt_ui::icon(path.clone()).disabled(*disabled)).into_any_element()
+            }
+            Part::Text(fragment, matches) => div()
+                .absolute()
+                .left(px(x - TEXT_BORDER))
+                .top(px(cell_top))
+                .w(px(width + 2. * TEXT_BORDER))
+                .h(px(cell_height))
+                .child(ColoredCell::new(cell_height).ipad(0., 0.).append(fragment.clone()).highlight_matches(1, matches))
+                .into_any_element(),
+        };
+        parts.iter().filter(|(part, ..)| !matches!(part, Part::Icon(path, _) if path.is_empty())).map(draw).collect()
+    };
+    Rc::new(move |_, _| {
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(div().absolute().top_0().left(px(inset)).w(px(left_width)).h_full().children(draw(&left)))
+            .child(div().absolute().top_0().right(px(inset)).w(px(right_width)).h_full().children(draw(&right)))
+            .into_any_element()
+    })
+}
+
+/// `StringUtil.indexOfIgnoreCase`: the byte range of the first `pattern` in `text`.
+fn find_ignore_case(text: &str, pattern: &str) -> Option<std::ops::Range<usize>> {
+    let alike = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    text.char_indices().find_map(|(start, _)| {
+        let mut rest = text[start..].char_indices();
+        for wanted in pattern.chars() {
+            rest.next().filter(|(_, c)| alike(*c, wanted))?;
+        }
+        Some(start..start + rest.next().map_or(text.len() - start, |(end, _)| end))
+    })
+}
+
+/// The painter of a row in a list `width` wide.
+pub(super) fn painter(row: &Row, selected: bool, query: &str, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
+    match row {
+        Row::File(file) => file_row(file, selected, root, width, window, cx),
+        Row::Action(action) => action_row(action, selected, query, width, window, cx),
+        Row::Text(hit) => text_row(hit, selected, window, cx),
+    }
+}
+
+fn colors(selected: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla) {
+    let theme = cx.theme();
+    // `NamedColorUtil.getInactiveTextColor`.
+    let gray = theme.color_or("Component.infoForeground", 0x868A91);
+    if selected {
+        (theme.color_or("List.selectionForeground", 0xD1D3D9), gray)
+    } else {
+        (theme.color_or("List.foreground", 0xD1D3D9), gray)
+    }
+}
+
+/// `SeTargetItemPresentationRenderer`: the file's icon, its name with the matches while selected,
+/// its folder in grey, and the project with its icon at the right.
+fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
+    let theme = cx.theme();
+    let (foreground, gray) = colors(selected, cx);
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let text_width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+    let project = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let (container, location) = match file.path.parent().map(|parent| (parent.strip_prefix(root), parent)) {
+        Some((Ok(folder), _)) if folder.as_os_str().is_empty() => (".".to_owned(), Some(project)),
+        Some((Ok(folder), _)) => (folder.display().to_string(), Some(project)),
+        Some((Err(_), parent)) => (user_home_relative(parent), None),
+        None => (String::new(), None),
+    };
+    let name_width = text_width(&file.name);
+    let location_width = location.as_deref().map_or(0., &text_width);
+    // `maxContainerTextWidth`.
+    let room = width - name_width - 16. - location_width - 20.;
+    let container = super::shortener::shorten_container_text(&container, room, &text_width);
+    let content = 2. * LCR_GAP + 2. * content_inset(cx) + 2. * ICON_SIZE + name_width + text_width(&container);
+    let matches = if selected { file.fragments.clone() } else { Vec::new() };
+    let left = vec![
+        Part::Icon(crate::project_view::file_icon(&file.name).into(), false),
+        Part::Text(Fragment::new(file.name.clone(), foreground), matches),
+        Part::Text(Fragment::new(container, gray), Vec::new()),
+    ];
+    let mut right = Vec::new();
+    if let Some(location) = location {
+        right.push(Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new()));
+        // Without room for it the icon would lie over the text.
+        if content < width {
+            right.push(Part::Icon("expui/nodes/module.svg".into(), false));
+        }
+    }
+    lcr_row(left, right, window, cx)
+}
+
+/// `SeActionItemPresentationRenderer`: the action's icon or its room, its name with the pattern
+/// marked while selected, its shortcut small and bold after it, and its menu path at the right.
+fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, window: &Window, cx: &App) -> CellPainter {
+    let theme = cx.theme();
+    let (foreground, gray) = colors(selected, cx);
+    let disabled = !selected && !action.enabled;
+    // `defaultActionForeground`, and the shortcut's `groupForeground`.
+    let name_color = if disabled { gray } else { foreground };
+    let group_color = if selected {
+        foreground
+    } else if disabled {
+        theme.color_or("Label.disabledForeground", 0x6F737A)
+    } else {
+        gray
+    };
+    let name = cut_name(&action.text, action.shortcut.as_deref(), width, window, cx);
+    let matches = if selected { find_ignore_case(&name, query).into_iter().collect() } else { Vec::new() };
+    let mut left =
+        vec![Part::Icon(action.icon.clone().unwrap_or_default(), disabled), Part::Text(Fragment::new(name, name_color), matches)];
+    if let Some(shortcut) = &action.shortcut {
+        left.push(Part::Text(Fragment::bold(shortcut.clone(), group_color).smaller(), Vec::new()));
+    }
+    let location =
+        action.location.clone().map(|location| Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new()));
+    lcr_row(left, location.into_iter().collect(), window, cx)
+}
+
+/// `cutName`: a long name cut to the list's width less the shortcut's.
+fn cut_name(name: &str, shortcut: Option<&str>, width: f32, window: &Window, cx: &App) -> String {
+    if name.chars().count() < CUT_NAME_LENGTH {
+        return name.to_owned();
+    }
+    let theme = cx.theme();
+    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+    let measure = |text: &str, font: &gpui::Font| f32::from(java_string_width(text, font, theme.ui_font_size, window));
+    let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
+    let free = width - shortcut.map_or(0., |shortcut| measure(&format!(" {shortcut}"), &bold));
+    let full = measure(name, &font);
+    if free <= 0. || full <= free {
+        return name.to_owned();
+    }
+    let count = name.chars().count();
+    let mut kept = (((free - measure("...", &font)) / full * count as f32) as usize).max(1);
+    loop {
+        let cut: String = name.chars().take(kept).collect();
+        if kept == 1 || measure(&format!("{cut}..."), &font) <= free {
+            return format!("{}...", cut.trim());
+        }
+        kept -= 1;
+    }
+}
+
+/// `SeTextSearchItemPresentationRenderer`: the usage's text after its icon, its matches marked
+/// while selected, then the file and line at the right.
+fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> CellPainter {
+    let height = f32::from(jolt_ui::current_theme::list::row_height(cx.theme()));
+    let (foreground, gray) = colors(selected, cx);
+    let chunks = hit.snippet.iter().map(|(text, matched)| Fragment::new(text.clone(), foreground).search_match(selected && *matched));
+    let usage = ColoredCell::new(height).ipad(0., LIST_CELL_PADDING).icon("expui/nodes/textArea.svg").append_all(chunks);
+    let ordinal = if selected { foreground } else { gray };
+    let file = ColoredCell::new(height)
+        .ipad(LIST_CELL_PADDING, LIST_CELL_PADDING)
+        .append_all([Fragment::new(hit.name.to_string(), ordinal), Fragment::new(format!(" {}", hit.line + 1), ordinal)]);
+    let file_width = file.preferred_width(window, cx);
+    let inset = content_inset(cx);
+    Rc::new(move |_, _| {
+        div()
+            .size_full()
+            .flex()
+            .px(px(inset))
+            .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(usage.clone()))
+            .child(div().flex_none().w(px(file_width)).h_full().child(file.clone()))
+            .into_any_element()
+    })
+}
+
+/// `FileUtil.getLocationRelativeToUserHome`.
+pub(super) fn user_home_relative(path: &Path) -> String {
+    match std::env::home_dir().as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if !rest.as_os_str().is_empty() => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_pattern_in_any_case() {
+        assert_eq!(find_ignore_case("Show Split", "split"), Some(5..10));
+        assert_eq!(find_ignore_case("\u{c9}t\u{e9} log", "\u{e9}T\u{c9}"), Some(0..5));
+        assert_eq!(find_ignore_case("Show", "shows"), None);
+    }
+}

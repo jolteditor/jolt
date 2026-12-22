@@ -50,6 +50,12 @@ fn margins() -> gpui::Edges<gpui::Pixels> {
     gpui::Edges { top: px(2.), left: px(6.), bottom: px(2.), right: px(6.) }
 }
 
+/// Where the extension at `index` sits in the text field (`getExtensionIconBounds`), one after the
+/// text from the field's right edge.
+pub fn extension_bounds(field_height: f32, extensions: &[Extension], index: usize) -> field_extensions::Holder {
+    field_extensions::layout(0., field_height, 0., margins(), extensions).holders[index]
+}
+
 /// What the clear icon does after emptying the field.
 type ClearHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -142,8 +148,15 @@ impl RenderOnce for SearchFieldWithExtension {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // `SearchFieldWithExtension.hasFocus`: the text field's focus.
         let focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
+        let metrics = FontMetrics::new(&cx.theme().ui_font_family, cx.theme().ui_font_size, gpui::FontWeight::NORMAL, cx);
+        // `FieldView.adjustAllocation`: the text's line centered in the text area, half the room above
+        // it as an integer.
+        let text_area = (self.field_height - f32::from(margins().top + margins().bottom)) as i32;
+        let baseline = Some((text_area - metrics.height) / 2 + metrics.ascent);
+        if let Some(editor) = self.editor.as_ref().filter(|editor| editor.read(cx).baseline() != baseline) {
+            editor.update(cx, |editor, _| editor.set_baseline(baseline));
+        }
         let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let border = theme.color_or("Component.borderColor", 0x40434A);
         // `DarculaSearchFieldWithExtensionBorder`: the text field's background inside the border.
         let background = self.background.or_else(|| theme.color_opt("TextField.background"));

@@ -23,6 +23,9 @@ const ICON_INSET: f32 = 1.;
 /// ...and a focusable extension's room for its focus border (`DarculaUIUtil.LW` on each side).
 const FOCUS_BORDER: f32 = 1.;
 
+/// `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`.
+const TOGGLE_SIZE: f32 = 22.;
+
 #[derive(Clone)]
 pub struct Extension {
     /// The icon, none when the extension shows nothing (a clear button over an empty field).
@@ -40,6 +43,15 @@ pub struct Extension {
     pub text_icon: Option<(crate::text_icon::TextIcon, gpui::Size<f32>)>,
     /// Shown but not working yet (`crate::unported`): its icon carries the unported mark.
     pub unported: bool,
+    /// A toggle action's button (`ExtendableTextField`'s right actions), on or off.
+    pub toggle: Option<Toggle>,
+}
+
+/// A toggle in the field, with its tooltip.
+#[derive(Clone)]
+pub struct Toggle {
+    pub selected: bool,
+    pub tooltip: crate::help_tooltip::HelpTooltip,
 }
 
 impl Extension {
@@ -65,6 +77,7 @@ impl Extension {
             on_click: None,
             text_icon: None,
             unported: false,
+            toggle: None,
         }
     }
 
@@ -81,6 +94,7 @@ impl Extension {
             on_click: Some(Rc::new(on_click)),
             text_icon: None,
             unported: false,
+            toggle: None,
         }
     }
 
@@ -98,7 +112,19 @@ impl Extension {
             on_click: None,
             text_icon: None,
             unported: false,
+            toggle: None,
         }
+    }
+
+    /// A toggle action after the text, as an action button.
+    pub fn toggle(
+        icon: impl Into<SharedString>,
+        selected: bool,
+        tooltip: crate::help_tooltip::HelpTooltip,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        let button = Self::button(icon);
+        Self { focusable: false, on_click: Some(Rc::new(on_click)), toggle: Some(Toggle { selected, tooltip }), ..button }
     }
 
     /// A text drawn as an icon after the text (`Extension { textIcon }`, as Search Everywhere's
@@ -114,6 +140,7 @@ impl Extension {
             on_click: None,
             text_icon: Some((icon, size)),
             unported: false,
+            toggle: None,
         }
     }
 
@@ -126,6 +153,9 @@ impl Extension {
     pub fn holder_extent(&self) -> (f32, f32) {
         if let Some((_, size)) = &self.text_icon {
             return (size.width + 2. * ICON_INSET, size.height + 2. * ICON_INSET);
+        }
+        if self.toggle.is_some() {
+            return (TOGGLE_SIZE, TOGGLE_SIZE);
         }
         let side = match self.icon {
             None => 0.,
@@ -192,6 +222,48 @@ pub fn layout(width: f32, height: f32, insets: f32, margins: Edges<Pixels>, exte
     Layout { text_left: insets + margin_left, text_right: insets + margin_right, holders }
 }
 
+/// `paintHolder` for a toggle: the action button's background under the mouse, and
+/// `SearchOption`'s while it is on.
+#[derive(gpui::IntoElement)]
+struct ToggleButton {
+    id: gpui::ElementId,
+    icon: SharedString,
+    selected: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl gpui::RenderOnce for ToggleButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        use crate::ActiveTheme as _;
+        use gpui::{
+            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, prelude::FluentBuilder as _,
+        };
+        let theme = cx.theme();
+        let (background, hovered) = if self.selected {
+            (
+                Some(theme.color_or("SearchOption.selectedBackground", 0x2E4D89)),
+                theme.color_or("SearchOption.selectedHoveredBackground", 0x2F5EB9),
+            )
+        } else {
+            (None, theme.color_or("ActionButton.hoverBackground", 0x3D3F44))
+        };
+        gpui::div()
+            .id(self.id)
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            // `DarculaUIUtil.BUTTON_ARC`.
+            .rounded(px(theme.int("Button.arc", 8) as f32 / 2.))
+            .when_some(background, |button, background| button.bg(background))
+            .hover(|style| style.bg(hovered))
+            .cursor(gpui::CursorStyle::PointingHand)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+            .when_some(self.on_click, |button, on_click| button.on_click(move |_, window, cx| on_click(window, cx)))
+            .child(crate::icon(self.icon))
+    }
+}
+
 /// The holder's element: its icon at its place, swapped for the hovered icon under the mouse, and
 /// its action on a click.
 pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, holder: Holder) -> Option<gpui::AnyElement> {
@@ -203,6 +275,14 @@ pub fn render_holder(id: impl Into<gpui::ElementId>, extension: &Extension, hold
         return Some(div().absolute().left(px(holder.icon_x)).top(px(holder.icon_y)).child(text.clone()).into_any_element());
     }
     let icon = extension.icon.clone()?;
+    if let Some(toggle) = &extension.toggle {
+        let id: gpui::ElementId = id.into();
+        let tip = gpui::ElementId::from(SharedString::from(format!("{id}-tip")));
+        let on_click = extension.on_click.clone();
+        let button = ToggleButton { id, icon, selected: toggle.selected, on_click };
+        let holder = div().id(tip.clone()).absolute().left(px(holder.x)).top(px(holder.y)).size(px(TOGGLE_SIZE)).child(button);
+        return Some(toggle.tooltip.clone().wrap(holder, tip).into_any_element());
+    }
     let hovered = extension.hovered_icon.clone().unwrap_or_else(|| icon.clone());
     let id: gpui::ElementId = id.into();
     let group = SharedString::from(format!("field-extension-{id}"));

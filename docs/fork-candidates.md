@@ -1010,3 +1010,19 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   result, and then does nothing if all are excluded.
 - **Jolt:** `buttons` in `crates/jolt-workbench/src/usage_view.rs` does the same.
 - **Fork:** disable it.
+
+### Search Everywhere's "Local Changes" heading is one scope too high
+
+- **IntelliJ:** `ScopeChooserAction.collectScopesAndSeparators` stores a separator under the scope
+  before it, and `getSeparatorAbove` then draws it above that scope. So "Module" is listed under
+  Local Changes.
+- **Jolt:** `choose_scope` in `crates/jolt-workbench/src/search_everywhere.rs` does the same.
+- **Fork:** put the heading above All Changed Files.
+
+### Search Everywhere forgets the newest search when its history is full
+
+- **IntelliJ:** `SearchHistoryList` keeps 50 texts per tab, and with the newest first it removes the
+  first one, which is the text just saved.
+- **Jolt:** `crates/jolt-workbench/src/search_everywhere/history.rs` removes the oldest instead. This
+  is not reproduced.
+- **Fork:** nothing to do.

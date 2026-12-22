@@ -135,10 +135,9 @@ impl Workbench {
             UsageViewEvent::Open(path, offset, focus) => {
                 self.editors.update(cx, |editors, cx| editors.navigate_to(path, offset, focus, window, cx))
             }
-            UsageViewEvent::OpenInRightSplit(path, offset) => self.editors.update(cx, |editors, cx| {
-                editors.navigate_to(path, offset, true, window, cx);
-                editors.active_tab_action("SplitVertically", window, cx);
-            }),
+            UsageViewEvent::OpenInRightSplit(path, offset) => {
+                self.editors.update(cx, |editors, cx| editors.open_in_right_split(path, Some(offset), window, cx))
+            }
             UsageViewEvent::Replace(changes) => {
                 self.editors.update(cx, |editors, cx| editors.replace_in_files(&changes, window, cx));
             }

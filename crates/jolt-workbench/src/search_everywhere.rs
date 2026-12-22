@@ -3,27 +3,59 @@
 // - platform/searchEverywhere/frontend/src/ui/SePopupContentPane.kt
 // - platform/searchEverywhere/frontend/src/ui/SePopupHeaderPane.kt
 // - platform/searchEverywhere/frontend/src/ui/SeTextField.kt
+// - platform/searchEverywhere/frontend/src/ui/SeResultJBList.kt
+// - platform/searchEverywhere/frontend/src/ui/resultListEventHandlingUtils.kt
+// - platform/searchEverywhere/frontend/src/vm/SePopupVm.kt
+// - platform/searchEverywhere/frontend/src/SeEmptyResultInfoProvider.kt
+// - platform/searchEverywhere/frontend/src/tabs/text/SeTextTabEmptyResultInfoProvider.kt
+// - platform/searchEverywhere/frontend/src/tabs/text/SeTextFilterEditor.kt
 // - platform/searchEverywhere/frontend/src/SeFrontendService.kt (the popup's position)
+// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/ExtendedInfoComponent.kt
+// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/ScopeChooserAction.java
+// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/HintHelper.kt
+// - platform/lang-impl/src/com/intellij/find/impl/JComboboxAction.kt
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/components/TabbedPaneHeader.kt
 // - platform/platform-impl/src/com/intellij/ui/searchComponents/ExtendableSearchTextField.kt
-// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/HintHelper.kt
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.BigPopup)
 
 //! Search Everywhere (`SePopupContentPane`): the tabs and their filter toolbar in the header, the
-//! search field under it, and the results once there is something to search for.
+//! search field under it, and the results once there is something to search for, with what the
+//! selected one is below them.
+
+mod actions;
+mod files;
+mod history;
+mod rows;
+mod shortener;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, Styled, Task, Window, div, px,
 };
-use jolt_ui::ActionButton;
 use jolt_ui::checkbox::CheckBox;
+use jolt_ui::combo_box::ComboBox;
 use jolt_ui::field_extensions::Extension;
+use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::list_popup::{ListEntry, ListItem};
+use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts, ContextMenu};
 use jolt_ui::search_field::SearchFieldWithExtension;
+use jolt_ui::status_text::StatusLine;
+use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
-use jolt_ui::{ActiveTheme, FontMetrics};
+use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
+
+use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
+use history::HistoryIterator;
+use rows::Row;
 
 /// `search.everywhere.new.minimum.width`.
 const MIN_WIDTH: f32 = 700.;
@@ -43,6 +75,34 @@ const FIELD_WRAPPER_X: f32 = 5.;
 const CHECKBOX_RIGHT: f32 = 9.;
 /// `HintHelper`: the hint's insets, to line it up with the field's text.
 const HINT_INSET: f32 = 3.;
+/// `SeResultJBList`'s insets above and below the rows.
+const LIST_INSET_Y: f32 = 4.;
+/// The extended info row's insets (`JBUI.Borders.empty(8, 12)`), and the gap between its link and
+/// the link's shortcut (`BorderLayout(2, 0)`, whose gap counts for each of them).
+const INFO_INSET_Y: f32 = 8.;
+const INFO_INSET_X: f32 = 12.;
+const INFO_GAP: f32 = 4.;
+/// `ActionLink`'s insets at its sides, the focus border's.
+const LINK_INSET: f32 = 1.;
+/// `ExtendedInfoComponent`: the longest text it shows.
+const INFO_MAX_LENGTH: usize = 80;
+/// `ComboboxActionComponent.getPreferredSize`'s width.
+const MASK_WIDTH: f32 = 125.;
+/// ...and its height: `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`'s with the box's insets.
+const MASK_HEIGHT: f32 = 22. + 2. * 3.;
+/// `SePopupContentPane.scrollList`: a page is this much less than the rows in view.
+const PAGE_OVERLAP: usize = 4;
+/// The results are loaded on when less than half the view, or this much, is left below it.
+const LOAD_MORE_REST: f32 = 50.;
+/// The rows of text a page of the search brings.
+const TEXT_PAGE: usize = 50;
+/// `ScopeChooserAction.actionPerformed`'s `setMaxRowCount`.
+const SCOPE_ROWS: usize = 10;
+
+const ALL: &str = "AllTab";
+const FILES: &str = "FileSearchEverywhereContributor";
+const ACTIONS: &str = "ActionSearchEverywhereContributor";
+const TEXT: &str = "TextSearchContributor";
 
 /// A tab (`SeTab`): its id and name.
 #[derive(Clone)]
@@ -64,23 +124,6 @@ pub(crate) fn tabs() -> Vec<Tab> {
     .into_iter()
     .map(|(id, name)| Tab { id, name: name.into() })
     .collect()
-}
-
-gpui::actions!(search_everywhere, [NextTab, PreviousTab, SelectNext, SelectPrevious, OpenSelected, Close]);
-
-const KEY_CONTEXT: &str = "SearchEverywhere";
-
-/// The popup's keys: Tab and Shift+Tab switch tabs (`SearchEverywhereNextTab`, `PrevTab`), the
-/// arrows move the selection, Enter opens it, Escape closes the popup.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        gpui::KeyBinding::new("tab", NextTab, Some(KEY_CONTEXT)),
-        gpui::KeyBinding::new("shift-tab", PreviousTab, Some(KEY_CONTEXT)),
-        gpui::KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
-        gpui::KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
-        gpui::KeyBinding::new("enter", OpenSelected, Some(KEY_CONTEXT)),
-        gpui::KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
-    ]);
 }
 
 /// `ModifierKeyDoubleClickHandler` for Shift: pressed, released, pressed and released again,
@@ -150,79 +193,87 @@ impl DoubleShift {
     }
 }
 
-/// What opens a file the popup chose, in the project's window.
-pub(crate) type OpenFile = std::rc::Rc<dyn Fn(std::path::PathBuf, &mut App)>;
-/// Runs a chosen action in the window that opened the popup.
-pub(crate) type PerformAction = std::rc::Rc<dyn Fn(SharedString, &mut App)>;
-
-/// An action that matches the pattern (`GotoActionModel.MatchedValue`): its id, text, the menu
-/// path it is under (`GotoActionModel.getGroupName`), its shortcut, whether it is enabled, how
-/// well it matches and the text's matched ranges.
-#[derive(Clone)]
-struct ActionMatch {
-    id: SharedString,
-    text: String,
-    location: String,
-    shortcut: Option<SharedString>,
-    enabled: bool,
-    degree: i32,
-    fragments: Vec<std::ops::Range<usize>>,
+/// What the popup asks of the window it was opened from.
+pub(crate) enum Choice {
+    /// Opens a file, at an offset or a line and column, in the editor or a split to its right.
+    Open { path: PathBuf, place: Place, split: bool },
+    /// Runs an action.
+    Perform(SharedString),
+    /// Find in Files for this text.
+    FindInFiles(String),
+    /// The results in the Find tool window.
+    ShowUsages(FindRequest),
+    /// The search in files' options were changed.
+    Options(FindModel),
 }
 
-/// The main menu's actions with their menu paths (`GotoActionItemProvider`'s actions), each once.
-fn menu_actions(cx: &App) -> Vec<(SharedString, String, String, Option<SharedString>)> {
-    fn walk(
-        entries: &[jolt_ui::popup_menu::MenuEntry],
-        path: &mut Vec<String>,
-        seen: &mut std::collections::HashSet<SharedString>,
-        out: &mut Vec<(SharedString, String, String, Option<SharedString>)>,
-    ) {
-        for entry in entries {
-            let jolt_ui::popup_menu::MenuEntry::Item(item) = entry else { continue };
-            let text = item.text.replace('_', "").replace('&', "");
-            match &item.submenu {
-                Some(children) => {
-                    path.push(text.trim_end_matches('\u{2026}').to_owned());
-                    walk(children, path, seen, out);
-                    path.pop();
-                }
-                None if !text.is_empty() && seen.insert(item.id.clone()) => {
-                    out.push((item.id.clone(), text, path.join(" | "), item.shortcut.clone()));
-                }
-                None => {}
-            }
-        }
+#[derive(Clone, Copy)]
+pub(crate) enum Place {
+    AsItWas,
+    Offset(usize),
+    Line(usize, usize),
+}
+
+pub(crate) type OnChoice = Rc<dyn Fn(Choice, &mut App)>;
+
+/// A tab's filter: the scope it searches ("Include non-project items" and "Include disabled
+/// actions" stand for All Places), and whether it may widen by itself when nothing is found.
+#[derive(Clone)]
+struct TabFilter {
+    scope: usize,
+    auto_toggle: bool,
+    last_not_found: Option<String>,
+}
+
+impl TabFilter {
+    fn everywhere(&self) -> bool {
+        self.scope == ALL_PLACES
     }
-    let mut out = Vec::new();
-    walk(&jolt_ui::popup_menu::ActionGroups::entries("MainMenu", cx), &mut Vec::new(), &mut Default::default(), &mut out);
-    out
 }
 
-/// A file that matches the pattern (`GotoFileModel`'s item): its path from the project's root,
-/// its name, how well it matches, and the name's matched ranges.
-#[derive(Clone)]
-struct FileMatch {
-    path: String,
-    name: String,
-    degree: i32,
-    fragments: Vec<std::ops::Range<usize>>,
+/// What the rows' renderer reads.
+#[derive(Default)]
+struct Results {
+    rows: Vec<Row>,
+    query: String,
+}
+
+/// The selected result's info (`ExtendedInfoComponent`): its text, and whether it is an action.
+#[derive(Clone, Default)]
+struct Info {
+    text: String,
+    action: bool,
 }
 
 pub(crate) struct SearchEverywhere {
     tabs: Vec<Tab>,
     selected: usize,
+    filters: Vec<TabFilter>,
     field: Entity<TextField>,
-    include_non_project: bool,
-    root: std::path::PathBuf,
-    /// The project's files from its root, once listed.
-    files: std::rc::Rc<std::cell::RefCell<Option<Vec<String>>>>,
-    results: Vec<FileMatch>,
-    /// The matching actions, listed after the files.
-    actions: Vec<ActionMatch>,
-    perform: PerformAction,
-    /// The selected result.
-    selection: usize,
-    open_file: OpenFile,
+    mask: Entity<ComboBox>,
+    source: SearchSource,
+    model: FindModel,
+    /// The scopes' files, once listed.
+    lists: HashMap<usize, Arc<Vec<PathBuf>>>,
+    results: Rc<RefCell<Results>>,
+    table: Entity<Table>,
+    loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
+    /// The search under way, and a flag that stops its background part.
+    search: Option<Task<()>>,
+    cancel: Arc<AtomicBool>,
+    /// The search has ended, though more text may be loaded (`isSearchCompleted`).
+    completed: bool,
+    /// Where the text search goes on.
+    scan: Option<TextScan>,
+    info: Option<Info>,
+    history: HistoryIterator,
+    /// The scope chooser's or the history's popup.
+    popup: ContextMenu,
+    scope_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    window: Option<gpui::AnyWindowHandle>,
+    closed: bool,
+    on_choice: OnChoice,
+    _keys: gpui::Subscription,
 }
 
 impl Focusable for SearchEverywhere {
@@ -231,90 +282,310 @@ impl Focusable for SearchEverywhere {
     }
 }
 
+/// `JComboboxAction.emptyText`.
+fn mask_text(cx: &App) -> String {
+    find_message("se.text.header.action.all.filetypes", cx)
+}
+
 impl SearchEverywhere {
-    pub fn new(tab: &str, root: std::path::PathBuf, open_file: OpenFile, perform: PerformAction, cx: &mut Context<Self>) -> Self {
+    fn new(
+        tab: &str,
+        initial: Option<String>,
+        source: SearchSource,
+        model: FindModel,
+        on_choice: OnChoice,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tabs = tabs();
         let selected = tabs.iter().position(|candidate| candidate.id == tab).unwrap_or(0);
+        let history = HistoryIterator::new(source.root(), tabs[selected].id, cx);
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx);
             // The results move on Up and Down, their groups on Page Up and Page Down.
             field.claim_keys(&["up", "down", "pageup", "pagedown"]);
             field
         });
-        cx.subscribe(&field, |this, _, _: &TextFieldEvent, cx| this.search(cx)).detach();
-        // The project's files, as the index would hold them: what git tracks and what it doesn't
-        // ignore, or every file under the root outside a repository.
-        let files: std::rc::Rc<std::cell::RefCell<Option<Vec<String>>>> = std::rc::Rc::default();
-        let listing = {
-            let root = root.clone();
-            cx.background_spawn(async move { project_files(&root) })
-        };
-        let loaded = files.clone();
-        cx.spawn(async move |this, cx| {
-            let list = listing.await;
-            *loaded.borrow_mut() = Some(list);
-            this.update(cx, |this, cx| this.search(cx)).ok();
-        })
-        .detach();
-        Self {
+        // `SeTextField.configure`: the text it was opened with, else the tab's last search, selected.
+        let mut history = history;
+        let text = initial.filter(|text| !text.is_empty()).unwrap_or_else(|| history.next());
+        field.update(cx, |field, cx| {
+            field.set_text(&text, cx);
+            field.select_all(cx);
+        });
+        cx.subscribe(&field, |this, _, _: &TextFieldEvent, cx| this.text_changed(cx)).detach();
+        // `ComboboxActionComponent`: "All file types", then the recent masks.
+        let all_types = mask_text(cx);
+        let masks: Vec<SharedString> =
+            std::iter::once(all_types.clone()).chain(crate::find_files::recent_masks(cx)).map(Into::into).collect();
+        let shown = model.file_mask().map_or(all_types, str::to_owned);
+        let mask = cx.new(|cx| {
+            let mut mask = ComboBox::editable(masks, &shown, cx);
+            mask.set_width(MASK_WIDTH);
+            mask.set_height(MASK_HEIGHT);
+            mask
+        });
+        if let Some(editor) = mask.read(cx).editor().cloned() {
+            cx.subscribe(&editor, |this, _, _: &TextFieldEvent, cx| this.mask_changed(cx)).detach();
+        }
+        cx.subscribe(&mask, |this, _, _: &jolt_ui::combo_box::ComboBoxEvent, cx| this.mask_changed(cx)).detach();
+        let results: Rc<RefCell<Results>> = Rc::default();
+        let table = cx.new(|cx| results_table(results.clone(), source.root().to_owned(), cx));
+        let this = cx.weak_entity();
+        table.update(cx, |table, _| {
+            table.set_empty_lines(move |cx| this.upgrade().map(|popup| popup.read(cx).empty_lines(&this, cx)).unwrap_or_default());
+        });
+        let this = cx.weak_entity();
+        // `registerCustomShortcutSet`: the popup's shortcuts come before the keymap's actions.
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            this.update(cx, |this, cx| {
+                if this.window == Some(window.window_handle()) && this.key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .ok();
+        });
+        let filter = TabFilter { scope: PROJECT_FILES, auto_toggle: true, last_not_found: None };
+        let mut popup = Self {
+            filters: vec![filter; tabs.len()],
             tabs,
             selected,
             field,
-            include_non_project: false,
-            root,
-            files,
-            results: Vec::new(),
-            actions: Vec::new(),
-            perform,
-            selection: 0,
-            open_file,
-        }
+            mask,
+            source,
+            model,
+            lists: HashMap::new(),
+            results,
+            table,
+            loading_icon: cx.new(|_| Default::default()),
+            search: None,
+            cancel: Arc::default(),
+            completed: true,
+            scan: None,
+            info: None,
+            history,
+            popup: ContextMenu::default(),
+            scope_bounds: Rc::default(),
+            window: None,
+            closed: false,
+            on_choice,
+            _keys: keys,
+        };
+        popup.search(cx);
+        popup
     }
 
     fn query(&self, cx: &App) -> String {
-        self.field.read(cx).text().trim().to_owned()
+        self.field.read(cx).text().to_owned()
     }
 
-    /// `GotoFileModel` with `DefaultChooseByNameItemProvider`: the files whose names match the
-    /// pattern anywhere, ignoring case (`NameUtil.buildMatcher("*" + pattern)`), the best
-    /// matching first, then by name and path.
-    fn search(&mut self, cx: &mut Context<Self>) {
+    fn filter(&mut self) -> &mut TabFilter {
+        &mut self.filters[self.selected]
+    }
+
+    fn text_changed(&mut self, cx: &mut Context<Self>) {
+        // `lastNotFoundString`: a filter that widened by itself narrows again, unless the new text
+        // goes on from the one that wasn't found.
         let query = self.query(cx);
-        self.selection = 0;
-        self.results.clear();
-        // Only the files' tabs search files yet (`FileSearchEverywhereContributor`, in All too).
-        let files_tab = matches!(self.tab_id(), "AllTab" | "FileSearchEverywhereContributor");
-        if !query.is_empty()
-            && files_tab
-            && let Some(files) = self.files.borrow().as_ref()
-        {
-            let matcher = jolt_ui::name_matcher::build_matcher(&format!("*{query}"), jolt_ui::name_matcher::MatchingMode::IgnoreCase);
-            self.results = files
-                .iter()
-                .filter_map(|path| {
-                    let name = path.rsplit('/').next().unwrap_or(path);
-                    let fragments = matcher.matching_fragments(name)?;
-                    Some(FileMatch { path: path.clone(), name: name.to_owned(), degree: matcher.matching_degree(name), fragments })
-                })
-                .collect();
-            self.results.sort_by(|a, b| b.degree.cmp(&a.degree).then_with(|| a.name.cmp(&b.name)).then_with(|| a.path.cmp(&b.path)));
+        let filter = self.filter();
+        if let Some(last) = filter.last_not_found.take() {
+            if last.chars().count() > 1 && query.contains(&last) {
+                filter.last_not_found = Some(last);
+            } else {
+                filter.scope = PROJECT_FILES;
+            }
         }
-        // `ActionSearchEverywhereContributor` (in All too): the actions whose texts match, the
-        // enabled ones first (`GotoActionModel.MatchedValue.compareTo`), then by how well.
-        self.actions.clear();
-        if !query.is_empty() && matches!(self.tab_id(), "AllTab" | "ActionSearchEverywhereContributor") {
-            let matcher = jolt_ui::name_matcher::build_matcher(&format!("*{query}"), jolt_ui::name_matcher::MatchingMode::IgnoreCase);
-            self.actions = menu_actions(cx)
-                .into_iter()
-                .filter_map(|(id, text, location, shortcut)| {
-                    let fragments = matcher.matching_fragments(&text)?;
-                    let enabled = jolt_ui::popup_menu::ActionAvailability::enabled(&id, &text, cx);
-                    Some(ActionMatch { degree: matcher.matching_degree(&text), id, text, location, shortcut, enabled, fragments })
-                })
-                .collect();
-            self.actions.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| b.degree.cmp(&a.degree)).then_with(|| a.text.cmp(&b.text)));
+        self.search(cx);
+    }
+
+    /// `rebuild`: the mask's text is the model's file filter, none while it says all types.
+    fn mask_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.mask.read(cx).selected_text(cx).to_string();
+        let mask = (!text.trim().is_empty() && text != mask_text(cx)).then_some(text);
+        if self.model.file_mask() != mask.as_deref() {
+            self.model.set_file_mask(mask);
+            self.search(cx);
         }
+    }
+
+    /// Searches for the field's text on the tab. The rows before stay until the first results.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::default();
+        self.search = None;
+        self.scan = None;
+        let query = self.query(cx);
+        if query.is_empty() {
+            self.completed = true;
+            self.set_loading_row(false, cx);
+            self.set_rows(Vec::new(), String::new(), cx);
+            return;
+        }
+        self.completed = false;
+        let tab = self.tab_id();
+        let (scope, everywhere) = (self.filters[self.selected].scope, self.filters[self.selected].everywhere());
+        let found_actions = if matches!(tab, ALL | ACTIONS) {
+            // "Include non-project items" shows disabled actions too, on All.
+            actions::search(&query, everywhere, cx)
+        } else {
+            Vec::new()
+        };
+        let files = matches!(tab, ALL | FILES).then(|| match self.lists.get(&scope) {
+            Some(list) => Ok(list.clone()),
+            None => Err(self.source.list(scope)),
+        });
+        self.model.set_query(query.clone());
+        let job = (tab == TEXT).then(|| self.source.text_job(&self.model, scope)).flatten();
+        let root = self.source.root().to_owned();
+        let cancel = self.cancel.clone();
+        let pattern = query.clone();
+        let found = cx.background_spawn(async move {
+            let mut listed = None;
+            let files = files.map(|list| {
+                let list = list.unwrap_or_else(|list| {
+                    let list = Arc::new(list());
+                    listed = Some(list.clone());
+                    list
+                });
+                files::search(&pattern, &root, &list)
+            });
+            let mut scan = job.map(crate::find_files::TextJob::start);
+            let text = scan.as_mut().map(|scan| scan.page(TEXT_PAGE, &[], &cancel));
+            (listed, files.unwrap_or_default(), text.unwrap_or_default(), scan)
+        });
+        self.search = Some(cx.spawn(async move |this, cx| {
+            let (listed, files, text, scan) = found.await;
+            this.update(cx, |this, cx| {
+                if let Some(list) = listed {
+                    this.lists.insert(scope, list);
+                }
+                let mut rows: Vec<Row> = files.into_iter().map(Row::File).collect();
+                rows.extend(found_actions.into_iter().map(Row::Action));
+                // By weight; of one weight, the files first (`SePlatformProviderPriorities`).
+                rows.sort_by_key(|row| std::cmp::Reverse(row.weight()));
+                rows.extend(text.into_iter().map(Row::Text));
+                this.found(rows, query, scan, cx);
+            })
+            .ok();
+        }));
         cx.notify();
+    }
+
+    /// The first results are there, or none are: then the tab looks everywhere, once
+    /// (`autoToggle`).
+    fn found(&mut self, rows: Vec<Row>, query: String, scan: Option<TextScan>, cx: &mut Context<Self>) {
+        let searches = matches!(self.tab_id(), ALL | FILES | ACTIONS | TEXT);
+        let filter = self.filter();
+        if rows.is_empty() && searches && filter.auto_toggle && filter.scope == PROJECT_FILES {
+            filter.scope = ALL_PLACES;
+            filter.last_not_found = Some(query);
+            return self.search(cx);
+        }
+        self.scan = scan.filter(|scan| !scan.exhausted());
+        self.completed = self.scan.is_none();
+        self.set_loading_row(self.scan.is_some(), cx);
+        self.set_rows(rows, query, cx);
+    }
+
+    /// New rows in place of the old, the first selected (`autoSelectIndex`).
+    fn set_rows(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
+        let count = rows.len();
+        *self.results.borrow_mut() = Results { rows, query };
+        self.table.update(cx, |table, cx| {
+            table.set_row_count(count, cx);
+            if count > 0 {
+                table.select_towards(0, -1, cx);
+            }
+            table.report_view(cx);
+        });
+        self.update_info(cx);
+        cx.notify();
+    }
+
+    /// The loading row (`SeResultListMoreRow`) after the others while there is more to find.
+    fn set_loading_row(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let icon = self.loading_icon.clone();
+        let inset = rows::content_inset(cx);
+        let height = f32::from(jolt_ui::current_theme::list::row_height(cx.theme()));
+        let footer: Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement> =
+            Rc::new(move |_, _| div().size_full().pl(px(inset)).flex().items_center().child(icon.clone()).into_any_element());
+        self.table.update(cx, |table, cx| table.set_footer(visible.then_some((height, footer)), cx));
+    }
+
+    /// Loads more text when the view comes near the rows' end.
+    fn view_changed(&mut self, cx: &mut Context<Self>) {
+        if self.scan.is_none() {
+            return;
+        }
+        let (range, _) = self.table.read(cx).view(cx);
+        let rest = f32::from(range.content - range.viewport - range.offset);
+        if rest >= (f32::from(range.viewport) / 2.).max(LOAD_MORE_REST) {
+            return;
+        }
+        let Some(mut scan) = self.scan.take() else { return };
+        let cancel = self.cancel.clone();
+        let shown: Vec<_> = self
+            .results
+            .borrow()
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Text(hit) => Some(hit.clone()),
+                _ => None,
+            })
+            .collect();
+        let page = cx.background_spawn(async move {
+            let hits = scan.page(TEXT_PAGE, &shown, &cancel);
+            (hits, scan)
+        });
+        self.search = Some(cx.spawn(async move |this, cx| {
+            let (hits, scan) = page.await;
+            this.update(cx, |this, cx| {
+                let count = hits.len();
+                this.results.borrow_mut().rows.extend(hits.into_iter().map(Row::Text));
+                this.scan = (!scan.exhausted()).then_some(scan);
+                this.completed = this.scan.is_none();
+                this.set_loading_row(this.scan.is_some(), cx);
+                this.table.update(cx, |table, cx| {
+                    table.append_rows(count, cx);
+                    table.report_view(cx);
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Several results stay selected only where each can be opened with others
+    /// (`supportsMultiSelection`), which text can't.
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let (count, lead) = {
+            let selection = self.table.read(cx).selection();
+            (selection.len(), selection.lead())
+        };
+        let has_text = {
+            let results = self.results.borrow();
+            self.table.read(cx).selection().rows().any(|row| matches!(results.rows.get(row), Some(Row::Text(_))))
+        };
+        if count > 1 && has_text {
+            self.table.update(cx, |table, cx| table.select(lead, cx));
+        }
+        self.update_info(cx);
+        cx.notify();
+    }
+
+    fn update_info(&mut self, cx: &App) {
+        // With nothing selected the info of the last result stays.
+        let results = self.results.borrow();
+        let row = self.table.read(cx).selection().lead().and_then(|row| results.rows.get(row));
+        let info = row.map(|row| match row {
+            Row::File(file) => Info { text: rows::user_home_relative(&file.path), action: false },
+            Row::Text(hit) => Info { text: rows::user_home_relative(&hit.path), action: false },
+            Row::Action(action) => Info { text: action.description.as_deref().unwrap_or_default().to_owned(), action: true },
+        });
+        drop(results);
+        if info.is_some() {
+            self.info = info;
+        }
     }
 
     /// The popup is expanded while there is a pattern (`isCompactViewMode`).
@@ -322,36 +593,359 @@ impl SearchEverywhere {
         !self.query(cx).is_empty()
     }
 
-    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(action) = self.selection.checked_sub(self.results.len()).and_then(|i| self.actions.get(i)) {
-            // `GotoActionAction.openOptionOrPerformAction`: a disabled action does nothing.
-            if action.enabled {
-                let id = action.id.clone();
-                window.remove_window();
-                (self.perform)(id, cx);
-            }
+    fn choose(&self, choice: Choice, cx: &mut App) {
+        // The chosen thing happens in the window the popup belongs to.
+        let on_choice = self.on_choice.clone();
+        cx.defer(move |cx| on_choice(choice, cx));
+    }
+
+    /// Closes the popup, keeping its text and options (`saveSearchText`).
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.closed, true) {
             return;
         }
-        let Some(result) = self.results.get(self.selection) else { return };
-        let path = self.root.join(&result.path);
-        (self.open_file)(path, cx);
+        self.cancel.store(true, Ordering::Relaxed);
+        let query = self.query(cx);
+        history::save(self.source.root(), &query, self.tab_id(), cx);
+        self.choose(Choice::Options(self.model.clone()), cx);
         window.remove_window();
     }
 
-    /// The next or previous tab, round (`SeTabSwitchAction`), searching it again.
-    fn switch_tab(&mut self, next: bool, cx: &mut Context<Self>) {
-        let count = self.tabs.len();
-        self.selected = if next { (self.selected + 1) % count } else { (self.selected + count - 1) % count };
+    /// `elementsSelected`: opens the selected results; with Shift, or as the info row's link does,
+    /// in a split to the right.
+    fn open_selected(&mut self, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selected: Vec<Row> = {
+            let results = self.results.borrow();
+            self.table.read(cx).selection().rows().filter_map(|row| results.rows.get(row).cloned()).collect()
+        };
+        // `GotoActionAction.openOptionOrPerformAction`: a disabled action does nothing.
+        if selected.is_empty() || selected.iter().any(|row| matches!(row, Row::Action(action) if !action.enabled)) {
+            return;
+        }
+        let line = files::line_and_column(&self.query(cx));
+        self.close(window, cx);
+        for row in selected {
+            let choice = match row {
+                Row::File(file) => {
+                    Choice::Open { path: file.path, place: line.map_or(Place::AsItWas, |(line, column)| Place::Line(line, column)), split }
+                }
+                Row::Text(hit) => Choice::Open { path: hit.path.to_path_buf(), place: Place::Offset(hit.start), split },
+                Row::Action(action) => Choice::Perform(action.id),
+            };
+            self.choose(choice, cx);
+        }
+    }
+
+    fn find_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.query(cx);
+        self.close(window, cx);
+        self.choose(Choice::FindInFiles(query), cx);
+    }
+
+    /// `openInFindToolWindow`, for the Text tab.
+    fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_id() != TEXT || self.query(cx).is_empty() {
+            return;
+        }
+        self.model.set_query(self.query(cx));
+        let request = self.source.request(&self.model, self.filters[self.selected].scope);
+        self.close(window, cx);
+        self.choose(Choice::ShowUsages(request), cx);
+    }
+
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.selected {
+            self.selected = index;
+            self.history = HistoryIterator::new(self.source.root(), self.tab_id(), cx);
+            self.search(cx);
+        }
+    }
+
+    /// Asked for again while it shows (`SearchEverywhereManager.show`): the same tab looks
+    /// everywhere or in the project only, another is switched to.
+    fn show_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.tabs.iter().position(|tab| tab.id == id) {
+            Some(index) if index == self.selected => self.toggle_everywhere(cx),
+            Some(index) => self.select_tab(index, cx),
+            None => {}
+        }
+    }
+
+    /// A scope of the user's choice, which nothing found doesn't widen.
+    fn set_scope(&mut self, scope: usize, cx: &mut Context<Self>) {
+        *self.filter() = TabFilter { scope, auto_toggle: false, last_not_found: None };
         self.search(cx);
     }
 
-    fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
-        let count = self.results.len() + self.actions.len();
+    /// `onProjectScopeToggled`: everywhere, or the project alone.
+    fn toggle_everywhere(&mut self, cx: &mut Context<Self>) {
+        let scope = if self.filters[self.selected].everywhere() { PROJECT_FILES } else { ALL_PLACES };
+        self.set_scope(scope, cx);
+    }
+
+    /// `autoToggle` aside, whether the tab offers to look everywhere (`canToggleEverywhere`).
+    fn can_widen(&self) -> bool {
+        self.filters[self.selected].scope == PROJECT_FILES
+    }
+
+    fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.set_text(text, cx);
+            field.select_all(cx);
+        });
+        self.text_changed(cx);
+    }
+
+    fn toggle_option(&mut self, option: FindOption, cx: &mut Context<Self>) {
+        let on = match option {
+            FindOption::Case => &mut self.model.options.case_sensitive,
+            FindOption::Words => &mut self.model.options.whole_words,
+            FindOption::Regex => &mut self.model.options.regex,
+        };
+        *on = !*on;
+        self.search(cx);
+    }
+
+    /// "Clear all options" of the Text tab's empty text.
+    fn clear_options(&mut self, cx: &mut Context<Self>) {
+        self.model.options.case_sensitive = false;
+        self.model.options.whole_words = false;
+        self.model.options.regex = false;
+        self.model.set_file_mask(None);
+        if let Some(editor) = self.mask.read(cx).editor().cloned() {
+            let text = mask_text(cx);
+            editor.update(cx, |editor, cx| editor.set_text(&text, cx));
+        }
+        self.search(cx);
+    }
+
+    fn move_selection(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let count = self.results.borrow().rows.len();
         if count == 0 {
             return;
         }
-        self.selection = if down { (self.selection + 1) % count } else { (self.selection + count - 1) % count };
-        cx.notify();
+        let completed = self.completed;
+        self.table.update(cx, |table, cx| {
+            if extend {
+                table.perform_action(if down { "selectNextRowExtendSelection" } else { "selectPreviousRowExtendSelection" }, cx);
+            } else if down {
+                table.move_cyclic(true, cx);
+            } else {
+                match table.selection().lead().unwrap_or(0) {
+                    // The last row isn't known yet.
+                    0 if !completed => {}
+                    0 => table.select_towards(count - 1, 1, cx),
+                    row => table.select_towards(row - 1, -1, cx),
+                }
+            }
+        });
+    }
+
+    /// `scrollList`: about a page down, or to the first row.
+    fn scroll_list(&mut self, down: bool, cx: &mut Context<Self>) {
+        let count = self.results.borrow().rows.len();
+        if count == 0 {
+            return;
+        }
+        self.table.update(cx, |table, cx| {
+            if down {
+                let shift = table.visible_row_count(cx).saturating_sub(PAGE_OVERLAP).max(1);
+                let row = (table.selection().lead().unwrap_or(0) + shift).min(count - 1);
+                table.select_towards(row, 1, cx);
+            } else {
+                table.select_towards(0, -1, cx);
+            }
+        });
+    }
+
+    /// The popup's shortcuts. Returns whether `stroke` is one.
+    fn key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.popup.is_open() || self.mask.read(cx).is_open() {
+            return false;
+        }
+        let in_mask = self.mask.read(cx).editor().is_some_and(|editor| editor.read(cx).is_focused(window));
+        let modifiers = stroke.modifiers;
+        let plain = !modifiers.modified();
+        let shift = modifiers.shift && modifiers.number_of_modifiers() == 1;
+        let alt = modifiers.alt && modifiers.number_of_modifiers() == 1;
+        let matches = |id: &str, cx: &App| ActionKeystrokes::matches(id, stroke, cx);
+        let count = self.tabs.len();
+        let next = (self.selected + 1) % count;
+        let previous = (self.selected + count - 1) % count;
+        match stroke.key.as_str() {
+            "escape" if plain => self.close(window, cx),
+            "tab" if plain => self.select_tab(next, cx),
+            "tab" if shift => self.select_tab(previous, cx),
+            "enter" if !in_mask => self.open_selected(shift, window, cx),
+            "down" | "up" if !in_mask && (plain || shift) => self.move_selection(stroke.key == "down", shift, cx),
+            // `SearchTextField.SHOW_HISTORY_SHORTCUT` and `ALT_SHOW_HISTORY_SHORTCUT`.
+            "down" if alt => {
+                let text = self.history.next();
+                self.set_text(&text, cx);
+            }
+            "up" if alt => {
+                let text = self.history.previous();
+                self.set_text(&text, cx);
+            }
+            "pagedown" | "pageup" if plain => self.scroll_list(stroke.key == "pagedown", cx),
+            _ if matches("NextTab", cx) => self.select_tab(next, cx),
+            _ if matches("PreviousTab", cx) => self.select_tab(previous, cx),
+            _ if matches("GotoFile", cx) => self.show_tab(FILES, cx),
+            _ if matches("GotoAction", cx) => self.show_tab(ACTIONS, cx),
+            _ if matches("TextSearchAction", cx) => self.show_tab(TEXT, cx),
+            _ if matches("FindInPath", cx) => self.find_in_files(window, cx),
+            key => return self.mnemonic(key, modifiers, window, cx),
+        }
+        true
+    }
+
+    /// The mnemonics: Alt, on macOS with Control too or alone (`MnemonicHelper`).
+    fn mnemonic(&mut self, key: &str, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !modifiers.alt || modifiers.shift || modifiers.platform || (modifiers.control && !cfg!(target_os = "macos")) {
+            return false;
+        }
+        match key {
+            "c" if self.tab_id() == TEXT => self.toggle_option(FindOption::Case, cx),
+            "w" if self.tab_id() == TEXT => self.toggle_option(FindOption::Words, cx),
+            "x" if self.tab_id() == TEXT => self.toggle_option(FindOption::Regex, cx),
+            // `ScopeChooserAction.TOGGLE` and `CHOOSE`.
+            "p" if self.has_scope_chooser() => self.toggle_everywhere(cx),
+            "o" if self.has_scope_chooser() => self.choose_scope(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// `ScopeChooserAction.actionPerformed`: the scopes under the button.
+    fn choose_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut entries = Vec::new();
+        let mut initial = 0;
+        let selected = self.filters[self.selected].scope;
+        for (place, (index, name, icon)) in self.source.scopes().enumerate() {
+            if index == selected {
+                initial = place;
+            }
+            // `collectScopesAndSeparators` puts the separator above the scope before the one it
+            // comes with (see fork-candidates).
+            if self.source.local_changes == Some(index) {
+                entries.insert(entries.len().saturating_sub(1), ListEntry::Header("Local Changes".into()));
+            }
+            let mut item = ListItem::new(index.to_string(), name.to_owned());
+            item.icon = icon.map(Into::into);
+            entries.push(ListEntry::Item(item));
+        }
+        // `showUnderneathOf`, for an action button.
+        let button = self.scope_bounds.get();
+        let position = gpui::point(button.left() + px(2.), button.bottom());
+        let style = jolt_ui::list_popup::ListStyle {
+            max_rows: Some(SCOPE_ROWS),
+            initial_index: Some(initial),
+            own_icon_room: true,
+            ..Default::default()
+        };
+        let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+            if let Ok(scope) = id.parse() {
+                this.set_scope(scope, cx);
+            }
+        };
+        ContextMenu::show_list_styled(self, |this| &mut this.popup, entries, position, style, chosen, window, cx);
+    }
+
+    /// `showHistoryPopup`: the tab's searches under the search icon.
+    fn show_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.list.is_empty() {
+            return;
+        }
+        let items = self.history.list.iter().map(|text| ListEntry::Item(ListItem::new(text.clone(), text.clone()))).collect();
+        // The icon's holder, `scale(2)` under it.
+        let holder = jolt_ui::search_field::extension_bounds(FIELD_HEIGHT, &[Extension::search(true)], 0);
+        let left = FIELD_WRAPPER_X + jolt_ui::search_field::BORDER_INSET + jolt_ui::search_field::CONTENT_INSET;
+        let top = Self::header_height(cx) + FIELD_WRAPPER_Y + jolt_ui::search_field::BORDER_INSET + jolt_ui::search_field::CONTENT_INSET;
+        let position = gpui::point(px(left + holder.x), px(top + holder.y + holder.size + 2.));
+        let chosen = |this: &mut Self, text: SharedString, _: &mut Window, cx: &mut Context<Self>| this.set_text(&text, cx);
+        ContextMenu::show_list(self, |this| &mut this.popup, None, items, position, chosen, window, cx);
+    }
+
+    /// `updateEmptyStatus`: why there are no rows and what else to try.
+    fn empty_lines(&self, this: &gpui::WeakEntity<Self>, cx: &App) -> Vec<StatusLine> {
+        if !self.completed {
+            return Vec::new();
+        }
+        type Run = fn(&mut SearchEverywhere, &mut Window, &mut Context<SearchEverywhere>);
+        let link = |text: String, run: Run| {
+            let this = this.clone();
+            StatusLine::link(text, move |window, cx| _ = this.update(cx, |this, cx| run(this, window, cx)), cx)
+        };
+        let nothing = format!("{}.", ide_message("searcheverywhere.nothing.found.for.all.anywhere", cx));
+        let set_scope = ide_message("searcheverywhere.try.to.reset.scope", cx);
+        let all_places = self.source.scope_name(ALL_PLACES).to_lowercase();
+        let widen: Run = |this, _, cx| this.set_scope(ALL_PLACES, cx);
+        let mut lines = Vec::new();
+        match self.tab_id() {
+            TEXT => {
+                lines.push(StatusLine::text(nothing, cx));
+                let options = self.model.options;
+                let used: String = [
+                    (options.case_sensitive, "find.popup.case.sensitive.label", ""),
+                    (options.whole_words, "find.whole.words.label", " "),
+                    (options.regex, "find.regex.label", " "),
+                    (self.model.file_mask().is_some(), "find.popup.filemask.label", " "),
+                ]
+                .into_iter()
+                .filter(|(on, ..)| *on)
+                .map(|(_, key, gap)| format!("{gap}{}", find_message(key, cx)))
+                .collect();
+                if !used.is_empty() {
+                    lines.push(StatusLine::text(find_message("message.nothingFound.used.options", cx), cx));
+                    lines.push(StatusLine::text(used, cx));
+                    lines.push(link(find_message("find.popup.clear.all.options", cx), |this, _, cx| this.clear_options(cx)));
+                }
+                if self.can_widen() {
+                    lines.push(link(format!("{set_scope} {all_places}"), widen));
+                }
+            }
+            ALL => {
+                lines.push(StatusLine::text(nothing, cx));
+                if self.can_widen() {
+                    lines.push(StatusLine::text("", cx));
+                    lines.push(link(format!("{set_scope} {all_places}"), widen));
+                }
+            }
+            tab => {
+                let mut line = StatusLine { fragments: Vec::new() };
+                let widens = self.can_widen();
+                if widens {
+                    line = line.append_text(set_scope, cx);
+                    line.fragments.extend(link(format!(" {all_places}"), widen).fragments);
+                }
+                // `canBeShownInFindResults`: not for actions.
+                if tab != ACTIONS {
+                    let using = if widens {
+                        format!(" {} ", ide_message("searcheverywhere.use.optional", cx))
+                    } else {
+                        format!("{} ", ide_message("searcheverywhere.use.main", cx))
+                    };
+                    line = line.append_text(using, cx);
+                    let find = link(ide_message("searcheverywhere.try.to.find.in.files", cx), Self::find_in_files);
+                    line.fragments.extend(find.fragments);
+                    if let Some(shortcut) = ActionShortcuts::text("FindInPath", cx) {
+                        line = line.append_text(format!(" ({shortcut})"), cx);
+                    }
+                    let rest = format!(" {}", ide_message("searcheverywhere.to.perform.fulltext.search", cx));
+                    if widens {
+                        // `actionsPrinted >= 2`: the rest goes on a line of its own.
+                        lines.push(line);
+                        line = StatusLine::text(rest, cx);
+                    } else {
+                        line = line.append_text(rest, cx);
+                    }
+                }
+                if widens || tab != ACTIONS {
+                    lines.push(line.append_text(".", cx));
+                }
+            }
+        }
+        lines
     }
 
     /// `HeaderTabbedPaneUI`: a tab's label width (the text in its border) and the tab's width,
@@ -373,12 +967,9 @@ impl SearchEverywhere {
         self.tabs[self.selected].id
     }
 
-    /// The tabs of targets (files, classes, symbols) filter by scope.
+    /// The tabs of targets (files, classes, symbols) and text filter by scope.
     fn has_scope_chooser(&self) -> bool {
-        matches!(
-            self.tab_id(),
-            "FileSearchEverywhereContributor" | "ClassSearchEverywhereContributor" | "SymbolSearchEverywhereContributor"
-        )
+        !matches!(self.tab_id(), ALL | ACTIONS)
     }
 
     /// The header's height (`SePopupHeaderPane`): the tabs' height in the header's insets
@@ -436,43 +1027,110 @@ impl SearchEverywhere {
                             .text_color(foreground)
                             .child(tab.name.clone()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = index;
-                        cx.notify();
-                    })),
+                    // `BasicTabbedPaneUI.Handler.mousePressed`.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.select_tab(index, cx);
+                        }),
+                    ),
             );
             x += width;
         }
-        // The filter toolbar (`BigPopup.headerToolbarInsets`): the scope check box, then Preview,
-        // the filter and Show in Find Tool Window, against the header's right inset.
+        // The tab's filter toolbar (`getHeaderActions`, `BigPopup.headerToolbarInsets`), against the
+        // header's right inset, or after the tabs where that doesn't leave it room.
         let toolbar = theme.insets("SearchEverywhere.Header.toolbarInsets", jolt_ui::Insets::new(2, 18, 2, 9));
-        let checkbox_label = "Include non-project items";
-        // The tab's filter (`getHeaderActions`): the target tabs' scope chooser
-        // (`SeScopeChooserActionProvider`, "Project Files"), else the All tab's scope check box.
-        let scope = self.has_scope_chooser();
-        let scope_text = "Project Files";
-        let checkbox_width = if scope {
-            jolt_ui::ActionButtonWithText::width(scope_text, window, cx)
-        } else {
-            CheckBox::width(checkbox_label, window, cx) + CHECKBOX_RIGHT
-        };
-        let button = jolt_ui::action_toolbar::BUTTON_WIDTH;
+        let border = theme.color_or("Separator.separatorColor", 0x393B40);
+        let background = theme.color_chain(&["ComplexPopup.Header.background", "Popup.background"], 0x2B2D30);
         let button_height = jolt_ui::action_toolbar::BUTTON_HEIGHT;
-        let toolbar_width = f32::from(toolbar.left) + checkbox_width + 3. * button + f32::from(toolbar.right);
+        let tab = self.tab_id();
+        let everywhere = self.filters[self.selected].everywhere();
+        let mut width = 0.;
+        let mut controls: Vec<gpui::AnyElement> = Vec::new();
+        if self.has_scope_chooser() {
+            // `ScopeChooserAction.update`: the scope's name cut to 30 (`StringUtil.trimMiddle`),
+            // the first P or O in it its mnemonic.
+            let scope = self.source.scope_name(self.filters[self.selected].scope);
+            let text = jolt_ui::strings::shorten_text_with_ellipsis(scope, 30, 15);
+            let mnemonic = text.find(['p', 'P', 'o', 'O']);
+            width += ActionButtonWithText::width(&text, window, cx);
+            let bounds = self.scope_bounds.clone();
+            let button = ActionButtonWithText::new("se-scope", text)
+                .when_some(mnemonic, |button, index| button.mnemonic(index))
+                .on_click(cx.listener(|this, _, window, cx| this.choose_scope(window, cx)));
+            let track = gpui::canvas(move |own, _, _| bounds.set(own), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+            controls.push(div().relative().child(button).child(track).into_any_element());
+        } else {
+            // `CheckBoxAction`s: "Include non-project items" and "Include disabled actions".
+            let (bundle, key) = if tab == ACTIONS {
+                ("messages.IdeBundle", "checkbox.disabled.included")
+            } else {
+                ("messages.ProjectConceptBundle", "checkbox.include.non.project.items")
+            };
+            let label = message(bundle, key, cx).replace('&', "");
+            let box_width = CheckBox::width(&label, window, cx) + CHECKBOX_RIGHT;
+            width += box_width;
+            let this = cx.weak_entity();
+            let check = CheckBox::new("se-everywhere", label, everywhere)
+                .on_toggle(move |_, _, cx| _ = this.update(cx, |this, cx| this.toggle_everywhere(cx)));
+            // Laid out in the button height from its top (its icon as tall).
+            controls.push(div().w(px(box_width)).h(px(button_height)).child(check).into_any_element());
+        }
+        if tab == TEXT {
+            width += MASK_WIDTH;
+            // The combo box is taller than the buttons, all centered in the toolbar.
+            let combo_y = (button_height - MASK_HEIGHT) / 2.;
+            controls.push(
+                div().relative().w(px(MASK_WIDTH)).child(div().absolute().top(px(combo_y)).child(self.mask.clone())).into_any_element(),
+            );
+        }
+        let mut button = |button: ActionButton| {
+            width += jolt_ui::action_toolbar::BUTTON_WIDTH;
+            controls.push(button.into_any_element());
+        };
+        // `PreviewAction`, `SearchEverywhereFiltersAction` (`ShowFilterAction`) and
+        // `ShowInFindToolWindowAction`.
+        if tab != ACTIONS {
+            button(
+                ActionButton::new("se-preview", "expui/general/previewHorizontally.svg")
+                    .help(HelpTooltip::new(ide_message("search.everywhere.preview.action.text", cx)))
+                    .unported(),
+            );
+        }
+        if !matches!(tab, ACTIONS | TEXT) {
+            button(
+                ActionButton::new("se-filter", "expui/general/filter.svg")
+                    .help(HelpTooltip::new(ide_message("action.ToggleAction.show.filter.text.filter", cx)))
+                    .unported(),
+            );
+        }
+        let find = ActionButton::new("se-find", "expui/general/openInToolWindow.svg")
+            .help(HelpTooltip::new(ide_message("show.in.find.window.button.name", cx)));
+        button(match tab {
+            TEXT => find.on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
+            ACTIONS => find.disabled(true),
+            _ => find.unported(),
+        });
+        let toolbar_width = f32::from(toolbar.left) + width + f32::from(toolbar.right);
         let toolbar_height = f32::from(toolbar.top) + button_height + f32::from(toolbar.bottom);
-        let toolbar_x = MIN_WIDTH - f32::from(insets.right) - toolbar_width;
+        let toolbar_x = (MIN_WIDTH - f32::from(insets.right) - toolbar_width).max(x);
         let toolbar_y = f32::from(insets.top) + ((tab_height - toolbar_height) / 2.).floor();
-        let this = cx.weak_entity();
-        let header_height = Self::header_height(cx);
         div()
             .relative()
             .flex_none()
             .w_full()
-            .h(px(header_height))
-            .bg(theme.color_chain(&["ComplexPopup.Header.background", "Popup.background"], 0x2B2D30))
+            .h(px(Self::header_height(cx)))
+            .bg(background)
             .border_b_1()
             // `CustomFrameDecorations.separatorForeground`: `JBUI.CurrentTheme.Separator.color`.
-            .border_color(theme.color_or("Separator.separatorColor", 0x393B40))
+            .border_color(border)
+            // `WindowMoveListener` on the header.
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+                window.start_window_move();
+            })
             .children(tabs)
             .child(
                 div()
@@ -481,63 +1139,50 @@ impl SearchEverywhere {
                     .top(px(toolbar_y + f32::from(toolbar.top)))
                     .flex()
                     .h(px(button_height))
-                    .when(scope, |toolbar| {
-                        toolbar.child(jolt_ui::unported::wrap(jolt_ui::ActionButtonWithText::new("se-scope", scope_text).mnemonic(0), true))
-                    })
-                    // The check box laid out in the button height from its top (its icon as tall).
-                    .when(!scope, |toolbar| {
-                        toolbar.child(div().w(px(checkbox_width)).h(px(button_height)).child(
-                            // The search doesn't read it yet.
-                            CheckBox::new("se-everywhere", checkbox_label, self.include_non_project).unported().on_toggle(
-                                move |checked, _, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.include_non_project = checked;
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                },
-                            ),
-                        ))
-                    })
-                    // `PreviewAction`, `SearchEverywhereFiltersAction` (`ShowFilterAction`) and
-                    // `ShowInFindToolWindowAction`.
-                    .child(
-                        ActionButton::new("se-preview", "expui/general/previewHorizontally.svg")
-                            .help(jolt_ui::help_tooltip::HelpTooltip::new(ide_message("search.everywhere.preview.action.text", cx)))
-                            .unported(),
-                    )
-                    .child(
-                        ActionButton::new("se-filter", "expui/general/filter.svg")
-                            .help(jolt_ui::help_tooltip::HelpTooltip::new(ide_message("action.ToggleAction.show.filter.text.filter", cx)))
-                            .unported(),
-                    )
-                    .child(
-                        ActionButton::new("se-find", "expui/general/openInToolWindow.svg")
-                            .help(jolt_ui::help_tooltip::HelpTooltip::new(ide_message("show.in.find.window.button.name", cx)))
-                            .unported(),
-                    ),
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(controls),
             )
     }
 
-    fn render_field(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    fn render_field(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let background = theme.color_or("Popup.background", 0x2B2D30);
-        // `HintHelper`: "Type / to see commands" as a text icon after the text, in
-        // `BigPopup.searchFieldGrayForeground`, 3 in from its top and left.
-        let hint = jolt_ui::text_icon::TextIcon::new(
-            "Type / to see commands",
-            theme.ui_font_size,
-            theme.color_or("SearchEverywhere.SearchField.infoForeground", 0x868A91),
-            gpui::transparent_black(),
-        )
-        .insets_sides(HINT_INSET, HINT_INSET, 0., 0.);
-        let hint_size = hint.icon_size(window, cx);
-        // `addHistoryExtensionToTextField`: the search icon with its history arrow before the text;
-        // the hint, added last, is laid out first, at the right end. Only a tab with commands
-        // shows it (`isCommandsSupported`, the All tab).
-        let mut extensions = vec![Extension::search(true)];
-        if self.tab_id() == "AllTab" {
-            extensions.insert(0, Extension::text(hint, hint_size));
+        // `addHistoryExtensionToTextField`: the search icon with its history arrow before the text.
+        let this = cx.weak_entity();
+        let mut search = Extension::search(true);
+        search.unported = false;
+        search.on_click = Some(Rc::new(move |window, cx| _ = this.update(cx, |this, cx| this.show_history(window, cx))));
+        let mut extensions = vec![search];
+        match self.tab_id() {
+            // `HintHelper`: "Type / to see commands" as a text icon after the text, in
+            // `BigPopup.searchFieldGrayForeground`, 3 in from its top and left; laid out first, at
+            // the right end. Only a tab with commands shows it (`isCommandsSupported`).
+            ALL => {
+                let hint = jolt_ui::text_icon::TextIcon::new(
+                    "Type / to see commands",
+                    theme.ui_font_size,
+                    theme.color_or("SearchEverywhere.SearchField.infoForeground", 0x868A91),
+                    gpui::transparent_black(),
+                )
+                .insets_sides(HINT_INSET, HINT_INSET, 0., 0.);
+                let size = hint.icon_size(window, cx);
+                extensions.insert(0, Extension::text(hint, size));
+            }
+            // `SeTextFilterEditor.getSearchFieldActions`, the last at the right end.
+            TEXT => {
+                let options = self.model.options;
+                let toggles = [
+                    (FindOption::Regex, options.regex, "expui/inline/regex.svg", "find.regex"),
+                    (FindOption::Words, options.whole_words, "expui/inline/exactWords.svg", "find.whole.words"),
+                    (FindOption::Case, options.case_sensitive, "expui/inline/matchCase.svg", "find.popup.case.sensitive"),
+                ];
+                for (option, on, icon, key) in toggles {
+                    let this = cx.weak_entity();
+                    let click = move |_: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.toggle_option(option, cx));
+                    extensions.push(Extension::toggle(icon, on, jolt_ui::search_text_area::option_tooltip(key, cx), click));
+                }
+            }
+            _ => {}
         }
         div().flex_none().w_full().h(px(Self::field_row_height())).px(px(FIELD_WRAPPER_X)).py(px(FIELD_WRAPPER_Y)).bg(background).child(
             SearchFieldWithExtension::new("")
@@ -547,17 +1192,7 @@ impl SearchEverywhere {
                 .extensions(extensions),
         )
     }
-}
 
-/// `SeResultJBList`'s insets above and below the rows.
-const LIST_INSET_Y: f32 = 4.;
-/// `LcrRow`'s gap between its cells (`DEFAULT_GAP`).
-const LCR_GAP: f32 = 6.;
-/// The extended info row's insets (`JBUI.Borders.empty(8, 12)`).
-const INFO_INSET_Y: f32 = 8.;
-const INFO_INSET_X: f32 = 12.;
-
-impl SearchEverywhere {
     /// The extended info row's height: its insets around a label row.
     fn info_height(cx: &App) -> f32 {
         let theme = cx.theme();
@@ -565,241 +1200,114 @@ impl SearchEverywhere {
         2. * INFO_INSET_Y + metrics.height as f32
     }
 
-    /// `SeTargetItemPresentationRenderer` for a file: its icon, its name (the matched ranges
-    /// highlighted while selected), its folder in grey, and the project at the right with its
-    /// icon; in a popup row (`configListRendererFixedHeight`).
-    fn render_row(&self, index: usize, result: &FileMatch, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// `ExtendedInfoComponent`: what the selected result is, and what else can be done with it.
+    fn render_info(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme();
-        let selected = index == self.selection;
-        let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
-        let inset = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
-        let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
-        let left = inset + f32::from(inner.left);
-        let right = inset + f32::from(inner.right);
-        let foreground =
-            if selected { theme.color_or("List.selectionForeground", 0xD1D3D9) } else { theme.color_or("List.foreground", 0xD1D3D9) };
-        let gray = theme.color_or("Component.infoForeground", 0x868A91);
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
-        let text_x = left + jolt_ui::colored_text::ICON_SIZE + LCR_GAP;
-        // The name, with the matched ranges as search matches while the row is selected.
-        let mut fragments = Vec::new();
-        let mut at = 0;
-        for range in result.fragments.iter().filter(|_| selected) {
-            if range.start > at {
-                fragments.push(jolt_ui::colored_text::Fragment::new(result.name[at..range.start].to_owned(), foreground));
-            }
-            fragments.push(jolt_ui::colored_text::Fragment::new(result.name[range.clone()].to_owned(), foreground).search_match(true));
-            at = range.end;
-        }
-        if at < result.name.len() {
-            fragments.push(jolt_ui::colored_text::Fragment::new(result.name[at..].to_owned(), foreground));
-        }
-        let name_width = f32::from(java_string_width(&result.name, &font, size, window));
-        let container = match result.path.rfind('/') {
-            Some(slash) => result.path[..slash].to_owned(),
-            None => ".".to_owned(),
-        };
-        let location = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let location_width = f32::from(java_string_width(&location, &font, size, window));
-        let location_icon_x = width - right - jolt_ui::colored_text::ICON_SIZE;
-        let location_x = location_icon_x - LCR_GAP - location_width;
-        let baseline = metrics.label_baseline(0, row_height as i32);
-        let text = |content: String, x: f32, color: gpui::Hsla| {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(metrics.top_for_baseline(baseline))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .text_color(color)
-                .child(content)
-        };
-        let icon_y = ((row_height - jolt_ui::colored_text::ICON_SIZE) / 2.).floor();
-        let cell_height = metrics.height as f32 + 2. * jolt_ui::colored_text::TEXT_BORDER;
-        let cell_top = ((row_height - cell_height + 1.) / 2.).floor();
-        div()
-            .id(("se-row", index))
-            .relative()
-            .w(px(width))
-            .h(px(row_height))
-            .when(selected, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(inset))
-                        .right(px(inset))
-                        .rounded(px(theme.int("Popup.Selection.arc", 8) as f32 / 2.))
-                        .bg(theme.color_or("List.selectionBackground", 0x2E436E)),
-                )
-            })
-            .child(div().absolute().left(px(left)).top(px(icon_y)).child(jolt_ui::icon(crate::project_view::file_icon(&result.name))))
-            // `LcrTextImpl`: a colored component without ipad (its text border around the font's
-            // height), centered in the row rounding down the room above; it paints the matches.
-            .child(
-                div().absolute().top(px(cell_top)).left_0().w(px(text_x + name_width + 2.)).h(px(cell_height)).child(
-                    jolt_ui::colored_text::ColoredCell::new(cell_height)
-                        .ipad(text_x - jolt_ui::colored_text::TEXT_BORDER, 0.)
-                        .append_all(fragments),
-                ),
-            )
-            .child(text(container, text_x + name_width + LCR_GAP, if selected { foreground } else { gray }))
-            .child(text(location, location_x, if selected { foreground } else { gray }))
-            .child(div().absolute().left(px(location_icon_x)).top(px(icon_y)).child(jolt_ui::icon("expui/nodes/module.svg")))
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.selection != index {
-                    this.selection = index;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.selection = index;
-                this.open_selected(window, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// An action's row (`GotoActionModel.GotoActionListCellRenderer`): its icon place, its text
-    /// with the matches while selected, greyed while disabled, its menu path after it, and its
-    /// shortcut at the right.
-    fn render_action_row(
-        &self,
-        index: usize,
-        action: &ActionMatch,
-        width: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = cx.theme();
-        let selected = index == self.selection;
-        let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
-        let inset = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
-        let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
-        let left = inset + f32::from(inner.left);
-        let right = inset + f32::from(inner.right);
-        let foreground = if !action.enabled {
-            theme.color_or("Label.disabledForeground", 0x6F737A)
-        } else if selected {
-            theme.color_or("List.selectionForeground", 0xD1D3D9)
-        } else {
-            theme.color_or("List.foreground", 0xD1D3D9)
-        };
-        let gray = theme.color_or("Component.infoForeground", 0x868A91);
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
-        let text_x = left + jolt_ui::colored_text::ICON_SIZE + LCR_GAP;
-        let mut fragments = Vec::new();
-        let mut at = 0;
-        for range in action.fragments.iter().filter(|_| selected) {
-            if range.start > at {
-                fragments.push(jolt_ui::colored_text::Fragment::new(action.text[at..range.start].to_owned(), foreground));
-            }
-            fragments.push(jolt_ui::colored_text::Fragment::new(action.text[range.clone()].to_owned(), foreground).search_match(true));
-            at = range.end;
-        }
-        if at < action.text.len() {
-            fragments.push(jolt_ui::colored_text::Fragment::new(action.text[at..].to_owned(), foreground));
-        }
-        let name_width = f32::from(java_string_width(&action.text, &font, size, window));
-        let shortcut = action.shortcut.clone().unwrap_or_default();
-        let shortcut_width = f32::from(java_string_width(&shortcut, &font, size, window));
-        let baseline = metrics.label_baseline(0, row_height as i32);
-        let text = |content: String, x: f32, color: gpui::Hsla| {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(metrics.top_for_baseline(baseline))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .text_color(color)
-                .child(content)
-        };
-        let cell_height = metrics.height as f32 + 2. * jolt_ui::colored_text::TEXT_BORDER;
-        let cell_top = ((row_height - cell_height + 1.) / 2.).floor();
-        div()
-            .id(("se-action-row", index))
-            .relative()
-            .w(px(width))
-            .h(px(row_height))
-            .when(selected, |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(inset))
-                        .right(px(inset))
-                        .rounded(px(theme.int("Popup.Selection.arc", 8) as f32 / 2.))
-                        .bg(theme.color_or("List.selectionBackground", 0x2E436E)),
-                )
-            })
-            .child(
-                div().absolute().top(px(cell_top)).left_0().w(px(text_x + name_width + 2.)).h(px(cell_height)).child(
-                    jolt_ui::colored_text::ColoredCell::new(cell_height)
-                        .ipad(text_x - jolt_ui::colored_text::TEXT_BORDER, 0.)
-                        .append_all(fragments),
-                ),
-            )
-            .child(text(action.location.clone(), text_x + name_width + LCR_GAP, if selected { foreground } else { gray }))
-            .child(text(shortcut.to_string(), width - right - shortcut_width, if selected { foreground } else { gray }))
-            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if this.selection != index {
-                    this.selection = index;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.selection = index;
-                this.open_selected(window, cx);
-            }))
-            .into_any_element()
-    }
-
-    /// The results under the field, then the selected file's path (`extendedInfoContainer`).
-    fn render_results(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // The rows take the list's width, less the vertical scroll bar's while the rows overflow.
-        let theme = cx.theme();
-        let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
-        let list_height = f32::from(jolt_ui::current_theme::big_popup_max_list_height())
-            - Self::header_height(cx)
-            - Self::field_row_height()
-            - Self::info_height(cx);
-        let overflows = (self.results.len() + self.actions.len()) as f32 * row_height + 2. * LIST_INSET_Y > list_height;
-        let width = if overflows { MIN_WIDTH - f32::from(jolt_ui::scrollbar::THICKNESS) } else { MIN_WIDTH };
-        let files = self.results.len();
-        let mut rows: Vec<gpui::AnyElement> =
-            self.results.iter().enumerate().map(|(index, result)| self.render_row(index, result, width, window, cx)).collect();
-        rows.extend(self.actions.iter().enumerate().map(|(i, action)| self.render_action_row(files + i, action, width, window, cx)));
-        let theme = cx.theme();
-        let medium = theme.ui_font_size - px(1.);
+        // The label font `Advertiser.FONT_SIZE_OFFSET` steps larger (`RelativeFont.scale`).
+        let medium = jolt_ui::fonts::relative_size(theme.ui_font_size, theme.int("Popup.Advertiser.fontSizeOffset", -2));
         let medium_metrics = FontMetrics::new(&theme.ui_font_family, medium, FontWeight::NORMAL, cx);
-        let label_height = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height;
-        let info = self.results.get(self.selection).map(|result| self.root.join(&result.path).display().to_string()).unwrap_or_default();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let baseline = medium_metrics.label_baseline(0, metrics.height);
+        let info = self.info.clone().unwrap_or_default();
+        let text = jolt_ui::strings::shorten_text_with_symbol(&info.text, INFO_MAX_LENGTH, 0, "...");
+        let label = div()
+            .id("se-info")
+            .text_size(medium)
+            .line_height(medium_metrics.line_height())
+            .whitespace_nowrap()
+            .text_color(theme.color_chain(&["Popup.Advertiser.foreground", "SearchEverywhere.Advertiser.foreground"], 0x868A91))
+            .child(text);
+        let label = if info.text.is_empty() {
+            label.into_any_element()
+        } else {
+            HelpTooltip::new(info.text.clone()).wrap(label, "se-info-tip").into_any_element()
+        };
+        let help_color = theme.color_chain(&["Label.infoForeground", "Component.infoForeground"], 0x868A91);
+        let shown = self.info.is_some();
+        let right = shown.then(|| {
+            let shortcut = info.action.then(|| ActionShortcuts::text("ShowIntentionActions", cx)).flatten();
+            let link = if info.action {
+                let link = jolt_ui::link_label::LinkLabel::new("se-assign", message("messages.LangBundle", "label.assign.shortcut", cx));
+                // The dialog that assigns one (`KeymapPanel.addKeyboardShortcut`) can't be shown alone yet.
+                jolt_ui::unported::wrap(link, true).into_any_element()
+            } else {
+                let text = message("messages.LangBundle", "search.everywhere.advertiser.class.on.in.split", cx);
+                jolt_ui::link_label::LinkLabel::new("se-split", text)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_selected(true, window, cx)))
+                    .into_any_element()
+            };
+            let label = div().line_height(metrics.line_height()).whitespace_nowrap().text_color(help_color).children(shortcut);
+            div()
+                .absolute()
+                .right(px(INFO_INSET_X))
+                .top(px(INFO_INSET_Y))
+                .flex()
+                .child(div().px(px(LINK_INSET)).child(link))
+                .child(div().pl(px(INFO_GAP)).child(label))
+        });
+        let background = theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C);
+        div()
+            .relative()
+            .flex_none()
+            .h(px(Self::info_height(cx)))
+            .bg(background)
+            .child(div().absolute().left(px(INFO_INSET_X)).top(px(INFO_INSET_Y) + medium_metrics.top_for_baseline(baseline)).child(label))
+            .children(right)
+            .into_any_element()
+    }
+
+    /// The results under the field, then the selected one's info (`extendedInfoContainer`).
+    fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let info = self.render_info(cx);
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(theme.color_or("Popup.background", 0x2B2D30))
-            .child(div().id("se-results").flex_1().min_h_0().overflow_y_scroll().pt(px(LIST_INSET_Y)).pb(px(LIST_INSET_Y)).children(rows))
-            .child(
-                div().relative().flex_none().h(px(Self::info_height(cx))).child(
-                    div()
-                        .absolute()
-                        .left(px(INFO_INSET_X))
-                        .top(px(INFO_INSET_Y) + medium_metrics.top_for_baseline(medium_metrics.label_baseline(0, label_height)))
-                        .line_height(medium_metrics.line_height())
-                        .text_size(medium)
-                        .whitespace_nowrap()
-                        .text_color(theme.color_or("Component.infoForeground", 0x868A91))
-                        .child(info),
-                ),
-            )
+            .bg(cx.theme().color_or("Popup.background", 0x2B2D30))
+            .child(div().flex_1().min_h_0().child(self.table.clone()))
+            .child(info)
     }
+}
+
+#[derive(Clone, Copy)]
+enum FindOption {
+    Case,
+    Words,
+    Regex,
+}
+
+/// `SeResultJBList`: rows `List.rowHeight` tall with the popups' selection, several of which can be
+/// selected, not focusable, its selection painted focused, no hover.
+fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<Table>) -> Table {
+    let theme = cx.theme();
+    let look = TableLook {
+        header: false,
+        row_height: Some(f32::from(jolt_ui::current_theme::list::row_height(theme))),
+        hover: false,
+        panel_selection: Some((theme.int("Popup.Selection.leftRightInset", 8) as f32, theme.int("Popup.Selection.arc", 8) as f32)),
+        background: Some(theme.color_or("Popup.background", 0x2B2D30)),
+        focusable: false,
+        always_focused: true,
+        selection_focused: true,
+        empty_text_above_center: true,
+        list_inset: LIST_INSET_Y,
+    };
+    let mut table = Table::new(
+        vec![TableColumn::new("Results", 0.)],
+        move |row, _, state, window, cx| {
+            let results = results.borrow();
+            match results.rows.get(row) {
+                Some(row) => rows::painter(row, state.selected, &results.query, &root, MIN_WIDTH, window, cx),
+                None => jolt_ui::tree::paint_nothing(),
+            }
+        },
+        cx,
+    );
+    table.set_look(look);
+    table.set_expandable_items_enabled(false, cx);
+    table.set_multiple_selection();
+    table
 }
 
 /// The project's files from `root`: what git tracks and what it doesn't ignore, or, outside a
@@ -863,19 +1371,12 @@ impl Render for SearchEverywhere {
         if (f32::from(window.bounds().size.height) - height).abs() > 0.5 {
             window.resize(gpui::size(px(MIN_WIDTH), px(height)));
         }
-        let results = expanded.then(|| self.render_results(window, cx));
+        let results = expanded.then(|| self.render_results(cx));
         let theme = cx.theme();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.switch_tab(true, cx)))
-            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.switch_tab(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_selection(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.move_selection(false, cx)))
-            .on_action(cx.listener(|this, _: &OpenSelected, window, cx| this.open_selected(window, cx)))
-            .on_action(|_: &Close, window, _| window.remove_window())
             .bg(theme.color_or("Popup.background", 0x2B2D30))
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
@@ -886,9 +1387,18 @@ impl Render for SearchEverywhere {
 }
 
 /// Shows Search Everywhere on `tab` over `window` (`SeFrontendService.calcPositionAndShow`):
-/// centered across the window, its middle a quarter of the way down.
-pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, perform: PerformAction, window: &mut Window, cx: &mut App) {
-    let content = cx.new(|cx| SearchEverywhere::new(tab, root, open_file, perform, cx));
+/// centered across the window, its middle a quarter of the way down. `initial` is the text it
+/// searches for, else the tab's last.
+pub(crate) fn show(
+    tab: &str,
+    initial: Option<String>,
+    source: SearchSource,
+    model: FindModel,
+    on_choice: OnChoice,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, model, on_choice, cx));
     let size = SearchEverywhere::compact_size(cx);
     let frame = window.bounds();
     let (frame_width, frame_height) = (f32::from(frame.size.width) as i32, f32::from(frame.size.height) as i32);
@@ -911,12 +1421,39 @@ pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, per
         // A heavyweight popup (`AbstractPopup.show`), showing the default border.
         let border = jolt_ui::popup_window::default_border(cx);
         jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
-        root.update(cx, |_, cx| {
-            // `cancelOnClickOutside`: the popup closes when another window takes the focus.
-            cx.observe_window_activation(window, |_, window, _| {
-                if !window.is_window_active() {
-                    window.remove_window();
+        root.update(cx, |this, cx| {
+            let own = window.window_handle();
+            this.window = Some(own);
+            cx.subscribe_in(&this.table, window, |this, _, event, window, cx| match event {
+                TableEvent::SelectionChanged(_) => {
+                    this.selection_changed(cx);
                 }
+                // `onMouseClicked`: a click selects the row and opens it, unless it extends the
+                // selection.
+                TableEvent::Clicked { modifiers, .. } if !modifiers.shift && !modifiers.secondary(cx) => {
+                    this.open_selected(false, window, cx);
+                }
+                TableEvent::ViewChanged => this.view_changed(cx),
+                _ => {}
+            })
+            .detach();
+            // `cancelOnClickOutside`: the popup closes when another window takes the focus, but not
+            // for a list it shows itself. Which window is active is known once that settles.
+            cx.observe_window_activation(window, move |_, window, cx| {
+                if window.is_window_active() {
+                    return;
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    this.update_in(cx, |this, window, cx| {
+                        let listing = this.popup.is_open() || this.mask.read(cx).is_open();
+                        if !listing && cx.active_window() != Some(own) {
+                            this.close(window, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
             })
             .detach();
         });
@@ -927,7 +1464,14 @@ pub(crate) fn show(tab: &str, root: std::path::PathBuf, open_file: OpenFile, per
     .detach();
 }
 
-/// A message of IdeBundle.
+fn message(bundle: &str, key: &str, cx: &App) -> String {
+    ActionTexts::message(bundle, key, &[], cx).unwrap_or_default().to_string()
+}
+
 fn ide_message(key: &str, cx: &App) -> String {
-    jolt_ui::popup_menu::ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default().to_string()
+    message("messages.IdeBundle", key, cx)
+}
+
+fn find_message(key: &str, cx: &App) -> String {
+    message("messages.FindBundle", key, cx)
 }

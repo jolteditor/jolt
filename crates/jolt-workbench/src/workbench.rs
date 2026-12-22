@@ -746,20 +746,47 @@ impl Workbench {
         self.toolbar_popup = Some(popup);
     }
 
-    /// Search Everywhere on `tab`, opening what it chooses in this window.
+    /// Search Everywhere on `tab`, what it chooses happening in this window.
     pub(crate) fn show_search_everywhere(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
-        let open_file: crate::search_everywhere::OpenFile = std::rc::Rc::new(move |path, cx| {
+        let on_choice: crate::search_everywhere::OnChoice = std::rc::Rc::new(move |choice, cx| {
             cx.update_window(handle, |_, window, cx| {
-                workbench.update(cx, |this, cx| this.open_file(path, window, cx)).ok();
+                workbench.update(cx, |this, cx| this.search_everywhere_chose(choice, window, cx)).ok();
             })
             .ok();
         });
-        let perform: crate::search_everywhere::PerformAction = std::rc::Rc::new(move |id, cx| {
-            cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)).ok();
-        });
-        crate::search_everywhere::show(tab, self.root.clone(), open_file, perform, window, cx);
+        let (source, model, initial) = self.editors.read(cx).search_everywhere(cx);
+        crate::search_everywhere::show(tab, initial, source, model, on_choice, window, cx);
+    }
+
+    fn search_everywhere_chose(&mut self, choice: crate::search_everywhere::Choice, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::search_everywhere::{Choice, Place};
+        match choice {
+            Choice::Open { path, place, split } => self.editors.update(cx, |editors, cx| {
+                let offset = match place {
+                    Place::AsItWas => None,
+                    Place::Offset(offset) => Some(offset),
+                    Place::Line(line, column) => editors.document_editor(&path, None, window, cx).map(|editor| {
+                        let document = editor.read(cx).document().clone();
+                        let line = line.min(document.line_count().saturating_sub(1));
+                        document.char_index(line, column.min(document.line_len(line)))
+                    }),
+                };
+                match offset {
+                    _ if split => editors.open_in_right_split(path, offset, window, cx),
+                    Some(offset) => editors.navigate_to(path, offset, true, window, cx),
+                    None => editors.open(path, window, cx),
+                }
+            }),
+            Choice::Perform(id) => window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx),
+            Choice::FindInFiles(query) => self.editors.update(cx, |editors, cx| editors.find_text(query, window, cx)),
+            Choice::ShowUsages(request) => {
+                self.editors.update(cx, |_, cx| cx.emit(crate::editor_area::EditorAreaEvent::ShowUsages(request)))
+            }
+            Choice::Options(model) => self.editors.update(cx, |editors, _| editors.take_find_options(&model)),
+        }
+        cx.notify();
     }
 
     /// Where a popup under a toolbar button shows, on the screen
@@ -2390,6 +2417,8 @@ impl Workbench {
             // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
             "GotoFile" => self.show_search_everywhere("FileSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
+            // `TextSearchAction`: on its Text tab.
+            "TextSearchAction" => self.show_search_everywhere("TextSearchContributor", window, cx),
             // `GotoActionAction`: Search Everywhere on its Actions tab.
             "GotoAction" => self.show_search_everywhere("ActionSearchEverywhereContributor", window, cx),
             // `ActivateToolWindowAction`: the tool window hidden while active, else shown and
@@ -2422,10 +2451,7 @@ impl Workbench {
             "FindInPath" | "ReplaceInPath" => {
                 self.editors.update(cx, |ed, cx| ed.find_in(Some(context.path.clone()), id == "ReplaceInPath", window, cx))
             }
-            "OpenInRightSplit" => self.editors.update(cx, |area, cx| {
-                area.open(context.path.clone(), window, cx);
-                area.active_tab_action("SplitVertically", window, cx);
-            }),
+            "OpenInRightSplit" => self.editors.update(cx, |area, cx| area.open_in_right_split(context.path.clone(), None, window, cx)),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs {

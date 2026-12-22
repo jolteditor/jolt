@@ -29,12 +29,14 @@ use std::{
 mod find_model;
 mod in_project;
 mod search_state;
+mod text_tab;
 mod validation;
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
 pub(crate) use in_project::{FindRequest, follow_change};
 use search_state::SearchState;
+pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextJob, TextScan, recent_masks};
 use validation::{FileMask, Part, track};
 
 pub(crate) type Buffers = HashMap<PathBuf, Arc<Document>>;
@@ -173,18 +175,18 @@ pub(crate) fn stamp(doc: &Document) -> u64 {
 }
 
 #[derive(Debug, Clone)]
-struct Hit {
-    path: Arc<PathBuf>,
+pub(crate) struct Hit {
+    pub path: Arc<PathBuf>,
     /// The file's name among those searched (`getPresentableFilePath`).
-    name: Arc<str>,
-    line: usize,
-    start: usize,
+    pub name: Arc<str>,
+    pub line: usize,
+    pub start: usize,
     end: usize,
     /// The line's further matches, in the same row (`UsageInfo2UsageAdapter.merge`).
     merged: Vec<(usize, usize)>,
     stamp: u64,
     /// The usage's text, the matches in it marked (`ChunkExtractor`).
-    snippet: Vec<(String, bool)>,
+    pub snippet: Vec<(String, bool)>,
 }
 
 impl Hit {
@@ -375,6 +377,17 @@ struct NamedScope {
     files: Files,
 }
 
+impl NamedScope {
+    /// Whether it is a `GlobalSearchScope`; the current file and the changed lines are
+    /// `LocalSearchScope`s.
+    fn is_global(&self) -> bool {
+        !matches!(self.files, Files::ChangedLines(_)) && self.name != CURRENT_FILE
+    }
+}
+
+/// IdeBundle `scope.current.file`.
+const CURRENT_FILE: &str = "Current File";
+
 /// The scopes for the popup's files (`PredefinedSearchScopeProviderImpl`, then
 /// `GitSearchScopeProvider` and `ChangeListsSearchScopeProvider`), and where the Local Changes
 /// start. Jolt has no libraries, scratch files or class hierarchies to search.
@@ -406,7 +419,7 @@ fn scopes(
         // IndexingBundle `search.scope.module` and IdeBundle `scope.current.file`.
         let module = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         scopes.push(scope(&format!("Module '{module}'"), Files::Project));
-        scopes.push(scope("Current File", Files::These(vec![current.to_path_buf()])));
+        scopes.push(scope(CURRENT_FILE, Files::These(vec![current.to_path_buf()])));
     }
     if !git {
         return (scopes, None);
@@ -767,7 +780,9 @@ fn results_table(
         background: Some(theme.color_or("Popup.background", 0x26282C)),
         focusable: false,
         always_focused: true,
+        selection_focused: false,
         empty_text_above_center: false,
+        list_inset: 0.,
     });
     // The table sits in `scrollContent`, a panel with the load-more row, not straight in the
     // viewport, so `TableExpandableItemsHandler.isEnabled` is false: no hints for cut-off usages.
@@ -1013,6 +1028,7 @@ impl FindFiles {
                 }
             }
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
+            jolt_ui::table::TableEvent::Clicked { .. } => {}
             // `transferFocus`: the table is not in the order (`ListFocusTraversalPolicy`), so the
             // focus goes to the default component, the first: the search field.
             jolt_ui::table::TableEvent::ViewChanged => this.results_view_changed(cx),

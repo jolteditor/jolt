@@ -192,6 +192,29 @@ impl ActionKeystrokes {
     }
 }
 
+/// An action as lists of all actions show it: its text without its mnemonic, its icon's path and
+/// its first shortcut.
+#[derive(Clone)]
+pub struct CatalogAction {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub description: Option<SharedString>,
+    pub icon: Option<SharedString>,
+    pub shortcut: Option<SharedString>,
+}
+
+/// Every registered action (`ActionManager.getActionIdList`), but groups and those without a text.
+#[derive(Clone)]
+pub struct ActionCatalog(pub std::rc::Rc<dyn Fn() -> Vec<CatalogAction>>);
+
+impl gpui::Global for ActionCatalog {}
+
+impl ActionCatalog {
+    pub fn actions(cx: &App) -> Vec<CatalogAction> {
+        cx.try_global::<Self>().map(|catalog| (catalog.0)()).unwrap_or_default()
+    }
+}
+
 /// Actions' texts for buttons and tooltips built outside the action groups: an action's text at a
 /// place (`Presentation.getText` after `applyTextOverride`), without its mnemonic, and messages of
 /// the bundles their code takes texts from.

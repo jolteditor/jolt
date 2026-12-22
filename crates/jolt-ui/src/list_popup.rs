@@ -265,6 +265,11 @@ pub enum ListPopupEvent {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListStyle {
     pub initial: Option<&'static str>,
+    /// The item selected at first, by its place among the items (`getDefaultOptionIndex`).
+    pub initial_index: Option<usize>,
+    /// Only a row with an icon keeps room for it (a plain `BaseListPopupStep`'s rows, which have no
+    /// `EmptyIcon`s, unlike an action group's).
+    pub own_icon_room: bool,
     pub empty_action: Option<(&'static str, &'static str, &'static str)>,
     pub search_hint: Option<&'static str>,
     pub min_width: f32,
@@ -442,7 +447,15 @@ impl ListPopup {
         if let Some(id) = style.initial {
             self = self.with_selected(id)
         }
+        if let Some(id) = style.initial_index.and_then(|index| self.item_id(index)) {
+            self = self.with_selected(&id)
+        }
         self
+    }
+
+    fn item_id(&self, index: usize) -> Option<SharedString> {
+        let items = self.entries.iter().filter_map(|entry| if let ListEntry::Item(item) = entry { Some(item.id.clone()) } else { None });
+        items.skip(index).next()
     }
 
     /// AbstractPopup.setSpeedSearchAlwaysShown: a focusable filter over the list.
@@ -967,6 +980,9 @@ impl ListPopup {
     fn icon_room(&self, item: &ListItem) -> f32 {
         if self.style.combo_box {
             return if item.icon.is_some() { ICON_SIZE + LCR_ICON_GAP } else { 0. };
+        }
+        if self.style.own_icon_room {
+            return if item.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
         }
         // An item with an icon only while selected keeps its room too (an `EmptyIcon`).
         let any =

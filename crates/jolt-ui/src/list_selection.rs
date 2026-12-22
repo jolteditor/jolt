@@ -265,6 +265,8 @@ pub struct Viewport {
     pub height: f32,
     pub row_height: f32,
     pub rows: usize,
+    /// A list's insets above its first row and below its last (`JList.getInsets`), none for a table.
+    pub inset: f32,
 }
 
 /// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond a row moved to.
@@ -276,7 +278,9 @@ impl Viewport {
         if y < 0. || self.row_height <= 0. {
             return None;
         }
-        let row = (y / self.row_height).floor() as usize;
+        // `JList.locationToIndex`: the closest row, so the insets count as the rows next to them.
+        let row = ((y - self.inset).max(0.) / self.row_height).floor() as usize;
+        let row = if self.inset > 0. { row.min(self.rows.saturating_sub(1)) } else { row };
         (row < self.rows).then_some(row)
     }
 
@@ -305,7 +309,7 @@ impl Viewport {
     /// `JTable.getCellRect`'s top: a row past the last is at the table's bottom, before the first
     /// at its top.
     fn row_top(&self, row: isize) -> f32 {
-        row.clamp(0, self.rows as isize) as f32 * self.row_height
+        self.inset + row.clamp(0, self.rows as isize) as f32 * self.row_height
     }
 
     /// `JBViewport.scrollRectToVisible` for the rows from `top` to `bottom` (the union of their
@@ -330,13 +334,13 @@ impl Viewport {
         } else {
             extent - size - at
         };
-        let limit = (self.rows as f32 * self.row_height - self.height).max(0.);
+        let limit = (self.rows as f32 * self.row_height + 2. * self.inset - self.height).max(0.);
         self.offset = (self.offset - adjustment).clamp(0., limit);
     }
 
     /// `ScrollingUtil._ensureIndexIsVisible`: the row moved to, with `ROW_PADDING` rows beyond it
     /// in the move's direction, or in the middle of a view's worth of rows for a jump.
-    fn ensure_index_visible(&mut self, index: isize, direction: isize) {
+    pub fn ensure_index_visible(&mut self, index: isize, direction: isize) {
         let visible = self.visible_row_count();
         let (top, bottom) = match direction {
             0 => {
@@ -394,6 +398,25 @@ fn move_by(selection: &mut ListSelection, viewport: &mut Viewport, direction: is
     if index < 0 || index >= viewport.rows as isize {
         return;
     }
+    viewport.ensure_index_visible(index, direction);
+    selection.set_interval(index as usize, index as usize);
+}
+
+/// `ScrollingUtil._move` with cycling (`UISettings.cycleScrolling`, on by default): past an end it
+/// goes on at the other.
+pub fn move_cyclic(selection: &mut ListSelection, viewport: &mut Viewport, direction: isize) {
+    if viewport.rows == 0 {
+        return;
+    }
+    let index = selection.lead().map_or(-1, |lead| lead as isize) + direction;
+    let last = viewport.rows as isize - 1;
+    let index = if index < 0 {
+        last
+    } else if index > last {
+        0
+    } else {
+        index
+    };
     viewport.ensure_index_visible(index, direction);
     selection.set_interval(index as usize, index as usize);
 }
@@ -486,7 +509,7 @@ mod tests {
 
     fn viewport(offset: f32, rows: usize) -> Viewport {
         // 10 rows of 26 pixels show in part or whole in a 250-pixel viewport.
-        Viewport { offset, height: 250., row_height: 26., rows }
+        Viewport { offset, height: 250., row_height: 26., rows, inset: 0. }
     }
 
     #[test]
@@ -542,7 +565,7 @@ mod tests {
     #[test]
     fn keys_match_the_reference() {
         let mut selection = ListSelection::single(0);
-        let mut view = Viewport { offset: 0., height: 246., row_height: 26., rows: 66 };
+        let mut view = Viewport { offset: 0., height: 246., row_height: 26., rows: 66, inset: 0. };
         for _ in 0..7 {
             perform("selectNextRow", &mut selection, &mut view);
         }

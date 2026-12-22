@@ -27,6 +27,7 @@ const IMPLEMENTED: &[&str] = &[
     "GotoAction",
     "GotoFile",
     "SearchEverywhere",
+    "TextSearchAction",
     "RecentLocations",
     "ToggleBookmark",
     "ShowBookmarks",
@@ -175,6 +176,7 @@ fn install(cx: &mut App) {
     overrides.apply_to(&mut popup_system.keymap);
     let groups = std::rc::Rc::new(popup_system);
     let keymap = groups.clone();
+    let keymap_system = groups.clone();
     let popup_texts = groups.clone();
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
         popup_entries(&groups, &groups.registry.menu_at(group, place))
@@ -194,6 +196,9 @@ fn install(cx: &mut App) {
         message: std::rc::Rc::new(move |bundle, key| messages.bundles.get(bundle, key).map(|text| text.to_owned().into())),
     });
 
+    let (catalog, listed) = (keymap_system.clone(), std::cell::OnceCell::new());
+    cx.set_global(jolt_ui::popup_menu::ActionCatalog(std::rc::Rc::new(move || listed.get_or_init(|| all_actions(&catalog)).clone())));
+
     // Find Action and the other lists of actions see them enabled as the menu bar does.
     cx.set_global(jolt_ui::popup_menu::ActionAvailability(std::rc::Rc::new(
         |id, text, cx| match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
@@ -205,6 +210,27 @@ fn install(cx: &mut App) {
     // The workbench has the menu bar rebuilt when what its actions see changes.
     cx.set_global(jolt_workbench::main_menu::RefreshMenus(std::rc::Rc::new(set_menus)));
     set_menus(cx);
+}
+
+/// The registry's actions that have a text, by id.
+fn all_actions(system: &ActionSystem) -> Vec<jolt_ui::popup_menu::CatalogAction> {
+    let mut actions: Vec<_> = system
+        .registry
+        .actions()
+        .filter(|def| !def.is_group())
+        .filter_map(|def| {
+            let text = def.text.as_deref().map(jolt_actions::strip_mnemonic).filter(|text| !text.is_empty())?;
+            Some(jolt_ui::popup_menu::CatalogAction {
+                id: def.id.clone().into(),
+                text: text.into(),
+                description: def.description.clone().map(Into::into),
+                icon: def.icon.as_deref().and_then(jolt_icons::action_icon).map(Into::into),
+                shortcut: shortcut_text(system, &def.id),
+            })
+        })
+        .collect();
+    actions.sort_by(|a, b| a.id.cmp(&b.id));
+    actions
 }
 
 /// A group's entries for a popup menu: each action's text and first shortcut as macOS shows it,

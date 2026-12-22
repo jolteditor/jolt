@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorWindow.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/workspace/impl/ProjectEditorTreeSteps.kt
 // - platform/platform-api/src/com/intellij/openapi/ui/OnePixelDivider.java
 // - platform/platform-api/src/com/intellij/ui/tabs/TabsUtil.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt
@@ -75,6 +76,26 @@ impl Layout {
     fn opposite(&mut self, side: usize) -> Option<usize> {
         let Self::Split { children, .. } = self.parent(side)? else { return None };
         Some(children[usize::from(children[0] == Self::Leaf(side))].first())
+    }
+    fn leaves(&self, sides: &mut Vec<usize>) {
+        match self {
+            Self::Leaf(n) => sides.push(*n),
+            Self::Split { children, .. } => children.iter().for_each(|child| child.leaves(sides)),
+        }
+    }
+    /// `rightSplitTargetOf`: the group that a file opened from `side` in the right split goes to.
+    /// That is the last sibling when it `shows` the file, otherwise the first group in the second
+    /// half of the splitter that `side` is the first half of. `None`: a new split.
+    fn right_split_target(&mut self, side: usize, shows: impl Fn(usize) -> bool) -> Option<usize> {
+        let Self::Split { children, .. } = self.parent(side)? else { return None };
+        let mut siblings = Vec::new();
+        children.iter().for_each(|child| child.leaves(&mut siblings));
+        if let Some(last) = siblings.into_iter().rfind(|n| *n != side)
+            && shows(last)
+        {
+            return Some(last);
+        }
+        (children[1] != Self::Leaf(side)).then(|| children[1].first())
     }
     fn resize(&mut self, target: usize, value: f32) {
         if let Self::Split { id, ratio, children, .. } = self {
@@ -454,6 +475,35 @@ impl EditorArea {
         self.activate(to, window, cx)
     }
 
+    /// Opens the file in the split to the right of the current group (`EditorTabPlace.RightSplit`),
+    /// with the caret at `offset` if there is one. The current group keeps its tab.
+    pub(crate) fn open_in_right_split(&mut self, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        // `createSplitWindow`: a window without tabs isn't split.
+        let side = self.side();
+        if !self.tabs.iter().any(|tab| tab.in_side(side)) {
+            return match offset {
+                Some(offset) => self.navigate_to(path, offset, true, window, cx),
+                None => self.open(path, window, cx),
+            };
+        }
+        self.remember(cx);
+        let shows = |n: usize| self.tabs.iter().any(|tab| tab.path == path && tab.in_side(n));
+        let target = self.groups.layout.right_split_target(side, shows);
+        let dest = target.unwrap_or_else(|| self.groups.add(side, false, false));
+        let after = self.selected(dest).or(self.active);
+        let index = self.open_tab(dest, after, path, false, window, cx);
+        self.tabs[index].mirror(dest, window, cx);
+        self.choose_side(index, dest);
+        self.normalize_groups();
+        self.activate(index, window, cx);
+        if let Some(offset) = offset
+            && let Some(TabContent::Editor(editor)) = self.tabs.get(index).map(|tab| &tab.content)
+        {
+            editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));
+        }
+        self.trim_group(dest, cx);
+    }
+
     pub(crate) fn tab_action(&mut self, id: &str, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if i >= self.tabs.len() {
             return false;
@@ -735,6 +785,19 @@ mod tests {
         assert_eq!(restored.opposite(0), Some(top));
         assert!(restored.prune(&|n| n == top));
         assert_eq!(restored, Layout::Leaf(top));
+    }
+    #[test]
+    fn a_right_split_reuses_the_group_on_the_right() {
+        let mut groups = Groups::default();
+        assert_eq!(groups.layout.right_split_target(0, |_| false), None);
+        let right = groups.add(0, false, false);
+        assert_eq!(groups.layout.right_split_target(0, |_| false), Some(right));
+        // From the right group itself: a new split, unless its sibling shows the file.
+        assert_eq!(groups.layout.right_split_target(right, |_| false), None);
+        assert_eq!(groups.layout.right_split_target(right, |n| n == 0), Some(0));
+        let lower = groups.add(right, true, false);
+        assert_eq!(groups.layout.right_split_target(0, |_| false), Some(right));
+        assert_eq!(groups.layout.right_split_target(0, |n| n == lower), Some(lower));
     }
     #[test]
     fn changing_one_divider_leaves_its_sibling_untouched() {

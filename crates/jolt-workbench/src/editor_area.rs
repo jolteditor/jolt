@@ -1987,6 +1987,34 @@ impl EditorArea {
         self.show_find(request.model.clone(), request.replace, window, cx);
     }
 
+    /// What Search Everywhere searches, the search in files' model it shares, and the text it starts
+    /// with (`GotoActionBase.getInitialText`: a selection within a line).
+    pub(crate) fn search_everywhere(&self, cx: &App) -> (crate::find_files::SearchSource, crate::find_files::FindModel, Option<String>) {
+        let editors = self.tabs.iter().filter(|tab| matches!(tab.content, TabContent::Editor(_)));
+        let open = editors.map(|tab| tab.path.clone()).collect();
+        let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
+        let selection = current.and_then(|tab| match &tab.content {
+            TabContent::Editor(editor) => editor.read(cx).selected_text(),
+            _ => None,
+        });
+        let initial = selection.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty() && !text.contains('\n'));
+        let current = current.map(|tab| tab.path.as_path());
+        let documents = self.cached_documents(cx);
+        let source = crate::find_files::SearchSource::new(self.root.clone(), open, documents, &self.history.recent, current);
+        (source, self.find_model.clone(), initial)
+    }
+
+    pub(crate) fn take_find_options(&mut self, model: &crate::find_files::FindModel) {
+        self.find_model.take_options(model);
+    }
+
+    /// Find in Files for `query`.
+    pub(crate) fn find_text(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut model = self.find_model.clone();
+        model.set_text(query, None);
+        self.show_find(model, false, window, cx);
+    }
+
     fn show_find(&mut self, model: crate::find_files::FindModel, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::find_files::{FindEvent, FindFiles};
 

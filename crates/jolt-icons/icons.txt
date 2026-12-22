@@ -52,6 +52,7 @@ platform/icons/src/expui/nodes/module.svg
 platform/icons/src/expui/nodes/module8x8.svg
 platform/icons/src/expui/nodes/sourceRoot.svg
 platform/icons/src/expui/nodes/excludeRoot.svg
+platform/icons/src/expui/nodes/textArea.svg
 
 # File types
 platform/icons/src/expui/fileTypes/text.svg

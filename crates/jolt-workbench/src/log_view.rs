@@ -1525,6 +1525,7 @@ impl GitLogView {
             height: f32::from(handle.bounds().size.height),
             row_height: ROW_HEIGHT,
             rows: self.commits.len(),
+            inset: 0.,
         }
     }
 

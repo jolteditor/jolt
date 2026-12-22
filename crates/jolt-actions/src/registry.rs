@@ -97,6 +97,11 @@ impl ActionRegistry {
         self.actions.get(id)
     }
 
+    /// Every action and group, in no order.
+    pub fn actions(&self) -> impl Iterator<Item = &ActionDef> {
+        self.actions.values()
+    }
+
     pub fn len(&self) -> usize {
         self.actions.len()
     }

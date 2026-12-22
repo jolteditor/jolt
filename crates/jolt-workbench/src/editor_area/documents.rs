@@ -61,7 +61,7 @@ impl EditorArea {
     /// `FileDocumentManager.getDocument`: the file's editor, made without a tab when it has none.
     /// `read` is the file's text if the caller has read it: a save then takes a later change on
     /// disk for the conflict it is.
-    pub(super) fn document_editor(
+    pub(crate) fn document_editor(
         &mut self,
         path: &Path,
         read: Option<Arc<Document>>,

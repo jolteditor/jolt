@@ -585,14 +585,33 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 #### Search Everywhere
 
 - **Works:**
-  - Files (by name) and actions, in the All, Files and Actions tabs.
-  - Find Action (⇧⌘A) opens the Actions tab and runs the chosen action.
-  - Actions from the main menu, with their menu path and shortcut, disabled ones greyed.
+  - Files, Actions and Text, and All with the first two; the search runs in the background and
+    keeps the old results until the new ones come.
+  - Files: names, folders before them, a line (`name:12`), several selected and opened at once.
+  - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
+  - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled, Open in
+    Find Window.
+  - The scope chooser (⌥P, ⌥C), Include non-project items, and turning to All Places by itself
+    when the project has nothing.
+  - Keys: Up, Down (round), Shift with them, Page Up and Down, Tab, Shift+Tab, Enter, Shift+Enter
+    (right split), Escape, ⌥Down and ⌥Up through the history, the tabs' own shortcuts.
+  - Mouse: tabs, results, the history and scope lists, the row at the bottom with its link.
 - **Missing:**
-  - Classes, Symbols and Text return nothing.
-  - Switching tabs doesn't search again.
-  - Preview, Filter, Open in Find Window, the scope chooser and history do nothing; Include
-    non-project items is ignored.
+  - Classes and Symbols (through LSP) return nothing.
+  - Preview, Filter, Assign Shortcut, and Open in Find Window on the other tabs (marked).
+  - Toggle actions: no switch in their row, and they close the popup.
+  - Settings options, intentions, action groups and recent actions; action texts that change with
+    the state.
+  - `/` commands, resizing the popup and keeping its size and place, hints for cut-off rows.
+  - Scopes: those Find in Files lacks too.
+  - Files and actions come in one page.
+- **Checked** (against the reference build): the header, field, rows, info row and empty texts on
+  the All, Files, Actions and Text tabs, dark; the scope list and its place.
+- **Differs:**
+  - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
+  - The file icons, as elsewhere.
+- **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
+  history list against the reference, tooltips' texts and places.
 
 #### Go to Line
 

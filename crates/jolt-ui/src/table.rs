@@ -80,6 +80,12 @@ pub struct CellState {
 pub enum TableEvent {
     SelectionChanged(Option<usize>),
     DoubleClicked(usize),
+    /// A press and release on a row (`mouseClicked`), after the selection the press made.
+    Clicked {
+        row: usize,
+        modifiers: gpui::Modifiers,
+        count: usize,
+    },
     /// A press on a table that isn't focusable, for a listener that passes the focus on
     /// (`transferFocus`).
     Pressed,
@@ -159,7 +165,13 @@ pub struct TableLook {
     pub background: Option<Hsla>,
     pub focusable: bool,
     pub always_focused: bool,
+    /// Whether its renderer paints the selection focused whatever has the focus
+    /// (`UIUtil.getListBackground(selected, true)`).
+    pub selection_focused: bool,
     pub empty_text_above_center: bool,
+    /// The insets above the first row and below the last, when the rows are a list's
+    /// (`JList.getInsets`).
+    pub list_inset: f32,
 }
 
 impl Default for TableLook {
@@ -172,7 +184,9 @@ impl Default for TableLook {
             background: None,
             focusable: true,
             always_focused: false,
+            selection_focused: false,
             empty_text_above_center: true,
+            list_inset: 0.,
         }
     }
 }
@@ -394,6 +408,16 @@ impl Table {
         cx.notify();
     }
 
+    /// Rows were added after the last (`fireTableRowsInserted`): the selection stays.
+    pub fn append_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
+        self.row_count += rows;
+        cx.notify();
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.row_count
+    }
+
     pub fn set_footer(&mut self, footer: Option<(f32, Footer)>, cx: &mut Context<Self>) {
         self.footer = footer;
         cx.notify();
@@ -420,12 +444,13 @@ impl Table {
         let (view, _) = self.view(cx);
         let height = self.effective_height(cx);
         let bounds = self.rows_bounds.get();
-        let mut top = row as f32 * height - f32::from(view.offset);
+        let row_top = self.look.list_inset + row as f32 * height;
+        let mut top = row_top - f32::from(view.offset);
         if top + height <= 0. || top >= f32::from(view.viewport) {
             // `scrollRectToVisible`.
             top = if top < 0. { 0. } else { f32::from(view.viewport) - height };
             let handle = self.scroll_handle.0.borrow().base_handle.clone();
-            handle.set_offset(gpui::point(handle.offset().x, px(top - row as f32 * height)));
+            handle.set_offset(gpui::point(handle.offset().x, px(top - row_top)));
             cx.notify();
         }
         Some(bounds.origin + gpui::point(px(0.), px(top + height - 1.)))
@@ -433,7 +458,7 @@ impl Table {
 
     /// The rows' scroll model, and their height.
     pub fn view(&self, cx: &App) -> (ScrollRange, f32) {
-        (self.scrollbar.read(cx).range().get(), self.row_count as f32 * self.effective_height(cx))
+        (self.scrollbar.read(cx).range().get(), self.row_count as f32 * self.effective_height(cx) + 2. * self.look.list_inset)
     }
 
     pub fn set_columns(&mut self, columns: Vec<TableColumn>, cx: &mut Context<Self>) {
@@ -516,6 +541,7 @@ impl Table {
             height: f32::from(handle.bounds().size.height),
             row_height: self.effective_height(cx),
             rows: self.row_count,
+            inset: self.look.list_inset,
         }
     }
 
@@ -535,6 +561,32 @@ impl Table {
         self.set_selection(selection, cx);
         cx.notify();
         true
+    }
+
+    /// `ScrollingUtil.moveUp` and `moveDown` for a list whose selection goes round.
+    pub fn move_cyclic(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.change_view(cx, |selection, viewport| list_selection::move_cyclic(selection, viewport, if down { 1 } else { -1 }));
+    }
+
+    /// `setSelectedIndex` and `ScrollingUtil.ensureIndexIsVisible` for a move in `direction`.
+    pub fn select_towards(&mut self, row: usize, direction: isize, cx: &mut Context<Self>) {
+        self.change_view(cx, |selection, viewport| {
+            selection.set_interval(row, row);
+            viewport.ensure_index_visible(row as isize, direction);
+        });
+    }
+
+    /// The rows the view shows, in part or whole (`ScrollingUtil.getVisibleRowCount`).
+    pub fn visible_row_count(&self, cx: &App) -> usize {
+        self.viewport(cx).visible_row_count().max(0) as usize
+    }
+
+    fn change_view(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ListSelection, &mut list_selection::Viewport)) {
+        let (mut selection, mut viewport) = (self.selection.clone(), self.viewport(cx));
+        change(&mut selection, &mut viewport);
+        self.set_view_offset(viewport.offset);
+        self.set_selection(selection, cx);
+        cx.notify();
     }
 
     /// `JTable.changeSelection`: the selection a click on `row` makes, the row brought into view.
@@ -807,6 +859,9 @@ impl Table {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.mouse_down(index, event, window, cx)),
             )
+            .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                cx.emit(TableEvent::Clicked { row: index, modifiers: event.modifiers(), count: event.click_count() });
+            }))
             // `JBTable.MyMouseListener`: a right press selects its row unless several are selected.
             .on_mouse_down(
                 MouseButton::Right,
@@ -888,7 +943,8 @@ impl Table {
         self.expandable_track(window, cx);
         // `RenderingUtil.isFocused`: with `ALWAYS_PAINT_SELECTION_AS_FOCUSED`, while its window is
         // active.
-        let focused = (self.look.always_focused && crate::popup_window::is_active(window, cx))
+        let focused = self.look.selection_focused
+            || (self.look.always_focused && crate::popup_window::is_active(window, cx))
             || crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let widths = self.column_widths(size.width);
         let header = self.look.header.then(|| self.render_header(&widths, cx));
@@ -910,7 +966,10 @@ impl Table {
             // Rows that don't fill the view leave it at the view's bottom.
             let viewport = size.height - self.shown_header_height(cx);
             let offset = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
-            let top = (self.row_count as f32 * self.effective_height(cx)).max(viewport - height) + offset;
+            let inset = self.look.list_inset;
+            // A list's own last row (its loading row) comes right after the others.
+            let rows = self.row_count as f32 * self.effective_height(cx);
+            let top = if inset > 0. { inset + rows + offset } else { rows.max(viewport - height) + offset };
             div().absolute().left_0().top(px(top)).w_full().h(px(height)).child(footer(window, cx))
         });
         let report = self.report_view;
@@ -974,7 +1033,8 @@ impl Table {
                         )
                         .track_scroll(&self.scroll_handle)
                         .mr(bar_room)
-                        .pb(px(footer_height))
+                        .pt(px(self.look.list_inset))
+                        .pb(px(self.look.list_inset + footer_height))
                         .size_full(),
                     )
                     .child(

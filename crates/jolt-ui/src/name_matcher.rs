@@ -6,6 +6,7 @@
 // - platform/util/text-matching/src/com/intellij/psi/codeStyle/FixingLayoutMatcher.kt
 // - platform/util/text-matching/src/com/intellij/psi/codeStyle/MatcherWithFallback.kt
 // - platform/util/text-matching/src/com/intellij/psi/codeStyle/PlatformKeyboardLayoutConverter.kt
+// - platform/util/text-matching/src/com/intellij/psi/codeStyle/PreferStartMatchMatcherWrapper.kt
 // - platform/util/text-matching/src/com/intellij/util/text/matching/MatchingMode.kt
 // - platform/util/text-matching/src/com/intellij/util/text/matching/MatchedFragment.kt
 // - platform/util/text-matching/src/com/intellij/util/text/matching/CharArrayUtil.kt
@@ -52,7 +53,6 @@
 //!
 //! - `TypoTolerantMatcher` and `FixingLayoutTypoTolerantMatcher` (`MatcherBuilder.typoTolerant`).
 //! - `AllOccurrencesMatcher` (`MatcherBuilder.allOccurrences`).
-//! - `PreferStartMatchMatcherWrapper` (`MatcherBuilder.preferringStartMatches`).
 //! - `PinyinMatcher`. `MatcherBuilder.build` adds it as a fallback for patterns of lowercase Latin
 //!   letters, to match Chinese names by the pinyin initials of their ideographs. It needs a table
 //!   of the pinyin of each ideograph, and it changes a result only for names with CJK ideographs.
@@ -114,12 +114,13 @@ pub struct MatcherBuilder {
     pattern: String,
     separators: String,
     matching_mode: MatchingMode,
+    prefer_start: bool,
 }
 
 impl MatcherBuilder {
     /// `NameUtil.buildMatcher(pattern)`: a matcher that ignores case and has no hard separators.
     pub fn new(pattern: &str) -> Self {
-        Self { pattern: pattern.to_owned(), separators: String::new(), matching_mode: MatchingMode::IgnoreCase }
+        Self { pattern: pattern.to_owned(), separators: String::new(), matching_mode: MatchingMode::IgnoreCase, prefer_start: false }
     }
 
     /// `withMatchingMode`.
@@ -136,6 +137,12 @@ impl MatcherBuilder {
         self
     }
 
+    /// `preferringStartMatches`: a match from the name's start has a much higher degree.
+    pub fn preferring_start_matches(mut self) -> Self {
+        self.prefer_start = true;
+        self
+    }
+
     /// `build`: a `FixingLayoutMatcher`. It matches with the pattern, and when that finds nothing,
     /// with the pattern converted from the Russian keyboard layout to the Latin one, if the
     /// pattern's letters are all non-Latin. IntelliJ converts with `KeyboardLayoutUtil`: with the
@@ -144,7 +151,8 @@ impl MatcherBuilder {
     ///
     /// IntelliJ also wraps the matcher in a `PinyinMatcher`, which isn't ported.
     pub fn build(&self) -> MinusculeMatcher {
-        MinusculeMatcher::fixing_layout(&self.pattern, self.matching_mode, &self.separators)
+        let matcher = MinusculeMatcher::fixing_layout(&self.pattern, self.matching_mode, &self.separators);
+        MinusculeMatcher { prefer_start: self.prefer_start, ..matcher }
     }
 }
 
@@ -157,13 +165,18 @@ pub struct MinusculeMatcher {
     /// The `MatcherWithFallback` part of a `FixingLayoutMatcher`: the matcher for the pattern
     /// converted from the Russian layout, when it differs.
     fallback: Option<MinusculeMatcherImpl>,
+    /// Whether `PreferStartMatchMatcherWrapper` is around it.
+    prefer_start: bool,
 }
+
+/// `PreferStartMatchMatcherWrapper.START_MATCH_WEIGHT`.
+const START_MATCH_WEIGHT: i32 = 10000;
 
 impl MinusculeMatcher {
     /// `MinusculeMatcherImpl(pattern, matchingMode, hardSeparators)`: the matcher alone, without
     /// the keyboard layout fallback that [`build_matcher`] adds.
     pub fn new(pattern: &str, matching_mode: MatchingMode, hard_separators: &str) -> Self {
-        Self { main: MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators), fallback: None }
+        Self { main: MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators), fallback: None, prefer_start: false }
     }
 
     /// `FixingLayoutMatcher(pattern, matchingMode, hardSeparators, PlatformKeyboardLayoutConverter)`.
@@ -172,7 +185,7 @@ impl MinusculeMatcher {
         let fallback = fix_layout(pattern)
             .filter(|fixed| fixed != pattern)
             .map(|fixed| MinusculeMatcherImpl::new(&fixed, matching_mode, hard_separators));
-        Self { main: MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators), fallback }
+        Self { main: MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators), fallback, prefer_start: false }
     }
 
     /// `pattern`: the pattern, less a trailing `"* "`.
@@ -215,12 +228,16 @@ impl MinusculeMatcher {
     pub fn matching_degree_with_start_case(&self, name: &str, value_start_case_match: bool) -> i32 {
         let units = utf16(name);
         let main = self.main.match_name(&units);
-        match &self.fallback {
-            Some(fallback) if main.as_ref().is_none_or(Vec::is_empty) => {
-                fallback.matching_degree(&units, value_start_case_match, fallback.match_name(&units).as_deref())
-            }
-            _ => self.main.matching_degree(&units, value_start_case_match, main.as_deref()),
-        }
+        let (matcher, fragments) = match &self.fallback {
+            Some(fallback) if main.as_ref().is_none_or(Vec::is_empty) => (fallback, fallback.match_name(&units)),
+            _ => (&self.main, main),
+        };
+        matcher.matching_degree(&units, value_start_case_match, fragments.as_deref()) + self.start_bonus(fragments.as_deref())
+    }
+
+    fn start_bonus(&self, fragments: Option<&[Range<usize>]>) -> i32 {
+        let starts = fragments.and_then(<[_]>::first).is_some_and(|first| first.start == 0);
+        if self.prefer_start && starts { START_MATCH_WEIGHT } else { 0 }
     }
 
     /// `matchingDegree(name, valueStartCaseMatch, fragments)`: the degree of `fragments`, which
@@ -235,7 +252,7 @@ impl MinusculeMatcher {
             Some(fallback) if self.main.match_name(&units).is_none_or(|f| f.is_empty()) => fallback,
             _ => &self.main,
         };
-        matcher.matching_degree(&units, value_start_case_match, fragments.as_deref())
+        matcher.matching_degree(&units, value_start_case_match, fragments.as_deref()) + self.start_bonus(fragments.as_deref())
     }
 
     /// `isStartMatch(name)`: whether `name` matches from its first character.
@@ -1328,6 +1345,15 @@ mod tests {
     // `MatcherBuilder::build` makes them. `testMatchingAllOccurrences` isn't ported, as
     // `AllOccurrencesMatcher` isn't.
     use super::*;
+
+    #[test]
+    fn preferring_start_matches_adds_its_weight() {
+        let (plain, start) = (MatcherBuilder::new("*log"), MatcherBuilder::new("*log").preferring_start_matches());
+        let degree = |builder: &MatcherBuilder, name| builder.build().matching_degree(name);
+        assert_eq!(degree(&start, "Log Settings"), degree(&plain, "Log Settings") + START_MATCH_WEIGHT);
+        assert_eq!(degree(&start, "Show Log"), degree(&plain, "Show Log"));
+        assert_eq!(degree(&start, "Commit"), degree(&plain, "Commit"));
+    }
 
     fn matcher(pattern: &str, matching_mode: MatchingMode) -> MinusculeMatcher {
         MatcherBuilder::new(pattern).with_matching_mode(matching_mode).build()
