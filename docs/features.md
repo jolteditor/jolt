@@ -87,6 +87,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Highlighting a `.analysisignore`, and the defaults for one made empty.
   - The color of Non-Project Files in the Commit tree and lists such as Recent Files.
   - Selecting and copying the banner's text.
+  - Edits to an open `.analysisignore` count only once it is saved.
+  - The rest of Mark Directory As: Sources, Test Sources, Resources and Generated Sources Root.
   - No file watcher: a `.analysisignore` changed outside Jolt shows in the Project view when Jolt's
     window is activated. Searches started after the change use it.
 - **Checked** (against the reference build):
