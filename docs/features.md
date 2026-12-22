@@ -1414,7 +1414,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 
 | Plugin | What it is | Status | Notes |
 |---|---|---|---|
-| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it |
+| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it. Each language's own logic comes from a WebAssembly plugin (`plugins/`); the Rust one finds rust-analyzer, but nothing starts it yet |
 | `peek-definition` | Shows a definition in a popup | Todo | Through LSP |
 | `IntelliLang` | Language injection, such as SQL inside strings | Unsupported | Needs PSI; some language servers handle embedded languages |
 | `completion-ml-ranking`, `turboComplete` | Machine-learned completion ranking and speedups | Unsupported | Work on IntelliJ's own completion; language servers rank theirs |

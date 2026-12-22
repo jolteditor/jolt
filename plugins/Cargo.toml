@@ -1,0 +1,22 @@
+# Jolt's plugins, a workspace of their own because they are built for WebAssembly.
+# `crates/jolt-plugins/build.rs` builds them. A plugin's folder is its name, and its package is
+# `jolt-plugin-<name>`.
+[workspace]
+resolver = "3"
+members = ["*"]
+exclude = ["target"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,18 @@
+[package]
+name = "jolt-plugins"
+description = "Runs Jolt's WebAssembly plugins, which add the language support that LSP doesn't cover."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+# No compiler: `build.rs` compiles the bundled plugins to machine code.
+wasmtime = { version = "52", default-features = false, features = ["anyhow", "component-model", "runtime", "std"] }
+
+[build-dependencies]
+# `all-arch`: Jolt may be built for another processor than this one.
+wasmtime = { version = "52", default-features = false, features = ["all-arch", "component-model", "cranelift", "runtime", "std"] }
+wit-component = "0.264"

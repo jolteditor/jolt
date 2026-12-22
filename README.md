@@ -28,6 +28,7 @@ TODO
 Jolt needs a recent stable Rust toolchain (edition 2024) and `git` on the `PATH`.
 
 ```sh
+rustup target add wasm32-unknown-unknown  # once: the plugins are built for WebAssembly
 cargo run -p jolt                         # opens the current directory as a project
 cargo run -p jolt -- path/to/project      # opens another project
 cargo run -p jolt -- path/to/project a.rs # opens files in it

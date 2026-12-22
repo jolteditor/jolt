@@ -53,9 +53,28 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-git` | Git repositories: finds them, reads `HEAD`, and runs the `git` executable for status and commits, as git4idea does | `git4idea`: `GitChangesCollector.java`, `GitIndexStatusUtil.kt`, `GitRepositoryReader.kt`, `GitRepositoryCommitter.kt` |
 | `jolt-workbench` | The IDE frame: main toolbar, tool window stripes and islands, editor tabs, status bar, project view | `platform-impl`: `openapi/wm/impl`, `toolWindow`, `fileEditor/impl`, `ui/tabs` |
 | `jolt-syntax` | Syntax trees and highlighting: tree-sitter grammars, their rules and the color scheme keys for them. No gpui dependency | None: replaces IntelliJ's lexers, PSI and TextMate support (the keys are `DefaultLanguageHighlighterColors`') |
+| `jolt-plugins` | Runs the WebAssembly plugins in `plugins/` (see Plugins below). No gpui dependency | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
-Planned crates, added when their milestone starts:
+## Plugins
+
+Language support that LSP doesn't cover (finding a language server, its settings, requests of its
+own) comes from WebAssembly plugins, never from code in the editor or the LSP client. They are
+bundled for now: each folder of `plugins/` is one, and `crates/jolt-plugins/build.rs` builds them all.
+
+- The interface is `crates/jolt-plugins/wit/plugin.wit`. It is not stable: change it as needed,
+  together with the plugins.
+- A plugin is a WebAssembly component without WASI. It reaches files, programs and the network only
+  through the interface's `host` functions.
+- It keeps no state: each call gets a fresh instance, with a limit on its work and its memory.
+- The build compiles plugins to machine code, so the app contains no compiler. Loading plugins that
+  Jolt wasn't built with will need one (wasmtime's `cranelift` feature, about 5 MB).
+- On macOS, a build signed with the hardened runtime will probably need an entitlement to run that
+  machine code. Check this when Jolt is first packaged.
+
+## Planned crates
+
+Added when their milestone starts:
 
 - Running actions: `AnAction` implementations, `Presentation` updates and the data context, so menu
   items, toolbars and context menus do something.

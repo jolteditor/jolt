@@ -1,0 +1,13 @@
+[package]
+name = "jolt-plugin-rust"
+description = "Rust support for Jolt, through rust-analyzer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true

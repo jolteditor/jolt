@@ -1,0 +1,67 @@
+// What Jolt and its plugins offer each other. Nothing here is stable: change it as needed, together
+// with the plugins in `plugins/`.
+package jolt:plugin;
+
+interface types {
+  record command {
+    program: string,
+    args: list<string>,
+    // Added to the environment that the program inherits.
+    env: list<tuple<string, string>>,
+  }
+
+  record download {
+    // A `.gz` of the executable alone, or a `.zip`.
+    url: string,
+    // The executable's name once unpacked.
+    executable: string,
+  }
+
+  enum os { macos, linux, windows }
+  enum arch { aarch64, x86-64 }
+
+  record platform {
+    os: os,
+    arch: arch,
+  }
+}
+
+// What a plugin can reach outside its sandbox.
+interface host {
+  use types.{command, platform};
+
+  current-platform: func() -> platform;
+  // The full path of a program found on the user's `PATH`.
+  which: func(name: string) -> option<string>;
+  // Whether the command runs in the project and exits with 0 in a few seconds.
+  probe: func(command: command) -> bool;
+  log: func(text: string);
+}
+
+world language-plugin {
+  use types.{command, download};
+  import host;
+
+  record server {
+    id: string,
+    name: string,
+    // Such as `*.rs`.
+    file-patterns: list<string>,
+  }
+
+  // Where a language server comes from. Jolt asks the user before it installs or downloads one.
+  variant server-source {
+    installed(command),
+    // Running this command installs it.
+    install(command),
+    download(download),
+    unavailable(string),
+  }
+
+  // A file may have several servers, such as a type checker and a linter.
+  export servers: func() -> list<server>;
+  // Called only for projects that the user trusts: it may run programs in the project.
+  export locate: func(server: string) -> server-source;
+  // The JSON for LSP's `initializationOptions`.
+  export initialization-options: func(server: string) -> option<string>;
+}
