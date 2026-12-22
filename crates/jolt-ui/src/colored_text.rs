@@ -76,7 +76,7 @@ impl Fragment {
         self
     }
     fn size(&self, base: gpui::Pixels) -> gpui::Pixels {
-        if self.smaller { (base - px(2.)).max(px(11.)) } else { base }
+        if self.smaller { crate::fonts::small_font_size(base) } else { base }
     }
 
     pub fn search_match(mut self, search_match: bool) -> Self {

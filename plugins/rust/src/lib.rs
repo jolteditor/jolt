@@ -7,7 +7,7 @@ use jolt::plugin::types::{Arch, Os, Platform};
 
 const RUST_ANALYZER: &str = "rust-analyzer";
 
-/// rust-analyzer runs Cargo for each workspace and keeps them all in memory.
+/// The most workspaces to load: each one costs rust-analyzer time and memory.
 const MAX_WORKSPACES: usize = 20;
 
 struct Rust;
@@ -61,7 +61,12 @@ export!(Rust);
 
 impl Guest for Rust {
     fn servers() -> Vec<Server> {
-        vec![Server { id: RUST_ANALYZER.into(), name: RUST_ANALYZER.into(), file_patterns: vec!["*.rs".into()] }]
+        vec![Server {
+            id: RUST_ANALYZER.into(),
+            name: RUST_ANALYZER.into(),
+            file_patterns: vec!["*.rs".into()],
+            documentation_has_path: true,
+        }]
     }
 
     fn locate(server: String) -> ServerSource {

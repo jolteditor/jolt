@@ -24,7 +24,13 @@ fn errors_come_and_go() {
     let start = Instant::now();
     let (sender, events) = mpsc::channel();
     let command = ServerCommand { program: "rust-analyzer".into(), args: Vec::new(), env: Vec::new(), folder: root.clone() };
-    let config = ServerConfig { name: "rust-analyzer".into(), command, roots: vec![root], initialization_options: None };
+    let config = ServerConfig {
+        name: "rust-analyzer".into(),
+        command,
+        roots: vec![root],
+        initialization_options: None,
+        documentation_has_path: true,
+    };
     let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
     let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {
         while let Ok(event) = events.recv_timeout(WAIT) {
@@ -51,7 +57,7 @@ fn errors_come_and_go() {
     let hover = futures::executor::block_on(client.hover(&path, offset).unwrap()).unwrap();
     println!("{hover:?}");
     assert_eq!(text[hover.range].iter().collect::<String>(), "count");
-    assert!(hover.documentation.description.contains("let count: u32"));
+    assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
 
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");

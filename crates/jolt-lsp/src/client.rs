@@ -65,6 +65,8 @@ pub struct ServerConfig {
     /// The folders it serves.
     pub roots: Vec<PathBuf>,
     pub initialization_options: Option<Value>,
+    /// See `Documentation::split_path`.
+    pub documentation_has_path: bool,
 }
 
 /// `TextRangeAndMarkupContent`: what a server says about a part of a file.
@@ -310,7 +312,10 @@ impl Client {
         let path = path.to_path_buf();
         Some(async move {
             let hover = response.await.inspect_err(|error| log::debug!("hover: {error:?}")).ok()??;
-            let documentation = Documentation::new(hover.contents);
+            let mut documentation = Documentation::new(hover.contents);
+            if sent_to.0.config.documentation_has_path {
+                documentation.split_path();
+            }
             let shared = sent_to.lock();
             let text = &shared.documents.get(&path)?.text;
             // Without a range, the hover is of the place asked about.
@@ -803,7 +808,13 @@ mod tests {
         let (client_input, server_output) = pipe().unwrap();
         let (sender, events) = mpsc::channel();
         let command = ServerCommand { program: "server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
-        let config = ServerConfig { name: "test".into(), command, roots: vec!["/project".into()], initialization_options: None };
+        let config = ServerConfig {
+            name: "test".into(),
+            command,
+            roots: vec!["/project".into()],
+            initialization_options: None,
+            documentation_has_path: false,
+        };
         let connection =
             Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
         let client = Client::connect(config, Box::new(move |event| drop(sender.send(event))), move || Ok(connection));
@@ -1019,7 +1030,8 @@ mod tests {
     fn a_program_that_does_not_exist() {
         let (sender, events) = mpsc::channel();
         let command = ServerCommand { program: "/no/such/server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
-        let config = ServerConfig { name: "test".into(), command, roots: Vec::new(), initialization_options: None };
+        let config =
+            ServerConfig { name: "test".into(), command, roots: Vec::new(), initialization_options: None, documentation_has_path: false };
         let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
         assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
     }

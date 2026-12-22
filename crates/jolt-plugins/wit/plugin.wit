@@ -52,6 +52,9 @@ world language-plugin {
     name: string,
     // Such as `*.rs`.
     file-patterns: list<string>,
+    // Whether its documentation starts with the symbol's path, if it has one, and its signature, as
+    // code blocks of their own.
+    documentation-has-path: bool,
   }
 
   // Where a language server comes from. Jolt asks the user before it installs or downloads one.

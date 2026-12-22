@@ -10,6 +10,8 @@ use lsp_types::{HoverContents, LanguageString, MarkedString, MarkupContent, Mark
 /// `LspDocumentationData`: the definition, code shown above the description.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Documentation {
+    /// Where the symbol is defined, such as `alloc::vec`.
+    pub path: Option<String>,
     pub definition: Option<String>,
     /// The definition's language, as the server names it.
     pub language: Option<String>,
@@ -26,9 +28,26 @@ impl Documentation {
         }
         let contents = value.replace("\r\n", "\n").replace('\r', "\n");
         match leading_code_fence(&contents) {
-            Some((language, code, rest)) => Self { definition: Some(code), language, description: rest.to_string(), markdown: true },
+            Some((language, code, rest)) => {
+                Self { path: None, definition: Some(code), language, description: rest.to_string(), markdown: true }
+            }
             None => Self { description: contents, markdown: true, ..Self::default() },
         }
+    }
+
+    /// Not in IntelliJ: for a server whose documentation starts with the symbol's path, if it has one,
+    /// and its signature, as code blocks of their own. rust-analyzer's does, after an empty line, which
+    /// IntelliJ takes for a description with two code blocks.
+    pub fn split_path(&mut self) {
+        if !self.markdown || self.definition.is_some() {
+            return;
+        }
+        let Some((language, first, rest)) = leading_code_fence(self.description.trim_start_matches('\n')) else { return };
+        let (path, (language, definition, rest)) = match leading_code_fence(rest.trim_start_matches('\n')) {
+            Some(second) => (Some(first), second),
+            None => (None, (language, first, rest)),
+        };
+        *self = Self { path, definition: Some(definition), language, description: rest.to_string(), markdown: true };
     }
 
     pub fn is_empty(&self) -> bool {
@@ -137,6 +156,21 @@ mod tests {
     fn a_fence_after_an_empty_line_is_no_definition() {
         let text = "\n```rust\nraprobe\n```\n\n```rust\nfn add(a: u32) -> u32\n```\n\n---\n\nAdds.";
         assert_eq!(parts(&markdown(text)), (None, None, text));
+    }
+
+    #[test]
+    fn a_path_and_a_signature_are_split() {
+        let split = |text| {
+            let mut data = markdown(text);
+            data.split_path();
+            (data.path.clone().unwrap_or_default(), data.definition.clone().unwrap_or_default(), data.description.clone())
+        };
+        let parts = |path: &str, definition: &str, description: &str| (path.into(), definition.into(), description.into());
+        let method = "\n```rust\na::B\n```\n\n```rust\nimpl B\nfn c()\n```\n\n---\n\nDoc.\n\n```rust\nc()\n```";
+        assert_eq!(split(method), parts("a::B", "impl B\nfn c()", "\n\n---\n\nDoc.\n\n```rust\nc()\n```"));
+        assert_eq!(split("\n```rust\nlet a: u8\n```\n\n---\n\nsize = 1"), parts("", "let a: u8", "\n\n---\n\nsize = 1"));
+        assert_eq!(split("```rust\n&str\n```\n---\n\nvalue"), parts("", "&str", "\n---\n\nvalue"));
+        assert_eq!(split("Text\n\n```rust\na\n```"), parts("", "", "Text\n\n```rust\na\n```"));
     }
 
     #[test]

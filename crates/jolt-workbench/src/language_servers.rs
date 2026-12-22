@@ -294,6 +294,7 @@ impl LanguageServers {
             command: ServerCommand { program: command.program.into(), args: command.args, env: command.env, folder: self.root.clone() },
             roots: vec![self.root.clone()],
             initialization_options: options,
+            documentation_has_path: server.server.documentation_has_path,
         };
         self.last_run += 1;
         let (run, events) = (self.last_run, self.events.clone());
@@ -490,8 +491,8 @@ impl LanguageServers {
 
 /// A server's documentation for the pane that shows it.
 pub fn shown_documentation(found: jolt_lsp::Documentation) -> jolt_ui::documentation_pane::Documentation {
-    let jolt_lsp::Documentation { definition, language, description, markdown } = found;
-    jolt_ui::documentation_pane::Documentation { definition, language, description, markdown }
+    let jolt_lsp::Documentation { path, definition, language, description, markdown } = found;
+    jolt_ui::documentation_pane::Documentation { path, definition, language, description, markdown }
 }
 
 /// `crashBudgetAllows`: counts a crash, and says whether there were few enough lately.

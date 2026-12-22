@@ -34,6 +34,8 @@ use crate::{ActionButton, ActiveTheme, color_util, current_theme};
 /// What to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Documentation {
+    /// Where the symbol is defined, shown small above the definition. IntelliJ has no such line.
+    pub path: Option<String>,
     /// Code shown above the description, and its language as the server names it.
     pub definition: Option<String>,
     pub language: Option<String>,
@@ -119,6 +121,8 @@ enum TextKind {
 
 #[derive(Debug, PartialEq)]
 enum Block {
+    /// The line above the definition.
+    Path(Vec<Span>),
     /// The code above the description.
     Definition(Vec<Span>),
     Text(TextKind, Vec<Span>),
@@ -328,6 +332,9 @@ fn code_spans(code: &str, language: Option<&str>, highlighter: Highlighter) -> V
 fn read(documentation: &Documentation, highlighter: Highlighter) -> Vec<Block> {
     let language = documentation.language.as_deref();
     let mut blocks = Vec::new();
+    if let Some(path) = &documentation.path {
+        blocks.push(Block::Path(vec![Span { text: path.clone(), ..Span::default() }]));
+    }
     if let Some(definition) = &documentation.definition {
         blocks.push(Block::Definition(code_spans(definition, language, highlighter)));
     }
@@ -427,7 +434,7 @@ impl Layout<'_> {
         let style = self.style;
         let (spans, is_code) = match block {
             Block::Definition(spans) | Block::Code(spans) => (spans.as_slice(), true),
-            Block::Text(_, spans) => (spans.as_slice(), false),
+            Block::Path(spans) | Block::Text(_, spans) => (spans.as_slice(), false),
             _ => return None,
         };
         let (size, line_height, heading) = match block {
@@ -436,6 +443,7 @@ impl Layout<'_> {
             }
             Block::Text(..) => (style.size, Some(PARAGRAPH_LINE_HEIGHT), false),
             Block::Code(_) => (style.size, Some(CODE_LINE_HEIGHT), false),
+            Block::Path(_) => (crate::fonts::small_font_size(style.size), None, false),
             _ => (style.size, None, false),
         };
         let runs = spans.iter().map(|span| {
@@ -452,6 +460,7 @@ impl Layout<'_> {
             let default = match (&span.link, block) {
                 (Some(_), _) => style.link,
                 (None, Block::Code(_)) => style.code_text,
+                (None, Block::Path(_)) => style.grayed,
                 (None, _) if span.code => style.code_text,
                 _ => style.text,
             };
@@ -518,6 +527,8 @@ impl Layout<'_> {
     fn place(&mut self, blocks: &[Block], x: f32, mut y: f32, width: f32, depth: usize) -> f32 {
         for block in blocks {
             y = match block {
+                // The definition's own space is under it.
+                Block::Path(_) => self.place_text(block, x, y + css(SPACE), width),
                 Block::Definition(_) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
                 Block::Text(TextKind::Plain, _) => self.place_text(block, x, y, width),
                 Block::Text(TextKind::Paragraph, _) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
@@ -669,7 +680,7 @@ impl Layout<'_> {
     /// the space at both sides of the blocks.
     fn preferred_width(&self, blocks: &[Block], sides: f32) -> f32 {
         let width = |block: &Block| match block {
-            Block::Definition(_) => sides + self.natural_width(block),
+            Block::Path(_) | Block::Definition(_) => sides + self.natural_width(block),
             Block::Code(_) => sides + 2. * css(BLOCK_PADDING.0) + self.natural_width(block),
             Block::Text(..) => self.widest_code(block).map_or(0., |width| sides + width),
             Block::Quote(blocks) => self.preferred_width(blocks, sides + css(2) + css(10)),
@@ -713,7 +724,7 @@ fn size_of(side: f32) -> gpui::Size<f32> {
 /// The length of the text as Swing's document has it: each paragraph ends with a line break.
 fn text_length(blocks: &[Block]) -> usize {
     let length = |block: &Block| match block {
-        Block::Definition(spans) | Block::Code(spans) | Block::Text(_, spans) => {
+        Block::Path(spans) | Block::Definition(spans) | Block::Code(spans) | Block::Text(_, spans) => {
             spans.iter().map(|span| span.text.encode_utf16().count()).sum::<usize>() + 1
         }
         Block::Quote(blocks) => text_length(blocks),
@@ -775,6 +786,10 @@ impl DocumentationPane {
             let mut layout = Layout { style: &self.style, window, cx, paints: Vec::new() };
             let (mut y, mut blocks) = (VERTICAL_BORDER, self.blocks.as_slice());
             let (left, width) = (css(OUTER), text_width - 2. * css(OUTER));
+            if let [path @ Block::Path(_), rest @ ..] = blocks {
+                blocks = rest;
+                y = layout.place(std::slice::from_ref(path), left + css(INNER), y, width - 2. * css(INNER), 0);
+            }
             // The definition and the line after it are beside the description's padding.
             if let [definition @ Block::Definition(_), rest @ ..] = blocks {
                 blocks = rest;
@@ -925,6 +940,12 @@ mod tests {
         let highlighter = |_: Option<&str>, _: &str| vec![CodeSpan { range: 0..2, color: None, bold: true, italic: false }];
         let definition = Block::Definition(vec![Span { bold: true, ..span("fn") }, span(" a()")]);
         assert_eq!(read(&documentation, &highlighter), vec![definition, Block::Rule, Block::Text(TextKind::Paragraph, vec![span("b c")])]);
+    }
+
+    #[test]
+    fn a_path_is_above_the_definition() {
+        let documentation = Documentation { path: Some("a::b".into()), definition: Some("c".into()), ..Documentation::default() };
+        assert_eq!(read(&documentation, &|_, _| Vec::new()), vec![Block::Path(vec![span("a::b")]), Block::Definition(vec![span("c")])]);
     }
 
     #[test]

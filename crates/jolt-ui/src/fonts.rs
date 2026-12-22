@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, Pixels};
+use gpui::{App, Pixels, px};
 
 /// The family name of the bundled UI font. The New UI uses Inter at 13 (`LafManagerImpl.useInterFont`).
 pub const UI_FONT_FAMILY: &str = "Inter";
@@ -192,6 +192,11 @@ fn default_screen_scale() -> Option<f64> {
 #[cfg(not(target_os = "macos"))]
 fn default_screen_scale() -> Option<f64> {
     None
+}
+
+/// `UIUtil.getFontSize(FontSize.SMALL)`.
+pub fn small_font_size(size: Pixels) -> Pixels {
+    (size - px(2.)).max(px(11.))
 }
 
 /// `RelativeFont.scale`: a font size `offset` steps larger (or smaller, below 0), each a factor of

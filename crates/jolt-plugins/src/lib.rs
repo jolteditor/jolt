@@ -123,6 +123,7 @@ mod tests {
         let [server] = rust.servers() else { panic!("{:?}", rust.servers()) };
         assert_eq!(server.id, "rust-analyzer");
         assert_eq!(server.file_patterns, ["*.rs"]);
+        assert!(server.documentation_has_path);
     }
 
     /// The workspaces that the Rust plugin gives rust-analyzer for a project with these files.

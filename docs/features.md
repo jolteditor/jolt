@@ -1024,6 +1024,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     with the wheel when it is long.
 - **Differs, on purpose:** a long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
   Documentation's code has tree-sitter's colors, so a long signature can be a few pixels wider.
+  rust-analyzer's documentation has the symbol's path on a small gray line above its signature, where
+  IntelliJ would show both in boxes.
 - **Differs:**
   - No "Fetching..." when the server is slow: documentation on its own shows once it is there, and a
     message shows without it after 0.3 s.

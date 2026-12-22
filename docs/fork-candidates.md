@@ -1173,8 +1173,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** takes a code block at the very start of a server's answer for the definition and shows
   it without a box over a line (`LspDocumentationData.parseLeadingCodeFence`). rust-analyzer's answers
   start with an empty line, so its module path and signature are two boxes in the description.
-- **Jolt:** `leading_code_fence` in `crates/jolt-lsp/src/documentation.rs`.
-- **Fork:** show the signature as the definition, with the module path small over it.
+- **Jolt:** already changed for servers whose plugin says so (`documentation-has-path`): the signature is
+  the definition, with the path small and gray over it (`Documentation::split_path` in
+  `crates/jolt-lsp/src/documentation.rs`). Other servers' answers are read as in IntelliJ.
+- **Fork:** keep it.
 
 ### Documentation's lengths are 1.3 times what its style says
 

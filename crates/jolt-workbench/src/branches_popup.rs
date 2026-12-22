@@ -1805,7 +1805,7 @@ pub(crate) fn highlighted(text: &str, ranges: &[std::ops::Range<usize>], color: 
 fn render_counters(incoming: usize, outgoing: usize, height: f32, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme();
     // `UIUtil.getFontSize(SMALL)`.
-    let size = (f32::from(theme.ui_font_size) - 2.).max(11.);
+    let size = f32::from(jolt_ui::fonts::small_font_size(theme.ui_font_size));
     let metrics = FontMetrics::new(&theme.ui_font_family, px(size), gpui::FontWeight::NORMAL, cx);
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     // `shrinkTo99`.
