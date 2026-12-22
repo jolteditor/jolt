@@ -699,7 +699,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     All's tooltip and its question, the rows after a Replace, the window's level.
   - The emptied results after Replace, with an option used.
   - The error popups' sizes and texts, and their places over the replace and mask fields. Over the
-    directory field the place is from the source only. Their shadow on screen isn't checked.
+    directory field the place is from the source only. On screen, with its shadow and rim, the replace
+    field's is the same to the pixel; so are the history list's left edge and corner.
   - The mnemonics. ⌃⌥B is left alone, as in IntelliJ: the macOS keymap has it for Previous Word.
   - The Directory scope: its controls, a folder that isn't there, nothing found without
     subdirectories and the link that turns them on.

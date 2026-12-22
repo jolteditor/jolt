@@ -1701,12 +1701,12 @@ impl PopupWindow {
         })
         .detach();
         let root = popup.clone();
-        let left_close = move |cx: &mut App| {
+        let left_close = std::rc::Rc::new(move |cx: &mut App| {
             close(cx);
             if let Some(on_close) = on_close.borrow_mut().take() {
                 on_close(None, cx);
             }
-        };
+        });
         let task = cx.open_window(options, move |window, cx| {
             // A heavyweight popup (`AbstractPopup.show`), showing the default border.
             let border = crate::popup_window::default_border(cx);
@@ -1720,9 +1720,13 @@ impl PopupWindow {
                     if window.is_window_active() {
                         was_active = true;
                     } else if was_active {
-                        left_close(cx);
-                        // The owner may have stopped being active with it (`is_active`).
-                        cx.refresh_windows();
+                        // Not from within the popup's update: closing may tell the popup.
+                        let left_close = left_close.clone();
+                        cx.defer(move |cx| {
+                            left_close(cx);
+                            // The owner may have stopped being active with it (`is_active`).
+                            cx.refresh_windows();
+                        });
                     }
                 })
                 .detach();
