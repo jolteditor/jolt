@@ -83,7 +83,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Excluded for the project's own folder (it goes in the module's file).
   - The banner over a `.analysisignore`, its highlighting, and the defaults for one made empty.
   - The color of Non-Project Files on editor tabs and files outside the project.
-  - A change made outside Jolt shows once the Project view is refreshed.
+  - No file watcher: a `.analysisignore` changed outside Jolt shows in the Project view when Jolt's
+    window is activated. Searches started after the change use it.
 - **Checked** (against the reference build, dark): the menus' entries, the icons and the rows'
   color. Cancelling and the new file's text in Jolt only.
 - **Differs:** names are compared regardless of case on macOS and Windows; IntelliJ asks the volume.
