@@ -7,7 +7,10 @@
 //! Text is measured with the integer metrics Swing's text views use, and each line is as tall as
 //! its tallest font, with no spacing between lines.
 
-use gpui::{App, Font, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{
+    App, Font, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
+};
 
 use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
 
@@ -314,11 +317,16 @@ pub struct WrappedText {
     width: f32,
     size: Pixels,
     break_words: bool,
+    /// Each run's link, and what a click on one does.
+    links: Vec<Option<SharedString>>,
+    open: Option<OpenLink>,
 }
+
+type OpenLink = std::rc::Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 impl WrappedText {
     pub fn new(runs: Vec<Run>, width: f32, size: Pixels) -> Self {
-        Self { runs, width, size, break_words: false }
+        Self { runs, width, size, break_words: false, links: Vec::new(), open: None }
     }
 
     /// Breaks words longer than a line between characters (`WORD_WRAP`).
@@ -328,26 +336,43 @@ impl WrappedText {
     }
 }
 
+impl WrappedText {
+    /// Makes the runs that have a link clickable, `open` following it.
+    pub fn links(mut self, links: Vec<Option<SharedString>>, open: OpenLink) -> Self {
+        (self.links, self.open) = (links, Some(open));
+        self
+    }
+}
+
 impl RenderOnce for WrappedText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lines = layout(&self.runs, self.width, self.size, self.break_words, window, cx);
         let size = self.size;
         let mut text = div().relative().w(px(self.width)).h(px(height(&lines))).text_size(size);
-        for line in lines {
+        for (line_index, line) in lines.into_iter().enumerate() {
             for piece in line.pieces {
                 let metrics = FontMetrics::new(&piece.font.family, size, piece.font.weight, cx);
                 let baseline = (line.top + line.ascent) as i32;
-                text = text.child(
-                    div()
-                        .absolute()
-                        .left(px(piece.x))
-                        .top(metrics.top_for_baseline(baseline))
-                        .line_height(metrics.line_height())
-                        .whitespace_nowrap()
-                        .font(piece.font)
-                        .text_color(piece.color)
-                        .child(piece.text),
-                );
+                let content = div()
+                    .absolute()
+                    .left(px(piece.x))
+                    .top(metrics.top_for_baseline(baseline))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font(piece.font)
+                    .text_color(piece.color)
+                    .child(piece.text);
+                let link = self.links.get(piece.run).cloned().flatten().zip(self.open.clone());
+                text = match link {
+                    None => text.child(content),
+                    Some((link, open)) => text.child(
+                        content
+                            .id(("link", piece.run * 1000 + line_index))
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(move |_, window, cx| open(&link, window, cx)),
+                    ),
+                };
             }
         }
         text

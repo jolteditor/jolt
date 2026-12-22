@@ -335,7 +335,7 @@ impl Editor {
                     .action(if forward { "GotoNextError" } else { "GotoPreviousError" }, Some("EditorInspectionsToolbar"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus_handle.focus(window, cx);
-                        this.goto_diagnostic(forward, cx);
+                        this.goto_diagnostic(forward, window, cx);
                     })),
             )
         };
@@ -378,7 +378,7 @@ impl Editor {
 
     /// `GotoNextErrorHandler`: to the next or previous problem, the errors before anything milder
     /// (`isNextErrorActionGoesToErrorsFirst`), and round the text's end.
-    pub(super) fn goto_diagnostic(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(super) fn goto_diagnostic(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
         let len = self.document.len_chars();
         let found = Severity::DESCENDING.into_iter().find_map(|least| {
@@ -406,6 +406,27 @@ impl Editor {
         }
         self.restart_blink(cx);
         cx.notify();
+        // `error.navigation.show.tooltip`: all the problems at the caret, not only the one gone to.
+        self.show_info_tooltip(self.caret_offset(), true, window, cx);
+    }
+
+    /// `DaemonCodeAnalyzerImpl.findHighlightsByOffset`: the problems at `offset`, their ends
+    /// included, that are as bad as the worst there (`ide.tooltip.showAllSeverities` is off), as one
+    /// (`HighlightInfo.createComposite`): the first's range and the tooltips, each once.
+    pub(super) fn problem_at(&self, offset: usize) -> Option<(Range<usize>, SharedString)> {
+        let at = |diagnostic: &&Diagnostic| {
+            diagnostic.highlighted(&self.document).is_some_and(|range| (range.start..=range.end).contains(&offset))
+        };
+        let worst = self.diagnostics.iter().filter(at).map(|diagnostic| diagnostic.severity).max()?;
+        let mut found = self.diagnostics.iter().filter(at).filter(|diagnostic| diagnostic.severity == worst);
+        let first = found.next()?;
+        let mut tooltips = vec![first.tooltip.clone()];
+        for diagnostic in found {
+            if !tooltips.contains(&diagnostic.tooltip) {
+                tooltips.push(diagnostic.tooltip.clone());
+            }
+        }
+        Some((first.highlighted(&self.document)?, tooltips.join(jolt_ui::highlight_hover_popup::BORDER_LINE).into()))
     }
 }
 

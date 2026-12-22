@@ -34,6 +34,8 @@ pub mod form_layout;
 pub mod grid_layout_manager;
 pub mod gui_form;
 pub mod help_tooltip;
+pub mod highlight_hover_popup;
+pub mod html;
 pub mod hyperlink_label;
 pub use help_tooltip::with_help;
 pub mod editor_hint;

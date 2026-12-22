@@ -1006,8 +1006,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 #### Errors in the editor
 
-`editor/diagnostics.rs` in `jolt-editor`, `diagnostics.rs` in `jolt-workbench` and `text_effect.rs` in
-`jolt-ui`.
+`editor/diagnostics.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
+`jolt-workbench`, `text_effect.rs` and `highlight_hover_popup.rs` in `jolt-ui`.
 
 - **Works:**
   - Errors, warnings and weak warnings with the color scheme's effects, text colors and backgrounds;
@@ -1016,8 +1016,17 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The widget's counts and its Previous and Next buttons; its icon alone while the caret is under it.
   - Next Highlighted Error (F2) and Previous Highlighted Error (⇧F2): errors first, round the end.
   - Problems follow edits at once, until the server answers; all of a file's editors show them.
+  - The message in a popup: when hovering a problem, going to one, and by Error Description (⌃F1).
+    Several problems at one place, links; it stays while the mouse moves to it or after a press in it,
+    and closes on keys, scrolling, presses elsewhere and another window taking the focus.
+- **Differs, on purpose:** a long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
 - **Missing:**
-  - The message when hovering a problem, and when going to one.
+  - What IntelliJ's own languages (Java) add to the popup, to be filled from the server:
+    - The first quick fix as a link with ⌥⇧⏎, and "More actions..." with ⌥⏎ (`textDocument/codeAction`).
+    - The symbol's documentation under the message, also without a problem (`textDocument/hover`).
+    - A mismatched type as a table, "Required type" and "Provided".
+    - The ⋮ button's menu (Show Quick Fixes, Show Inspection Description).
+  - Selecting and copying the popup's text, scrolling it, resizing it.
   - The widget's popup (counts, highlighting level, Compact View) and its click (Problems view).
   - The stripe's tooltips, preview, clicks on a mark and context menu.
   - A hint when there is nothing to go to; the pale counts while a server is working.
@@ -1025,9 +1034,12 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 - **Checked:** against the reference with the same made-up problems, dark and light: waves,
   strikeouts, backgrounds, stripe marks, widget at rest, hovered and pressed, F2 with and without
   errors, scrolling to a far one. The wave was also compared on the screen, as the inspection port's
-  `vcapture` repeats its last row. With rust-analyzer: errors appear, move and go.
+  `vcapture` repeats its last row. With rust-analyzer: errors appear, move and go. The popup's place,
+  size and pixels, dark and light; most ways it closes or stays; over the line near the screen's
+  bottom.
 - **Not checked:** other color schemes (High contrast's bold lines, dotted lines), 1x screens, the
-  small icon's place against the reference, split editors.
+  small icon's place against the reference, split editors; following a popup's link, closing it as
+  another window takes the focus, its place at the screen's right edge.
 
 #### Syntax highlighting
 

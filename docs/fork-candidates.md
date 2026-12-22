@@ -1158,3 +1158,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   can't be cancelled, whose button isn't painted.
 - **Jolt:** `ProcessPopup::key_down` in `crates/jolt-workbench/src/process_popup.rs`.
 - **Fork:** skip them.
+
+### Long problem messages make a very wide popup
+
+- **IntelliJ:** a problem's popup grows to 950 px before its text wraps
+  (`CombinedPopupLayout.MAX_POPUP_WIDTH`), while the documentation under it asks for 500 at most
+  (`DocumentationHtmlUtil.docPopupPreferredMaxWidth`).
+- **Jolt:** already changed: messages wrap at 500, `MAX_WIDTH` in
+  `crates/jolt-ui/src/highlight_hover_popup.rs`.
+- **Fork:** keep it.

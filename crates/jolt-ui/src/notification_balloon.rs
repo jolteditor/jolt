@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::ContextMenu;
@@ -241,62 +242,10 @@ pub fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The content's HTML as the balloon's pane shows it: text in runs, bold inside `<b>`, a line
-/// break at `<br>` or a newline, the common entities decoded, other tags dropped.
+/// The content's HTML as the balloon's pane shows it: a newline breaks a line too, and links are plain.
 fn content_runs(content: &str, font: &gpui::Font, bold: &gpui::Font, color: Hsla) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
-    let mut text = String::new();
-    let mut in_bold = false;
-    let flush = |text: &mut String, in_bold: bool, runs: &mut Vec<Run>| {
-        if !text.is_empty() {
-            runs.push(Run::new(std::mem::take(text), if in_bold { bold.clone() } else { font.clone() }, color));
-        }
-    };
-    let mut rest = content;
-    while let Some(ch) = rest.chars().next() {
-        if ch == '<'
-            && let Some(end) = rest.find('>')
-        {
-            let tag = rest[1..end].trim().trim_end_matches('/').trim().to_ascii_lowercase();
-            let name = tag.split_whitespace().next().unwrap_or("");
-            match name {
-                "b" | "strong" => {
-                    flush(&mut text, in_bold, &mut runs);
-                    in_bold = true;
-                }
-                "/b" | "/strong" => {
-                    flush(&mut text, in_bold, &mut runs);
-                    in_bold = false;
-                }
-                "br" => text.push('\n'),
-                _ => {}
-            }
-            rest = &rest[end + 1..];
-            continue;
-        }
-        if ch == '&'
-            && let Some(end) = rest.find(';').filter(|end| *end <= 8)
-        {
-            let decoded = match &rest[1..end] {
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "amp" => Some('&'),
-                "quot" => Some('"'),
-                "#39" | "apos" => Some('\''),
-                "nbsp" => Some('\u{00A0}'),
-                _ => None,
-            };
-            if let Some(decoded) = decoded {
-                text.push(decoded);
-                rest = &rest[end + 1..];
-                continue;
-            }
-        }
-        text.push(ch);
-        rest = &rest[ch.len_utf8()..];
-    }
-    flush(&mut text, in_bold, &mut runs);
-    runs
+    let style = HtmlStyle { font: font.clone(), bold: bold.clone(), color, link: color };
+    html::runs(&content.replace('\n', "<br>"), &style).into_iter().map(|run| run.run).collect()
 }
 
 fn content_height(lines: usize, theme: &Theme, cx: &App) -> f32 {

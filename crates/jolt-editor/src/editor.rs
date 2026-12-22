@@ -33,6 +33,7 @@ mod carets;
 pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
+mod hover_popup;
 mod projection;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -112,6 +113,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoLine",
     "GotoNextError",
     "GotoPreviousError",
+    "ShowErrorDescription",
     "Back",
     "Forward",
     "MoveLineUp",
@@ -264,6 +266,7 @@ pub struct Editor {
     column_mode: bool,
     /// The hint showing, the character offset it is for, and what hides it on a key.
     hint: Option<(EditorHint, usize, gpui::Subscription)>,
+    hover: hover_popup::HoverPopups,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -907,6 +910,7 @@ impl Editor {
             layout: Default::default(),
             column_mode: false,
             hint: None,
+            hover: Default::default(),
             focus_handle,
             scroll: Point::default(),
             caret: Position::default(),
@@ -2764,7 +2768,11 @@ impl Editor {
                 return;
             }
             "GotoNextError" | "GotoPreviousError" if !self.one_line => {
-                self.goto_diagnostic(base == "GotoNextError", cx);
+                self.goto_diagnostic(base == "GotoNextError", window, cx);
+                return;
+            }
+            "ShowErrorDescription" if !self.one_line => {
+                self.show_error_description(window, cx);
                 return;
             }
             "FindNext" | "FindPrevious" if !self.one_line => {
@@ -3050,6 +3058,9 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_drag))
+            .on_mouse_move(cx.listener(Self::on_hover_move))
+            .on_hover(cx.listener(Self::on_hover_change))
+            .child(self.hover_watch(cx))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -4184,6 +4195,29 @@ fn column_for_x(
     };
     let shaped = window.text_system().shape_line(display.text.clone().into(), size, &[run], None);
     display.column_for_x(x.max(px(0.)), &shaped).min(document.line_len(line))
+}
+
+/// Where a column of a line starts, from the text's left.
+fn x_for_column(
+    document: &Document,
+    line: usize,
+    column: usize,
+    metrics: &EditorMetrics,
+    font: gpui::Font,
+    size: Pixels,
+    window: &Window,
+) -> Pixels {
+    let display = DisplayLine::new(document, line, px(column as f32 * metrics.space_width), px(0.), metrics);
+    let run = TextRun {
+        len: display.text.len(),
+        font,
+        color: hsla(jolt_theme::Color::from_rgb(0)),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(display.text.clone().into(), size, &[run], None);
+    display.x_for_column(column, &shaped, metrics)
 }
 
 impl EntityInputHandler for Editor {
