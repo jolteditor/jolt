@@ -153,7 +153,7 @@ impl Workbench {
         if src == self.root || !src.is_absolute() || !dest.is_absolute() {
             return;
         }
-        if !self.editors.update(cx, |ed, cx| ed.save_all(false, window, cx)) {
+        if !self.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx)) {
             return;
         }
         let task = cx.background_spawn(async move {

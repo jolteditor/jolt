@@ -2,6 +2,7 @@
 
 mod analysis_ignore;
 mod annotate;
+mod autosave;
 mod background_processes;
 mod branch_actions;
 mod branches_popup;
@@ -129,6 +130,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::table::bind_keys(cx);
     jolt_ui::text_field::bind_keys(cx);
     find_files::load_settings(cx);
+    autosave::init(cx);
     jolt_settings::trusted_projects::init(cx);
     jolt_git::set_trust_check(jolt_settings::trusted_projects::is_trusted);
 }

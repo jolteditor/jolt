@@ -1161,6 +1161,11 @@ impl Editor {
         }
     }
 
+    /// Whether an input method has text here that it isn't done with.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     /// The caret's offset in characters (`CaretModel.getOffset`).
     pub fn caret_offset(&self) -> usize {
         self.char_index(self.caret)

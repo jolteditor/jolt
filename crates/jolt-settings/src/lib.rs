@@ -34,7 +34,7 @@ use gpui::{
 };
 
 pub use dialog::SettingsDialog;
-pub use pages::GitOptions;
+pub use pages::{GeneralOptions, GitOptions};
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,
 };

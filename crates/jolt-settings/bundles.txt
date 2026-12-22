@@ -16,3 +16,4 @@ VcsBundle
 VcsLogBundle
 XDebuggerBundle
 GitBundle
+ProjectConceptBundle

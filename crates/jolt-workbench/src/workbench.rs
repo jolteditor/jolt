@@ -162,15 +162,20 @@ impl Workbench {
                 let find = this.editors.read(cx).find_window();
                 let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).chain(find).collect();
                 jolt_ui::owned_window::order_above_owner(window, floats, cx);
-                this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
+                let syncs = jolt_settings::GeneralOptions::get(cx).sync_on_activation;
+                if syncs {
+                    this.editors.update(cx, |ed, cx| ed.reload(&[], window, cx));
+                }
                 crate::main_menu::refresh(this.root.clone(), cx);
                 // Files, nesting and last-modified details can change outside the IDE.
-                this.project_view.update(cx, |view, cx| view.refresh(cx));
+                if syncs {
+                    this.project_view.update(cx, |view, cx| view.refresh(cx));
+                }
                 crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
             } else {
-                this.editors.update(cx, |ed, cx| {
-                    ed.save_all(true, window, cx);
-                });
+                if jolt_settings::GeneralOptions::get(cx).save_on_deactivation {
+                    this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Deactivated, window, cx));
+                }
                 this.save_workspace(cx);
                 crate::main_menu::set_editor(None, cx);
             }
@@ -195,7 +200,7 @@ impl Workbench {
         .detach();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| {
-                let ok = this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx));
+                let ok = this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx));
                 if ok {
                     this.save_workspace(cx);
                 }
@@ -459,6 +464,7 @@ impl Workbench {
                     view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 }
                 this.language_servers.read(cx).document_changed(path, change);
+                crate::autosave::user_activity(cx);
             }
             crate::editor_area::EditorAreaEvent::Reloaded(path) => this.language_servers.read(cx).document_reloaded(path, cx),
             crate::editor_area::EditorAreaEvent::Saved(path) => {
@@ -2090,6 +2096,10 @@ impl Workbench {
     /// The files with unsaved changes in the editors.
     pub(crate) fn log_view(&self) -> &Entity<GitLogView> {
         &self.log_view
+    }
+
+    pub(crate) fn save_when_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Idle, window, cx));
     }
 
     pub(crate) fn unsaved_files(&self, cx: &App) -> Vec<PathBuf> {
@@ -4462,10 +4472,15 @@ impl Render for Workbench {
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| this.stripe_drag_dropped(Some(event.position), window, cx)),
             )
             // The mouse starts the balloons' timers (`BalloonImpl`'s AWT event listener).
-            .on_mouse_move(
-                cx.listener(|this, _, window, cx| this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx))),
-            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                if event.pressed_button.is_some() {
+                    crate::autosave::user_activity(cx);
+                }
+                this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
+            }))
+            .capture_any_mouse_up(|_, _, cx| crate::autosave::user_activity(cx))
             .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                crate::autosave::user_activity(cx);
                 this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
                 this.tool_window_balloon
                     .update(cx, |balloon, cx| balloon.mouse_down(event.position, event.button, event.modifiers.shift, cx));
@@ -4519,7 +4534,7 @@ impl Render for Workbench {
                     }
                     // `SynchronizeAction`: saves every document, then refreshes the files.
                     "Synchronize" => {
-                        this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx));
+                        this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx));
                         this.project_view.update(cx, |view, cx| view.refresh(cx));
                         this.editors.update(cx, |ed, cx| ed.synchronize(window, cx));
                         this.refresh_vcs(cx);
@@ -5163,7 +5178,9 @@ mod splitter_tests {
 pub fn save_all(cx: &mut App) -> bool {
     let mut ok = true;
     for handle in cx.windows().into_iter().filter_map(|h| h.downcast::<Workbench>()) {
-        ok &= handle.update(cx, |this, window, cx| this.editors.update(cx, |ed, cx| ed.save_all(false, window, cx))).unwrap_or(false);
+        ok &= handle
+            .update(cx, |this, window, cx| this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx)))
+            .unwrap_or(false);
     }
     ok
 }

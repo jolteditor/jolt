@@ -30,7 +30,7 @@ impl Satellite {
                     area.close_floating(side, window, cx);
                 }
                 "SaveAll" => {
-                    area.save_all(false, window, cx);
+                    area.save_all(SaveReason::Asked, window, cx);
                 }
                 "SaveDocument" => {
                     area.save_one(i, window, cx);

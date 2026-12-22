@@ -267,6 +267,16 @@ pub struct EditorArea {
     exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>,
 }
 
+/// Why all files are saved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveReason {
+    /// By an action, or before one that needs the files.
+    Asked,
+    /// Another application is used now.
+    Deactivated,
+    Idle,
+}
+
 /// What the editor area asks of the window it is in.
 pub enum EditorAreaEvent {
     /// A file's text changed, in the editor given.

@@ -149,6 +149,16 @@ impl Cell {
         self
     }
 
+    /// `Row.comment`: a comment as a component of its own, not under another.
+    pub fn comment(text: &str, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let plain = text.replace("<a>", "").replace("</a>", "");
+        let width = f32::from(java_string_width(&plain, &font, theme.ui_font_size - px(1.), window));
+        let (element, height) = comment(text, cx);
+        Self::new(element, width, height, Padding::default(), None)
+    }
+
     pub fn combo(element: impl IntoElement, width: f32) -> Self {
         Self::new(element, width, 34., Padding::all(3.), Some(22))
     }
@@ -329,17 +339,19 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
     let mut y = 0.;
     let mut width: f32 = 0.;
     let mut previous_bottom = 0.;
+    let mut previous_aligned = false;
     let count = rows.len();
     for (index, (row, label)) in rows.drain(..).enumerate() {
         // A comment row (`buildCommentRow`) sits right under its row: no gap above; below, its
         // own 6 pixels, then the row's bottom gap, or the comment row's
         // `verticalCommentBottomGap` of 2 when the row has none, which the next row's top gap
-        // adds to.
+        // adds to. The comment row of a `LABEL_ALIGNED` row is in the same grid as the row, which
+        // replaces its gap with the row's.
         if let Some((text, offset)) = row.comment {
             let x = row.indent as f32 * INDENT + offset;
             let (element, height) = comment(&text, cx);
             placed.push((element, x, y, 600., height));
-            let below = if previous_bottom > 0. { previous_bottom } else { COMMENT_BOTTOM_GAP };
+            let below = if previous_bottom > 0. || previous_aligned { previous_bottom } else { COMMENT_BOTTOM_GAP };
             y += height + COMPONENT_GAP + below;
             previous_bottom = 0.;
             continue;
@@ -373,6 +385,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
             continue;
         }
         let has_label = label.is_some();
+        previous_aligned = has_label && !row.independent;
         let mut cells: Vec<Cell> = Vec::new();
         if let Some(label) = label {
             cells.push(label);

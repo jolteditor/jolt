@@ -96,7 +96,7 @@ impl EditorArea {
     pub(crate) fn toggle_read_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.window_index(window) else { return };
         // ToggleReadOnlyAttributePanel saves pending edits before locking the file.
-        if !self.save_all(false, window, cx) {
+        if !self.save_all(SaveReason::Asked, window, cx) {
             return;
         }
         let tab = &mut self.tabs[index];
@@ -158,11 +158,17 @@ impl EditorArea {
     /// `FileDocumentManagerImpl.saveAllDocuments`: saves each unsaved document, the errors of
     /// those that fail in one Cannot Save Files dialog. A recovered document waits for an explicit
     /// save. False when any stays unsaved.
-    pub(crate) fn save_all(&mut self, automatic: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    ///
+    /// Saving when idle leaves out a file whose last save failed, where IntelliJ shows the dialog
+    /// again each time, and one that an input method is still composing.
+    pub(crate) fn save_all(&mut self, reason: SaveReason, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ok = true;
         let mut failures = Vec::new();
         for path in self.document_paths() {
-            if automatic && self.entry(&path).and_then(|tab| tab.file.as_ref()).is_some_and(|s| s.recovered) {
+            if reason != SaveReason::Asked && self.entry(&path).and_then(|tab| tab.file.as_ref()).is_some_and(|s| s.recovered) {
+                continue;
+            }
+            if reason == SaveReason::Idle && self.is_not_to_save_when_idle(&path, cx) {
                 continue;
             }
             match self.save_document(&path, window, cx) {
@@ -176,6 +182,12 @@ impl EditorArea {
         }
         self.show_save_failures(failures, window, cx);
         ok
+    }
+
+    fn is_not_to_save_when_idle(&self, path: &Path, cx: &App) -> bool {
+        let Some(tab) = self.entry(path) else { return true };
+        let (Some(state), TabContent::Editor(editor)) = (&tab.file, &tab.content) else { return true };
+        state.failed || editor.read(cx).is_composing()
     }
 
     /// Saves one document (`saveDocument`); false when it stays unsaved.
@@ -220,9 +232,13 @@ impl EditorArea {
                 self.queue_conflict(path, window, cx);
                 return SaveOutcome::Vetoed;
             }
-            Err(Failure::Write(error)) => return SaveOutcome::Failed(path, error),
+            Err(Failure::Write(error)) => {
+                state.failed = true;
+                return SaveOutcome::Failed(path, error);
+            }
         }
         state.saved = doc;
+        state.failed = false;
         state.original = state.format;
         state.recovered = false;
         state.kept_over = None;

@@ -119,6 +119,8 @@ pub(super) struct FileState {
     /// The file's content when Keep Memory Changes kept the document over it, which the next save
     /// replaces; none when the file holds what was last saved.
     pub kept_over: Option<Option<Vec<u8>>>,
+    /// Whether the last save could not write it.
+    pub failed: bool,
 }
 
 impl FileState {
@@ -131,6 +133,7 @@ impl FileState {
             recovered: false,
             recovery: Arc::default(),
             kept_over: None,
+            failed: false,
         }
     }
     pub fn changed(&mut self, doc: &Document) {

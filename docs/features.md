@@ -1031,7 +1031,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Renaming and deleting files, snippets (placeholders to fill in after a fix).
   - Undoing a change of several files at once; undo doesn't remove a new file.
   - Files changed without a tab stay unsaved until Save All, as with Replace in Files.
-  - New compiler problems before a save: `cargo check` reads the files on the disk.
+  - New compiler problems before a save: `cargo check` reads the files on the disk ([Autosave](#autosave)
+    saves after a second).
   - A compiler's suggestion whose old place is past the end of the shortened text.
   - An action's submenu (settings of an intention, assigning a shortcut), actions for the whole file.
 - **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
@@ -1221,13 +1222,30 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 
 #### Settings dialog
 
-- **Works:** 7 of 61 pages (Appearance, Editor Appearance, Font, Tabs, Keymap, Git, Default
-  Exclusions); the rest are empty.
+- **Works:** 8 of 61 pages (Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+  Default Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
+  - System Settings: only the idle time, saving when switching applications and syncing when switching
+    back work. "How it works" does nothing; a number out of range shows no error.
   - The divider between the settings tree and the page can't be dragged.
+
+#### Autosave
+
+`autosave.rs` in `jolt-workbench`.
+
+- **Works:** files are saved once nothing was typed or clicked for a while, and when another
+  application is used. Both can be turned off in System Settings.
+- **Differs, on purpose:**
+  - Saving when idle is on, after 1 second; in IntelliJ it is off, and 15 seconds. Compilers and
+    language servers check saved files, so their problems show while working.
+  - After a save has failed, that file waits for an explicit save or another application, where
+    IntelliJ shows the error again at each pause. So does a text an input method is still composing.
+- **Checked:** saving after a pause and not before, problems from `cargo check` showing without an
+  explicit save, a file that can't be written; the page's pixels, dark and light.
+- **Not checked:** input methods, Windows and Linux.
 
 #### Keymap page
 

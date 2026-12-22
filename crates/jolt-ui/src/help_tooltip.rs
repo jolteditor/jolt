@@ -655,7 +655,7 @@ impl TipLayout {
                 Some(shortcut) => format!("{title}\u{a0}\u{a0}{shortcut}"),
                 None => title.to_string(),
             };
-            component(vec![text], shortcut, header_size, foreground);
+            component(text.split("<br>").map(|line| line.trim().to_owned()).collect(), shortcut, header_size, foreground);
         }
         // Paragraphs split at `<p>` (`PARAGRAPH_SPLITTER`).
         let paragraphs: Vec<&str> = description.map(|d| d.split("<p>").filter(|p| !p.is_empty()).collect()).unwrap_or_default();

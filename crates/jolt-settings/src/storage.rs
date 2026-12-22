@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use jolt_editor::EditorSettings;
 
-use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GitOptions};
+use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
 use crate::theme_sync::ThemeSync;
 
 /// UISettings.showInplaceComments and the application-level suffix pairs
@@ -90,6 +90,7 @@ pub fn load(cx: &mut App) {
         rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
     });
     cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));
+    cx.set_global(GeneralOptions::load(options.get("general").unwrap_or(&Value::Null)));
     cx.set_global(PreviewTabs(options.get("openInPreviewTabIfPossible").and_then(Value::as_bool).unwrap_or(false)));
     cx.set_global(SearchEverywherePreview(options.get("showPreviewInSearchEverywhere").and_then(Value::as_bool).unwrap_or(false)));
     if let Some(Value::Object(editor)) = options.get("editorFont") {
@@ -267,6 +268,7 @@ pub fn save(cx: &App) {
         options.insert("fileNestingRules".into(), json!(tree.rules));
     }
     options.insert("editorTabs".into(), crate::TabOptions::get(cx).json());
+    options.insert("general".into(), GeneralOptions::get(cx).json());
     options.insert("openInPreviewTabIfPossible".into(), json!(cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)));
     options.insert("showPreviewInSearchEverywhere".into(), json!(SearchEverywherePreview::get(cx)));
     options.insert("theme".into(), json!(theme.id()));

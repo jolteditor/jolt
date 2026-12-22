@@ -827,6 +827,7 @@ impl SettingsDialog {
     /// `ConfigurableEditorBanner`: bold breadcrumbs of the selected page, and the history and pin
     /// buttons.
     fn render_banner(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tooltip = crate::text::message("messages.ProjectConceptBundle", "configurable.current.project.tooltip", cx);
         let theme = cx.theme();
         let color = theme.color_or("Label.foreground", 0xD1D3D9);
         let family = theme.ui_font_family.clone();
@@ -839,7 +840,9 @@ impl SettingsDialog {
         let mut banner = div().relative().h(px(BANNER_HEIGHT)).flex_none().w_full();
         let mut x = 16.;
         let mut separators = Vec::new();
-        for (index, node) in self.path(self.selected).into_iter().enumerate() {
+        let path = self.path(self.selected);
+        let project_level = path.iter().any(|node| node.project_level);
+        for (index, node) in path.into_iter().enumerate() {
             if index > 0 {
                 separators.push(x + 14.);
                 x += 14. + 10.;
@@ -848,8 +851,26 @@ impl SettingsDialog {
             banner = banner.child(text_at(x, baseline, node.name.clone(), FontWeight::SEMIBOLD, color, &metrics, cx));
             x += text_width;
         }
-        // "Revert changes" (an `ActionLink`), after the breadcrumbs while the page is modified;
-        // each crumb ends 14 pixels after its text.
+        // Each crumb ends 14 pixels after its text.
+        x += 14.;
+        if project_level {
+            // `myProjectIcon`, in an empty border (0, 4, 0, 8), centered beside the breadcrumbs
+            // (`SimpleBanner.baselineLayout`).
+            const ICON: f32 = 9.;
+            let label = div()
+                .id("project-level")
+                .absolute()
+                .left(px(x))
+                .top(px(5. + (1.5 + (23. - ICON) / 2.).floor()))
+                .w(px(4. + ICON + 8.))
+                .h(px(ICON))
+                .pl(px(4.))
+                .child(icon("expui/general/projectConfigurable.svg").size(px(ICON)));
+            // `setToolTipText`, which the New UI shows as a help tooltip.
+            banner = banner.child(jolt_ui::help_tooltip::HelpTooltip::new(tooltip).wrap(label, "project-level"));
+            x += 4. + ICON + 8.;
+        }
+        // "Revert changes" (an `ActionLink`), while the page is modified.
         if let Some(page) = self.pages.get(self.selected)
             && page.is_modified(cx)
         {
@@ -857,7 +878,7 @@ impl SettingsDialog {
             let regular = FontMetrics::new(&family, size, FontWeight::NORMAL, cx);
             let id = self.selected;
             banner = banner.child(
-                text_at(x + 14. + 1., 5 + 3 + regular.ascent, "Revert changes", FontWeight::NORMAL, link, &regular, cx)
+                text_at(x + 1., 5 + 3 + regular.ascent, "Revert changes", FontWeight::NORMAL, link, &regular, cx)
                     .id("revert")
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
