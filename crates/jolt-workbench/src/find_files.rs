@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/find/actions/FindSelectionInPathAction.kt
 // - platform/lang-impl/src/com/intellij/find/impl/FindPopupPanel.java
+// - platform/lang-impl/src/com/intellij/find/impl/FindPopupResultsAutoloadHandler.kt
 // - platform/lang-impl/src/com/intellij/find/impl/FindPopupScopeUIImpl.java
 // - platform/lang-impl/src/com/intellij/find/replaceInProject/ReplaceInProjectManager.java
 // - platform/lang-impl/src/com/intellij/find/impl/FindInProjectUtil.java
@@ -9,10 +10,7 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (FindPopup, ComplexPopup)
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Focusable as _, Window, div, prelude::*, px};
-use jolt_editor::{
-    Document, Opened, SearchOptions,
-    search::{MATCHES_LIMIT, Search},
-};
+use jolt_editor::{Document, Opened, SearchOptions, search::Search};
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
@@ -24,6 +22,9 @@ use std::{
     },
     time::Duration,
 };
+
+mod search_state;
+use search_state::SearchState;
 
 type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(super) enum FindEvent {
@@ -56,9 +57,18 @@ struct Hit {
     line: usize,
     start: usize,
     end: usize,
+    /// The line's further matches, in the same row (`UsageInfo2UsageAdapter.merge`).
+    merged: Vec<(usize, usize)>,
     stamp: u64,
-    /// The usage's text before the match, the match and after it (`ChunkExtractor`).
-    snippet: [String; 3],
+    /// The usage's text, the matches in it marked (`ChunkExtractor`).
+    snippet: Vec<(String, bool)>,
+}
+
+impl Hit {
+    /// `getMergedInfos`.
+    fn matches(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        std::iter::once((self.start, self.end)).chain(self.merged.iter().copied())
+    }
 }
 
 /// `ChunkExtractor.MAX_LINE_LENGTH_TO_SHOW` and the room shown around a usage on a longer line.
@@ -68,8 +78,10 @@ const OFFSET_AFTER_TO_SHOW_WHEN_LONG_LINE: usize = 100;
 
 /// `ChunkExtractor.extractChunks`: the usage's line, or on a line over 200 characters 40 before
 /// the usage and 100 after it, widened to the words at the ends when the usage starts and ends
-/// with identifier characters; the leading whitespace left out (`isBeginning`).
-fn snippet(doc: &Document, line: usize, start: usize, end: usize) -> [String; 3] {
+/// with identifier characters; the leading whitespace left out (`isBeginning`). The line's
+/// further matches in that text are marked too (`processIntersectingRange`).
+fn snippet(doc: &Document, line: usize, matches: &[(usize, usize)]) -> Vec<(String, bool)> {
+    let (start, end) = matches[0];
     let base = doc.char_index(line, 0);
     let length = doc.line_len(line);
     let chars: Vec<char> = doc.line_slice(line, 0, length).chars().collect();
@@ -96,8 +108,21 @@ fn snippet(doc: &Document, line: usize, start: usize, end: usize) -> [String; 3]
     while from < a && chars[from].is_whitespace() {
         from += 1;
     }
-    let text = |x: usize, y: usize| chars[x..y].iter().collect::<String>();
-    [text(from, a), text(a, b), text(b, to.max(b))]
+    let to = to.max(b);
+    let mut chunks = Vec::new();
+    let mut chunk = |x: usize, y: usize, matched: bool| {
+        if x < y {
+            chunks.push((chars[x..y].iter().collect::<String>(), matched));
+        }
+    };
+    for &(start, end) in matches {
+        let (a, b) = (start.saturating_sub(base).clamp(from, to), end.saturating_sub(base).min(to));
+        chunk(from, a, false);
+        chunk(a, b, true);
+        from = b.max(a);
+    }
+    chunk(from, to, false);
+    chunks
 }
 
 fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
@@ -263,9 +288,134 @@ struct DefaultScope(String);
 impl gpui::Global for DefaultScope {}
 
 /// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
-/// order), then the scope's other files; the results ordered as
-/// `FindPopupResultsAutoloadHandler.rowComparator` inserts them: the first result's file first,
-/// the others by path, then line and offset.
+/// order), then the scope's other files, a page of matches at a time.
+#[derive(Clone)]
+struct FileScan {
+    files: Files,
+    paths: Arc<Vec<PathBuf>>,
+    /// The file the next page starts in, the matches already taken from it, and its document's
+    /// stamp then.
+    next: usize,
+    taken: usize,
+    stamp: u64,
+}
+
+impl FileScan {
+    fn new(root: &std::path::Path, open: &[PathBuf], files: Files, mask: &str) -> Self {
+        let mut scope = files.list(root);
+        scope.sort_unstable();
+        let mut paths: Vec<PathBuf> = open.iter().filter(|path| files.takes_open(path, root, &scope)).cloned().collect();
+        paths.extend(scope);
+        let mut seen = std::collections::HashSet::new();
+        paths.retain(|path| seen.insert(path.clone()));
+        let masks: Vec<_> = mask
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .filter_map(|m| {
+                let pattern = regex::escape(m).replace(r"\*", ".*").replace(r"\?", ".");
+                regex::Regex::new(&format!("^{pattern}$")).ok()
+            })
+            .collect();
+        if !masks.is_empty() {
+            paths.retain(|path| masks.iter().any(|m| m.is_match(&path.file_name().unwrap_or_default().to_string_lossy())));
+        }
+        Self { files, paths: Arc::new(paths), next: 0, taken: 0, stamp: 0 }
+    }
+
+    /// The next `limit` matches, and how many were found: as many rows, or with `merge` one per
+    /// line. `shown` are the rows of the pages before.
+    fn page(
+        &mut self,
+        buffers: &Buffers,
+        search: &Search,
+        limit: usize,
+        merge: bool,
+        shown: &[Hit],
+        cancel: &AtomicBool,
+    ) -> (Vec<Hit>, usize) {
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut count = 0;
+        while count < limit && !cancel.load(Ordering::Relaxed) {
+            let Some(path) = self.paths.get(self.next) else { break };
+            let Some(doc) = load(path, buffers) else {
+                (self.next, self.taken) = (self.next + 1, 0);
+                continue;
+            };
+            let stamp = stamp(&doc);
+            // The file was changed since its last matches were taken: those shown are left out by
+            // their places, which follow the changes.
+            let changed: Option<std::collections::HashSet<usize>> = (self.taken > 0 && self.stamp != stamp)
+                .then(|| shown.iter().filter(|hit| *hit.path == *path).flat_map(Hit::matches).map(|(start, _)| start).collect());
+            let wanted = if changed.is_some() { usize::MAX } else { self.taken.saturating_add(limit - count) };
+            let mut matches = if matches!(self.files, Files::ChangedLines(_)) {
+                let mut matches = search.find_all(&doc, usize::MAX);
+                if !matches.is_empty() {
+                    match changed_lines(path, &doc) {
+                        Some(changed) => matches.retain(|&(start, end)| {
+                            let (first, last) = (doc.position_of(start).0, doc.position_of(end).0);
+                            changed.iter().any(|lines| lines.contains(&first) && lines.contains(&last))
+                        }),
+                        // A new file is changed throughout (`Change.Type.NEW`, `isUnversioned`).
+                        None if !is_new(path) => matches.clear(),
+                        None => {}
+                    }
+                }
+                matches
+            } else {
+                search.find_all(&doc, wanted)
+            };
+            let skipped = if changed.is_some() { 0 } else { self.taken.min(matches.len()) };
+            let mut taken = skipped;
+            let mut found = Vec::new();
+            for (index, range) in matches.drain(..).enumerate().skip(skipped) {
+                if count + found.len() == limit {
+                    break;
+                }
+                taken = index + 1;
+                if changed.as_ref().is_none_or(|shown| !shown.contains(&range.0)) {
+                    found.push(range);
+                }
+            }
+            count += found.len();
+            let path = Arc::new(path.clone());
+            let lines: Vec<_> = found.into_iter().map(|range| (doc.position_of(range.0).0, range)).collect();
+            for row in lines.chunk_by(|a, b| merge && a.0 == b.0) {
+                let line = row[0].0;
+                let ranges: Vec<_> = row.iter().map(|(_, range)| *range).collect();
+                hits.push(Hit {
+                    stamp,
+                    path: path.clone(),
+                    line,
+                    start: ranges[0].0,
+                    end: ranges[0].1,
+                    snippet: snippet(&doc, line, &ranges),
+                    merged: ranges[1..].to_vec(),
+                });
+            }
+            if count < limit {
+                (self.next, self.taken) = (self.next + 1, 0);
+            } else {
+                (self.taken, self.stamp) = (taken, stamp);
+            }
+        }
+        (hits, count)
+    }
+}
+
+/// `FindPopupResultsAutoloadHandler.rowComparator`: the first result's file first, the others by
+/// path, then line and offset.
+fn sort_rows(hits: &mut [Hit], first: Option<&Arc<PathBuf>>) {
+    hits.sort_by(|a, b| {
+        (Some(&a.path) != first)
+            .cmp(&(Some(&b.path) != first))
+            .then_with(|| a.path.cmp(&b.path))
+            .then(a.line.cmp(&b.line))
+            .then(a.start.cmp(&b.start))
+    });
+}
+
+/// Every match in the scope, each in a row of its own.
 fn scan(
     root: &std::path::Path,
     buffers: &Buffers,
@@ -273,70 +423,11 @@ fn scan(
     search: &Search,
     files: Files,
     mask: &str,
-    limit: usize,
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
-    let mut hits = Vec::new();
-    let mut scope = files.list(root);
-    scope.sort_unstable();
-    let mut paths: Vec<PathBuf> = open.iter().filter(|path| files.takes_open(path, root, &scope)).cloned().collect();
-    paths.extend(scope);
-    let mut seen = std::collections::HashSet::new();
-    paths.retain(|path| seen.insert(path.clone()));
-    let masks: Vec<_> = mask
-        .split(',')
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .filter_map(|m| {
-            let pattern = regex::escape(m).replace(r"\*", ".*").replace(r"\?", ".");
-            regex::Regex::new(&format!("^{pattern}$")).ok()
-        })
-        .collect();
-    for path in paths {
-        if cancel.load(Ordering::Relaxed) || hits.len() >= limit {
-            break;
-        }
-        if !masks.is_empty() && !masks.iter().any(|m| m.is_match(&path.file_name().unwrap_or_default().to_string_lossy())) {
-            continue;
-        }
-        let Some(doc) = load(&path, buffers) else { continue };
-        let path = Arc::new(path);
-        let matches = if matches!(files, Files::ChangedLines(_)) {
-            let mut matches = search.find_all(&doc, usize::MAX);
-            if !matches.is_empty() {
-                match changed_lines(&path, &doc) {
-                    Some(changed) => matches.retain(|&(start, end)| {
-                        let (first, last) = (doc.position_of(start).0, doc.position_of(end).0);
-                        changed.iter().any(|lines| lines.contains(&first) && lines.contains(&last))
-                    }),
-                    // A new file is changed throughout (`Change.Type.NEW`, `isUnversioned`).
-                    None if !is_new(&path) => matches.clear(),
-                    None => {}
-                }
-            }
-            matches.truncate(limit - hits.len());
-            matches
-        } else {
-            search.find_all(&doc, limit - hits.len())
-        };
-        if matches.is_empty() {
-            continue;
-        }
-        let stamp = stamp(&doc);
-        for (start, end) in matches {
-            let line = doc.position_of(start).0;
-            hits.push(Hit { stamp, path: path.clone(), line, start, end, snippet: snippet(&doc, line, start, end) });
-        }
-    }
-    if let Some(first) = hits.first().map(|hit| hit.path.clone()) {
-        hits.sort_by(|a, b| {
-            (a.path != first)
-                .cmp(&(b.path != first))
-                .then_with(|| a.path.cmp(&b.path))
-                .then(a.line.cmp(&b.line))
-                .then(a.start.cmp(&b.start))
-        });
-    }
+    let (mut hits, _) = FileScan::new(root, open, files, mask).page(buffers, search, usize::MAX, false, &[], cancel);
+    let first = hits.first().map(|hit| hit.path.clone());
+    sort_rows(&mut hits, first.as_ref());
     hits
 }
 
@@ -403,12 +494,8 @@ fn usage_cells(
         Some(selection) => (selection, selection),
         None => (info, info.opacity(0.5)),
     };
-    let [before, matched, after] = &hit.snippet;
-    let usage = ColoredCell::new(height).ipad(0., 0.).append_all([
-        Fragment::new(before.clone(), foreground),
-        Fragment::new(matched.clone(), foreground).search_match(true),
-        Fragment::new(after.clone(), foreground),
-    ]);
+    let chunks = hit.snippet.iter().map(|(text, matched)| Fragment::new(text.clone(), foreground).search_match(*matched));
+    let usage = ColoredCell::new(height).ipad(0., 0.).append_all(chunks);
     let name = hit.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let same_file = row > 0 && rows.get(row - 1).is_some_and(|previous| previous.path == hit.path);
     let file = ColoredCell::new(height).ipad(4., 0.).append_all([
@@ -555,10 +642,31 @@ pub(super) struct FindFiles {
     preview_editor: Option<(Arc<Document>, Entity<jolt_editor::Editor>)>,
     preview_usage: Option<(Arc<PathBuf>, Vec<(usize, usize)>)>,
     cancel: Arc<AtomicBool>,
+    /// The search in progress: what loads, how far it has got, and where it goes on.
+    pass: Pass,
+    search_state: SearchState,
+    scan: Option<(FileScan, Arc<Search>)>,
+    /// The spinning icons in the header and under the rows.
+    loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
+    loading_row_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     job: Option<gpui::Task<()>>,
     preview_job: Option<gpui::Task<()>>,
     /// The reading of the preview's change markers.
     preview_markers: Option<gpui::Task<()>>,
+}
+
+/// What a search is doing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Idle,
+    /// Waiting for the typing to stop.
+    Scheduled,
+    /// Looking for its first page.
+    First,
+    /// Looking for a further page.
+    More,
+    /// A page has come, and is being laid out.
+    Finished,
 }
 
 impl Drop for FindFiles {
@@ -690,6 +798,7 @@ impl FindFiles {
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
             // `transferFocus`: the table is not in the order (`ListFocusTraversalPolicy`), so the
             // focus goes to the default component, the first: the search field.
+            jolt_ui::table::TableEvent::ViewChanged => this.results_view_changed(cx),
             jolt_ui::table::TableEvent::Pressed => TextField::focus(&this.field, window, cx),
         })
         .detach();
@@ -732,6 +841,11 @@ impl FindFiles {
             preview_editor: None,
             preview_usage: None,
             cancel: Arc::default(),
+            pass: Pass::Idle,
+            search_state: Default::default(),
+            scan: None,
+            loading_icon: cx.new(|_| Default::default()),
+            loading_row_icon: cx.new(|_| Default::default()),
             job: None,
             preview_job: None,
             preview_markers: None,
@@ -744,59 +858,167 @@ impl FindFiles {
         panel
     }
 
+    /// `scheduleResultsUpdate`: a new search in 100 ms, the results so far staying until its first
+    /// ones.
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.job = None;
-        self.preview_job = None;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
-        self.set_hits(Arc::default(), cx);
-        self.preview = None;
-        self.status.clear();
-        // `resetUi`.
-        self.info.clear();
-        self.has_results = false;
+        self.pass = Pass::Scheduled;
         // `MySwitchStateToggleAction.setSelected`: no hint once the option has been used.
         self.suggest_regex &= !self.options.regex;
         cx.notify();
+        self.job = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+            this.update(cx, |this, cx| this.start_search(cx)).ok();
+        }));
+    }
+
+    /// `resetUi`, and the empty text (`showEmptyText`).
+    fn reset_ui(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
+        self.preview_job = None;
+        self.pass = Pass::Idle;
+        self.set_hits(Arc::default(), cx);
+        self.preview = None;
+        self.info.clear();
+        self.has_results = false;
+        self.status = status.into();
+        cx.notify();
+    }
+
+    /// `FindPopupResultsAutoloadHandler.start`.
+    fn start_search(&mut self, cx: &mut Context<Self>) {
+        self.search_state = SearchState::default();
+        self.set_loading_row(false, cx);
         // `FindPopupDirectoryChooser.validate`, before the text's own validation.
         let root = self.search_root(cx);
         self.directory.update(cx, |combo, cx| combo.set_error(root.is_none(), cx));
-        let Some(root) = root else {
-            self.status = DIRECTORY_NOT_FOUND.into();
-            return;
-        };
-        let query = self.field.read(cx).text().to_owned();
-        let search = match Search::new(&query, self.options) {
-            None => return,
-            Some(Err(e)) => {
-                self.status = e.lines().last().unwrap_or("Invalid regular expression").into();
-                return;
-            }
-            Some(Ok(s)) => s,
+        let Some(root) = root else { return self.reset_ui(DIRECTORY_NOT_FOUND, cx) };
+        let search = match Search::new(self.field.read(cx).text(), self.options) {
+            None => return self.reset_ui("", cx),
+            Some(Err(e)) => return self.reset_ui(e.lines().last().unwrap_or("Invalid regular expression"), cx),
+            Some(Ok(search)) => search,
         };
         self.status = "Searching…".into();
-        let files = self.searched_files(cx);
-        let buffers = self.buffers.clone();
-        let open = self.open.clone();
-        let mask = self.file_mask(cx);
-        let cancel = self.cancel.clone();
+        let (files, open, mask) = (self.searched_files(cx), self.open.clone(), self.file_mask(cx));
+        let scan = move || (FileScan::new(&root, &open, files, &mask), Arc::new(search));
+        self.run_pass(scan, false, cx);
+    }
+
+    /// `tryLoadMore`: the next page, unless one is loading or there is none.
+    fn try_load_more(&mut self, cx: &mut Context<Self>) {
+        if self.search_state.exhausted || self.pass != Pass::Idle || self.hits.is_empty() {
+            return;
+        }
+        let Some(scan) = self.scan.clone() else { return };
+        self.set_loading_row(true, cx);
+        self.run_pass(move || scan, true, cx);
+    }
+
+    /// `runPass`: a page of the search `scan` is at.
+    fn run_pass(&mut self, scan: impl FnOnce() -> (FileScan, Arc<Search>) + Send + 'static, load_more: bool, cx: &mut Context<Self>) {
+        self.pass = if load_more { Pass::More } else { Pass::First };
+        let (buffers, cancel, merge) = (self.buffers.clone(), self.cancel.clone(), !self.replace);
+        let shown = if load_more { self.hits.clone() } else { Arc::default() };
+        cx.notify();
         self.job = Some(cx.spawn(async move |this, cx| {
-            // FindPopupPanel.myPreviewUpdater coalesces document changes for 50ms.
-            cx.background_executor().timer(Duration::from_millis(50)).await;
-            let hits =
-                cx.background_spawn(async move { scan(&root, &buffers, &open, &search, files, &mask, MATCHES_LIMIT, &cancel) }).await;
+            let pass = async move {
+                let (mut scan, search) = scan();
+                let limit = SearchState::page_limit(load_more);
+                let (hits, count) = scan.page(&buffers, &search, limit, merge, &shown, &cancel);
+                ((scan, search), hits, count)
+            };
+            let (scan, hits, count) = cx.background_spawn(pass).await;
             this.update(cx, |this, cx| {
-                let files = hits.chunk_by(|a, b| a.path == b.path).count();
-                this.update_info_label(hits.len(), files, hits.len() == MATCHES_LIMIT);
-                // `onStop`: FindBundle `message.nothingFound` under the rows, if any, which shows
-                // once Replace has removed them all.
-                this.status = NOTHING_FOUND.into();
-                this.has_results = !hits.is_empty();
-                this.set_hits(Arc::new(hits), cx);
-                this.select(0, cx);
+                this.scan = Some(scan);
+                this.finish_pass(hits, count, load_more, cx);
             })
             .ok();
         }));
+    }
+
+    /// `handleIncomingRow` for a page's rows, then `onFinish`: a new search's replace the ones
+    /// before, a further page's go after them, which keep their places.
+    fn finish_pass(&mut self, mut hits: Vec<Hit>, count: usize, load_more: bool, cx: &mut Context<Self>) {
+        // `onStop`: FindBundle `message.nothingFound` under the rows, if any, which shows once
+        // Replace has removed them all.
+        self.status = NOTHING_FOUND.into();
+        self.pass = Pass::Idle;
+        for hit in &hits {
+            self.search_state.record_file(&hit.path);
+        }
+        if !load_more {
+            if hits.is_empty() {
+                return self.reset_ui(NOTHING_FOUND, cx);
+            }
+            self.search_state.first_result = hits.first().map(|hit| hit.path.clone());
+        } else {
+            // A row that is there already (`containsRowKey`): the page before ended within its
+            // line.
+            let last: std::collections::HashSet<_> =
+                if self.replace { Default::default() } else { self.hits.iter().map(|hit| (hit.path.clone(), hit.line)).collect() };
+            hits.retain(|hit| !last.contains(&(hit.path.clone(), hit.line)));
+        }
+        sort_rows(&mut hits, self.search_state.first_result.as_ref());
+        self.search_state.record_page(load_more, count, hits.len());
+        self.update_info_label(self.search_state.occurrences, self.search_state.file_count(), !self.search_state.exhausted);
+        if load_more {
+            let added = hits.len();
+            Arc::make_mut(&mut self.hits).extend(hits);
+            *self.rows.borrow_mut() = self.hits.clone();
+            self.table.update(cx, |table, cx| table.append_rows(added, cx));
+        } else {
+            self.has_results = true;
+            self.set_hits(Arc::new(hits), cx);
+            self.select(0, cx);
+        }
+        // Whether to load more is decided once the rows are laid out.
+        self.pass = Pass::Finished;
+        self.table.update(cx, |table, cx| table.report_view(cx));
+        cx.notify();
+    }
+
+    /// The rows were laid out or scrolled. After a page: another one while the rows don't fill the
+    /// view or it is at their end (`onFinish`). Else: another one near the end
+    /// (`installLoadMoreScrollListener`).
+    fn results_view_changed(&mut self, cx: &mut Context<Self>) {
+        let (view, rows) = self.table.read(cx).view(cx);
+        let viewport = f32::from(view.viewport);
+        if viewport <= 0. {
+            return;
+        }
+        // `isUserAtBottomWithValue`, by the scroll pane's height.
+        let left = f32::from(view.content - view.viewport - view.offset);
+        let at_bottom = left < ((viewport + RESULTS_BOTTOM) / 2.).trunc().max(50.);
+        if self.pass != Pass::Finished {
+            if at_bottom {
+                self.try_load_more(cx);
+            }
+            return;
+        }
+        self.pass = Pass::Idle;
+        let state = &self.search_state;
+        if !state.exhausted && !state.autoload_stalled && (rows <= viewport || at_bottom) {
+            self.try_load_more(cx);
+        } else {
+            self.set_loading_row(false, cx);
+        }
+    }
+
+    /// `myLoadMoreRow`: the spinning icon under the last row, 4 above and below it
+    /// (`FlowLayout`), in line with the rows' text.
+    fn set_loading_row(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let (inset, inner, _) = popup_selection(cx);
+        let icon = self.loading_row_icon.clone();
+        let footer: std::rc::Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement> = std::rc::Rc::new(move |_, _| {
+            div().size_full().pl(px(inset + inner)).pt(px(LOADING_ROW_GAP)).child(icon.clone()).into_any_element()
+        });
+        let footer = visible.then_some((LOADING_ICON + 2. * LOADING_ROW_GAP, footer));
+        self.table.update(cx, |table, cx| table.set_footer(footer, cx));
+    }
+
+    /// Whether the Replace buttons are off for a new search (`onSearchStarted`).
+    fn first_pass(&self) -> bool {
+        self.pass == Pass::First
     }
 
     /// `updateInfoLabel`: FindBundle `message.matches.in.files`, or `.incomplete` while more
@@ -980,7 +1202,7 @@ impl FindFiles {
         if self.selected_hits().any(|hit| hit.path != path) {
             return None;
         }
-        Some((path, self.selected_hits().map(|hit| (hit.start, hit.end)).collect()))
+        Some((path, self.selected_hits().flat_map(Hit::matches).collect()))
     }
 
     /// Whether the preview shows another document or other usages than the selected ones.
@@ -1077,6 +1299,10 @@ impl FindFiles {
                 // A usage whose text is gone has no place left: it finds nothing to replace.
                 let range = jolt_editor::apply_change(hit.start..hit.end, change).unwrap_or_default();
                 (hit.start, hit.end) = (range.start, range.end);
+                for (start, end) in &mut hit.merged {
+                    let range = jolt_editor::apply_change(*start..*end, change).unwrap_or_default();
+                    (*start, *end) = (range.start, range.end);
+                }
             }
             *self.rows.borrow_mut() = self.hits.clone();
         }
@@ -1098,12 +1324,26 @@ impl FindFiles {
                 self.preview_usage = Some((shown, usages));
             }
         }
+        self.restart_pass(cx);
         cx.notify();
+    }
+
+    /// A page being looked for has the places from before a document's change: it starts again.
+    fn restart_pass(&mut self, cx: &mut Context<Self>) {
+        match self.pass {
+            Pass::First => self.start_search(cx),
+            Pass::More => {
+                self.pass = Pass::Idle;
+                self.try_load_more(cx);
+            }
+            Pass::Idle | Pass::Scheduled | Pass::Finished => {}
+        }
     }
 
     /// The file's document was read again from disk.
     pub(super) fn document_reloaded(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.buffers).remove(path);
+        self.restart_pass(cx);
         if self.preview_usage.as_ref().is_some_and(|(shown, _)| **shown == path) {
             self.selection_changed(cx);
         }
@@ -1255,6 +1495,9 @@ impl FindFiles {
     /// (`tableModel.removeRow`) and the row at its index selected
     /// (`ScrollingUtil.ensureSelectionExists`), the popup left open.
     fn replace_selected(&mut self, cx: &mut Context<Self>) {
+        if self.first_pass() {
+            return;
+        }
         // `getMinSelectionIndex`.
         let Some(row) = self.selection.min() else { return };
         let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
@@ -1288,7 +1531,7 @@ impl FindFiles {
     /// `ReplaceInProjectManager.showReplaceAllConfirmDialog`; then every usage in the scope, found
     /// again without the popup's limit, is replaced and the popup closes.
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hits.is_empty() {
+        if self.hits.is_empty() || self.first_pass() {
             return;
         }
         let find = self.field.read(cx).text().to_owned();
@@ -1342,9 +1585,8 @@ impl FindFiles {
         self.job = Some(cx.spawn(async move |this, cx| {
             let search = Arc::new(search);
             let found = search.clone();
-            let hits = cx
-                .background_spawn(async move { scan(&root, &buffers, &open, &found, files, &mask, usize::MAX, &AtomicBool::new(false)) })
-                .await;
+            let hits =
+                cx.background_spawn(async move { scan(&root, &buffers, &open, &found, files, &mask, &AtomicBool::new(false)) }).await;
             this.update(cx, |this, cx| cx.emit(FindEvent::Replace(this.changes(&hits, &search, &replacement), true))).ok();
         }));
     }
@@ -1642,7 +1884,9 @@ const SCOPES_GAP: f32 = 26.;
 const RESULTS_BOTTOM: f32 = 4.;
 /// The bottom panel's gap before a button (`12 - insets.left - insets.right`, at least none).
 const BUTTON_GAP_LEFT: f32 = 12.;
-/// The header's hidden loading icon (`EmptyIcon.ICON_16`).
+/// `myLoadMoreRow`'s `FlowLayout` gap above and below its icon.
+const LOADING_ROW_GAP: f32 = 4.;
+/// The header's loading icon, empty while nothing loads (`EmptyIcon.ICON_16`).
 const LOADING_ICON: f32 = 16.;
 
 /// `JBUI.CurrentTheme.ComplexPopup` and `FindPopup`.
@@ -1758,7 +2002,8 @@ impl FindFiles {
                     .absolute()
                     .left(px(info_x + info_width + SMALL_GAP))
                     .top(px(((row_height - LOADING_ICON) / 2.).floor()))
-                    .size(px(LOADING_ICON)),
+                    .size(px(LOADING_ICON))
+                    .when(matches!(self.pass, Pass::First | Pass::More), |icon| icon.child(self.loading_icon.clone())),
             )
             .child(held(div()).absolute().left(px(check_x)).top(px(baseline - jolt_ui::checkbox::BASELINE as f32)).child(
                 CheckBox::new("find-mask", "File mask:", self.mask_on).on_toggle(move |on, window, cx| mask_toggle(&on, window, cx)),
@@ -2062,7 +2307,7 @@ impl Render for FindFiles {
         let fg = theme.color_or("Label.foreground", 0xD1D3D9);
         let field = self.text_area(0, selected, (selected_hovered, selected_pressed), fg, cx);
         let replace_field = self.replace.then(|| self.text_area(1, selected, (selected_hovered, selected_pressed), fg, cx));
-        let has_hits = !self.hits.is_empty();
+        let has_hits = !self.hits.is_empty() && !self.first_pass();
         // `getValidationInfo`: something to search for, a regular expression that reads as one.
         let valid = matches!(Search::new(self.field.read(cx).text(), self.options), Some(Ok(_)));
         // A focused button that gets disabled gives the focus to the next component in the
@@ -2177,10 +2422,10 @@ impl Render for FindFiles {
                 // `myReplaceSelectedButton`, the root pane's default button in the replace state.
                 d.child(div().w(px(gap))).child(held(div()).child(replace_all)).child(div().w(px(gap))).child(
                     held(div()).child(
-                        Button::new("replace-one", replace_selected_text(self.selection.len()))
+                        Button::new("replace-one", replace_selected_text(if has_hits { self.selection.len() } else { 0 }))
                             .focus_handle(self.replace_button.clone())
                             .default_button(true)
-                            .enabled(!self.selection.is_empty())
+                            .enabled(has_hits && !self.selection.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.replace_selected(cx))),
                     ),
                 )
@@ -2223,16 +2468,17 @@ mod tests {
     #[test]
     fn usage_text_skips_indent_and_cuts_long_lines_around_the_match() {
         let doc = Document::from_text("    let x = 1;");
-        assert_eq!(snippet(&doc, 0, 8, 9), ["let ", "x", " = 1;"].map(String::from));
+        let chunks = |doc: &Document, matches: &[(usize, usize)]| snippet(doc, 0, matches);
+        let marked = |chunks: &[(&str, bool)]| chunks.iter().map(|(text, matched)| (text.to_string(), *matched)).collect::<Vec<_>>();
+        assert_eq!(chunks(&doc, &[(8, 9)]), marked(&[("let ", false), ("x", true), (" = 1;", false)]));
+        // Two matches of a line in one row.
+        assert_eq!(chunks(&doc, &[(4, 7), (12, 13)]), marked(&[("let", true), (" x = ", false), ("1", true), (";", false)]));
         // Over 200 characters: 40 before the match and 100 after, widened to whole words at both
         // ends when the match starts and ends with identifier characters.
         let line = format!("{}needle{}", "word ".repeat(50), " tail".repeat(40));
         let doc = Document::from_text(&line);
-        let [before, matched, after] = snippet(&doc, 0, 250, 256);
-        assert_eq!(matched, "needle");
-        assert_eq!(before, &line[210..250]);
         // 100 after ends inside "tail", so the word's last letter is taken too.
-        assert_eq!(after, &line[256..357]);
+        assert_eq!(chunks(&doc, &[(250, 256)]), marked(&[(&line[210..250], false), ("needle", true), (&line[256..357], false)]));
     }
     #[test]
     fn a_directory_is_searched_with_or_without_its_subdirectories() {
@@ -2245,7 +2491,7 @@ mod tests {
         // An open file below the folder counts only when its subdirectories do.
         let open = [root.join("inner/deep.txt")];
         let found = |files| -> Vec<PathBuf> {
-            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", MATCHES_LIMIT, &AtomicBool::new(false));
+            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", &AtomicBool::new(false));
             hits.iter().map(|hit| hit.path.strip_prefix(&root).unwrap().to_path_buf()).collect()
         };
         assert_eq!(found(Files::Directory), [PathBuf::from("top.txt")]);
@@ -2282,7 +2528,7 @@ mod tests {
         let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
         let found = |name: &str| {
             let files = scopes.iter().find(|scope| scope.name.starts_with(name)).unwrap().files.clone();
-            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", MATCHES_LIMIT, &AtomicBool::new(false));
+            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", &AtomicBool::new(false));
             let mut lines: Vec<_> =
                 hits.iter().map(|hit| format!("{}:{}", hit.path.strip_prefix(&root).unwrap().display(), hit.line + 1)).collect();
             lines.sort();
@@ -2316,10 +2562,34 @@ mod tests {
         ]);
         let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
         let open: Vec<PathBuf> = buffers.keys().cloned().collect();
-        let hits = scan(root, &buffers, &open, &search, Files::Directory, "*.txt", MATCHES_LIMIT, &AtomicBool::new(false));
+        let hits = scan(root, &buffers, &open, &search, Files::Directory, "*.txt", &AtomicBool::new(false));
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
-        assert_eq!(hits[0].snippet, ["é ", "apple", ""]);
-        assert!(scan(root, &buffers, &open, &search, Files::Directory, "", MATCHES_LIMIT, &AtomicBool::new(true)).is_empty());
+        assert_eq!(hits[0].snippet, [("é ".to_owned(), false), ("apple".to_owned(), true)]);
+        assert!(scan(root, &buffers, &open, &search, Files::Directory, "", &AtomicBool::new(true)).is_empty());
+    }
+    #[test]
+    fn pages_go_on_where_the_last_ended() {
+        let root = std::path::Path::new("/sample");
+        let files = |text: &str| Buffers::from([(root.join("a.txt"), Arc::new(Document::from_text(text)))]);
+        let search = Search::new("x", SearchOptions::default()).unwrap().unwrap();
+        let go = AtomicBool::new(false);
+        let open = [root.join("a.txt")];
+        let buffers = files("x x\nx\nx x x\nx");
+        let starts = |hits: &[Hit]| hits.iter().map(|hit| hit.matches().map(|(start, _)| start).collect::<Vec<_>>()).collect::<Vec<_>>();
+        // A line's matches share a row, but count one by one.
+        let mut scan = FileScan::new(root, &open, Files::Directory, "");
+        let (first, count) = scan.page(&buffers, &search, 4, true, &[], &go);
+        assert_eq!((starts(&first), count), (vec![vec![0, 2], vec![4], vec![6]], 4));
+        let (second, count) = scan.page(&buffers, &search, 4, true, &first, &go);
+        assert_eq!((starts(&second), count), (vec![vec![8, 10], vec![12]], 3));
+        assert_eq!(scan.page(&buffers, &search, 4, true, &first, &go).1, 0);
+        // The first line's matches replaced meanwhile: the rest follow, none twice or left out.
+        let mut scan = FileScan::new(root, &open, Files::Directory, "");
+        let (mut first, _) = scan.page(&buffers, &search, 3, false, &[], &go);
+        assert_eq!(starts(&first), [[0], [2], [4]]);
+        first.drain(..2);
+        let (rest, _) = scan.page(&files("- -\nx\nx x x\nx"), &search, 9, false, &first, &go);
+        assert_eq!(starts(&rest), [[6], [8], [10], [12]]);
     }
 }

@@ -30,6 +30,7 @@ use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
 
+type Footer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type EmptyLines = Rc<dyn Fn(&App) -> Vec<crate::status_text::StatusLine>>;
 
 actions!(table, [SelectPreviousRow, SelectNextRow, SelectNextRowCell]);
@@ -82,6 +83,9 @@ pub enum TableEvent {
     /// A press on a table that isn't focusable, for a listener that passes the focus on
     /// (`transferFocus`).
     Pressed,
+    /// The rows were scrolled, or their number or the view's size changed (an `AdjustmentListener`
+    /// on the scroll bar); or they have been laid out after [`Table::report_view`].
+    ViewChanged,
 }
 
 /// A cell, from its row, its column and its state: the renderer reads what the cell shows and
@@ -127,6 +131,10 @@ pub struct Table {
     /// The header's: a column name cut off at its column's edge, keyed by the column.
     header_expandable: crate::expandable_items::ExpandableItemsHandler<usize>,
     look: TableLook,
+    /// A component under the last row that scrolls with the rows (the table and it in one panel,
+    /// `BorderLayout.SOUTH`), and its height.
+    footer: Option<(f32, Footer)>,
+    report_view: bool,
 }
 
 /// How a table is set up beyond the default `JBTable`: no header (`setShowColumns(false)`), a
@@ -219,6 +227,8 @@ impl Table {
             expandable_seen: (None, None, 0),
             header_expandable: Default::default(),
             look: TableLook::default(),
+            footer: None,
+            report_view: false,
         }
     }
 
@@ -364,6 +374,28 @@ impl Table {
         }
         self.selection.reset();
         cx.notify();
+    }
+
+    /// Rows were added after the last (`fireTableRowsInserted`): the selection stays.
+    pub fn append_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
+        self.row_count += rows;
+        cx.notify();
+    }
+
+    pub fn set_footer(&mut self, footer: Option<(f32, Footer)>, cx: &mut Context<Self>) {
+        self.footer = footer;
+        cx.notify();
+    }
+
+    /// Emits [`TableEvent::ViewChanged`] once the rows have been laid out.
+    pub fn report_view(&mut self, cx: &mut Context<Self>) {
+        self.report_view = true;
+        cx.notify();
+    }
+
+    /// The rows' scroll model, and their height.
+    pub fn view(&self, cx: &App) -> (ScrollRange, f32) {
+        (self.scrollbar.read(cx).range().get(), self.row_count as f32 * self.effective_height(cx))
     }
 
     pub fn set_columns(&mut self, columns: Vec<TableColumn>, cx: &mut Context<Self>) {
@@ -818,7 +850,6 @@ impl Table {
         let focused = (self.look.always_focused && window.is_window_active()) || self.focus_handle.contains_focused(window, cx);
         let widths = self.column_widths(size.width);
         let header = self.look.header.then(|| self.render_header(&widths, cx));
-        let theme = cx.theme();
         let range = self.scrollbar.read(cx).range();
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
@@ -832,6 +863,17 @@ impl Table {
             crate::status_text::status_lines(lines, rows, self.look.empty_text_above_center, window, cx)
         });
         let row_widths = widths.clone();
+        let footer_height = self.footer.as_ref().map_or(0., |(height, _)| *height);
+        let footer = self.footer.clone().map(|(height, footer)| {
+            // Rows that don't fill the view leave it at the view's bottom.
+            let viewport = size.height - self.shown_header_height(cx);
+            let offset = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
+            let top = (self.row_count as f32 * self.effective_height(cx)).max(viewport - height) + offset;
+            div().absolute().left_0().top(px(top)).w_full().h(px(height)).child(footer(window, cx))
+        });
+        let report = self.report_view;
+        let this = cx.weak_entity();
+        let theme = cx.theme();
         div()
             .id("table")
             .relative()
@@ -862,6 +904,7 @@ impl Table {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(
                         uniform_list(
                             "table-rows",
@@ -872,15 +915,24 @@ impl Table {
                         )
                         .track_scroll(&self.scroll_handle)
                         .mr(bar_room)
+                        .pb(px(footer_height))
                         .size_full(),
                     )
                     .child(
                         canvas(
                             |_, _, _| {},
-                            move |bounds, _, _, _| {
+                            move |bounds, _, _, cx| {
                                 let base = handle.0.borrow().base_handle.clone();
                                 let viewport = bounds.size.height;
-                                range.set(ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y });
+                                let shown = ScrollRange { content: viewport + base.max_offset().y, viewport, offset: -base.offset().y };
+                                if range.replace(shown) != shown || report {
+                                    cx.defer(move |cx| {
+                                        _ = this.update(cx, |this, cx| {
+                                            this.report_view = false;
+                                            cx.emit(TableEvent::ViewChanged);
+                                        });
+                                    });
+                                }
                             },
                         )
                         .absolute()
@@ -888,6 +940,7 @@ impl Table {
                         .left_0()
                         .size_full(),
                     )
+                    .children(footer)
                     .children(status)
                     .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)),
             )

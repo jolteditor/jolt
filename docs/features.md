@@ -580,6 +580,9 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Replace changes files without opening them (`FileDocumentManager`'s documents,
     `editor_area/documents.rs`): they stay unsaved until the next save, a change on disk
     meanwhile asks as for a tab, and a tab opened later has the change and its undo.
+  - Results load a page at a time: 100 matches, then 50 more near the list's end, with "+" counts,
+    a loading row and a spinning icon in the header.
+  - Matches on one line share a row, all marked there and in the preview. Replace gives each a row.
   - Several results at once (`MULTIPLE_INTERVAL_SELECTION`): Cmd/Ctrl and Shift clicks, and drags.
     The preview highlights all of one file's, or says Several files selected; Replace takes them all.
   - Enter or a double click opens the selected usages (`navigateToSelectedUsage`): the last one,
@@ -632,6 +635,10 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
     three; opening three from three files; opening one.
   - The arrows, page keys and Find Next/Previous: the row and the scroll after each. The other
     shortcuts in Jolt only.
+  - Loading more: the counts, rows and scroll at each step down 480 matches; 300 matches on one
+    line; the old rows and the spinning icon while searching; the loading row's icon. Replace's
+    separate rows and replacing before the next page in Jolt only. Not checked: a document changing
+    while a page loads.
 - **Differs:**
   - Project Files leaves out git-ignored files, as In Project does. IntelliJ leaves out only
     excluded folders.
@@ -641,10 +648,12 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - A usage's indent is always left out. IntelliJ shows it in files it has no lexer for.
   - Opening several usages of one open file: Jolt ends on the first, highlighted, as the source
     reads. IntelliJ was seen to end on the last, with no highlight; why isn't known.
+  - Files are searched by path. IntelliJ goes through them in parallel, in an order that varies.
+  - Each page goes on where the last ended. IntelliJ searches from the start again.
   - Opening several files: Jolt adds the tabs in the order opened, IntelliJ was seen to add them in
     the list's order.
 - **Missing:**
-  - The load-more row and the results' cap message.
+  - Results showing as they are found: they come a page at a time.
   - The results' context menu (`FindInFiles.Results.ContextMenu`), and scrolling by a drag past the
     list's edge.
   - The file column's unique paths for files of the same name (`UniqueVFilePathBuilder`).

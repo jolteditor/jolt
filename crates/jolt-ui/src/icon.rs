@@ -48,6 +48,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
     let palette: Vec<_> = theme.icon_palette().to_vec();
     let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette().clone());
     let gray_filter = theme.gray_filter();
+    let spinning = crate::spinning_icon::frame_svg(path, theme);
 
     let cache = cx.default_global::<IconCache>();
     if cache.generation != generation {
@@ -61,6 +62,7 @@ fn render_icon(path: &SharedString, size: Pixels, style: Style, window: &Window,
 
     let svg = match style.stroke {
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
+        None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
         // Check boxes take the theme's palette by element id; other icons by color.
         None => jolt_icons::load(path, dark).map(|svg| match &checkbox_palette {
             Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),

@@ -909,3 +909,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   keeps the focus but may be covered entirely.
 - **Jolt** does the same.
 - **Fork:** bring the alert back to the front.
+
+### A line split between two pages of results loses marks
+
+- **IntelliJ:** Find in Files' rows never change once shown (`FindPopupResultsAutoloadHandler`'s frozen
+  rows). When a page ends within a line, that line's later matches are counted but not marked, in
+  the row or in the preview.
+- **Jolt** does the same (`FindFiles::finish_pass`).
+- **Fork:** end a page at the end of a line, or add the later matches to the row.

@@ -54,6 +54,7 @@ pub mod segmented_button;
 pub mod size_aware;
 pub use size_aware::size_aware;
 pub mod speed_search;
+pub mod spinning_icon;
 pub mod splitter;
 pub mod status_text;
 pub mod strings;
