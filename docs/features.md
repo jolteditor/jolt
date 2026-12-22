@@ -630,6 +630,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The project's configuration files (`.idea`, `*.iml`) are found by name in All Places only, and
     never by their text.
   - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
+  - Resizing by its edges and moving by its header. The size and place are kept per project and
+    screen; without a pattern the popup stays compact, at the kept width.
   - Toggles (the editor's soft wraps, whitespaces, line numbers..., the Project view's options) have
     their menu path before their name and a switch at the right. Choosing one flips it and keeps the
     popup open. They act on the window under the popup.
@@ -666,7 +668,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - Toggles Jolt doesn't run yet are listed as disabled, their switch always off.
   - Settings options, intentions, action groups and recent actions; action texts that change with
     the state.
-  - `/` commands, resizing the popup and keeping its size and place, hints for cut-off rows.
+  - `/` commands, hints for cut-off rows.
+  - Making the popup shorter doesn't scroll the preview to keep its caret line in view.
   - Scopes: those Find in Files lacks too.
   - Files and actions come in one page.
 - **Checked** (against the reference build): the header, field, rows, info row and empty texts on
@@ -676,7 +679,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   shadow on screen (dark). The Keyboard Shortcut dialog, dark and light: empty, set, two strokes,
   conflicts, resized, at its smallest; its menu on screen (dark), its tooltip's size and place, and the
   warning. Toggles' rows, dark and light: on and off, selected and not (the switch's curves differ
-  only in smoothing).
+  only in smoothing). Its sizes while resized, compact and expanded, and its least size; enlarged, dark.
 - **Differs:**
   - Actions of equal weight are in alphabetical order; IntelliJ's are in the order they arrive.
   - Turning to All Places clears the old results at once; IntelliJ keeps them until that search
@@ -684,7 +687,8 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
   - The file icons, as elsewhere.
   - Open in Find Window shows the results as they come; IntelliJ shows a progress dialog first. The
     tab's title names Jolt's sources only (IntelliJ adds "Non-indexable files", "Recent Files"...).
-- **Not checked:** dragging the popup by its header with a real mouse, the light theme and the
+- **Not checked:** dragging the popup by its header or edges with a real mouse, a place kept from
+  another screen, the light theme and the
   history list against the reference, tooltips' texts and places.
 
 #### Go to Line

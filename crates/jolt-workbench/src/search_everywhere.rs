@@ -56,6 +56,7 @@ use jolt_ui::status_text::StatusLine;
 use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
+use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 
 use crate::editor_area::EditorArea;
@@ -78,6 +79,10 @@ const RESULTS_MINIMUM_HEIGHT: f32 = 5.;
 
 /// `search.everywhere.new.minimum.width`.
 const MIN_WIDTH: f32 = 700.;
+/// `getMinimumSize`: how much taller than the compact popup the expanded one is at least.
+const MIN_RESULTS_HEIGHT: f32 = 100.;
+/// `SeFrontendService.POPUP_LOCATION_SETTINGS_KEY`.
+const POPUP_LOCATION_KEY: &str = "search.everywhere.popup";
 /// `TabbedPane.tabHeight` (the Islands themes' 40), `BigPopup.tabInsets` (12 at each side),
 /// `TabbedPane.tabContentMinWidth` (`IslandsUICustomization.calculateTabWidth`) and
 /// `HeaderTabbedPaneUI.getTabLabelShiftY`.
@@ -237,6 +242,13 @@ pub(crate) enum Place {
     Line(usize, usize),
 }
 
+/// The popup as it was last sized.
+struct Shown {
+    /// `isCompactViewMode`.
+    compact: bool,
+    size: gpui::Size<f32>,
+}
+
 pub(crate) type OnChoice = Rc<dyn Fn(Choice, &mut App)>;
 
 /// A tab's filter: the scope it searches ("Include non-project items" and "Include disabled
@@ -312,6 +324,14 @@ pub(crate) struct SearchEverywhere {
     window: Option<gpui::AnyWindowHandle>,
     closed: bool,
     on_choice: OnChoice,
+    /// The project's window, which the popup is over.
+    frame: gpui::AnyWindowHandle,
+    mouse: Entity<WindowMouse>,
+    /// `popupExtendedSize`: the size the popup has expanded, once the user has resized one.
+    extended_size: Option<gpui::Size<f32>>,
+    shown: Option<Shown>,
+    /// The width the header's tabs and buttons need.
+    header_width: Rc<std::cell::Cell<f32>>,
     _keys: gpui::Subscription,
 }
 
@@ -334,6 +354,8 @@ impl SearchEverywhere {
         model: FindModel,
         area: WeakEntity<EditorArea>,
         on_choice: OnChoice,
+        frame: gpui::AnyWindowHandle,
+        extended_size: Option<gpui::Size<f32>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let tabs = tabs();
@@ -425,6 +447,11 @@ impl SearchEverywhere {
             popup: ContextMenu::default(),
             scope_bounds: Rc::default(),
             window: None,
+            frame,
+            mouse: cx.new(|_| WindowMouse::default()),
+            extended_size,
+            shown: None,
+            header_width: Default::default(),
             closed: false,
             on_choice,
             _keys: keys,
@@ -730,7 +757,70 @@ impl SearchEverywhere {
         let query = self.query(cx);
         history::save(self.source.root(), &query, self.tab_id(), cx);
         self.choose(Choice::Options(self.model.clone()), cx);
+        self.store_place(window, cx);
         window.remove_window();
+    }
+
+    /// `AbstractPopup.cancel` and the popup's disposer: remembers where the popup is, and its size
+    /// expanded, if it has been that or was resized.
+    fn store_place(&self, window: &Window, cx: &mut Context<Self>) {
+        let bounds = window.bounds();
+        let size = if self.expanded(cx) { bounds.size } else { self.extended_size.map(|size| size.map(px)).unwrap_or_default() };
+        let place = gpui::Bounds::new(bounds.origin, size);
+        let Some(display) = window.display(cx).or_else(|| cx.primary_display()) else { return };
+        let (root, frame) = (self.source.root().to_owned(), self.frame);
+        cx.defer(move |cx| {
+            frame
+                .update(cx, |_, frame, cx| {
+                    jolt_settings::window_state::store_bounds(&root, POPUP_LOCATION_KEY, place, display.as_ref(), frame, cx);
+                })
+                .ok();
+        });
+    }
+
+    /// `getMinimumSize`.
+    fn minimum_size(compact: bool, cx: &App) -> gpui::Size<f32> {
+        let height = Self::compact_size(cx).height;
+        gpui::size(MIN_WIDTH, if compact { height } else { height + MIN_RESULTS_HEIGHT })
+    }
+
+    /// `calcPreferredSize`: the size the user gave the popup, else its most.
+    fn preferred_size(&self, compact: bool, cx: &App) -> gpui::Size<f32> {
+        let height = if compact {
+            Self::compact_size(cx).height
+        } else {
+            self.extended_size.map_or_else(|| f32::from(jolt_ui::current_theme::big_popup_max_list_height()), |size| size.height)
+        };
+        gpui::size(self.extended_size.map_or_else(|| self.header_width.get().max(MIN_WIDTH), |size| size.width), height)
+    }
+
+    /// `updateViewMode` and `updatePopupWidthIfNecessary`: resizes the popup as it expands or
+    /// shrinks back, and for a header that needs more room.
+    fn update_size(&mut self, window: &mut Window, cx: &App) {
+        let compact = !self.expanded(cx);
+        let narrow = self.extended_size.is_none() && f32::from(window.viewport_size().width) < self.header_width.get();
+        if self.shown.as_ref().is_some_and(|shown| shown.compact == compact) && !narrow {
+            return;
+        }
+        let size = self.preferred_size(compact, cx).max(&Self::minimum_size(compact, cx));
+        self.shown = Some(Shown { compact, size });
+        if window.viewport_size().map(f32::from) != size {
+            window.resize(size.map(px));
+        }
+    }
+
+    /// The popup's resize listener (`createPopup`): the user's size is kept, but a compact popup's
+    /// height isn't.
+    fn bounds_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let size = window.viewport_size().map(f32::from);
+        let Some(shown) = &mut self.shown else { return };
+        if (shown.size.width - size.width).abs() < 1. && (shown.size.height - size.height).abs() < 1. {
+            return;
+        }
+        shown.size = size;
+        let height = if shown.compact { self.preferred_size(false, cx).height } else { size.height };
+        self.extended_size = Some(gpui::size(size.width, height));
+        cx.notify();
     }
 
     /// `elementsSelected`: opens the selected results; with Shift, or as the info row's link does,
@@ -1333,8 +1423,10 @@ impl SearchEverywhere {
         button(find, None);
         let toolbar_width = f32::from(toolbar.left) + width + f32::from(toolbar.right);
         let toolbar_height = f32::from(toolbar.top) + button_height + f32::from(toolbar.bottom);
-        let toolbar_x = (MIN_WIDTH - f32::from(insets.right) - toolbar_width).max(x);
+        self.header_width.set((x + toolbar_width + f32::from(insets.right)).ceil());
+        let toolbar_x = (f32::from(window.viewport_size().width) - f32::from(insets.right) - toolbar_width).max(x);
         let toolbar_y = f32::from(insets.top) + ((tab_height - toolbar_height) / 2.).floor();
+        let mouse = self.mouse.clone();
         div()
             .relative()
             .flex_none()
@@ -1345,9 +1437,9 @@ impl SearchEverywhere {
             // `CustomFrameDecorations.separatorForeground`: `JBUI.CurrentTheme.Separator.color`.
             .border_color(border)
             // `WindowMoveListener` on the header.
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 window.prevent_default();
-                window.start_window_move();
+                mouse.update(cx, |mouse, cx| mouse.press_to_move(event, window, cx));
             })
             .children(tabs)
             .child(
@@ -1533,7 +1625,7 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
         move |row, _, state, window, cx| {
             let results = results.borrow();
             match results.rows.get(row) {
-                Some(row) => rows::painter(row, state.selected, &results.query, &root, MIN_WIDTH, window, cx),
+                Some(row) => rows::painter(row, state.selected, &results.query, &root, f32::from(window.viewport_size().width), window, cx),
                 None => jolt_ui::tree::paint_nothing(),
             }
         },
@@ -1580,16 +1672,15 @@ impl Render for SearchEverywhere {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.render_header(window, cx);
         let field = self.render_field(window, cx);
-        // `updateViewMode`: the results show with a pattern, the popup as tall as the list's most
-        // (`BigPopup.maxListHeight`); without one it shrinks back to the header and the field.
+        // `updateViewMode`: the results show with a pattern; without one the popup shrinks back to
+        // the header and the field.
+        self.update_size(window, cx);
         let expanded = self.expanded(cx);
-        let height = if expanded { f32::from(jolt_ui::current_theme::big_popup_max_list_height()) } else { Self::compact_size(cx).height };
-        if (f32::from(window.bounds().size.height) - height).abs() > 0.5 {
-            window.resize(gpui::size(px(MIN_WIDTH), px(height)));
-        }
+        let minimum = Self::minimum_size(!expanded, cx);
         let results = expanded.then(|| self.render_results(cx));
         let theme = cx.theme();
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1607,11 +1698,27 @@ impl Render for SearchEverywhere {
             .child(header)
             .child(field)
             .when_some(results, |popup, results| popup.child(results))
+            .child(resize_zones(&self.mouse, minimum))
     }
 }
 
+/// `calcPopupPositionAndShow` without a saved place: centered across the frame, its middle a
+/// quarter of the way down, or higher for the expanded popup to fit the screen.
+fn first_place(frame: gpui::Bounds<f32>, size: gpui::Size<f32>, expanded: f32, screen: Option<gpui::Bounds<f32>>) -> gpui::Point<f32> {
+    let x = (frame.size.width as i32 - size.width as i32) / 2;
+    let y = frame.size.height as i32 / 4 - size.height as i32 / 2;
+    let mut origin = frame.origin + gpui::point(x as f32, y as f32);
+    if let Some(screen) = screen {
+        let shift = origin.y + expanded - screen.bottom();
+        if shift > 0. {
+            origin.y = (origin.y - shift).max(screen.top());
+        }
+    }
+    origin
+}
+
 /// Shows Search Everywhere on `tab` over `window` (`SeFrontendService.calcPositionAndShow`):
-/// centered across the window, its middle a quarter of the way down. `initial` is the text it
+/// where it was last, else centered across the window, its middle a quarter of the way down. `initial` is the text it
 /// searches for, else the tab's last.
 pub(crate) fn show(
     tab: &str,
@@ -1623,20 +1730,32 @@ pub(crate) fn show(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, model, area, on_choice, cx));
-    let size = SearchEverywhere::compact_size(cx);
-    let frame = window.bounds();
-    let (frame_width, frame_height) = (f32::from(frame.size.width) as i32, f32::from(frame.size.height) as i32);
-    let x = (frame_width - size.width as i32) / 2;
-    let y = frame_height / 4 - size.height as i32 / 2;
-    let origin = frame.origin + gpui::point(px(x as f32), px(y as f32));
+    let saved = jolt_settings::window_state::restore(source.root(), POPUP_LOCATION_KEY, window, cx);
+    let extended = saved.as_ref().map(|(_, bounds)| bounds.size.map(f32::from)).filter(|size| size.width > 0.);
+    let frame_handle = window.window_handle();
+    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, model, area, on_choice, frame_handle, extended, cx));
+    let minimum = SearchEverywhere::minimum_size(true, cx);
+    let size = content.read(cx).preferred_size(true, cx).max(&minimum);
+    let frame_display = window.display(cx).or_else(|| cx.primary_display());
+    let (display_id, origin) = match saved {
+        Some((display, bounds)) => (Some(display), bounds.origin),
+        None => {
+            let screen = frame_display.as_ref().map(|display| display.visible_bounds().map(f32::from));
+            let expanded = content.read(cx).preferred_size(false, cx).height;
+            let origin = first_place(window.bounds().map(f32::from), size, expanded, screen).map(px);
+            (frame_display.map(|display| display.id()), origin)
+        }
+    };
     let options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, size.map(px)))),
+        display_id,
         titlebar: None,
         focus: true,
         kind: gpui::WindowKind::PopUp,
         is_movable: false,
-        is_resizable: false,
+        // The window manager resizes it on Linux (`window_mouse`).
+        is_resizable: cfg!(target_os = "linux"),
+        window_min_size: Some(minimum.map(px)),
         is_minimizable: false,
         window_background: gpui::WindowBackgroundAppearance::Transparent,
         ..Default::default()
@@ -1649,6 +1768,7 @@ pub(crate) fn show(
         root.update(cx, |this, cx| {
             let own = window.window_handle();
             this.window = Some(own);
+            cx.observe_window_bounds(window, |this, window, cx| this.bounds_changed(window, cx)).detach();
             cx.subscribe_in(&this.table, window, |this, _, event, window, cx| match event {
                 TableEvent::SelectionChanged(_) => {
                     this.selection_changed(cx);
@@ -1705,4 +1825,19 @@ fn ide_message_with(key: &str, args: &[&str], cx: &App) -> String {
 
 fn find_message(key: &str, cx: &App) -> String {
     message("messages.FindBundle", key, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_place_leaves_room_to_expand() {
+        let area = |x, y, width, height| gpui::Bounds::new(gpui::point(x, y), gpui::size(width, height));
+        let screen = Some(area(0., 30., 1800., 1100.));
+        let place = |frame| first_place(frame, gpui::size(700., 87.), 600., screen);
+        assert_eq!(place(area(200., 66., 1400., 1000.)), gpui::point(550., 273.));
+        // Its bottom would be 147 below the screen's.
+        assert_eq!(place(area(200., 470., 1400., 1000.)), gpui::point(550., 530.));
+    }
 }

@@ -58,11 +58,18 @@ pub fn restore(root: &Path, key: &str, frame: &Window, cx: &App) -> Option<(Disp
 
 /// Remembers `window` as the window `key` of the project at `root`, whose frame is `frame`.
 pub fn store(root: &Path, key: &str, window: &Window, frame: &Window, cx: &App) {
+    let Some(display) = display_of(window, cx) else { return };
+    store_bounds(root, key, window.bounds(), display.as_ref(), frame, cx);
+}
+
+/// Remembers `bounds` on `display` as those of the window `key`, as [`store`] does. A window whose
+/// own size isn't to be kept (`putSize` with none) has an empty one, and comes back with that.
+pub fn store_bounds(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, frame: &Window, cx: &App) {
     let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
-    let (Some(display), Some(own)) = (display_of(window, cx), display_of(frame, cx)) else { return };
-    let (screen, own) = (Screen::new(display.as_ref()), Screen::new(own.as_ref()));
+    let Some(own) = display_of(frame, cx) else { return };
+    let (screen, own) = (Screen::new(display), Screen::new(own.as_ref()));
     let state = json!({
-        "bounds": save_area(window.bounds().map(f32::from)),
+        "bounds": save_area(bounds.map(f32::from)),
         "display": screen.id,
         "screen": save_area(screen.visible),
         "timestamp": now(),
@@ -155,6 +162,10 @@ fn move_and_scale(area: Area, from: Area, to: Area) -> Option<Area> {
     }
     let (kw, kh) = (to.size.width / from.size.width, to.size.height / from.size.height);
     let fit = |start: f32, length: f32, low: f32, room: f32| {
+        // A location alone goes to the middle of a screen it isn't on (`CachedState.get`).
+        if area.size == Default::default() {
+            return (if (low..low + room).contains(&start) { start } else { low + room / 2. }.round(), 0.);
+        }
         let start = start.min(low + room - length).max(low);
         (start.round(), length.min(low + room - start).round())
     };
@@ -191,6 +202,10 @@ mod tests {
         assert_eq!(find(&states, "w", &both, &small, 1), Some((place, "large".into())));
         // Without the large one: moved and scaled to the frame's.
         assert_eq!(find(&states, "w", &both[..1], &small, 1), Some((area(250., 230., 200., 150.), "small".into())));
+        // A location alone.
+        let mut unsized_states = json!({});
+        unsized_states["w"] = state(area(500., 430., 0., 0.), &large, 0);
+        assert_eq!(find(&unsized_states, "w", &both[..1], &small, 1), Some((area(250., 230., 0., 0.), "small".into())));
         // Too old.
         assert_eq!(find(&states, "w", &both, &small, KEPT.as_secs()), None);
         // Off the screen: only the scaled one, moved to fit.
