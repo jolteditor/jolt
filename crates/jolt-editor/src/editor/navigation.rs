@@ -37,8 +37,8 @@ pub(super) struct Navigation {
     link: Option<Link>,
     /// The link being looked for.
     pending: Option<(&'static str, usize, Task<()>)>,
-    /// The keys that were down when the mouse button was pressed over text.
-    pressed: Option<Modifiers>,
+    /// The button pressed over text, and the keys that were down.
+    pressed: Option<(Modifiers, MouseButton)>,
     /// Whether the action performed last was so while a hint showed.
     over_hint: bool,
 }
@@ -50,11 +50,11 @@ struct Link {
 }
 
 /// `getCtrlMouseAction`: the one action that a click with these keys performs, if it leads somewhere.
-fn action_of(modifiers: Modifiers, cx: &App) -> Option<&'static str> {
-    if !modifiers.modified() {
+fn action_of(modifiers: Modifiers, button: MouseButton, cx: &App) -> Option<&'static str> {
+    if button == MouseButton::Left && !modifiers.modified() {
         return None;
     }
-    let clicked = ActionClicks::actions(modifiers, MouseButton::Left, 1, cx);
+    let clicked = ActionClicks::actions(modifiers, button, 1, cx);
     let mut actions = NAVIGATION.into_iter().filter(|action| clicked.iter().any(|clicked| clicked == action));
     actions.next().filter(|_| actions.next().is_none())
 }
@@ -81,7 +81,7 @@ impl Editor {
         if event.pressed_button.is_some() || self.navigation.provider.is_none() {
             return;
         }
-        let action = action_of(event.modifiers, cx);
+        let action = action_of(event.modifiers, MouseButton::Left, cx);
         let Some((action, offset)) = action.zip(self.offset_under(event.position, window, cx)) else { return self.close_link(cx) };
         self.look_for_link(action, offset, cx);
     }
@@ -89,7 +89,7 @@ impl Editor {
     /// `keyPressed` and `keyReleased`: other keys may make it another action's link.
     pub(super) fn on_link_keys(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(link) = &self.navigation.link else { return };
-        match action_of(event.modifiers, cx) {
+        match action_of(event.modifiers, MouseButton::Left, cx) {
             Some(action) if action == link.action => {}
             Some(action) => {
                 let offset = link.range.start;
@@ -125,7 +125,8 @@ impl Editor {
 
     pub(super) fn press_link(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
         let single = event.click_count == 1 && self.embedded.is_none();
-        self.navigation.pressed = (single && self.offset_under(event.position, window, cx).is_some()).then_some(event.modifiers);
+        self.navigation.pressed =
+            (single && self.offset_under(event.position, window, cx).is_some()).then_some((event.modifiers, event.button));
     }
 
     /// `IdeMouseEventDispatcher.dispatchMouseEvent`: the button's release performs the action of the
@@ -133,7 +134,9 @@ impl Editor {
     pub(super) fn release_link(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pressed = self.navigation.pressed.take();
         self.close_link(cx);
-        if let Some(action) = pressed.filter(|_| self.selection().is_none()).and_then(|modifiers| action_of(modifiers, cx)) {
+        if let Some(action) =
+            pressed.filter(|_| self.selection().is_none()).and_then(|(modifiers, button)| action_of(modifiers, button, cx))
+        {
             self.go(action, window, cx);
         }
     }

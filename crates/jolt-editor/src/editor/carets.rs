@@ -42,15 +42,20 @@ impl Editor {
         self.move_caret(span.1, cx);
     }
 
-    pub(super) fn click_caret(&mut self, p: Position, cx: &mut Context<Self>) {
-        if let Some(i) = self.secondary.iter().position(|&(a, b)| a.min(b) <= p && p <= a.max(b)) {
+    /// Removes the caret at a place, or adds one, unless another one's selection is there. Whether it added one.
+    pub(super) fn click_caret(&mut self, p: Position, cx: &mut Context<Self>) -> bool {
+        if let Some(i) = self.secondary.iter().position(|&(_, caret)| caret == p) {
             self.secondary.remove(i);
-            cx.notify();
         } else if self.caret == p {
-            self.pop_caret(cx)
-        } else if !self.selection().is_some_and(|(a, b)| a <= p && p <= b) {
-            self.promote((p, p), cx)
+            self.without_scrolling(|this| this.pop_caret(cx));
+        } else if self.secondary.len() + 1 >= MAX_CARET_COUNT {
+            self.max_carets_hint(cx);
+        } else if !self.carets().into_iter().any(|other| each_caret::overlap((p, p), other)) {
+            self.without_scrolling(|this| this.promote((p, p), cx));
+            return true;
         }
+        cx.notify();
+        false
     }
 
     pub(super) fn pop_caret(&mut self, cx: &mut Context<Self>) {

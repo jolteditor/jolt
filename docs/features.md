@@ -684,13 +684,22 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Clone Caret Above and Below: with selections, past lines too short for one, and back in the other direction.
   - Move Line, Duplicate and Delete Line at every caret; Add Carets to Ends of Selected Lines.
   - Escape leaves the first caret.
-- **Checked:** against the reference: 858 sequences of actions in three texts.
+  - By mouse, with the keymap's shortcuts: Option+drag and middle-button drag select a rectangle, Option+Shift+click adds or
+    removes a caret (twice: its word, three times: its line), and dragging on selects with it; Command+Option+Shift+drag adds
+    a rectangle; Option+Shift+middle click selects a rectangle up to there. The keys may change during a drag.
+  - A middle click goes to the declaration, as the macOS keymap has it.
+- **Checked:** against the reference: 858 sequences of actions in three texts; 53 clicks and drags, with tabs, short lines and
+    the gutter; the speed of scrolling past the edge; a rectangle's look.
 - **Differs:**
   - A caret is always at an end of its selection, so what follows Extend Selection may start elsewhere.
   - Move Line with selections that share a line: IntelliJ leaves carets outside of what they select.
 - **Missing:**
   - Sort, Reverse and Unique Lines leave only one caret.
-  - Alt+drag and middle-button column selection; carets in folded text.
+  - Carets in folded text.
+  - The middle button's other shortcuts: Quick Documentation, and pasting the X11 selection on Linux.
+- **Differs, not explained:** a selection that ends at a fraction of .6 of a device pixel ends one pixel further left in
+  IntelliJ (after 1, 6 or 11 columns of 7.8 points).
+- **Not checked:** rectangles over wrapped lines and in column mode.
 
 #### Find and replace
 

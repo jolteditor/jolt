@@ -258,12 +258,14 @@ impl State {
                     }
                     window.dispatch_event(PlatformInput::MouseMove(event), cx);
                 }
+                // down|up|click X Y [COUNT] [middle]
                 "down" | "up" | "click" => {
                     let position = at()?;
+                    let button = if args.contains(&"middle") { MouseButton::Middle } else { MouseButton::Left };
                     if command != "up" {
-                        self.pressed = Some(MouseButton::Left);
+                        self.pressed = Some(button);
                         let event = MouseDownEvent {
-                            button: MouseButton::Left,
+                            button,
                             position,
                             modifiers: self.held,
                             click_count: number(2).map_or(1, |count| count as usize),
@@ -274,7 +276,7 @@ impl State {
                     if command != "down" {
                         self.pressed = None;
                         let event = MouseUpEvent {
-                            button: MouseButton::Left,
+                            button,
                             position,
                             modifiers: self.held,
                             click_count: number(2).map_or(1, |count| count as usize),
@@ -428,6 +430,8 @@ impl State {
                 }
                 // eoffset: the selected editor's scroll offsets and caret.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
+                // carets: the selected editor's text and carets, as `typing` with actions gives them.
+                "carets" => return jolt_workbench::debug_carets(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.
                 // occurrences [START,END,WRITTEN;…]: the highlighted usages, or shows these.
                 "occurrences" => {

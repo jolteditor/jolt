@@ -1,0 +1,279 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java
+// - platform/platform-api/src/com/intellij/openapi/editor/EditorModificationUtil.java
+
+//! Several carets and their selections by mouse: the keymap's mouse shortcuts that add a caret, or select a rectangle.
+
+use jolt_ui::popup_menu::ActionClicks;
+
+use super::*;
+use crate::line_actions::{advance, visual_column};
+
+/// A place that may be past a line's end or in a tab: its line and column with tabs expanded (`LogicalPosition`).
+type Place = (usize, usize);
+
+/// The press that a drag started with.
+pub(super) struct Press {
+    button: MouseButton,
+    /// Whether it was in the gutter: what is dragged from there starts and ends at lines' starts.
+    in_gutter: bool,
+    /// `myLastMousePressedLocation`.
+    from: Place,
+    /// `myCaretStateBeforeLastPress`: the carets that the dragged ones are added to.
+    before: Vec<Span>,
+    /// `myLastPressCreatedCaret`.
+    created: bool,
+    /// `myCurrentDragIsSubstantial`.
+    dragged: bool,
+    /// While several carets are dragged, up to where, and whether they select a rectangle.
+    target: Option<(Place, bool)>,
+}
+
+impl Press {
+    pub(super) fn button(&self) -> MouseButton {
+        self.button
+    }
+}
+
+/// What a mouse button does with these keys down, however often it was clicked (`createMouseShortcut`).
+#[derive(Clone, Copy, Default)]
+struct Gesture {
+    /// `isColumnSelectionDragEvent`.
+    rectangle: bool,
+    /// `isAddRectangularSelectionEvent`.
+    add_rectangle: bool,
+    /// `isToggleCaretEvent`.
+    toggle: bool,
+    /// `isCreateRectangularSelectionEvent`.
+    rectangle_to: bool,
+}
+
+impl Gesture {
+    fn of(modifiers: gpui::Modifiers, button: MouseButton, cx: &App) -> Self {
+        let ids = ActionClicks::actions(modifiers, button, 1, cx);
+        let has = |id: &str| ids.iter().any(|known| known == id);
+        let add_rectangle = has("EditorAddRectangularSelectionOnMouseDrag");
+        Self {
+            rectangle: has("EditorCreateRectangularSelectionOnMouseDrag"),
+            add_rectangle,
+            toggle: add_rectangle || has("EditorAddOrRemoveCaret"),
+            rectangle_to: has("EditorCreateRectangularSelection"),
+        }
+    }
+}
+
+/// The character at a column, the one before it if the column is inside a tab, or with `lean` the one after
+/// (`logicalPositionToOffset`, `leanToNextLogicalPosition`).
+fn character(text: &str, column: usize, lean: bool) -> usize {
+    let mut at = 0;
+    for (index, ch) in text.chars().enumerate() {
+        let next = advance(at, ch);
+        if at >= column || next > column {
+            return index + usize::from(at < column && lean);
+        }
+        at = next;
+    }
+    text.chars().count()
+}
+
+/// `calcBlockSelectionState`: each line's caret with what it selects, from the first corner's line on. Lines that select nothing
+/// are left out when others do.
+fn rectangle(doc: &Document, start: Place, end: Place) -> Vec<Span> {
+    let last = doc.line_count() - 1;
+    let (first, last) = (start.0.min(last), end.0.min(last));
+    let span = |line: usize| {
+        let text = doc.line(line);
+        let width = visual_column(&text);
+        let (from, to) = (start.1.min(width), end.1.min(width));
+        let at = |column, lean| Position { line, column: character(&text, column, lean) };
+        (at(from, to < from), at(to, from < to))
+    };
+    let mut spans: Vec<_> = if first <= last { (first..=last).map(span).collect() } else { (last..=first).rev().map(span).collect() };
+    if spans.iter().any(|(a, b)| a != b) {
+        spans.retain(|(a, b)| a != b);
+    }
+    spans
+}
+
+impl Editor {
+    /// The place under the mouse, which may be past the line's end (`xyToLogicalPosition`).
+    fn place_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Place {
+        let metrics = self.metrics(cx);
+        let (bounds, _) = self.painted.get();
+        let projection = self.projection(cx);
+        let doc = projection.as_ref().map_or(&self.document, |view| &view.doc);
+        let row = ((point.y - bounds.origin.y + self.scroll.y) / metrics.line_height_px()).floor().max(0.) as usize;
+        let line = row.min(doc.line_count() - 1);
+        let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
+        let (font, size) = self.font(cx);
+        let index = column_for_x(doc, line, x, &metrics, font, size, window);
+        let visual = Position { line, column: index };
+        let logical = projection.as_ref().map_or(visual, |view| view.logical(visual));
+        let column = visual_column(&self.document.line_slice(logical.line, 0, logical.column));
+        let shown = visual_column(&doc.line_slice(line, 0, index)) as isize;
+        // Past the end, the nearest column.
+        let nearest = if index == doc.line_len(line) { (f32::from(x.max(px(0.))) / metrics.space_width).round() as isize } else { shown };
+        let nearest = nearest.max(shown);
+        (logical.line, column.saturating_add_signed(nearest - shown))
+    }
+
+    /// `processMousePressed` for the shortcuts with several carets. Whether the press was one.
+    pub(super) fn press_carets(&mut self, event: &MouseDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        let clicks = event.click_count;
+        let created = clicks > 1 && self.press.as_ref().is_some_and(|press| press.created);
+        let (bounds, _) = self.painted.get();
+        let in_gutter = event.position.x - bounds.origin.x < px(self.gutter(cx).width);
+        let gesture =
+            if self.embedded.is_some() || in_gutter { Gesture::default() } else { Gesture::of(event.modifiers, event.button, cx) };
+        let press = Press {
+            button: event.button,
+            in_gutter,
+            from: self.place_at(event.position, window, cx),
+            before: if gesture.toggle { self.carets() } else { Vec::new() },
+            created,
+            dragged: false,
+            target: None,
+        };
+        let from = press.from;
+        self.press = Some(press);
+        if !gesture.toggle && !gesture.rectangle_to {
+            return false;
+        }
+        self.drag = Some(Granularity::Character);
+        let position = self.position_at(event.position, window, cx);
+        if gesture.rectangle_to {
+            // From the first caret's selection to here.
+            let (anchor, _) = self.carets()[0];
+            let anchor = (anchor.line, crate::column::logical(&self.document, anchor));
+            let end = (from.0, crate::column::logical(&self.document, position));
+            let spans = rectangle(&self.document, anchor, end);
+            self.set_dragged_carets(spans, cx);
+        } else if clicks == 1 {
+            let created = self.click_caret(position, cx);
+            self.press.as_mut().unwrap().created = created;
+        } else if created && event.button == MouseButton::Left {
+            let (start, end) = if clicks == 2 { self.clicked_word(position, cx) } else { self.line_range(position.line) };
+            self.drag = Some(if clicks == 2 { Granularity::Word(start, end) } else { Granularity::Line(position.line) });
+            self.anchor = Some(start);
+            self.without_scrolling(|this| this.move_caret(end, cx));
+            self.merge_carets();
+        }
+        true
+    }
+
+    /// Where a drag is when the mouse is at `point`: beside the text if it started in the gutter.
+    pub(super) fn dragged_to(&self, point: Point<Pixels>, cx: &App) -> Point<Pixels> {
+        if !self.press.as_ref().is_some_and(|press| press.in_gutter) {
+            return point;
+        }
+        gpui::point(self.text_left(self.painted.get().0, &self.gutter(cx), cx) - self.scroll.x, point.y)
+    }
+
+    /// The part of `processMouseDragged` for several carets. Whether the mouse drags them, or nothing.
+    pub(super) fn drag_carets(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(gesture) = self.drag_gesture(event.modifiers, cx) else { return false };
+        let created = self.press.as_ref().is_some_and(|press| press.created);
+        if self.column_mode && !created {
+            return false;
+        }
+        if !gesture.rectangle && gesture.toggle && !created {
+            // After removing a caret.
+            return true;
+        }
+        if !gesture.rectangle && !gesture.toggle {
+            self.press.as_mut().unwrap().target = None;
+            // The primary caret goes on from the first one's selection (`getLeadCaret`).
+            if let Some((anchor, _)) = self.secondary.first() {
+                self.anchor = Some(*anchor);
+            }
+            return false;
+        }
+        let place = self.place_at(self.dragged_to(event.position, cx), window, cx);
+        let press = self.press.as_mut().unwrap();
+        press.target = Some((place, gesture.rectangle || gesture.add_rectangle));
+        if press.dragged || place != press.from {
+            press.dragged = true;
+            self.select_carets_to_target(cx);
+        }
+        true
+    }
+
+    fn drag_gesture(&self, modifiers: gpui::Modifiers, cx: &App) -> Option<Gesture> {
+        let press = self.press.as_ref()?;
+        Some(if self.embedded.is_some() { Gesture::default() } else { Gesture::of(modifiers, press.button, cx) })
+    }
+
+    /// The scrolling timer's step while several carets are dragged past the view's edge. Whether they are.
+    pub(super) fn drag_carets_tick(&mut self, across: i32, down: i32, cx: &mut Context<Self>) -> bool {
+        let last = self.document.line_count() - 1;
+        let Some((place, _)) = self.press.as_mut().and_then(|press| press.target.as_mut()) else { return false };
+        place.0 = place.0.saturating_add_signed(down as isize).min(last);
+        place.1 = place.1.saturating_add_signed(across as isize);
+        let (line, column) = *place;
+        self.select_carets_to_target(cx);
+        let column = character(&self.document.line(line), column, false);
+        let caret = std::mem::replace(&mut self.caret, Position { line, column });
+        self.scroll_to_caret(cx);
+        self.caret = caret;
+        true
+    }
+
+    /// `createSelectionTill`.
+    fn select_carets_to_target(&mut self, cx: &mut Context<Self>) {
+        let Some(press) = &self.press else { return };
+        let Some((target, is_rectangle)) = press.target else { return };
+        let mut spans = press.before.clone();
+        if is_rectangle {
+            spans.extend(rectangle(&self.document, press.from, target));
+        } else {
+            let at = |place: Place| Position { line: place.0, column: character(&self.document.line(place.0), place.1, false) };
+            let to = at(target);
+            spans.push(match self.drag {
+                Some(Granularity::Word(start, end)) => {
+                    if to < start {
+                        (end, to)
+                    } else {
+                        (start, to.max(end))
+                    }
+                }
+                Some(Granularity::Line(line)) => {
+                    let (start, end) = self.line_range(line);
+                    if to < start { (end, Position { column: 0, ..to }) } else { (start, self.line_range(to.max(end).line).1) }
+                }
+                _ => (at(press.from), to),
+            });
+        }
+        self.set_dragged_carets(spans, cx);
+    }
+
+    /// `setCaretsAndSelections`: the last one is the primary one.
+    fn set_dragged_carets(&mut self, mut spans: Vec<Span>, cx: &mut Context<Self>) {
+        if spans.len() > MAX_CARET_COUNT {
+            spans.truncate(MAX_CARET_COUNT);
+            self.max_carets_hint(cx);
+        }
+        self.preferred_column = None;
+        let primary = spans.len() - 1;
+        self.put_carets(spans, primary);
+        self.merge_carets();
+        self.without_scrolling(|this| this.move_caret(this.caret, cx));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangles_leave_out_lines_that_are_too_short() {
+        let doc = Document::from_text("first line\nab\n\tindented\nlast");
+        let spans = |start, end| rectangle(&doc, start, end).iter().map(|(a, b)| (a.line, a.column, b.column)).collect::<Vec<_>>();
+        assert_eq!(spans((0, 1), (3, 3)), [(0, 1, 3), (1, 1, 2), (2, 0, 1), (3, 1, 3)]);
+        // Upwards and to the left, as dragged.
+        assert_eq!(spans((3, 9), (0, 3)), [(3, 4, 3), (2, 6, 0), (0, 9, 3)]);
+        // Nothing is selected: a caret in each line, at most at its end.
+        assert_eq!(spans((0, 3), (1, 3)), [(0, 3, 3), (1, 2, 2)]);
+    }
+}

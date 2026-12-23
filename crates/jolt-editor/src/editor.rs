@@ -43,6 +43,7 @@ pub(crate) mod hover_popup;
 pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
+mod mouse_carets;
 pub(crate) mod navigation;
 pub(crate) mod occurrences;
 mod on_save;
@@ -406,6 +407,7 @@ pub struct Editor {
     for_each_caret: bool,
     /// A mouse selection in progress, and what it extends by.
     drag: Option<Granularity>,
+    press: Option<mouse_carets::Press>,
     drag_scroll: scrolling::DragScroll,
     /// The view is to scroll sideways to the caret with the next frame.
     reveal_column: bool,
@@ -1136,6 +1138,7 @@ impl Editor {
             caret_memory: Vec::new(),
             for_each_caret: false,
             drag: None,
+            press: None,
             drag_scroll: Default::default(),
             reveal_column: false,
             marked: None,
@@ -2378,13 +2381,13 @@ impl Editor {
         let position = self.position_at(event.position, window, cx);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
-        if event.modifiers.alt && event.modifiers.shift && self.embedded.is_none() {
-            self.click_caret(position, cx);
+        if self.press_carets(event, window, cx) {
             return;
         }
         self.secondary.clear();
         self.preferred_column = None;
-        match event.click_count {
+        // Words and lines are selected with the left button only.
+        match if event.button == MouseButton::Left { event.click_count } else { 1 } {
             // A double click selects the word (`SelectWordUtil`), a triple click the line with its
             // break (`selectLineAtCaret`); dragging then extends by words or lines.
             2 => {
@@ -2416,6 +2419,7 @@ impl Editor {
             Granularity::Character => {
                 self.anchor.get_or_insert(self.caret);
                 self.move_caret(position, cx);
+                self.merge_carets();
             }
             Granularity::Word(start, end) => {
                 let (word_start, word_end) = self.clicked_word(position, cx);
@@ -3542,6 +3546,15 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::on_scroll))
             .when(!self.renderer_mode, |main| main.key_context("Editor").on_action(cx.listener(Self::perform)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, event, window, cx| {
+                    this.end_drag();
+                    this.release_link(event, window, cx);
+                    cx.notify();
+                }),
+            )
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_hover_move))
             .on_mouse_move(cx.listener(Self::on_link_move))
@@ -3759,10 +3772,12 @@ impl Frame {
             });
             let editor = self.entity.clone();
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
-                if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
+                if phase == gpui::DispatchPhase::Capture {
                     editor.update(cx, |editor, cx| {
-                        editor.end_drag();
-                        cx.notify();
+                        if editor.press.as_ref().is_none_or(|press| press.button() == event.button) {
+                            editor.end_drag();
+                            cx.notify();
+                        }
                     });
                 }
             });

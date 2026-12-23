@@ -242,7 +242,7 @@ impl Editor {
         if self.drag.is_none() {
             return;
         }
-        if event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button != Some(self.press.as_ref().map_or(MouseButton::Left, |press| press.button())) {
             self.end_drag();
             return;
         }
@@ -262,7 +262,10 @@ impl Editor {
         let (across, down) = (f32::from(across) as i32, f32::from(down) as i32);
         if across == 0 && down == 0 {
             self.drag_scroll.timer = None;
-            let position = self.position_at(mouse, window, cx);
+            if self.drag_carets(event, window, cx) {
+                return;
+            }
+            let position = self.position_at(self.dragged_to(mouse, cx), window, cx);
             self.without_scrolling(|this| this.select_to(position, cx));
             return;
         }
@@ -282,6 +285,9 @@ impl Editor {
 
     fn drag_tick(&mut self, cx: &mut Context<Self>) {
         let (across, down) = (self.drag_scroll.across.tick(), self.drag_scroll.down.tick());
+        if self.drag_carets_tick(across, down, cx) {
+            return;
+        }
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |view| &view.doc);
         let caret = projection.as_ref().map_or(self.caret, |view| view.visual(self.caret));

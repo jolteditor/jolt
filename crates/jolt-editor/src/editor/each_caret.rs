@@ -40,7 +40,7 @@ fn sorted((a, b): Caret) -> Span {
 }
 
 /// `CaretImpl.overlaps`.
-fn overlap(one: Caret, other: Caret) -> bool {
+pub(super) fn overlap(one: Caret, other: Caret) -> bool {
     let ((a, b), (c, d)) = (sorted(one), sorted(other));
     one.1 == other.1 || a < c && b > c || a > c && a < d || a == c && c != d && b > a
 }
@@ -111,13 +111,13 @@ fn cloned(doc: &Document, (anchor, caret): Caret, memory: CaretMemory, down: boo
 
 impl Editor {
     /// All carets, the primary one last.
-    fn carets(&self) -> Vec<Caret> {
+    pub(super) fn carets(&self) -> Vec<Caret> {
         let own = (self.anchor.unwrap_or(self.caret), self.caret);
         self.secondary.iter().copied().chain([own]).collect()
     }
 
     /// Sets the carets as they are, without scrolling.
-    fn put_carets(&mut self, mut carets: Vec<Caret>, primary: usize) {
+    pub(super) fn put_carets(&mut self, mut carets: Vec<Caret>, primary: usize) {
         if carets.is_empty() {
             return;
         }

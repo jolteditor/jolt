@@ -352,7 +352,21 @@ pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, Str
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
-    Ok(editor.read(cx).view_state())
+    Ok(editor.read(cx).view_state(cx))
+}
+
+/// For the debug port: the selected editor's text and carets, as [`debug_typing`] with actions gives them.
+pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    Ok(editor.update(cx, |editor, cx| {
+        let mut carets = editor.perform_all(&[], window, cx);
+        let own = carets.pop();
+        carets.sort_by_key(|caret| caret.1);
+        serde_json::json!([editor.text(), carets, own]).to_string()
+    }))
 }
 
 /// For the debug port: puts `text` in the selected editor, types `keys` at its bar (Enter, Backspace and Tab as `\n`, `\u{8}` and

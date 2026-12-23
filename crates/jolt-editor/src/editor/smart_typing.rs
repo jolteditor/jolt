@@ -110,10 +110,20 @@ impl Editor {
         carets
     }
 
-    /// For the debug port: how far the view is scrolled, and where the caret is.
-    pub fn view_state(&self) -> String {
+    /// For the debug port: how far the view is scrolled, where the caret is and where the text starts.
+    pub fn view_state(&self, cx: &App) -> String {
         let (scroll, caret) = (self.scroll, self.caret);
-        format!("offset={} x={} caret={}:{}", f32::from(scroll.y), f32::from(scroll.x), caret.line, caret.column)
+        let (bounds, _) = self.painted.get();
+        let left = self.text_left(bounds, &self.gutter(cx), cx);
+        format!(
+            "offset={} x={} caret={}:{} text={} {}",
+            f32::from(scroll.y),
+            f32::from(scroll.x),
+            caret.line,
+            caret.column,
+            f32::from(left),
+            f32::from(bounds.origin.y)
+        )
     }
 
     /// What the keys' rules say for each caret; none if they have nothing for any.
