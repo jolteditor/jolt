@@ -12,6 +12,7 @@ mod folding;
 mod font;
 mod general;
 mod git;
+mod inlay_hints;
 pub mod keymap;
 mod smart_keys;
 mod tool_window_preview;
@@ -30,6 +31,7 @@ pub use folding::CodeFoldingPage;
 pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
+pub use inlay_hints::InlayHintsPage;
 pub use smart_keys::SmartKeysPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
@@ -49,12 +51,14 @@ pub enum Page {
     CodeEditing(Entity<CodeEditingPage>),
     General(Entity<GeneralPage>),
     DefaultExclusions(Entity<DefaultExclusionsPage>),
+    InlayHints(Entity<InlayHintsPage>),
 }
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
 /// (`ConfigurableCardPanel`).
 pub enum Margin {
     None,
+    Panel,
     Dsl,
 }
 
@@ -64,7 +68,7 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 13] = [
+    let pages: [(&'static str, SearchHits); 14] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
@@ -78,6 +82,7 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
         (editor_general::ID, editor_general::search_hits),
         (code_editing::ID, code_editing::search_hits),
         (default_exclusions::ID, default_exclusions::search_hits),
+        (inlay_hints::ID, inlay_hints::search_hits),
     ];
     for (id, hits) in pages {
         for hit in hits(cx) {
@@ -105,6 +110,7 @@ pub fn is_ported(id: &str) -> bool {
             | code_editing::ID
             | general::ID
             | default_exclusions::ID
+            | inlay_hints::ID
     )
 }
 
@@ -126,13 +132,14 @@ impl Page {
             code_editing::ID => Some(Self::CodeEditing(cx.new(CodeEditingPage::new))),
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
             default_exclusions::ID => Some(Self::DefaultExclusions(cx.new(DefaultExclusionsPage::new))),
+            inlay_hints::ID => Some(Self::InlayHints(cx.new(InlayHintsPage::new))),
             _ => None,
         }
     }
 
     /// Whether the page fills the dialog and scrolls its own content (`Configurable.NoScroll`).
     pub fn scrolls_itself(&self) -> bool {
-        matches!(self, Self::Keymap(_) | Self::DefaultExclusions(_))
+        matches!(self, Self::Keymap(_) | Self::DefaultExclusions(_) | Self::InlayHints(_))
     }
 
     /// Re-renders the dialog when the page changes, for its Apply button.
@@ -152,6 +159,7 @@ impl Page {
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Git(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::DefaultExclusions(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::InlayHints(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
         }
     }
 
@@ -171,6 +179,7 @@ impl Page {
             Self::Font(page) => page.clone().into(),
             Self::Git(page) => page.clone().into(),
             Self::DefaultExclusions(page) => page.clone().into(),
+            Self::InlayHints(page) => page.clone().into(),
         }
     }
 
@@ -189,6 +198,7 @@ impl Page {
             Self::General(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Keymap(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::InlayHints(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Font(_) | Self::DefaultExclusions(_) => {}
         }
     }
@@ -208,7 +218,7 @@ impl Page {
             Self::CodeEditing(page) => page.read(cx).preferred_width(),
             Self::Completion(_) => 0.,
             Self::General(page) => page.read(cx).preferred_width(),
-            Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) => 0.,
+            Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) | Self::InlayHints(_) => 0.,
         }
     }
 
@@ -226,6 +236,7 @@ impl Page {
             | Self::General(_)
             | Self::Git(_)
             | Self::DefaultExclusions(_) => Margin::Dsl,
+            Self::InlayHints(_) => Margin::Panel,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) | Self::Keymap(_) => Margin::None,
         }
@@ -247,6 +258,7 @@ impl Page {
             Self::Font(page) => page.read(cx).is_modified(cx),
             Self::Git(page) => page.read(cx).is_modified(cx),
             Self::DefaultExclusions(page) => page.read(cx).is_modified(cx),
+            Self::InlayHints(page) => page.read(cx).is_modified(cx),
         }
     }
 
@@ -266,6 +278,7 @@ impl Page {
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Git(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::InlayHints(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
     }
 
@@ -285,6 +298,7 @@ impl Page {
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Git(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::InlayHints(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }
 }

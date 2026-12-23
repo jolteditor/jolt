@@ -25,8 +25,6 @@ use jolt_ui::text_metrics::java_string_width;
 
 use super::*;
 
-/// `CodeVisionSettings.State.visibleMetricsAboveDeclarationCount`.
-const MOST_IN_ROW: usize = 5;
 /// As for the hints in the lines.
 const DELAY: Duration = Duration::from_millis(300);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -251,6 +249,7 @@ impl Editor {
         let shown =
             self.document.char_index(lines.start, 0)..=self.document.char_index(lines.end - 1, self.document.line_len(lines.end - 1));
 
+        let most = crate::GeneralSettings::get(cx).lenses_above as usize;
         let mut rows: Vec<LensRow> = Vec::new();
         let mut line_of_last = None;
         let mut left = 0.;
@@ -269,7 +268,7 @@ impl Editor {
                 let indent = &text[..text.len() - text.trim_start_matches([' ', '\t']).len()];
                 left = (crate::line_actions::visual_column(indent) as f32 * metrics.space_width).trunc();
             }
-            let Some(row) = rows.last_mut().filter(|row| row.placed.len() < MOST_IN_ROW) else { continue };
+            let Some(row) = rows.last_mut().filter(|row| row.placed.len() < most) else { continue };
             let width = f32::from(java_string_width(&lens.text, &font, size, cx));
             row.placed.push(Placed { lens: number, left, width, text: lens.text.clone() });
             // `DelimiterPainter`.

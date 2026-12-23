@@ -285,6 +285,8 @@ pub struct GeneralSettings {
     /// tell (`isProviderEnabled`).
     pub code_vision: bool,
     pub server_lenses: bool,
+    /// The most in a row (`visibleMetricsAboveDeclarationCount`).
+    pub lenses_above: u32,
     /// The wheel changes the font's size (`IS_WHEEL_FONTCHANGE_ENABLED`), in all editors with the second (`IS_WHEEL_FONTCHANGE_PERSISTENT`).
     pub wheel_zooms: bool,
     pub wheel_zooms_all: bool,
@@ -315,6 +317,7 @@ impl Default for GeneralSettings {
             inlay_hints: true,
             code_vision: true,
             server_lenses: true,
+            lenses_above: 5,
             wheel_zooms: false,
             wheel_zooms_all: false,
             drag_text: true,

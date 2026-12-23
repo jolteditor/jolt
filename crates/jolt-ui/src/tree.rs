@@ -673,6 +673,11 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
+    /// Whether the speed search's popup shows.
+    pub fn is_searching(&self) -> bool {
+        self.speed_search.is_active()
+    }
+
     /// Whether the node is in the tree, though it may not show.
     pub fn contains(&self, id: &T) -> bool {
         contains(&self.roots, id)

@@ -302,10 +302,11 @@ fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 
     ]
 }
 
-fn general_numbers(settings: &mut GeneralSettings) -> [(&'static str, &mut u32); 5] {
+fn general_numbers(settings: &mut GeneralSettings) -> [(&'static str, &mut u32); 6] {
     let scrolling = &mut settings.scrolling;
     [
         ("wrapExtraIndent", &mut settings.wrap_extra_indent),
+        ("codeVision.above", &mut settings.lenses_above),
         ("verticalScrollOffset", &mut scrolling.vertical_offset),
         ("verticalScrollJump", &mut scrolling.vertical_jump),
         ("horizontalScrollOffset", &mut scrolling.horizontal_offset),

@@ -508,7 +508,11 @@ impl ComboBox {
             .chain(self.measured.iter().map(|value| text(value)))
             .fold(0., f32::max);
         let arrow_button = theme.int("Component.arrowAreaWidth", 23) as f32 + INSETS;
-        (display + 9. + 6. + 2. * INSETS + arrow_button).max(49. + INSETS + arrow_button)
+        // The UI DSL's grid, which has these renderers' combo boxes, gives them their minimum size at least
+        // (`DarculaComboBoxUI.getMinimumSize`): `ComboBox.minimumSize`, the arrow area, the insets and, from
+        // `getSizeWithButton`, the padding's left.
+        let minimum = 49. + INSETS + arrow_button + 9.;
+        (display + 9. + 6. + 2. * INSETS + arrow_button).max(minimum)
     }
 
     /// The preferred width with a label renderer (`DarculaComboBoxUI.getSizeWithButton` over

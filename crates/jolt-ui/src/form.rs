@@ -249,7 +249,8 @@ impl Spinner {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let m = f32::from(crate::text_metrics::java_string_width("m", &font, theme.ui_font_size, window));
-        let columns = max.to_string().len() as f32;
+        // `JBIntSpinner`: four at least.
+        let columns = max.to_string().len().max(4) as f32;
         FIELD_INSETS + 5. + columns * m + 5. + Self::arrows_width(cx)
     }
 }

@@ -849,7 +849,8 @@ The language servers' hints, such as `: usize` after a name or `radius:` before 
   - gopls sends none unless asked. Jolt asks for parameter names, type arguments and the values of constants, not
     for the types of variables or fields.
 - **Missing:**
-  - The Inlay Hints settings page, choosing kinds of hints per language, and the menu on a hint.
+  - Choosing kinds of hints per language, and the menu on a hint. The Inlay Hints settings page has only code lenses,
+    as IntelliJ's has for language servers.
   - With several carets, or with a selection, a caret has no side of a hint.
   - Hints in column selection mode and in very long lines.
 - **Differs:** tooltips show in the documentation popup, not in a hint balloon.
@@ -869,12 +870,13 @@ What the language servers tell about a declaration, in a row of its own above it
   - A click runs the lens: it goes to the place, lists several at the mouse, or runs the server's command.
   - The caret and the line numbers skip the rows, and a press on one leaves the caret alone.
   - Right-click: hide the servers' lenses or all of them, or open the settings.
+  - Editor | Inlay Hints: turning them on and off, and how many a row may have.
   - rust-analyzer: implementations. gopls: its commands in `go.mod`, `go generate` and others.
 - **Missing:**
-  - The settings page, so hidden lenses can't be shown again in the app yet.
   - Running, testing and debugging from a lens, which needs run configurations. rust-analyzer isn't asked for them.
   - rust-analyzer's counts of references, which it leaves off unless its settings ask for them.
-  - Icons in lenses, the position to the right of a line, and More… when there are over five in a row.
+  - Icons in lenses, the position to the right of a line (its settings are marked as unported), and More… when there are
+    more in a row than the settings allow.
   - The rows are hidden in column selection mode.
 - **Differs:** a lens in a later row of a wrapped line shows above the line's first row.
 - **Checked:** against the reference, light and dark, with the same lenses in both: places, looks, hovering, selections,
@@ -1879,7 +1881,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 13 of 63 pages (Code Editing, Code Folding, Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 14 of 63 pages (Inlay Hints, Code Editing, Code Folding, Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   Default Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
@@ -1887,10 +1889,17 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     Background Image and the color scheme gear do nothing.
   - Editor Appearance: rendered documentation, focus on the
     current declaration and the inlays' settings are left out.
+  - Inlay Hints: the number fields don't follow the mouse wheel.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - The divider between the settings tree and the page can't be dragged.
   - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
+- **Inlay Hints** (`inlay_hints.rs`, `checkbox_tree.rs`):
+  - Checked against the reference, light and dark: both rows' panels, the tree's boxes by click and Space, the divider's
+    place. Only the smoothing of the letters differs.
+  - Differs, on purpose: clearing Code vision while the lenses in it are already off can be applied; IntelliJ misses the
+    change.
+  - Not checked: dragging the divider, the narrow dialog.
 - **Number fields** (`int_text_field.rs`):
   - Works: a red outline for anything but a number in range, the reason over the field with the focus or the mouse on
     it, ↑ and ↓ changing delays by 100, Tab and ⇧Tab through a page.

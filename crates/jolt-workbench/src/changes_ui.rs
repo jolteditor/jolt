@@ -7,16 +7,15 @@
 //! text (`ChangesTreeCellRenderer`), and the legend of what an operation takes
 //! (`CommitLegendComponent`).
 
-use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, Window};
 use jolt_git::FileStatus;
+use jolt_ui::ActiveTheme;
+pub(crate) use jolt_ui::checkbox_tree::CHECKBOX_WIDTH;
+use jolt_ui::checkbox_tree::checkbox_cell;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::window as window_theme;
-use jolt_ui::{ActiveTheme, icon};
 
 use crate::commit_view::status_color;
-
-/// The inclusion check box's width in a row (`ThreeStateCheckBox`).
-pub(crate) const CHECKBOX_WIDTH: f32 = 24.;
 
 /// `CommitLegendComponent`'s separator.
 const SEPARATOR: &str = "   ";
@@ -30,26 +29,12 @@ pub(crate) fn inclusion_cell(
     row_height: f32,
     on_toggle: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
-    let checkbox_icon = match included {
-        Some(true) => "dark/checkBoxSelected.svg",
-        Some(false) => "dark/checkBox.svg",
-        None => "dark/checkBoxIndeterminateSelected.svg",
-    };
-    div()
-        .relative()
-        .size_full()
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px((row_height - jolt_ui::checkbox::ICON_SIZE) / 2.))
-                .size(px(jolt_ui::checkbox::ICON_SIZE))
-                .child(icon(checkbox_icon).size(px(jolt_ui::checkbox::ICON_SIZE)))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| on_toggle(cx)),
-        )
-        .child(div().absolute().top_0().bottom_0().left(px(CHECKBOX_WIDTH)).right_0().child(cell))
-        .into_any_element()
+    checkbox_cell(included, cell, row_height, |checkbox| {
+        checkbox
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| on_toggle(cx))
+            .into_any_element()
+    })
 }
 
 /// What an operation takes, by kind of change (`ChangeInfoCalculator`).

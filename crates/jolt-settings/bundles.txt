@@ -22,3 +22,5 @@ ProjectConceptBundle
 XmlBundle
 XmlCoreBundle
 MarkdownBundle
+CodeVisionBundle
+LspBundle

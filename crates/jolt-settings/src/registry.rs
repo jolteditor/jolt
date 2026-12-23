@@ -47,7 +47,8 @@ const fn page(id: &'static str, parent: &'static str, weight: i32, bundle: &'sta
 }
 
 /// The pages declared as `projectConfigurable`: the tree marks them, and their children, with the
-/// project icon (`SettingsTreeView.findConfigurableProject`).
+/// project icon (`SettingsTreeView.findConfigurableProject`). Inlay Hints is one that says it isn't
+/// (`VariableProjectAppLevel`).
 const PROJECT_PAGES: &[&str] = &[
     "preferences.general",
     "reference.settings.ide.settings.file-colors",
@@ -59,7 +60,6 @@ const PROJECT_PAGES: &[&str] = &[
     "Errors",
     "fileTemplates",
     "File.Encoding",
-    "inlay.hints",
     "editor.reader.mode",
     "project.propVCSSupport.Mappings",
     "vcs.Git",

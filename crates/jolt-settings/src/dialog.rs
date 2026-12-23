@@ -705,7 +705,7 @@ impl Render for SettingsDialog {
                         let viewport = width - left_width - 1. - f32::from(bar_room);
                         let preferred = self.pages.get(self.selected).map_or(0., |page| match page.margin() {
                             crate::pages::Margin::Dsl => page.preferred_width(cx) + 2. * PAGE_SIDE,
-                            crate::pages::Margin::None => 0.,
+                            crate::pages::Margin::None | crate::pages::Margin::Panel => 0.,
                         });
                         let page_width = viewport.max(preferred);
                         let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
@@ -973,6 +973,7 @@ impl SettingsDialog {
             let view = page.view();
             return match page.margin() {
                 crate::pages::Margin::None => div().size_full().child(view),
+                crate::pages::Margin::Panel => div().size_full().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(PAGE_SIDE)).child(view),
                 crate::pages::Margin::Dsl => {
                     let panel = div().pt(px(5.)).px(px(PAGE_SIDE)).pb(px(10.)).child(view);
                     if page.scrolls_itself() { panel.size_full() } else { panel }
