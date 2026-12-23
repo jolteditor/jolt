@@ -675,21 +675,30 @@ impl State {
                         })
                         .detach();
                 }
-                // nativekey CODE [MODIFIERS] [TEXT]: a key pressed and released as the system sends it (an
+                // nativekey CODE [MODIFIERS] [TEXT [PLAIN]]: a key pressed and released as the system sends it (an
                 // `NSEvent` of the virtual key CODE typing TEXT), through the window's first
                 // responder and the input context, which `key` and `type` go around. Without a TEXT
                 // it is a modifier going down, with `shift`, or up. MODIFIERS are names joined by `+`
                 // (`cmd+shift`); with `cmd` the application gets the key, menu shortcuts first.
-                // TEXT has `\r`, `\e` and `\t` for Enter, Escape and Tab.
+                // TEXT has `\r`, `\e` and `\t` for Enter, Escape and Tab, `\s` for a space and `\_` for
+                // the no-break space that Option+Space types. PLAIN is what the key types without the
+                // modifiers, where that differs (`nativekey 49 alt \_ \s`).
                 #[cfg(target_os = "macos")]
                 "nativekey" => {
                     let code = number(0).ok_or("expected a key code")? as u16;
                     let modifiers = args.get(1).and_then(|names| fake_key::modifier_flags(names));
                     let text = args.get(if modifiers.is_some() { 2 } else { 1 });
-                    let text = text.map(|text| text.replace("\\r", "\r").replace("\\e", "\u{1b}").replace("\\t", "\t"));
+                    let plain = if modifiers.is_some() { args.get(3) } else { None };
+                    let unescape = |text: &&str| {
+                        let text = text.replace("\\r", "\r").replace("\\e", "\u{1b}").replace("\\t", "\t");
+                        text.replace("\\s", " ").replace("\\_", "\u{a0}")
+                    };
+                    let (text, plain) = (text.map(unescape), plain.map(unescape));
                     let modifiers = modifiers.unwrap_or(0);
                     let native = fake_key::native_window(window).ok_or("no native window")?;
-                    cx.foreground_executor().spawn(async move { fake_key::press(native, code, modifiers, text.as_deref()) }).detach();
+                    cx.foreground_executor()
+                        .spawn(async move { fake_key::press(native, code, modifiers, text.as_deref(), plain.as_deref()) })
+                        .detach();
                     return Ok("ok".into());
                 }
                 #[cfg(target_os = "macos")]
@@ -799,7 +808,7 @@ mod fake_key {
     }
 
     /// Sends the window a key's events (`NSWindow.sendEvent:`), or the application one with Command.
-    pub(super) fn press(window: usize, code: u16, modifiers: usize, text: Option<&str>) {
+    pub(super) fn press(window: usize, code: u16, modifiers: usize, text: Option<&str>, plain: Option<&str>) {
         use objc2_foundation::{NSPoint, NSString};
         const KEY_DOWN: usize = 10;
         const KEY_UP: usize = 11;
@@ -807,6 +816,7 @@ mod fake_key {
         let window = window as *mut AnyObject;
         let kinds: &[usize] = if text.is_some() { &[KEY_DOWN, KEY_UP] } else { &[FLAGS_CHANGED] };
         let characters = NSString::from_str(text.unwrap_or_default());
+        let unmodified = NSString::from_str(plain.or(text).unwrap_or_default());
         let Some(class) = AnyClass::get(c"NSEvent") else { return };
         for &kind in kinds {
             // SAFETY: the window is alive a moment after it was looked up, on the AppKit main
@@ -822,7 +832,7 @@ mod fake_key {
                     windowNumber: number,
                     context: std::ptr::null_mut::<AnyObject>(),
                     characters: &*characters,
-                    charactersIgnoringModifiers: &*characters,
+                    charactersIgnoringModifiers: &*unmodified,
                     isARepeat: false,
                     keyCode: code
                 ];

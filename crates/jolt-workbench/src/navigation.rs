@@ -69,7 +69,7 @@ impl Navigator {
 }
 
 /// Where the targets are shown to be: the text of each one's file, from its document or the disk.
-async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut AsyncApp) -> HashMap<PathBuf, Rope> {
+pub(crate) async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut AsyncApp) -> HashMap<PathBuf, Rope> {
     let mut texts = HashMap::new();
     let mut unread = Vec::new();
     for target in targets {

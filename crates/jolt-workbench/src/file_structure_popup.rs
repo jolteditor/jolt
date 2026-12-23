@@ -8,7 +8,6 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
@@ -121,24 +120,7 @@ fn open(popup: Entity<FileStructurePopup>, window: &mut Window, cx: &mut App) {
             let own = window.window_handle();
             this.window = Some(own);
             // `cancelOnClickOutside`, but for its own menu. Which window is active is known once that settles.
-            cx.observe_window_activation(window, move |_, window, cx| {
-                cx.notify();
-                if window.is_window_active() {
-                    return;
-                }
-                let _own = &owned;
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                    this.update_in(cx, |this, _, cx| {
-                        if !this.menu.is_open() && cx.active_window() != Some(own) {
-                            this.close(cx);
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            })
-            .detach();
+            popup_window::close_on_focus_lost(owned, window, cx, |this, _| this.menu.is_open(), |this, cx| this.close(cx));
         });
         let focus = popup.focus_handle(cx);
         window.focus(&focus, cx);

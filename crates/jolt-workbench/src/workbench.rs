@@ -116,6 +116,7 @@ pub struct Workbench {
     toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
     /// Waits for documentation to show.
     quick_documentation: Option<gpui::Task<()>>,
+    quick_definition: Option<gpui::Task<()>>,
     /// Double Shift, which opens Search Everywhere.
     double_shift: crate::search_everywhere::DoubleShift,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
@@ -587,6 +588,7 @@ impl Workbench {
             stripe_press: None,
             toolbar_popup: None,
             quick_documentation: None,
+            quick_definition: None,
             double_shift: Default::default(),
             hovered_tool_window: None,
             main_window: window.window_handle(),
@@ -849,6 +851,16 @@ impl Workbench {
         let editors = self.editors.read(cx);
         let Some(editor) = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path))) else { return };
         self.quick_documentation = crate::documentation_popup::show(&editor, self.root.clone(), window, cx);
+    }
+
+    /// `ShowImplementationsAction` and `ShowTypeDefinitionAction` at the selected editor's caret.
+    fn show_definition(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let editors = self.editors.read(cx);
+        let Some(path) = editors.active_path().map(|path| self.root.join(path)) else { return };
+        let Some(editor) = editors.cached_editor(&path) else { return };
+        let (servers, editors) = (self.language_servers.clone(), self.editors.downgrade());
+        let asked = crate::quick_definition::show(id, &editor, path, self.root.clone(), &servers, editors, window, cx);
+        self.quick_definition = Some(asked);
     }
 
     /// `ViewStructureAction` for the selected editor.
@@ -2796,6 +2808,7 @@ impl Workbench {
             "RecentLocations" => self.show_recent_locations(false, window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
+            crate::quick_definition::ACTION | crate::quick_definition::TYPE_ACTION => self.show_definition(id, window, cx),
             "CallHierarchy" | "TypeHierarchy" => return self.browse_hierarchy(id == "TypeHierarchy", window, cx),
             crate::refactor_this::ACTION => {
                 let editors = self.editors.read(cx);

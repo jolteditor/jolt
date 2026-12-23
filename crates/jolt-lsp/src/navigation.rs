@@ -98,6 +98,8 @@ pub struct Reference {
 struct Link {
     origin: Option<Range<usize>>,
     target: Target,
+    /// All of what is declared there, if the server says so.
+    whole: Option<lsp_types::Range>,
 }
 
 /// One server's answer about a place.
@@ -117,9 +119,15 @@ impl Links {
                 None => None,
             };
             // Only files, so far (`findFileByUri`).
-            Some(Link { origin, target: Target { path: uri_to_path(&link.target_uri)?, range: link.target_selection_range } })
+            let whole = Some(link.target_range).filter(|range| *range != link.target_selection_range);
+            Some(Link { origin, target: Target { path: uri_to_path(&link.target_uri)?, range: link.target_selection_range }, whole })
         });
         Self(links.collect())
+    }
+
+    /// The targets, each with the range of all that is declared there, if the server says it.
+    pub fn into_declarations(self) -> impl Iterator<Item = (Target, Option<lsp_types::Range>)> {
+        self.0.into_iter().map(|link| (link.target, link.whole))
     }
 
     pub fn into_targets(self) -> Vec<Target> {
@@ -128,7 +136,7 @@ impl Links {
 
     /// Whether the server led to the place asked about: it is on the declaration (`isSelfDefinition`).
     fn is_self(&self, path: &Path, text: &Rope, offset: usize) -> bool {
-        let [Link { origin, target }] = &self.0[..] else { return false };
+        let [Link { origin, target, .. }] = &self.0[..] else { return false };
         let Some(range) = to_range(text, target.range).filter(|_| target.path == path) else { return false };
         match origin {
             Some(origin) => *origin == range,

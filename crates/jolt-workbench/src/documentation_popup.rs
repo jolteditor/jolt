@@ -91,19 +91,19 @@ impl Contents {
 
 /// The caret's line on the screen, which the popup goes under or over.
 #[derive(Clone, Copy)]
-struct Place {
+pub(crate) struct Place {
     under: gpui::Point<Pixels>,
     line_top: Pixels,
 }
 
 impl Place {
-    fn at_caret(editor: &Editor, window: &Window, cx: &App) -> Self {
+    pub(crate) fn at_caret(editor: &Editor, window: &Window, cx: &App) -> Self {
         let origin = window.bounds().origin;
         Self { under: origin + editor.popup_position(cx), line_top: origin.y + editor.popup_line_top(cx) }
     }
 
     /// `getLocationAboveEditorLineIfPopupIsClippedAtTheBottom`, then `moveToFit`.
-    fn bounds(self, size: Size<f32>, frame: &Window, cx: &App) -> Bounds<Pixels> {
+    pub(crate) fn bounds(self, size: Size<f32>, frame: &Window, cx: &App) -> Bounds<Pixels> {
         let mut origin = self.under;
         let above = self.line_top - px(size.height);
         if let Some(display) = frame.display(cx)
@@ -148,23 +148,7 @@ fn open(popup: &Entity<DocumentationPopup>, frame: &mut Window, cx: &mut App) {
             let own = window.window_handle();
             this.window = Some(own);
             // `setCancelOnClickOutside`, but for its own menu. Which window is active is known once that settles.
-            cx.observe_window_activation(window, move |_, window, cx| {
-                if window.is_window_active() {
-                    return;
-                }
-                let _own = &owned;
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                    this.update_in(cx, |this, _, cx| {
-                        if !this.menu.is_open() && cx.active_window() != Some(own) {
-                            this.close(cx);
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            })
-            .detach();
+            popup_window::close_on_focus_lost(owned, window, cx, |this, _| this.menu.is_open(), |this, cx| this.close(cx));
             cx.observe_window_bounds(window, |this, window, cx| this.window_changed(window, cx)).detach();
         });
         let focus = popup.focus_handle(cx);
@@ -175,7 +159,7 @@ fn open(popup: &Entity<DocumentationPopup>, frame: &mut Window, cx: &mut App) {
 }
 
 /// What the window has around its content.
-fn frame_width(cx: &App) -> f32 {
+pub(crate) fn frame_width(cx: &App) -> f32 {
     2. * popup_window::border_inset(popup_window::default_content_border(cx))
 }
 

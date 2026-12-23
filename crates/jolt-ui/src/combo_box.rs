@@ -5,6 +5,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/LcrRowImpl.kt (the popup's rows)
 // - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxWithWidePopup.java (what is measured)
+// - platform/platform-api/src/com/intellij/ui/list/LeftRightRenderer.kt
 // - plugins/git4idea/backend/src/merge/dialog/FlatComboBoxUI.kt (the flat style)
 
 //! A combo box (`DarculaComboBoxUI`): 34 pixels with 3 of focus room around a 28 pixel body, the
@@ -105,6 +106,83 @@ enum Renderer {
     Default,
 }
 
+/// What an item has at its right end, after its text and grey text.
+#[derive(Clone, Debug, Default)]
+pub struct ItemEnd {
+    pub icon: Option<SharedString>,
+    pub text: SharedString,
+}
+
+/// `JLabel.getIconTextGap`.
+const LABEL_ICON_GAP: f32 = 4.;
+/// `CustomComboPopup.customizeListRendererComponent`'s border around a renderer in the popup, and its rows then
+/// (`UIUtil.updateListRowHeight`).
+const SWING_POPUP_BORDER: (f32, f32) = (2., 8.);
+const SWING_POPUP_ROW: f32 = POPUP_ROW + 2. * SWING_POPUP_BORDER.0;
+/// `JComboBox.maximumRowCount`.
+const SWING_POPUP_ROWS: usize = 8;
+
+/// `LeftRightRenderer` of a `ColoredListCellRenderer` and a `SimpleListCellRenderer`: an item with something at its right
+/// end, on `background`, which the closed box doesn't have there.
+#[derive(Clone, IntoElement)]
+struct LeftRightRow {
+    icon: Option<SharedString>,
+    text: SharedString,
+    grey: Option<SharedString>,
+    end: ItemEnd,
+    height: f32,
+    background: Option<Hsla>,
+    selected: bool,
+}
+
+impl gpui::RenderOnce for LeftRightRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
+        let grey = if self.selected { foreground } else { theme.color_or("Label.infoForeground", 0x73767C) };
+        let mut cell = crate::colored_text::ColoredCell::new(self.height).ipad(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_X);
+        if let Some(icon) = self.icon {
+            cell = cell.icon(icon);
+        }
+        cell = cell.append(crate::colored_text::Fragment::new(self.text, foreground));
+        if let Some(text) = self.grey {
+            cell = cell.append(crate::colored_text::Fragment::new(format!("  {text}"), grey));
+        }
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let text_width = f32::from(java_string_width(&self.end.text, &font, theme.ui_font_size, window));
+        let icon_width = if self.end.icon.is_some() { ICON_SIZE + LABEL_ICON_GAP } else { 0. };
+        let end_width = 2. * SIMPLE_RENDERER_PADDING_X + icon_width + text_width;
+        let top = metrics.top_for_baseline(metrics.label_baseline(0, self.height as i32));
+        let end = div()
+            .relative()
+            .flex_none()
+            .w(px(end_width))
+            .h_full()
+            .children(self.end.icon.map(|icon| {
+                div()
+                    .absolute()
+                    .left(px(SIMPLE_RENDERER_PADDING_X))
+                    .top(px(((self.height - ICON_SIZE) / 2.).floor()))
+                    .child(crate::icon(icon))
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(SIMPLE_RENDERER_PADDING_X + icon_width))
+                    .top(top)
+                    .line_height(metrics.line_height())
+                    .font(font)
+                    .text_size(theme.ui_font_size)
+                    .text_color(foreground)
+                    .whitespace_nowrap()
+                    .child(self.end.text),
+            );
+        let main = div().flex_1().min_w_0().h_full().overflow_hidden().when_some(self.background, |main, color| main.bg(color));
+        div().size_full().flex().child(main.child(cell)).child(end)
+    }
+}
+
 /// The gap between a `listCellRenderer` row's texts (`LcrRowImpl.DEFAULT_GAP`).
 const LCR_GAP: f32 = 6.;
 
@@ -162,6 +240,8 @@ pub struct ComboBox {
     /// than a `listCellRenderer` row.
     renderer: Renderer,
     flat: Option<Flat>,
+    /// What the items have at their right ends (`LeftRightRenderer`), if they do.
+    ends: Vec<ItemEnd>,
     /// `JComponent.outline = error`.
     error: bool,
     /// A text the box has room for although no item shows it (`set_measured`).
@@ -217,6 +297,7 @@ impl ComboBox {
             editor_kind: EditorKind::TextField,
             renderer: Renderer::ListCellRenderer,
             flat: None,
+            ends: Vec::new(),
             error: false,
             measured: None,
             body_height: BODY_HEIGHT,
@@ -259,22 +340,38 @@ impl ComboBox {
             if let Some(style) = self.styles.get(index).cloned() {
                 (entry.bold, entry.indent, entry.tooltip) = (style.bold, style.indent, style.tooltip);
             }
+            if let Some(row) = self.left_right_row(index) {
+                let render = move |selected, _: &mut Window, _: &mut App| {
+                    let row = LeftRightRow { selected, ..row.clone() };
+                    let (y, x) = SWING_POPUP_BORDER;
+                    div().size_full().px(px(x)).py(px(y)).child(row).into_any_element()
+                };
+                let render = std::rc::Rc::new(render);
+                entry.custom = Some(crate::list_popup::CustomRow { height: SWING_POPUP_ROW, width: 0., selection: None, render });
+            }
             entries.push(ListEntry::Item(entry));
         }
         let bounds = self.bounds.get();
+        let swing = !self.ends.is_empty();
+        let shift = if swing { 0. } else { POPUP_SHIFT };
         let style = ListStyle {
-            min_width: f32::from(bounds.size.width) + 2. * POPUP_SHIFT,
-            max_rows: Some(LIST_POPUP_ROWS),
+            min_width: f32::from(bounds.size.width) + 2. * shift,
+            max_rows: Some(if swing { SWING_POPUP_ROWS } else { LIST_POPUP_ROWS }),
             combo_box: true,
+            flat: swing,
+            background: swing.then(|| cx.theme().color_or("List.background", 0x26282C)),
             ..Default::default()
         };
         let selected = self.selected.to_string();
         let popup = cx.new(|cx| {
-            let mut popup = ListPopup::new(None, entries, cx).with_style(style).with_speed_search();
+            let mut popup = ListPopup::new(None, entries, cx).with_style(style);
+            if !swing {
+                popup = popup.with_speed_search();
+            }
             popup.select_initially(&selected, cx);
             popup
         });
-        let origin = window.bounds().origin + bounds.bottom_left() + gpui::point(px(-POPUP_SHIFT), px(0.));
+        let origin = window.bounds().origin + bounds.bottom_left() + gpui::point(px(-shift), px(0.));
         let this = cx.weak_entity();
         let own = window.window_handle();
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
@@ -425,6 +522,25 @@ impl ComboBox {
     pub fn set_secondary(&mut self, secondary: Vec<Option<SharedString>>, cx: &mut Context<Self>) {
         self.secondary = secondary;
         cx.notify();
+    }
+
+    /// Shows the items by a `LeftRightRenderer`, with these at their right ends, in a Swing popup.
+    pub fn set_ends(&mut self, ends: Vec<ItemEnd>, cx: &mut Context<Self>) {
+        self.ends = ends;
+        self.list_popup = true;
+        cx.notify();
+    }
+
+    fn left_right_row(&self, index: usize) -> Option<LeftRightRow> {
+        Some(LeftRightRow {
+            icon: self.icons.get(index).cloned().flatten(),
+            text: self.items.get(index)?.clone(),
+            grey: self.secondary.get(index).cloned().flatten(),
+            end: self.ends.get(index)?.clone(),
+            height: POPUP_ROW,
+            background: None,
+            selected: false,
+        })
     }
 
     /// The items' looks, by index.
@@ -727,6 +843,7 @@ impl Render for ComboBox {
         let value_baseline = metrics.label_baseline(body_top as i32 + 1, body_height as i32 - 2);
         let popup_baseline = metrics.string_y(POPUP_ROW as i32);
         let grey = theme.color_or("Label.infoForeground", 0x73767C);
+        let background = Some(theme.color_or("List.background", 0x26282C));
         // An item's grey text follows its text after `listCellRenderer`'s gap.
         let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
             let secondary = self.secondary.get(index).cloned().flatten()?;
@@ -877,6 +994,12 @@ impl Render for ComboBox {
                                 .h(height)
                                 .child(editor.clone()),
                         )
+                    }
+                    // `rectangleForCurrentValue`.
+                    None if !self.ends.is_empty() => {
+                        let height = body_height - 2. * PADDING_Y;
+                        let row = self.left_right_row(self.selected).map(|row| LeftRightRow { height, background, ..row });
+                        area.child(div().absolute().left(px(value_x)).right_0().top(px(body_top + PADDING_Y)).h(px(height)).children(row))
                     }
                     None => {
                         let icon = self.icons.get(self.selected).cloned().flatten();

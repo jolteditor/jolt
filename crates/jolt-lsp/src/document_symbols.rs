@@ -43,10 +43,14 @@ impl Client {
 
     /// Asks for what an open file declares; the answer is none if the server didn't give any.
     pub fn file_symbols(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<FileSymbol>>> + Send + use<>> {
+        self.symbols_of(path, self.text(path)?)
+    }
+
+    /// The same of a file that need not be open, whose text on the disk is `text`.
+    pub fn symbols_of(&self, path: &Path, text: ropey::Rope) -> Option<impl Future<Output = Option<Vec<FileSymbol>>> + Send + use<>> {
         if !self.finds_file_symbols() {
             return None;
         }
-        let text = self.text(path)?;
         let response = self.request::<request::DocumentSymbolRequest>(DocumentSymbolParams {
             text_document: TextDocumentIdentifier::new(path_to_uri(path).ok()?),
             work_done_progress_params: WorkDoneProgressParams::default(),

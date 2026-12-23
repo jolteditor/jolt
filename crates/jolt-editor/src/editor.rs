@@ -408,6 +408,8 @@ pub enum EditorKind {
     /// A usage preview (`PREVIEW`), set up as `UsagePreviewPanel.customizeEditorSettings` sets
     /// it: no folding outline, no lines or columns to scroll past the text.
     Preview,
+    /// A declaration in a popup (`ImplementationViewComponent.tuneEditor`).
+    Definition,
 }
 
 impl EditorKind {
@@ -415,13 +417,14 @@ impl EditorKind {
     /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
     /// scroll bar is a plain one with no marks and no inspection widget above it.
     fn error_stripe_visible(self) -> bool {
-        self != EditorKind::Preview
+        !matches!(self, EditorKind::Preview | EditorKind::Definition)
     }
 
     /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
     fn additional(self) -> (f32, f32) {
         match self {
             EditorKind::Preview => (0., 0.),
+            EditorKind::Definition => (1., 1.),
             _ => (VIRTUAL_LINES, ADDITIONAL_COLUMNS),
         }
     }
@@ -4037,7 +4040,7 @@ impl Render for Editor {
             .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
             .children(self.excerpt_bar.as_ref().map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
-            .when(embedded.is_none() && self.excerpt.is_none(), |main| {
+            .when(embedded.is_none() && self.excerpt_bar.is_none(), |main| {
                 main
                     // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
                     // text below the status panel; the horizontal bar from the gutter to the stripe over

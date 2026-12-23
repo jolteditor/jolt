@@ -59,6 +59,7 @@ mod project_widget;
 mod pull_dialog;
 mod push_dialog;
 mod push_operation;
+mod quick_definition;
 mod rebase_dialog;
 mod rebase_process;
 mod recent_locations;

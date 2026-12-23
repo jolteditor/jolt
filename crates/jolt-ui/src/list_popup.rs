@@ -362,6 +362,9 @@ pub struct ListStyle {
     /// field. Its rows are a `listCellRenderer`'s: only a row with an icon keeps room for it, and a text is
     /// as wide as its `TextLayout`, rounded up (`SimpleColoredComponent`).
     pub combo_box: bool,
+    /// A combo box's Swing popup whose renderer isn't a row of its own (`ComboBoxPopup.isRendererWithInsets`): no insets
+    /// around the rows, nor around the selection.
+    pub flat: bool,
     /// Typing filters the items ([`ListPopup::with_speed_search`]).
     pub speed_search: bool,
     /// The action whose shortcut also chooses the selected item (`IntentionHintComponent`'s
@@ -754,7 +757,11 @@ impl ListPopup {
     /// The list's inset above its first row (`PopupUtil.getListInsets`): none below a title, nor in a
     /// combo box's list below the speed search's field (`ComboBoxPopup.configureList`).
     fn top_inset(&self) -> f32 {
-        if self.title.is_some() || self.style.combo_box && self.is_searching() { 0. } else { BOTTOM_INSET }
+        if self.title.is_some() || self.style.flat || self.style.combo_box && self.is_searching() { 0. } else { BOTTOM_INSET }
+    }
+
+    fn bottom_inset(&self) -> f32 {
+        if self.style.flat { 0. } else { BOTTOM_INSET }
     }
 
     /// The list's cells: each item's row with the separator above it, as (top, height) in the
@@ -790,7 +797,7 @@ impl ListPopup {
                 top + (0..self.entries.len()).map(|index| self.entry_height(index, cx)).sum::<f32>()
             }
         };
-        bottom + BOTTOM_INSET
+        bottom + self.bottom_inset()
     }
 
     /// Whether the list is taller than its scroll pane.
@@ -908,7 +915,7 @@ impl ListPopup {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(div().pt(px(self.top_inset())).pb(px(BOTTOM_INSET)).children(rows));
+            .child(div().pt(px(self.top_inset())).pb(px(self.bottom_inset())).children(rows));
         let pane = if self.scrolls() {
             crate::scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx)
         } else {
@@ -1699,9 +1706,9 @@ impl Render for ListPopup {
                                     .absolute()
                                     .top_0()
                                     .bottom_0()
-                                    .left(px(SELECTION_INSET))
-                                    .right(px(SELECTION_INSET))
-                                    .rounded(px(SELECTION_ARC / 2.))
+                                    .left(px(if self.style.flat { 0. } else { SELECTION_INSET }))
+                                    .right(px(if self.style.flat { 0. } else { SELECTION_INSET }))
+                                    .rounded(px(if self.style.flat { 0. } else { SELECTION_ARC / 2. }))
                                     .bg(custom.selection.unwrap_or(selection)),
                             )
                         })

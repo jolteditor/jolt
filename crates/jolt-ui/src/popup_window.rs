@@ -13,10 +13,11 @@
 //! inside its bounds, which the rounded window clips at the corners.
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window, WindowId, div, point, px,
+    App, Bounds, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window, WindowId, div, point, px,
 };
 
 use crate::ActiveTheme;
@@ -196,6 +197,37 @@ impl Drop for Owned {
             }
         });
     }
+}
+
+/// `cancelOnClickOutside`: has `close` called once the popup in `window` has lost the focus to another
+/// window, unless it `stays` open for one of its own (a menu, a list).
+pub fn close_on_focus_lost<T: 'static>(
+    owned: Owned,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    stays: impl Fn(&T, &App) -> bool + Copy + 'static,
+    close: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
+) {
+    let own = window.window_handle();
+    cx.observe_window_activation(window, move |_, window, cx| {
+        let _own = &owned;
+        cx.notify();
+        if window.is_window_active() {
+            return;
+        }
+        // Which window is active is known once that settles.
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            this.update(cx, |this, cx| {
+                if !stays(this, cx) && cx.active_window() != Some(own) {
+                    close(this, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    })
+    .detach();
 }
 
 /// Whether a popup of `window`'s has the focus.

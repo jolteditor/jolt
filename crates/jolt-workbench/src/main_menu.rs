@@ -207,6 +207,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "CallHierarchy" => item.enabled = editor.hierarchies.0,
         "TypeHierarchy" => item.enabled = editor.hierarchies.1,
         crate::documentation_popup::ACTION => item.enabled = editor.documentation,
+        crate::quick_definition::ACTION | crate::quick_definition::TYPE_ACTION => {}
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
         "CopyAsRichText" => item.visible = editor.selection && !editor.rich_copy,

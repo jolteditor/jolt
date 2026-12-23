@@ -1508,6 +1508,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Completion | Suggestions while typing and by ⌃Space | Partial | From language servers (see [Completion](#completion)) |
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | [Parameter info](#parameter-info) | What the call at the caret takes, by ⌘P and after `(` | Partial | From language servers |
+| [Quick Documentation](#quick-documentation) and [Quick Definition](#quick-definition) | A symbol's documentation or source in a popup | Partial | From language servers |
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename, extract and inline by language servers; what else they offer is in ⌥⏎ |
 | [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
@@ -1546,7 +1547,8 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Missing:**
   - On the settings page: Type-Matching Completion, inserting parentheses, inserting parameter
     names, full signatures (marked). The Inline page is empty.
-  - Quick Definition; the light bulb with an item's own actions (⌥⏎ in the list).
+  - Quick Definition of an item: servers don't say where a suggestion is declared. The light bulb with an item's own
+    actions (⌥⏎ in the list).
   - Tips in the list's bottom line.
   - Suggestions without a server: file names, live templates, text of other strings.
   - Smart Type (⌃⇧Space).
@@ -1737,6 +1739,27 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   made narrower, the menu with and without Restore Size and its place, each key, where a drag moves it. With gopls.
   Dark: the short one. A slow answer, made up: "Fetching Documentation…", then the documentation.
 - **Not checked:** its edges on the screen.
+
+#### Quick Definition
+
+`quick_definition.rs` in `jolt-workbench`, ported from `ImplementationViewComponent` and `ImplementationPopupManager`.
+
+- **Works:**
+  - ⌥Space, ⌘Y and View | Quick Definition: the source of what is at the caret in a popup, with what implements or overrides
+    it. View | Quick Type Definition: the source of its type.
+  - With several, a list at the top, ← and →, and the arrows beside "1/3" go through them.
+  - Doc comments before a declaration are left out, attributes are kept.
+  - ⏎ and ⌘↓ go to the source; the ⋮ menu does too, or opens all of them in the Find tool window.
+  - Tab goes to the text, where the caret moves and text can be selected and copied.
+  - It drags by its header and resizes by its edges, and keeps its size. Escape and a click elsewhere close it.
+- **Missing:** the right-click menu and ⌘-click in the text; pictures and other files that aren't text.
+- **Differs:**
+  - The declarations come from the server, the ones in the project first. rust-analyzer counts a struct's `impl` blocks as
+    implementations, so a struct shows those too.
+  - The place's name is the symbol it is in, with its file; IntelliJ shows the class with its icon and package.
+- **Checked** against the reference, light and dark: the header with several declarations, the buttons, the list and the ⋮ menu. With
+  rust-analyzer: a trait's method, a struct, a variable, a module, the standard library. With gopls: a method, a variable.
+- **Not checked:** its edges on the screen, Python, long lists of implementations, very narrow.
 
 #### Errors in the editor
 

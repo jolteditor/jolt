@@ -1,5 +1,6 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/hint/ImplementationViewComponent.java (tuneEditor)
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewEditorsPanel.kt (createEditor)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorSizeManager.java (getPreferredSize)
 // - platform/platform-impl/src/com/intellij/ui/EditorTextField.java
@@ -75,6 +76,16 @@ impl Excerpt {
     /// The editor of a list's row (`render_snippet`), as `EditorTextFieldCellRenderer.createEditor` makes it.
     pub fn snippet(self, document: Arc<Document>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
         let mut editor = self.editor(document, Vec::new(), window, cx);
+        editor.set_up_as_field(cx);
+        editor
+    }
+
+    /// A viewer of a declaration, in a popup.
+    pub fn definition(document: Arc<Document>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
+        let mut editor = Editor::new(document, window, cx);
+        editor.set_kind(EditorKind::Definition, cx);
+        editor.set_viewer(true, cx);
+        editor.excerpt = Some(Self { first_line: None, largest_number: 0 });
         editor.set_up_as_field(cx);
         editor
     }

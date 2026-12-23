@@ -19,7 +19,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -299,25 +298,7 @@ pub(crate) fn show(
             this.window = Some(own);
             // The keys may have been let go before the window came up (`alreadyReleasedKeys`).
             cx.on_next_frame(window, |this, window, cx| this.modifiers_changed(popup_window::held_modifiers(window, cx), cx));
-            cx.observe_window_activation(window, move |_, window, cx| {
-                cx.notify();
-                if window.is_window_active() {
-                    return;
-                }
-                let _own = &owned;
-                // Which window is active is known once that settles.
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                    this.update_in(cx, |this, _, cx| {
-                        if cx.active_window() != Some(own) {
-                            this.close(cx);
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            })
-            .detach();
+            popup_window::close_on_focus_lost(owned, window, cx, |_, _| false, |this, cx| this.close(cx));
         });
         let focus = content.focus_handle(cx);
         window.focus(&focus, cx);
