@@ -1284,10 +1284,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Vulnerable Dependencies and other plugins' tabs.
 - **Checked:** against the reference with the same made-up problems, dark and light: the rows, a selected
   row, the tabs and counters, the toolbar, the preview and its divider, the options, context and gear
-  menus, the empty texts. With rust-analyzer: errors coming and going while typing, both tabs, the fixes
+  menus, the empty texts, docked at the right with the preview (light). With rust-analyzer: errors coming and going while typing, both tabs, the fixes
   chosen and undone, F2, the widget's click.
-- **Not checked:** docked at a side against the reference, several files selected with the preview, the
-  popups' shadows on the screen, Windows and Linux.
+- **Not checked:** several files selected with the preview, the popups' shadows on the screen, Windows and
+  Linux.
 
 #### Syntax highlighting
 

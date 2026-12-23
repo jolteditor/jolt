@@ -42,7 +42,7 @@ use model::{FileProblems, NodeId, Place, Problem, State};
 
 /// `OnePixelSplitter(false, .5f, .1f, .9f)`.
 const PROPORTIONS: (f32, f32) = (0.1, 0.9);
-/// `BorderLayout` between a vertical toolbar and the tree: `ScrollableContentBorder`'s side.
+/// `ScrollableContentBorder`'s line on the scroll pane's side toward the toolbar.
 const TOOLBAR_GAP: f32 = 1.;
 /// `mySelectionAlarm`'s delay.
 const SELECTION_DELAY: Duration = Duration::from_millis(50);
@@ -765,12 +765,14 @@ impl Render for ProblemsView {
             (panel.tree.clone(), panel.preview.clone(), panel.previews)
         };
         // The splitter's first component is the toolbar with the tree.
-        let first = div()
-            .size_full()
-            .flex()
-            .when(self.vertical, |d| d.flex_col())
-            .child(self.toolbar(cx))
-            .child(div().when(!self.vertical, |d| d.ml(px(TOOLBAR_GAP))).flex_1().min_w_0().min_h_0().child(tree));
+        let first = div().size_full().flex().when(self.vertical, |d| d.flex_col()).child(self.toolbar(cx)).child(
+            div()
+                .map(|d| if self.vertical { d.mt(px(TOOLBAR_GAP)) } else { d.ml(px(TOOLBAR_GAP)) })
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(tree),
+        );
         let content = if previews {
             let (least, greatest) = PROPORTIONS;
             let view = cx.weak_entity();
