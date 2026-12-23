@@ -51,6 +51,7 @@ mod scrolling;
 mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
+mod text_actions;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -219,6 +220,44 @@ pub const ACTIONS: &[&str] = &[
     "EditorToggleCase",
     "EditorSortLines",
     "EditorReverseLines",
+    "EditorUniqueLines",
+    "EditorDuplicateLines",
+    "EditorTranspose",
+    "EditorStartNewLineBefore",
+    "EditorCutLineEnd",
+    "EditorCutLineBackward",
+    "EditorDeleteToLineStart",
+    "EditorDeleteToLineEnd",
+    "EditorKillToWordStart",
+    "EditorKillToWordEnd",
+    "EditorKillRegion",
+    "EditorKillRingSave",
+    "EditorHungryBackSpace",
+    "ConvertIndentsToSpaces",
+    "ConvertIndentsToTabs",
+    "FillParagraph",
+    "EditorSelectLine",
+    "EditorSelectSingleLineAtCaret",
+    "EditorSwapSelectionBoundaries",
+    "EditorForwardParagraph",
+    "EditorBackwardParagraph",
+    "EditorForwardParagraphWithSelection",
+    "EditorBackwardParagraphWithSelection",
+    "EditorMoveToPageTop",
+    "EditorMoveToPageBottom",
+    "EditorMoveToPageTopWithSelection",
+    "EditorMoveToPageBottomWithSelection",
+    "EditorMoveUpAndScroll",
+    "EditorMoveDownAndScroll",
+    "EditorMoveUpAndScrollWithSelection",
+    "EditorMoveDownAndScrollWithSelection",
+    "EditorScrollToCenter",
+    "EditorScrollTop",
+    "EditorScrollBottom",
+    "EditorScrollUp",
+    "EditorScrollDown",
+    "EditorScrollLeft",
+    "EditorScrollRight",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -241,6 +280,8 @@ pub struct EditMenuState {
     pub undo: bool,
     pub redo: bool,
     pub multiple_lines: bool,
+    /// Fill Paragraph knows the language: only plain text.
+    pub can_fill: bool,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
     pub in_search_field: bool,
@@ -334,6 +375,8 @@ pub struct Editor {
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
     commented_lines: bool,
+    /// What the kill ring's actions put in the clipboard, until the caret moves.
+    kill: Option<text_actions::Kill>,
     changed_lines: on_save::ChangedLines,
     /// A caret kept trailing spaces that the next save strips.
     strip_later: bool,
@@ -1066,6 +1109,7 @@ impl Editor {
             tab_outs: Vec::new(),
             other_humps: false,
             commented_lines: false,
+            kill: None,
             changed_lines: Default::default(),
             strip_later: false,
             braces: Default::default(),
@@ -1430,6 +1474,7 @@ impl Editor {
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
         self.hint = None;
+        self.kill = None;
         self.completion_disturbed(cx);
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
@@ -2112,6 +2157,7 @@ impl Editor {
             selection: self.has_selection(),
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
+            can_fill: self.document.syntax().is_none(),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
         })
@@ -2389,10 +2435,13 @@ impl Editor {
         let line = position.line;
         let len = self.document.line_len(line);
         let at = |column: usize| self.document.char_at(line, column).map(char_class);
-        let Some(class) = at(position.column).or_else(|| position.column.checked_sub(1).and_then(at)) else {
+        // `getWordSelectionRange`: at a word's end, that word.
+        let before = position.column.checked_sub(1).and_then(at);
+        let own = at(position.column).filter(|class| *class == CharClass::Identifier || before != Some(CharClass::Identifier));
+        let Some(class) = own.or(before) else {
             return (position, position);
         };
-        let column = if at(position.column) == Some(class) { position.column } else { position.column - 1 };
+        let column = if own.is_some() { position.column } else { position.column - 1 };
         if class == CharClass::Other {
             return (Position { line, column }, Position { line, column: column + 1 });
         }
@@ -2831,6 +2880,9 @@ impl Editor {
             }
             _ => {}
         }
+        if self.embedded.is_none() && self.text_action(base, extend, window, cx) {
+            return;
+        }
         let again = std::mem::take(&mut self.commented_lines);
         if matches!(base, "CommentByLineComment" | "CommentByBlockComment") {
             if !self.one_line && !self.viewer && self.block().is_none() {
@@ -2862,7 +2914,7 @@ impl Editor {
             return;
         }
         let selection = self.selection();
-        if matches!(base, "MoveLineUp" | "MoveLineDown" | "EditorJoinLines" | "EditorSplitLine") {
+        if matches!(base, "MoveLineUp" | "MoveLineDown") {
             if !self.one_line
                 && let Some(change) = crate::line_actions::transform(&self.document, self.caret, selection, base)
             {
@@ -3093,8 +3145,8 @@ impl Editor {
             "EditorDeleteLine" => {
                 return self.replace_lines(crate::line_actions::delete(&self.document, self.caret, selection), cx);
             }
-            "EditorSortLines" | "EditorReverseLines" => {
-                if let Some(change) = crate::line_actions::permute(&self.document, self.caret, selection, base == "EditorSortLines") {
+            "EditorSortLines" | "EditorReverseLines" | "EditorUniqueLines" => {
+                if let Some(change) = crate::line_actions::permute(&self.document, self.caret, selection, base) {
                     self.replace_lines(change, cx);
                 }
                 return;

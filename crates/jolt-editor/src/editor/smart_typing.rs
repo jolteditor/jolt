@@ -49,6 +49,45 @@ impl Editor {
                 '\u{10}' => "EditorPreviousWordInDifferentHumpsMode",
                 '\u{12}' => "EditorDeleteToWordEndInDifferentHumpsMode",
                 '\u{11}' => "EditorDeleteToWordStartInDifferentHumpsMode",
+                // The rest are private use characters, in this order.
+                '\u{e000}'..='\u{e01f}' => {
+                    const MORE: &[&str] = &[
+                        "EditorTranspose",
+                        "EditorStartNewLineBefore",
+                        "EditorCutLineEnd",
+                        "EditorCutLineBackward",
+                        "EditorDeleteToLineStart",
+                        "EditorDeleteToLineEnd",
+                        "EditorKillToWordStart",
+                        "EditorKillToWordEnd",
+                        "EditorHungryBackSpace",
+                        "ConvertIndentsToSpaces",
+                        "ConvertIndentsToTabs",
+                        "FillParagraph",
+                        "EditorSelectLine",
+                        "EditorSelectSingleLineAtCaret",
+                        "EditorForwardParagraph",
+                        "EditorBackwardParagraph",
+                        "EditorForwardParagraphWithSelection",
+                        "EditorBackwardParagraphWithSelection",
+                        "EditorUniqueLines",
+                        "EditorDuplicateLines",
+                        "EditorStartNewLine",
+                        "EditorJoinLines",
+                        "EditorSplitLine",
+                        "EditorToggleCase",
+                        "EditorDuplicate",
+                        "EditorDeleteLine",
+                        "MoveLineUp",
+                        "MoveLineDown",
+                        "EditorSelectWord",
+                        "EditorSortLines",
+                    ];
+                    match MORE.get(key as usize - 0xe000) {
+                        Some(id) => id,
+                        None => continue,
+                    }
+                }
                 _ => {
                     self.type_text(&key.to_string(), window, cx);
                     continue;
@@ -56,6 +95,12 @@ impl Editor {
             };
             self.perform_action(&PerformAction { id: id.into() }, window, cx);
         }
+    }
+
+    /// For the debug port: how far the view is scrolled, and where the caret is.
+    pub fn view_state(&self) -> String {
+        let (scroll, caret) = (self.scroll, self.caret);
+        format!("offset={} x={} caret={}:{}", f32::from(scroll.y), f32::from(scroll.x), caret.line, caret.column)
     }
 
     /// What the keys' rules say for each caret; none if they have nothing for any.

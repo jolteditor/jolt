@@ -5,13 +5,12 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractPermuteLinesHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/SortLinesAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ReverseLinesAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/UniqueLinesAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleCaseAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveUpDown/MoveLineHandler.java
 // - platform/lang-api/src/com/intellij/codeInsight/editorActions/moveUpDown/LineMover.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/IndentSelectionAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/UnindentSelectionAction.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/actions/SplitLineAction.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/actions/JoinLinesAction.java
 
 //! Single-caret editing commands. Each returns one replacement and the selection after it,
 //! so undo and redo can use the same history as typing.
@@ -175,11 +174,14 @@ pub(crate) fn permutation_range(doc: &Document, selection: Selection) -> Option<
     (start < end).then_some((start, end))
 }
 
-pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, sort: bool) -> Option<Replacement> {
+pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, id: &str) -> Option<Replacement> {
     let (first, last) = permutation_range(doc, selection)?;
     // Retain line identity, even among equal strings (AbstractPermuteLinesHandler).
     let mut rows: Vec<_> = (first..=last).map(|i| (i, doc.line(i))).collect();
-    if sort {
+    if id == "EditorUniqueLines" {
+        let mut seen = std::collections::HashSet::new();
+        rows.retain(|(_, row)| seen.insert(row.clone()));
+    } else if id == "EditorSortLines" {
         // Java's String.compareTo orders UTF-16 code units.
         rows.sort_by(|a, b| a.1.encode_utf16().cmp(b.1.encode_utf16()));
     } else {
@@ -187,6 +189,10 @@ pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, sor
     }
     let mut text = String::new();
     let mut target = caret;
+    if (first..=last).contains(&caret.line) && !rows.iter().any(|(line, _)| *line == caret.line) {
+        // The caret's line is gone: the start of the next that stays.
+        target = Position { line: first + rows.iter().take_while(|(line, _)| *line < caret.line).count(), column: 0 };
+    }
     for (i, (original, row)) in rows.iter().enumerate() {
         if i > 0 {
             text.push_str(&separator(doc, first + i - 1));
@@ -222,38 +228,6 @@ pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, i
     let (mut first, mut last) = lines(selection.unwrap_or((caret, caret)));
     let mut after = caret;
     let mut anchor = selection.map(|(a, b)| if caret == a { b } else { a });
-    if id == "EditorSplitLine" {
-        let before = doc.line_slice(caret.line, 0, caret.column);
-        let white = before.trim().is_empty();
-        let start = if white { doc.char_index(caret.line, 0) } else { offset(doc, caret) };
-        let indent: String = before.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
-        let sep = if doc.line_count() > 1 { separator(doc, caret.line.min(doc.line_count() - 2)) } else { "\n".into() };
-        let text = if white { format!("{indent}{sep}") } else { format!("{sep}{indent}") };
-        return Some(Replacement { start, end: start, text, caret, anchor: None });
-    }
-    if id == "EditorJoinLines" {
-        if selection.is_none() {
-            last = (first + 1).min(doc.line_count() - 1)
-        }
-        if last == first {
-            return None;
-        }
-        let mut text = doc.line(first);
-        let join = text.trim_end_matches([' ', '\t']).chars().count() + 1;
-        for i in first + 1..=last {
-            text.truncate(text.trim_end_matches([' ', '\t']).len());
-            text.push(' ');
-            text.push_str(doc.line(i).trim_start_matches([' ', '\t']));
-        }
-        let column = if selection.is_some() { text.chars().count() } else { join };
-        return Some(Replacement {
-            start: doc.char_index(first, 0),
-            end: line_end(doc, last),
-            text,
-            caret: Position { line: first, column },
-            anchor: None,
-        });
-    }
     let moving = matches!(id, "MoveLineUp" | "MoveLineDown");
     let down = id == "MoveLineDown";
     if moving {
@@ -296,12 +270,7 @@ pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, i
 fn transformations_keep_boundaries() {
     let doc = Document::from_text("a\r\n  b\r\nc");
     let p = Position { line: 1, column: 2 };
-    for (id, expected) in [
-        ("MoveLineUp", "  b\r\na\r\nc"),
-        ("MoveLineDown", "a\r\nc\r\n  b"),
-        ("EditorSplitLine", "a\r\n  \r\n  b\r\nc"),
-        ("EditorJoinLines", "a\r\n  b c"),
-    ] {
+    for (id, expected) in [("MoveLineUp", "  b\r\na\r\nc"), ("MoveLineDown", "a\r\nc\r\n  b")] {
         let mut out = doc.clone();
         let change = transform(&doc, p, None, id).unwrap();
         out.replace(change.start, change.end, &change.text);
@@ -366,14 +335,14 @@ mod tests {
     #[test]
     fn sort_follows_duplicate_lines_and_keeps_final_break() {
         let doc = Document::from_text("b\na\nb\na\n");
-        let sort = permute(&doc, pos(3, 1), None, true).unwrap();
+        let sort = permute(&doc, pos(3, 1), None, "EditorSortLines").unwrap();
         assert_eq!(result(doc, sort), ("a\na\nb\nb\n".into(), pos(1, 1), None));
     }
 
     #[test]
     fn sort_uses_java_string_order() {
         let doc = Document::from_text("Ａ\n😀");
-        let sort = permute(&doc, pos(0, 0), None, true).unwrap();
+        let sort = permute(&doc, pos(0, 0), None, "EditorSortLines").unwrap();
         assert_eq!(result(doc, sort), ("😀\nＡ".into(), pos(1, 0), None));
     }
 
@@ -381,7 +350,7 @@ mod tests {
     fn reverse_reselects_whole_lines_only() {
         let doc = Document::from_text("abc\r\nb\r\nc");
         assert!(permutation_range(&doc, Some((pos(0, 0), pos(1, 0)))).is_none());
-        let reverse = permute(&doc, pos(2, 0), Some((pos(0, 2), pos(2, 0))), false).unwrap();
+        let reverse = permute(&doc, pos(2, 0), Some((pos(0, 2), pos(2, 0))), "EditorReverseLines").unwrap();
         assert_eq!(result(doc, reverse), ("b\r\nabc\r\nc".into(), pos(2, 0), Some(pos(0, 0))));
     }
 

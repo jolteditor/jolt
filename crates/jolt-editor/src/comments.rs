@@ -44,7 +44,7 @@ pub(crate) struct Commented {
 }
 
 /// Where an offset is after the edits; text inserted at the offset comes before it if `past`.
-fn follow(edits: &Edits, offset: usize, past: bool) -> usize {
+pub(crate) fn follow(edits: &[(Range<usize>, String)], offset: usize, past: bool) -> usize {
     let mut shift = 0_isize;
     for (range, text) in edits {
         let length = text.chars().count();

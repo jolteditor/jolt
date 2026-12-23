@@ -12,6 +12,7 @@ mod braces;
 mod comments;
 pub mod gutter;
 mod line_actions;
+mod line_joining;
 pub mod line_status;
 pub mod markup;
 pub mod metrics;
@@ -22,6 +23,7 @@ mod search_bar;
 mod selection_outline;
 pub mod settings;
 mod smart_keys;
+mod text_actions;
 pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};

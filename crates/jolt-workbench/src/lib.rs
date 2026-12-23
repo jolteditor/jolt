@@ -346,6 +346,15 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     Ok("ok".into())
 }
 
+/// For the debug port: how far the selected editor is scrolled, and its caret.
+pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    Ok(editor.read(cx).view_state())
+}
+
 /// For the debug port: puts `text` in the selected editor, types `keys` at its bar (Enter, Backspace and Tab as `\n`, `\u{8}` and
 /// `\t`) and gives the text with the bar where the caret is.
 pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, cx: &mut App) -> Result<String, String> {

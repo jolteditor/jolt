@@ -816,6 +816,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork** could keep the journal and drop the conflict dialog for a file that didn't change
   since the journal was written.
 
+### Fill Paragraph takes the file's last line break
+
+- **IntelliJ:** for the last paragraph `ParagraphFillHandler.getEndOffset` stops at the file's last line without
+  looking at it, so the line break before it goes.
+- **Jolt:** `fill_paragraph` in `crates/jolt-editor/src/text_actions.rs`.
+- **Fork:** end at the last line with text.
+
+### Convert Indents counts from where the selection starts
+
+- **IntelliJ:** `ConvertIndentsUtil.processIndents` measures the first line's indentation from the selection's start
+  but replaces all of it, so the line moves left. The hint leaves out how many lines changed.
+- **Jolt:** `convert_indents` in `crates/jolt-editor/src/text_actions.rs`.
+- **Fork:** measure from the line's start, and say the number.
+
 ## Text fields
 
 ### Two word rules in one text field

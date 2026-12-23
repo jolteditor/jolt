@@ -116,7 +116,11 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorSplitLine"
         | "EditorIndentSelection"
         | "EditorUnindentSelection"
-        | "EditorIndentLineOrSelection" => {}
+        | "EditorIndentLineOrSelection"
+        | "EditorTranspose"
+        | "ConvertIndentsToSpaces"
+        | "ConvertIndentsToTabs" => {}
+        "FillParagraph" => item.enabled = editor.can_fill,
         "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" | "ShowErrorDescription" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
         "CommentByBlockComment" => item.enabled = editor.comments.1,
@@ -157,7 +161,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
             // EditorBundle action.duplicate.selection / action.duplicate.line
             item.text = if editor.selection { "Duplicate Selection" } else { "Duplicate Line" }.into();
         }
-        "EditorSortLines" | "EditorReverseLines" => item.enabled = editor.multiple_lines,
+        "EditorSortLines" | "EditorReverseLines" | "EditorUniqueLines" => item.enabled = editor.multiple_lines,
         _ => return None,
     }
     Some(item)
@@ -223,6 +227,7 @@ mod tests {
             undo: false,
             redo: true,
             multiple_lines: true,
+            can_fill: false,
             comments: (true, false),
             in_search_field: false,
         };

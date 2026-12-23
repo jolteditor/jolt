@@ -423,6 +423,8 @@ impl State {
                     let part = |name: &str| request[name].as_str().unwrap_or_default().to_owned();
                     return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), cx);
                 }
+                // eoffset: the selected editor's scroll offsets and caret.
+                "eoffset" => return jolt_workbench::debug_view(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.
                 // occurrences [START,END,WRITTEN;…]: the highlighted usages, or shows these.
                 "occurrences" => {

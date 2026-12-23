@@ -661,7 +661,12 @@ impl<'a> Code<'a> {
         let rest = self.skip_blanks(selection.end);
         let rest_character = self.at(rest).filter(|c| !matches!(c, '\n' | '\r'));
         if self.typing.is_none() || blanks_end == caret && rest_character.is_some() {
-            return plain(selection, &own_indent);
+            let spaces = (selection.end..rest).take_while(|at| self.at(*at) == Some(' ')).count();
+            let blanks = if self.typing.is_none() && caret > start { spaces } else { 0 };
+            let mut edit = plain(selection, &own_indent);
+            // In plain text the caret goes past the blanks, which stay.
+            edit.caret += blanks;
+            return edit;
         }
         if let Some(edit) = self.enter_in_comment(&selection, &own_indent, rest) {
             return edit;
@@ -892,7 +897,7 @@ mod tests {
         assert_eq!(enter("a.rs", "fn f() {\n    a|}"), "fn f() {\n    a\n|}");
         assert_eq!(enter("a.rs", "    a|"), "    a\n    |");
         assert_eq!(enter("a.rs", "  |  a"), "  \n  |  a");
-        assert_eq!(enter("a.txt", "  a {| b"), "  a {\n  | b");
+        assert_eq!(enter("a.txt", "  a {| b"), "  a {\n   |b");
         assert_eq!(enter("a.java", "f(a,|);"), "f(a,\n        |);");
         assert_eq!(enter("a.java", "if (a)|"), "if (a)\n    |");
         assert_eq!(enter("a.java", "if (a)\n    b();|"), "if (a)\n    b();\n|");

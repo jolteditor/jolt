@@ -176,6 +176,12 @@ impl Editor {
         self.clamp_scroll(cx);
     }
 
+    /// `ScrollToCenterAction`: also with "minimize editor scrolling", which keeps a visible caret where it is.
+    pub(super) fn center_caret(&mut self, cx: &App) {
+        self.reveal_column = true;
+        self.scroll.y = px(self.vertical(self.caret, cx).center() as f32);
+    }
+
     /// `ScrollType.CENTER_DOWN`, or `CENTER_UP`.
     pub(super) fn scroll_toward(&mut self, position: Position, down: bool, cx: &App) {
         self.reveal_column |= position == self.caret;

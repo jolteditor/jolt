@@ -501,7 +501,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Folding](#folding) | Collapsing regions | Partial |
 | [Soft wraps](#soft-wraps) | Wrapping long lines | Partial |
 | [Indent guides, whitespace and sticky lines](#indent-guides-whitespace-and-sticky-lines) | Editor decorations | Partial |
-| Line operations | Move, duplicate, join, sort and change case | Ported |
+| [Line operations](#line-operations) | Move, duplicate, join, split, sort and change case | Partial |
 | [Clipboard history](#clipboard-history) | Paste from earlier copies | Partial |
 | [Extend Selection](#extend-selection) | Grow and shrink the selection | Partial |
 | [Editor tabs and splits](#editor-tabs-and-splits) | Tabs, preview tabs, pinning, splits, detached windows | Partial |
@@ -525,12 +525,40 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Page Up and Down scroll a page, then move the caret; the end of the text is centered; Select All
     leaves the view.
   - Dragging a selection past an edge scrolls, faster farther away; clicks never scroll.
+  - Cut to Line End (⌃K) and the other kill ring actions; cuts in a row join in the clipboard.
+  - Delete to Line Start and End, Transpose, Start New Line Before, Hungry Backspace, paragraph moves, Select
+    Line, Swap Selection Boundaries, Convert Indents, Fill Paragraph, Unique Lines, Duplicate Entire Lines.
+  - Scroll to Center, Top, Bottom, and by a line or column; moving the caret with the view; the page's first and last line.
 - **Checked:** against the reference: the caret's place and the view after each of these keys, in a file with
   long lines. Dragging only in Jolt.
+- **Checked:** the text actions against the reference: 38 places in Java each, Fill Paragraph in plain text.
+- **Checked:** the scrolling actions against the reference: 25 in a row, with the same scroll and caret after each.
+- **Not checked:** these with several carets, in wrapped lines.
+- **Differs:**
+  - Start New Line Before leaves a blank line as it is; IntelliJ fills it with the indentation.
+  - Unique Lines keeps the right lines selected, and the caret in its line.
+  - Cut to Line End at the text's end leaves the clipboard alone.
 - **Missing:**
   - End on a wrapped line goes to the whole line's end, not the row's first.
-  - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
-    Center.
+  - Fill Paragraph in Markdown, Python and other code.
+  - Overwrite mode (Insert), Sticky Selection, Toggle Center View, focusing the gutter.
+  - Scrolling to the bottom doesn't scroll sideways.
+
+#### Line operations
+
+- **Works:**
+  - Move Line, Duplicate, Delete, Sort, Reverse, Unique, Toggle Case.
+  - Join Lines: line comments become one, or a block comment before code; a joined comment stays in the right margin;
+    ` * ` goes; blank lines go; at several carets.
+  - Split Line indents as Enter does and keeps the caret.
+- **Checked:** against the reference in Java, 38 to 41 places each.
+- **Differs:** Join Lines puts one space between code but inside `()` and `[]` and before `.`, `,` and `;`. IntelliJ asks
+  its formatter.
+- **Missing:**
+  - Joining a declaration with its assignment, removing braces, joining strings (IntelliJ's Java rules).
+  - Duplicate going to the name of a duplicated declaration.
+  - Toggle Case leaves escapes in strings alone in IntelliJ.
+  - Splitting inside an expression doesn't use a continuation indent.
 
 #### Indentation and saving
 

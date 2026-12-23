@@ -44,6 +44,17 @@ pub fn write(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
+/// `addNewContentToStack` with what joined the newest entry, which it replaces.
+pub fn write_joined(newest: Option<&str>, text: String, cx: &mut App) {
+    if let Some(newest) = newest {
+        let history = &mut cx.default_global::<History>().0;
+        if history.first().is_some_and(|first| first.as_ref() == newest) {
+            history.remove(0);
+        }
+    }
+    write(text, cx);
+}
+
 pub fn entries(cx: &mut App) -> Vec<SharedString> {
     if let Some(value) = cx.read_from_clipboard().and_then(|i| i.text()) {
         cx.default_global::<History>().remember(&value);
