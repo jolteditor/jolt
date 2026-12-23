@@ -198,6 +198,12 @@ impl ActionButton {
         self
     }
 
+    /// A dot in this color at the icon's corner (`IconManager.withIconBadge`).
+    pub fn badge(mut self, color: Option<Hsla>) -> Self {
+        self.badge = color;
+        self
+    }
+
     /// Marks the button as opening a popup: a small triangle in the icon's bottom right corner
     /// (`ActionButtonLook.paintDownArrow`, one pixel right of and below the icon).
     pub fn dropdown(mut self, dropdown: bool) -> Self {
@@ -310,6 +316,8 @@ impl ActionButton {
         if self.disabled {
             if let Some((background, border)) = self.pushed {
                 button = button.child(look.bg(background).border_1().border_color(border));
+            } else if let Some((background, _)) = self.selected {
+                button = button.child(look.bg(background));
             }
             return button.child(with_mark(icon.disabled(true)));
         }

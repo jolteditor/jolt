@@ -33,6 +33,8 @@ pub(crate) enum Previewed {
     Unavailable,
     /// Usages in several files.
     Several,
+    /// Problems in several files.
+    SeveralProblems,
     /// Usages in one file, by their places in it.
     Usages(Arc<PathBuf>, Vec<(usize, usize)>),
 }
@@ -100,6 +102,8 @@ pub(crate) struct UsagePreview {
     editor: Option<(Arc<Document>, Entity<Editor>)>,
     shown: Option<Previewed>,
     shown_replacement: Option<(Previewed, Replacement)>,
+    /// The problems that the editor shows, the file's markup being all its editors'.
+    problems: std::rc::Rc<Vec<jolt_editor::Diagnostic>>,
     job: Option<Task<()>>,
     /// The reading of the editor's change markers.
     markers: Option<Task<()>>,
@@ -116,6 +120,7 @@ impl UsagePreview {
             editor: None,
             shown: None,
             shown_replacement: None,
+            problems: Default::default(),
             job: None,
             markers: None,
         }
@@ -156,6 +161,14 @@ impl UsagePreview {
             })
             .ok();
         }));
+    }
+
+    /// Shows a file's problems in its editor.
+    pub fn set_problems(&mut self, problems: std::rc::Rc<Vec<jolt_editor::Diagnostic>>, cx: &mut Context<Self>) {
+        self.problems = problems;
+        if let Some((_, editor)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.set_diagnostics(self.problems.to_vec(), cx));
+        }
     }
 
     /// Shows what `replacement` makes of a single usage, or nothing.
@@ -244,6 +257,7 @@ impl UsagePreview {
                     });
                 })
                 .detach();
+                editor.update(cx, |editor, cx| editor.set_diagnostics(self.problems.to_vec(), cx));
                 self.editor = Some((document.clone(), editor.clone()));
                 self.shown = None;
                 self.markers = Some(Self::mark(&editor, &path, &document, cx));
@@ -266,8 +280,10 @@ impl UsagePreview {
 
     /// `EditorColors.SEARCH_RESULT_ATTRIBUTES` over the usages, on `ADDITIONAL_SYNTAX`.
     fn highlight(editor: &Entity<Editor>, usages: &[(usize, usize)], cx: &mut Context<Self>) {
-        let highlighters =
-            usages.iter().map(|&(start, end)| jolt_editor::markup::RangeHighlighter::search_result(start, end, ADDITIONAL_SYNTAX, cx));
+        let highlighters = usages
+            .iter()
+            .filter(|(start, end)| start < end)
+            .map(|&(start, end)| jolt_editor::markup::RangeHighlighter::search_result(start, end, ADDITIONAL_SYNTAX, cx));
         let highlighters = highlighters.collect();
         editor.update(cx, |editor, cx| editor.set_highlighters(highlighters, cx));
     }
@@ -344,6 +360,8 @@ impl Render for UsagePreview {
                 let lines: &[&'static str] = match other {
                     Previewed::NotYet => &[jolt_ui::status_text::NOTHING_TO_SHOW],
                     Previewed::Several => &["Several files selected.", "Select occurrences from one file to preview."],
+                    // ProblemsViewBundle `problems.view.preview.several.files`.
+                    Previewed::SeveralProblems => &["Several files selected.", "Select problems from one file to preview."],
                     Previewed::Unavailable => &["There is no preview for the selected item"],
                     _ => &["Select item to preview"],
                 };

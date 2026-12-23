@@ -96,7 +96,7 @@ pub struct Progress {
 pub enum Event {
     /// Once it is [`State::Running`], open the files to sync.
     StateChanged(State),
-    /// An open file's diagnostics have changed.
+    /// A file's diagnostics have changed.
     Diagnostics(PathBuf),
     /// The progress with this token has changed, or ended.
     Progress(String, Option<Progress>),
@@ -157,6 +157,8 @@ struct Shared {
     pending: HashMap<i64, Callback>,
     capabilities: ServerCapabilities,
     documents: HashMap<PathBuf, OpenDocument>,
+    /// The diagnostics last sent of each file that has any, open or not.
+    published: HashMap<PathBuf, Vec<Diagnostic>>,
     /// By the token as text, with the token as the server sent it.
     progress: HashMap<String, (NumberOrString, Progress)>,
     error_output: String,
@@ -184,6 +186,7 @@ impl Client {
             pending: HashMap::new(),
             capabilities: ServerCapabilities::default(),
             documents: HashMap::new(),
+            published: HashMap::new(),
             progress: HashMap::new(),
             error_output: String::new(),
         };
@@ -308,6 +311,20 @@ impl Client {
     /// An open file's diagnostics, at offsets in its current text.
     pub fn diagnostics(&self, path: &Path) -> Vec<Highlighting<Diagnostic>> {
         self.lock().documents.get(path).map(OpenDocument::unsolved).unwrap_or_default()
+    }
+
+    /// The diagnostics of every file that has any, open or not: an open file's at places in its
+    /// current text.
+    pub fn published(&self) -> Vec<(PathBuf, Vec<Diagnostic>)> {
+        let shared = self.lock();
+        let of = |(path, sent): (&PathBuf, &Vec<Diagnostic>)| {
+            let found = match shared.documents.get(path) {
+                Some(document) => document.unsolved().into_iter().map(|found| document.at_its_place(found)).collect(),
+                None => sent.clone(),
+            };
+            (path.clone(), found)
+        };
+        shared.published.iter().map(of).collect()
     }
 
     /// Asks for the documentation of what is at `offset` in an open file (`textDocument/hover`), if
@@ -622,10 +639,17 @@ impl Client {
                 let mut shared = self.lock();
                 let check = self.0.config.check_progress.as_deref();
                 let checking = check.is_some_and(|check| shared.progress.keys().any(|token| token.starts_with(check)));
-                let document = shared.documents.get_mut(&path);
-                let taken = document.is_some_and(|document| {
-                    document.diagnostics_received(params.version, params.diagnostics, self.saved_text_sources(), checking)
-                });
+                let before = if params.diagnostics.is_empty() {
+                    shared.published.remove(&path)
+                } else {
+                    shared.published.insert(path.clone(), params.diagnostics.clone())
+                };
+                let taken = match shared.documents.get_mut(&path) {
+                    Some(document) => {
+                        document.diagnostics_received(params.version, params.diagnostics, self.saved_text_sources(), checking)
+                    }
+                    None => before.as_ref() != shared.published.get(&path),
+                };
                 drop(shared);
                 if taken {
                     self.emit(Event::Diagnostics(path));

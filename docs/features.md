@@ -394,7 +394,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Tool windows
 
 - **Works:**
-  - Project, Commit and Git have content; the others are empty and marked.
+  - Project, Commit, Git, Find and Problems have content; the others are empty and marked.
   - Gear, header, tab and stripe menus list IntelliJ's entries: Dock Pinned, Float, Move to and Hide
     work.
   - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS),
@@ -1104,7 +1104,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
 | Completion | Suggestions while typing and by ⌃Space | Partial | From language servers (see [Completion](#completion)) |
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
-| Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
+| Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
 | Reformat Code | Formatting a file or selection | Todo | LSP formatting |
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
@@ -1205,7 +1205,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Marks in the error stripe, for the severities that the scheme gives a stripe color.
   - The widget's counts and its Previous and Next buttons; its icon alone while the caret is under it.
   - The widget's popup when hovering it: the counts, which problems the file shows (None, Syntax, All
-    Problems, kept per file), and its menu: what F2 goes through, Compact View.
+    Problems, kept per file), and its menu: what F2 goes through, Compact View. A click on the widget
+    shows or hides the file's problems in the Problems tool window.
   - The stripe under the mouse: the marks' problems in a popup, a preview of lines out of view with
     their problems (300 ms, at once with ⌥), which the wheel moves; a click goes to the mark or the
     preview's lines. Its menu: what F2 goes through, the file's level, "Show code lens on scrollbar
@@ -1237,8 +1238,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Documentation's ⋮ menu (tool window, font size, showing on hover), its keys (arrows, Page Up and
     Down), Ctrl+wheel for the font size, links to other symbols, images; Quick Documentation (F1).
   - The setting "Show quick documentation on hover".
-  - The widget's click (Problems view), Configure Inspections in its menu; its popup has no
-    progress bars.
+  - Configure Inspections in the widget's menu; its popup has no progress bars.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).
 - **Checked:** against the reference with the same made-up problems, dark and light: waves,
@@ -1255,6 +1255,39 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   color schemes (High contrast's bold lines, dotted lines), 1x screens, the
   small icon's place against the reference, split editors; following a popup's link, closing it as
   another window takes the focus, its place at the screen's right edge.
+
+#### Problems tool window
+
+`problems_view.rs`, `problems_view/model.rs` and `workbench/problems.rs` in `jolt-workbench`.
+
+- **Works:**
+  - The File tab lists the selected editor's problems, the Project Errors tab the errors that the servers
+    found in any file, open or not. The tabs show how many; the stripe's icon has a red dot while the
+    project has errors.
+  - View Options: hiding severities, sorting by severity and by name. Kept per project.
+  - Double click, Enter and Jump to Source (⌘↓) go to a problem. Open Files with Single Click, Enable
+    Preview Tab and Open Editor Preview (beside the list, with the problems marked) follow the selection.
+  - Show Quick-Fixes: the bulb in the toolbar, ⌥⏎ or the context menu list the selected problem's fixes.
+  - Copy Problem Description (⌘C, several rows too), Expand All, Collapse All, speed search.
+  - The selection stays on its problem while text moves, and goes to the file when the problem is gone.
+    F2 in the editor selects the problem's row.
+- **Differs:**
+  - Project Errors has only what servers report without a file being opened: with rust-analyzer, what
+    `cargo check` finds.
+  - Its empty text has no Build Project and Inspect Code links, as Jolt has neither.
+- **Missing:**
+  - Group by Inspection (marked: servers' problems belong to no inspection), Group Tabs (marked).
+  - The Server Problem and Other severities can be hidden, but no server's problem has one of them.
+  - A row's tooltip with the whole of a message of several lines.
+  - Quick fixes in the Project Errors tab, as in IntelliJ, which offers them for the File tab only.
+  - The Project view's red underlines under files with errors.
+  - Vulnerable Dependencies and other plugins' tabs.
+- **Checked:** against the reference with the same made-up problems, dark and light: the rows, a selected
+  row, the tabs and counters, the toolbar, the preview and its divider, the options, context and gear
+  menus, the empty texts. With rust-analyzer: errors coming and going while typing, both tabs, the fixes
+  chosen and undone, F2, the widget's click.
+- **Not checked:** docked at a side against the reference, several files selected with the preview, the
+  popups' shadows on the screen, Windows and Linux.
 
 #### Syntax highlighting
 

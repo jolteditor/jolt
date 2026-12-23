@@ -243,6 +243,10 @@ pub enum EditorEvent {
     OpenSettings(&'static str),
     /// The choice of [`EditorSettings::code_lens`].
     ShowCodeLens(bool),
+    /// A click on the inspection widget (`UIController.toggleProblemsView`).
+    ToggleProblems,
+    /// The caret went to the next or previous problem.
+    WentToProblem(diagnostics::Diagnostic),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}

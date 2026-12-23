@@ -19,7 +19,7 @@ pub(crate) fn editor_diagnostic(Highlighting { range, info, .. }: Highlighting<t
     // `getSpecialHighlightType`.
     let has = |tag| info.tags.as_ref().is_some_and(|tags| tags.contains(&tag));
     let tag = if has(DiagnosticTag::UNNECESSARY) { Some(Tag::Unused) } else { has(DiagnosticTag::DEPRECATED).then_some(Tag::Deprecated) };
-    Diagnostic { range, severity, tag, tooltip: tooltip(&info).into() }
+    Diagnostic { range, severity, tag, tooltip: tooltip(&info).into(), message: info.message.into() }
 }
 
 /// `formatTooltip`: the message, and where it comes from in gray, the code linked to its
@@ -62,7 +62,7 @@ pub(crate) fn parse(spec: &str) -> Result<Vec<Diagnostic>, String> {
     let items = spec.split(" ;; ").filter(|item| !item.trim().is_empty());
     items
         .map(|item| {
-            let [start, end, severity, tag, tooltip, _] = item.splitn(6, '|').collect::<Vec<_>>()[..] else {
+            let [start, end, severity, tag, tooltip, message] = item.splitn(6, '|').collect::<Vec<_>>()[..] else {
                 return Err("expected START|END|SEVERITY|TAG|TOOLTIP|MESSAGE".to_owned());
             };
             let offset = |text: &str| text.parse::<usize>().map_err(|_| format!("not an offset: {text}"));
@@ -80,6 +80,7 @@ pub(crate) fn parse(spec: &str) -> Result<Vec<Diagnostic>, String> {
                     _ => None,
                 },
                 tooltip: tooltip.replace("\\n", "\n").into(),
+                message: message.replace("\\n", "\n").into(),
             })
         })
         .collect()

@@ -40,6 +40,7 @@ mod multiline_popup;
 mod navigation;
 mod new_branch_dialog;
 mod parallel;
+mod problems_view;
 mod process_popup;
 mod progress_panel;
 mod project_view;
@@ -333,7 +334,7 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     let loading = spec == "loading";
     let provider: ActionProvider = std::rc::Rc::new(move |request, cx| {
         let mut found = actions.clone();
-        if matches!(request, ActionRequest::Fixes(_)) {
+        if matches!(request, ActionRequest::Fixes(_) | ActionRequest::Problem(..)) {
             found.retain(|action| action.fixes.is_some());
         }
         Some(if loading { cx.spawn(async |_| std::future::pending().await) } else { gpui::Task::ready(found) })

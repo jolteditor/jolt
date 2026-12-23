@@ -178,6 +178,8 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
 #[derive(IntoElement, Clone)]
 pub struct ColoredCell {
     icon: Option<SharedString>,
+    /// Draws the icon's shapes in a color.
+    icon_stroke: Option<Hsla>,
     /// The icon's slot, in which it is centered and which stays without one (a `LayeredIcon` over an
     /// `EmptyIcon`), or none where the icon takes its own room.
     icon_slot: Option<f32>,
@@ -193,7 +195,16 @@ pub struct ColoredCell {
 
 impl ColoredCell {
     pub fn new(height: f32) -> Self {
-        Self { icon: None, icon_slot: None, icon_layer: None, fragments: Vec::new(), height, ipad: (IPAD_LEFT, IPAD_LEFT), border: 0. }
+        Self {
+            icon: None,
+            icon_stroke: None,
+            icon_slot: None,
+            icon_layer: None,
+            fragments: Vec::new(),
+            height,
+            ipad: (IPAD_LEFT, IPAD_LEFT),
+            border: 0.,
+        }
     }
 
     /// `setIpad`: the room at the left and the right.
@@ -222,6 +233,12 @@ impl ColoredCell {
 
     pub fn icon(mut self, path: impl Into<SharedString>) -> Self {
         self.icon = Some(path.into());
+        self
+    }
+
+    /// `HighlightDisplayLevel`'s icons, whose color is the color scheme's.
+    pub fn icon_stroke(mut self, color: Hsla) -> Self {
+        self.icon_stroke = Some(color);
         self
     }
 
@@ -357,9 +374,13 @@ impl RenderOnce for ColoredCell {
             .size_full()
             .children(
                 self.icon
+                    .map(|path| match self.icon_stroke {
+                        Some(color) => icon(path).stroke(color),
+                        None => icon(path),
+                    })
                     .into_iter()
-                    .chain(self.icon_layer)
-                    .map(|path| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon(path))),
+                    .chain(self.icon_layer.map(icon))
+                    .map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)),
             )
             .child(place(fragments(first_pass, window, cx)))
             .children(highlights)

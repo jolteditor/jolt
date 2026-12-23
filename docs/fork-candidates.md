@@ -1279,3 +1279,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   a menu whose widest item has a submenu is some pixels too wide.
 - **Jolt:** `item_widths` in `crates/jolt-ui/src/popup_menu.rs`.
 - **Fork:** measure all items alike.
+
+### The Problems tabs are 2 pixels wider on each side
+
+- **IntelliJ:** a tab's title with a counter is an HTML table (`ProblemsViewPanel.getName`), and the style
+  sheet's `table { border: none }` (`LafCssProvider`) makes Swing leave 2 pixels around it.
+- **Jolt:** `TABLE_BORDER` in `crates/jolt-ui/src/content_tab.rs`.
+- **Fork:** give these tabs the other tabs' insets.

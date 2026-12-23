@@ -102,7 +102,7 @@ impl<T> TreeNode<T> {
 #[derive(Clone, Debug)]
 pub struct TreeRow<T> {
     pub id: T,
-    /// `TreeUtil.getNodeDepth` under a hidden root: the top nodes are 1.
+    /// `TreeUtil.getNodeDepth` under a hidden root: the top nodes are 1, or 0 without root handles.
     pub depth: usize,
     pub leaf: bool,
     pub expanded: bool,
@@ -165,7 +165,8 @@ impl TreeLayout {
         ((CONTROL_WIDTH / 2).max(self.left_indent), self.right_indent.max(0))
     }
 
-    /// `getControlOffset`: the expand control's x for a node that is not a leaf.
+    /// `getControlOffset`: the expand control's x for a node that is not a leaf, below the top
+    /// nodes of a tree without root handles, which have none.
     pub fn control_x(&self, depth: usize) -> f32 {
         let (left, right) = self.indents();
         let levels = (depth as i32 - 1) * (left + right);
@@ -174,6 +175,9 @@ impl TreeLayout {
 
     /// `getRendererOffset`: the renderer's x.
     pub fn renderer_x(&self, depth: usize) -> f32 {
+        if depth == 0 {
+            return self.inset_left;
+        }
         let (left, right) = self.indents();
         let levels = (depth as i32 - 1) * (left + right);
         let offset = (CONTROL_WIDTH + left - CONTROL_WIDTH / 2 + CLASSIC_PAINTER_GAP).max(left + right);
@@ -303,6 +307,8 @@ pub struct Tree<T: TreeId> {
     /// (`getToggleClickCount` -1, `ChangesTreeHandlers`).
     double_click_any_row: bool,
     smart_expander: bool,
+    /// `JTree.getShowsRootHandles`.
+    root_handles: bool,
     /// A row's own background, under the selection (`Tree.getFileColorFor`).
     row_background: Option<Rc<RowBackground<T>>>,
     empty_text: Option<SharedString>,
@@ -435,6 +441,7 @@ impl<T: TreeId> Tree<T> {
             single_click_dirs: false,
             double_click_any_row: false,
             smart_expander: false,
+            root_handles: true,
             row_background: None,
             empty_text: None,
             origin: Point::default(),
@@ -637,6 +644,12 @@ impl<T: TreeId> Tree<T> {
 
     pub fn smart_expander(mut self, on: bool) -> Self {
         self.smart_expander = on;
+        self
+    }
+
+    /// `setShowsRootHandles`: without them the top nodes have no expand control, nor room for one.
+    pub fn root_handles(mut self, on: bool) -> Self {
+        self.root_handles = on;
         self
     }
 
@@ -953,7 +966,7 @@ impl<T: TreeId> Tree<T> {
             }
         }
         let mut rows = Vec::new();
-        walk(&self.roots, 1, &self.expanded, &mut rows);
+        walk(&self.roots, usize::from(self.root_handles), &self.expanded, &mut rows);
         self.measured = None;
         self.rows = rows;
         self.rows_generation += 1;
@@ -1381,7 +1394,7 @@ impl<T: TreeId> Tree<T> {
                 // renderer where that starts further left (`left = min(x + offset, insets.left +
                 // control or renderer offset)`).
                 TreeStyle::Default => {
-                    let start = if row.leaf { layout.renderer_x(row.depth) } else { layout.control_x(row.depth) };
+                    let start = if row.leaf || row.depth == 0 { layout.renderer_x(row.depth) } else { layout.control_x(row.depth) };
                     let selection = div()
                         .absolute()
                         .top_0()
@@ -1413,7 +1426,7 @@ impl<T: TreeId> Tree<T> {
                 let offset = ((height - CONTROL_WIDTH as f32) / 2.).floor();
                 element
                     .children((1..row.depth).map(|depth| line(depth, height)))
-                    .when(row.expanded && offset > 0., |e| e.child(line(row.depth, offset)))
+                    .when(row.expanded && offset > 0. && row.depth > 0, |e| e.child(line(row.depth, offset)))
             })
             // `Control.CUSTOM_CONTROL`: the row's own icon in the control's slot.
             .when_some(custom_control.clone(), |row_element, path| {
@@ -1426,7 +1439,7 @@ impl<T: TreeId> Tree<T> {
                         .child(icon(path)),
                 )
             })
-            .when(self.style == TreeStyle::Default && !row.leaf && custom_control.is_none(), |row_element| {
+            .when(self.style == TreeStyle::Default && !row.leaf && row.depth > 0 && custom_control.is_none(), |row_element| {
                 let path = if row.expanded { general::CHEVRON_DOWN } else { general::CHEVRON_RIGHT };
                 row_element.child(
                     div()

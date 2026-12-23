@@ -30,6 +30,9 @@ const MAX_WIDTH: f32 = 400.;
 pub struct ContentTab {
     id: ElementId,
     title: SharedString,
+    counter: Option<SharedString>,
+    /// The title is an HTML table with a cell for the counter, which may be empty.
+    table: bool,
     selected: bool,
     active: bool,
     multiple: bool,
@@ -38,11 +41,19 @@ pub struct ContentTab {
     on_click: Option<ClickHandler>,
 }
 
+/// The width of the cell between the title and the number.
+const COUNTER_GAP: gpui::Pixels = px(8.);
+/// Around a title with a counter, an HTML table: `LafCssProvider`'s `table { border: none }`, which
+/// Swing lays out as a border this wide.
+const TABLE_BORDER: f32 = 2.;
+
 impl ContentTab {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
+            counter: None,
+            table: false,
             selected: false,
             active: false,
             multiple: false,
@@ -50,6 +61,13 @@ impl ContentTab {
             on_close: None,
             on_click: None,
         }
+    }
+
+    /// A number after the title in the inactive text color (`ProblemsViewPanel.getName`).
+    pub fn counter(mut self, count: usize) -> Self {
+        self.counter = (count > 0).then(|| count.to_string().into());
+        self.table = true;
+        self
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
@@ -138,6 +156,7 @@ impl RenderOnce for ContentTab {
                 });
             HelpTooltip::new(tooltip).wrap(button, "close-help")
         });
+        let border = if self.table { TABLE_BORDER } else { 0. };
         let tab = div()
             .id(self.id)
             .group(group.clone())
@@ -146,10 +165,14 @@ impl RenderOnce for ContentTab {
             .h(height)
             .flex()
             .items_center()
-            .pl(insets.left)
-            .pr(insets.right + px(icons))
+            .pl(insets.left + px(border))
+            .pr(insets.right + px(icons + border))
             .child(islands_tab::pill(height, false, self.active, self.selected, None, group, theme))
             .child(div().relative().whitespace_nowrap().text_color(foreground).child(title))
+            .children(self.counter.map(|counter| {
+                let color = crate::current_theme::window::info_foreground(theme);
+                div().relative().pl(COUNTER_GAP).whitespace_nowrap().text_color(color).child(counter)
+            }))
             .children(close)
             .when_some(self.on_click, |d, handler| d.on_click(handler));
         if cut { HelpTooltip::new(self.title).wrap(tab, "content-tab-help").into_any_element() } else { tab.into_any_element() }

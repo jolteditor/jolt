@@ -82,7 +82,7 @@ impl StatusLine {
 
 /// The status text in an owner of `owner` size, as an absolutely placed element.
 pub fn status_text(text: SharedString, owner: Size<f32>, above_center: bool, window: &Window, cx: &App) -> AnyElement {
-    status_lines(vec![StatusLine::text(text, cx)], owner, above_center, window, cx)
+    status_lines(text.lines().map(|line| StatusLine::text(line.to_owned(), cx)).collect(), owner, above_center, window, cx)
 }
 
 /// The status text's lines in an owner of `owner` size, one below the other `Y_GAP` apart and each

@@ -66,6 +66,15 @@ impl EditorArea {
         }
     }
 
+    /// Shows a place of a file as a selection in a tree does (`requestNavigate` without the focus and
+    /// `recordAsBackHistory`), in the preview tab when asked.
+    pub(crate) fn show_place(&mut self, path: PathBuf, offset: Option<usize>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at_path(path.clone(), if preview { OpenMode::Preview } else { OpenMode::Select }, window, cx);
+        if let (Some(offset), Some(editor)) = (offset, self.cached_editor(&path)) {
+            editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));
+        }
+    }
+
     /// Goes to a place that a language server tells (`LspDefinitionNavigationTarget.navigationRequest`).
     pub(crate) fn navigate_to_target(&mut self, target: &jolt_lsp::Target, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);

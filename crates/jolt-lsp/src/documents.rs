@@ -101,6 +101,12 @@ impl OpenDocument {
         self.diagnostics.iter().filter(|found| !is_solved(found)).cloned().collect()
     }
 
+    /// A diagnostic with its place in the current text.
+    pub fn at_its_place(&self, found: Highlighting<Diagnostic>) -> Diagnostic {
+        let at = |offset| crate::to_position(&self.text, offset);
+        Diagnostic { range: lsp_types::Range::new(at(found.range.start), at(found.range.end)), ..found.info }
+    }
+
     /// A fix that has changed the text `before` has solved a problem.
     pub fn solved(&mut self, problem: Diagnostic, before: Rope) {
         self.solved.push((problem, before));

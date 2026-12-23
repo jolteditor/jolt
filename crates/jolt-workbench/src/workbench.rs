@@ -60,6 +60,7 @@ use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
 mod docking;
+mod problems;
 mod stripe_drag;
 mod transfers;
 mod usages;
@@ -121,6 +122,8 @@ pub struct Workbench {
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
+    problems_view: Entity<crate::problems_view::ProblemsView>,
+    problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     stripe_bounds: StripeBounds,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
     fetching: bool,
@@ -463,9 +466,12 @@ impl Workbench {
                 for view in views {
                     view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 }
+                this.problems_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.language_servers.read(cx).document_changed(path, change);
                 crate::autosave::user_activity(cx);
             }
+            crate::editor_area::EditorAreaEvent::ToggleProblems(path) => this.toggle_problems(path, window, cx),
+            crate::editor_area::EditorAreaEvent::WentToProblem(path, problem) => this.select_problem(path, problem, cx),
             crate::editor_area::EditorAreaEvent::Reloaded(path) => this.language_servers.read(cx).document_reloaded(path, cx),
             crate::editor_area::EditorAreaEvent::Saved(path) => {
                 this.language_servers.read(cx).document_saved(path);
@@ -495,6 +501,9 @@ impl Workbench {
             let (window, editors, processes) = (window.window_handle(), editors.clone(), processes.clone());
             crate::language_servers::LanguageServers::new(root.clone(), window, editors, processes, cx)
         });
+        let problems_view = cx.new(|cx| crate::problems_view::ProblemsView::new(root.clone(), &editors, language_servers.clone(), cx));
+        cx.observe(&problems_view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&problems_view, window, Self::problems_view_event).detach();
 
         let mut workbench = Self {
             floating: Default::default(),
@@ -542,6 +551,8 @@ impl Workbench {
             tool_window_balloon,
             usage_views,
             usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
+            problems_view,
+            problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             stripe_bounds,
             fetching: false,
             _subscriptions: vec![
@@ -1981,7 +1992,7 @@ impl Workbench {
             for (id, text) in [("NextTab", "Select Next Tab"), ("PreviousTab", "Select Previous Tab")] {
                 let mut item = MenuItem::new(id, text);
                 item.shortcut = ActionShortcuts::text(id, cx);
-                item.set_enabled(false);
+                item.set_enabled(tool == layout::PROBLEMS);
                 items.push(MenuEntry::Item(item));
             }
             items.push(MenuEntry::Separator);
@@ -2004,6 +2015,7 @@ impl Workbench {
         let additional = match tool {
             layout::PROJECT => self.project_view.read(cx).options(cx),
             layout::FIND => usages::usage_view_options(cx),
+            layout::PROBLEMS => self.problems_view.read(cx).gear_entries(cx),
             "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
             VCS_TOOL_WINDOW => {
                 jolt_ui::popup_menu::present(ActionGroups::entries_at("LocalChangesView.GearActions", place, cx), &present_gear)
@@ -2049,6 +2061,17 @@ impl Workbench {
             }));
         }
         items.push(MenuEntry::Separator);
+        // `ToggleContentUiTypeAction`, for a tool window that has had several tabs.
+        let several = match tool {
+            layout::PROBLEMS => true,
+            layout::FIND => self.usage_views.read(cx).tabs().len() > 1,
+            _ => false,
+        };
+        if several {
+            let text = ActionTexts::text("ToggleContentUiTypeMode", None, cx).unwrap_or_default();
+            let item = MenuItem::new("ToggleContentUiTypeMode", text);
+            items.push(MenuEntry::Item(MenuItem { icon: MenuIcon::Unchecked, enabled: false, unported: true, ..item }));
+        }
         items.push(MenuEntry::Item(mode));
         items.push(MenuEntry::Item(dock));
         // `ResizeActionGroup`: the four stretches and Maximize Tool Window.
@@ -2085,8 +2108,8 @@ impl Workbench {
             items.push(MenuEntry::Item(hide));
         }
         // `ToolWindowImpl.HelpAction`: IntelliJ's web help, where the tool window has a help topic
-        // (the Git tool window has none).
-        if tool != VCS_TOOL_WINDOW {
+        // (the Git and Problems tool windows have none).
+        if tool != VCS_TOOL_WINDOW && tool != layout::PROBLEMS {
             items.push(MenuEntry::Separator);
             items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("HelpTopics", "Help") }));
         }
@@ -2128,6 +2151,14 @@ impl Workbench {
         ];
         if tool == layout::FIND && self.usage_option_chosen(id, cx) {
             return;
+        }
+        if tool == layout::PROBLEMS {
+            if matches!(id, "NextTab" | "PreviousTab") {
+                return self.select_other_problems_tab(window, cx);
+            }
+            if self.problems_view.update(cx, |view, cx| view.perform(id, window, cx)) {
+                return;
+            }
         }
         if id == "FloatMode" {
             self.float_tool(tool, window, cx);
@@ -3292,6 +3323,8 @@ impl Workbench {
             Some(self.commit_view.focus_handle(cx))
         } else if id == layout::FIND {
             self.usage_views.read(cx).focus_handle(cx)
+        } else if id == layout::PROBLEMS {
+            Some(self.problems_view.focus_handle(cx))
         } else {
             self.focus_handles.get(id).cloned()
         }
@@ -3691,6 +3724,15 @@ impl Workbench {
             .child(
                 ActionButton::new(SharedString::from(format!("stripe-{id}")), tw.icon)
                     .draggable()
+                    // `ProblemsViewIconUpdater`: a badge while there are errors in the project.
+                    .badge(
+                        (id == layout::PROBLEMS && self.problems_view.read(cx).count(crate::problems_view::Tab::ProjectErrors) > 0).then(
+                            || {
+                                // `JBUI.CurrentTheme.IconBadge.ERROR`.
+                                theme.color_or("IconBadge.errorBackground", if theme.is_dark() { 0xDB5C5C } else { 0xE55765 })
+                            },
+                        ),
+                    )
                     .size(stripe_button_size(theme, left))
                     .icon_size(tool_window::stripe::icon_size(theme))
                     .radius(tool_window::stripe::button_radius(theme))
@@ -3873,7 +3915,8 @@ impl Workbench {
                                     .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
                             )
                     })
-                    .when(id == layout::FIND, |header| header.child(self.usage_tabs(active, cx))),
+                    .when(id == layout::FIND, |header| header.child(self.usage_tabs(active, cx)))
+                    .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx))),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
             // places it at a whole pixel: (header height - button size) / 2, rounded down.
@@ -3959,6 +4002,13 @@ impl Workbench {
                                 .on_click(cx.listener(|this, _, window, cx| this.show_hidden_usage_tabs(window, cx))),
                         )
                     })
+                    .when(id == layout::PROBLEMS && !self.problems_tab_strip.hidden().is_empty(), |toolbar| {
+                        toolbar.child(
+                            ActionButton::new("problems-tab-list", general::CHEVRON_DOWN_LARGE)
+                                .action("TabList", Some(TOOLWINDOW_TITLE))
+                                .on_click(cx.listener(|this, _, window, cx| this.show_hidden_problems_tabs(window, cx))),
+                        )
+                    })
                     // `ToolWindowHeader`'s common actions: `DockToolWindowAction` while floating.
                     .when(tw.floating, |toolbar| {
                         toolbar.child(
@@ -3998,6 +4048,8 @@ impl Workbench {
             self.commit_view.clone().into_any_element()
         } else if id == layout::FIND {
             self.usage_views.clone().into_any_element()
+        } else if id == layout::PROBLEMS {
+            self.problems_view.clone().into_any_element()
         } else if id == "Version Control" {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
@@ -4393,6 +4445,9 @@ fn stripe_button_size(theme: &Theme, left: bool) -> Pixels {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `ProblemsView.createListener`: docked at a side, its parts are above each other.
+        let at_side = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.anchor != Anchor::Bottom);
+        self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
@@ -4516,6 +4571,9 @@ impl Render for Workbench {
                     && this.is_active(layout::FIND, window, cx)
                 {
                     return this.usage_views.update(cx, |views, cx| views.select_beside(step == "NextTab", cx));
+                }
+                if matches!(action.id.as_ref(), "NextTab" | "PreviousTab") && this.is_active(layout::PROBLEMS, window, cx) {
+                    return this.select_other_problems_tab(window, cx);
                 }
                 // `OccurenceNavigatorActionBase.getNavigator`: from outside a tool window, the one
                 // shown last that steps through occurrences.

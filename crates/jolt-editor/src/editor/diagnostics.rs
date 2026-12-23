@@ -57,7 +57,7 @@ impl Severity {
 
     /// `HighlightDisplayLevel`'s icon,
     /// or its outline where the text isn't fully analysed (`getRendererIconBySeverity`).
-    fn icon(self, full: bool) -> &'static str {
+    pub fn icon(self, full: bool) -> &'static str {
         match (self, full) {
             (Self::Error, true) => "expui/general/inspections/inspectionsError.svg",
             (Self::Error, false) => "expui/general/inspections/inspectionsErrorEmpty.svg",
@@ -67,7 +67,7 @@ impl Severity {
     }
 
     /// The icon's color (`HighlightDisplayLevelColorizedIcon.getColorFromAttributes`).
-    fn icon_color(self, theme: &Theme) -> Hsla {
+    pub fn icon_color(self, theme: &Theme) -> Hsla {
         theme
             .scheme_attributes(self.key())
             .and_then(|attributes| {
@@ -93,6 +93,8 @@ pub struct Diagnostic {
     pub tag: Option<Tag>,
     /// HTML.
     pub tooltip: SharedString,
+    /// `HighlightInfo.getDescription`.
+    pub message: SharedString,
 }
 
 impl Diagnostic {
@@ -201,6 +203,11 @@ impl Editor {
     /// The problems the text shows, the worst first.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    /// The same problems, whose place tells whether they have changed.
+    pub fn shared_diagnostics(&self) -> Rc<Vec<Diagnostic>> {
+        self.diagnostics.clone()
     }
 
     /// The problems follow the text (their highlighters are range markers).
@@ -419,7 +426,10 @@ impl Editor {
             .relative()
             .child(watch.absolute().top_0().left_0().size_full())
             .on_hover(cx.listener(|this, inside: &bool, window, cx| this.on_inspection_hover(*inside, window, cx)))
-            .on_click(cx.listener(|this, _, _, cx| this.hide_inspection_popup(cx)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.hide_inspection_popup(cx);
+                cx.emit(EditorEvent::ToggleProblems);
+            }))
     }
 
     /// `GotoNextErrorHandler`: to the next or previous problem, the errors before anything milder
@@ -456,6 +466,11 @@ impl Editor {
         cx.notify();
         // `error.navigation.show.tooltip`: all the problems at the caret, not only the one gone to.
         self.show_error_description(window, cx);
+        // `ProblemsView.selectHighlighterIfVisible`.
+        let at = |diagnostic: &&Diagnostic| (diagnostic.range.start.min(len), diagnostic.range.end.min(len)) == (start, end);
+        if let Some(diagnostic) = self.diagnostics.iter().find(at) {
+            cx.emit(EditorEvent::WentToProblem(diagnostic.clone()));
+        }
     }
 
     /// The worst severity of the problems at `offset`, their ends included.

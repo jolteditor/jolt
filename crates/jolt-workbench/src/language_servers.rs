@@ -79,6 +79,11 @@ struct Running {
     progress: HashMap<String, ProcessId>,
 }
 
+/// What the servers found in some file has changed.
+pub(crate) struct ProblemsChanged;
+
+impl gpui::EventEmitter<ProblemsChanged> for LanguageServers {}
+
 pub(crate) struct LanguageServers {
     root: PathBuf,
     window: AnyWindowHandle,
@@ -304,6 +309,13 @@ impl LanguageServers {
             let ask = |diagnostic: &_| Some((run, severity(diagnostic), client.quick_fixes(path, diagnostic)?));
             let diagnostics = client.diagnostics(path);
             let offset = match &request {
+                ActionRequest::Problem(range, message) => {
+                    let this = |found: &&jolt_lsp::Highlighting<jolt_lsp::types::Diagnostic>| {
+                        found.range == *range && found.info.message == message.as_ref()
+                    };
+                    fixes.extend(diagnostics.iter().filter(this).filter_map(|diagnostic| ask(diagnostic)));
+                    continue;
+                }
                 ActionRequest::Fixes(offset) | ActionRequest::All(offset, _) => *offset,
             };
             let (at, elsewhere): (Vec<_>, Vec<_>) =
@@ -356,6 +368,25 @@ impl LanguageServers {
             found.sort_by_key(|action| std::cmp::Reverse(action.fixes));
             found
         }))
+    }
+
+    /// The errors in the project's files, whether they are open or not, by file (`ProblemsCollector`):
+    /// at the servers' positions.
+    pub(crate) fn project_errors(&self) -> std::collections::BTreeMap<PathBuf, Vec<jolt_lsp::types::Diagnostic>> {
+        let mut errors: std::collections::BTreeMap<PathBuf, Vec<_>> = Default::default();
+        for (path, found) in self.running.iter().flat_map(|running| running.client.published()) {
+            let of_file = found.into_iter().filter(|info| info.severity == Some(jolt_lsp::types::DiagnosticSeverity::ERROR));
+            let of_file: Vec<_> = of_file.collect();
+            if !of_file.is_empty() && path.starts_with(&self.root) {
+                errors.entry(path).or_default().extend(of_file);
+            }
+        }
+        errors
+    }
+
+    /// Whether a server that has the file open is at work, so that more problems may come.
+    pub(crate) fn is_analyzing(&self, path: &Path) -> bool {
+        self.running.iter().any(|running| running.open.contains(path) && !running.progress.is_empty())
     }
 
     /// The version of a file's text, which its edits must be for.
@@ -514,10 +545,14 @@ impl LanguageServers {
                 if state == State::ShutdownUnexpectedly {
                     self.crashed(running.server, cx);
                 }
+                cx.emit(ProblemsChanged);
                 cx.notify();
             }
             Event::StateChanged(_) => {}
-            Event::Diagnostics(path) => self.show_diagnostics(&path, cx),
+            Event::Diagnostics(path) => {
+                self.show_diagnostics(&path, cx);
+                cx.emit(ProblemsChanged);
+            }
             Event::ApplyEdit(request, edit) => {
                 let (this, window) = (cx.weak_entity(), self.window);
                 cx.defer(move |cx| {

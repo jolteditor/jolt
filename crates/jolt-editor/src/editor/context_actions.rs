@@ -29,6 +29,8 @@ pub type ChangedText = Rc<dyn Fn(&mut App) -> gpui::Task<Option<String>>>;
 /// Which actions to find.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActionRequest {
+    /// The fixes of one problem, by its characters and message.
+    Problem(Range<usize>, SharedString),
     /// The fixes of the problems at an offset.
     Fixes(usize),
     /// All that can be done at the caret, with the selection or an empty range there.
@@ -74,6 +76,11 @@ impl Editor {
         let caret = self.caret_offset();
         let selected = self.selection().map(|(start, end)| self.char_index(start)..self.char_index(end));
         self.action_provider.clone()?(ActionRequest::All(caret, selected.unwrap_or(caret..caret)), cx)
+    }
+
+    /// Asks for the fixes of a problem.
+    pub fn problem_fixes(&self, problem: &crate::Diagnostic, cx: &mut App) -> Option<gpui::Task<Vec<ContextAction>>> {
+        self.action_provider.clone()?(ActionRequest::Problem(problem.range.clone(), problem.message.clone()), cx)
     }
 
     /// Asks for the first fix of the problem at `offset`: of its worst problems, which are the ones a

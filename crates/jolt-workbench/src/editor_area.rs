@@ -284,6 +284,10 @@ pub enum EditorAreaEvent {
     /// A search to show in the Find tool window: Find in Files' "Open in Find Window", or the usages
     /// of a name.
     ShowUsages(crate::usage_view::UsageSearch),
+    /// A click on a file's inspection widget: its problems in the Problems tool window.
+    ToggleProblems(PathBuf),
+    /// The caret of a file went to a problem.
+    WentToProblem(PathBuf, jolt_editor::Diagnostic),
     /// A file was saved.
     Saved(PathBuf),
     /// A file's document was read again, or replaced.
@@ -740,6 +744,15 @@ impl EditorArea {
                         let settings = jolt_editor::EditorSettings::get(cx);
                         cx.set_global(jolt_editor::EditorSettings { code_lens: *shown, ..settings });
                         jolt_settings::save(cx);
+                    }
+                    EditorEvent::ToggleProblems | EditorEvent::WentToProblem(_) => {
+                        let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
+                        let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));
+                        let Some(path) = tab.map(|tab| tab.path.clone()) else { return };
+                        cx.emit(match event {
+                            EditorEvent::WentToProblem(problem) => EditorAreaEvent::WentToProblem(path, problem.clone()),
+                            _ => EditorAreaEvent::ToggleProblems(path),
+                        });
                     }
                     EditorEvent::OpenSettings(page) => {
                         let name = this.root.file_name().unwrap_or_default().to_string_lossy().into_owned();

@@ -89,9 +89,12 @@ pub const PROJECT: &str = "Project";
 /// `ToolWindowId.FIND`.
 pub const FIND: &str = "Find";
 
+/// `ToolWindowId.PROBLEMS_VIEW`.
+pub const PROBLEMS: &str = "Problems View";
+
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    matches!(id, PROJECT | "Commit" | "Version Control" | FIND)
+    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | PROBLEMS)
 }
 
 /// The default New UI layout (`addPlatformDefaultsV2`), limited to the tool windows that ship
@@ -104,7 +107,7 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new("Structure", "Structure", toolwindows::STRUCTURE, Left).split(),
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),
-        ToolWindowInfo::new("Problems View", "Problems", toolwindows::PROBLEMS, Bottom).empty_text("No problems found"),
+        ToolWindowInfo::new(PROBLEMS, "Problems", toolwindows::PROBLEMS, Bottom),
         ToolWindowInfo::new("Terminal", "Terminal", toolwindows::TERMINAL, Bottom),
         ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom).empty_text("No services configured"),
         // The platform's tool windows without a stripe button until shown: their contents are
