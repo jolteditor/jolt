@@ -42,7 +42,7 @@ pub(super) fn is_class(kind: SymbolKind) -> bool {
 }
 
 /// `LspSymbolKindCustomizer.getIcon`.
-pub(super) fn icon(kind: SymbolKind) -> &'static str {
+pub(crate) fn icon(kind: SymbolKind) -> &'static str {
     match kind {
         SymbolKind::MODULE => nodes::MODULE,
         SymbolKind::NAMESPACE | SymbolKind::PACKAGE => nodes::PACKAGE,

@@ -20,7 +20,7 @@ pub use host::{SpeedSearch, SpeedSearchHost, SpeedSearchInput, bind_keys};
 
 use gpui::{AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement, Styled, Window, div, px, size};
 
-use crate::name_matcher::{MinusculeMatcher, build_matcher, name_to_word_list, split_name_into_word_list};
+use crate::name_matcher::{MinusculeMatcher, name_to_word_list, split_name_into_word_list};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics};
 
@@ -67,13 +67,15 @@ pub struct Comparator {
     pub from_beginning: bool,
     /// `shouldMatchCamelCase`: the pattern's words joined by `*`.
     pub camel_case: bool,
+    /// `hardSeparators`: a lowercase letter of the pattern doesn't match across them.
+    pub separators: &'static str,
 }
 
 impl Comparator {
     /// `TreeSpeedSearch`'s: `new SpeedSearchComparator(false, true)`.
-    pub const TREE: Self = Self { from_beginning: false, camel_case: true };
+    pub const TREE: Self = Self { from_beginning: false, camel_case: true, separators: "" };
     /// `new SpeedSearchComparator(false)`, `SpeedSearchBase`'s own.
-    pub const DEFAULT: Self = Self { from_beginning: false, camel_case: false };
+    pub const DEFAULT: Self = Self { from_beginning: false, camel_case: false, separators: "" };
 
     /// `obtainMatcher`: `NameUtil.buildMatcher` (case ignored, no hard separators) for the pattern.
     pub fn matcher(&self, pattern: &str) -> MinusculeMatcher {
@@ -84,7 +86,7 @@ impl Comparator {
         if !self.from_beginning && !pattern.starts_with('*') {
             pattern = format!("*{pattern}");
         }
-        build_matcher(&pattern, crate::name_matcher::MatchingMode::IgnoreCase)
+        crate::name_matcher::MatcherBuilder::new(&pattern).with_separators(self.separators).build()
     }
 }
 

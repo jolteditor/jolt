@@ -136,7 +136,8 @@ fn put(item: ClipboardItem, cx: &mut App) {
     }
 }
 
-fn item(cx: &App) -> Option<ClipboardItem> {
+/// What the clipboard holds.
+pub fn item(cx: &App) -> Option<ClipboardItem> {
     cx.try_global::<Private>().map_or_else(|| cx.read_from_clipboard(), |private| private.0.clone())
 }
 

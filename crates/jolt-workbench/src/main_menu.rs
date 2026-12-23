@@ -164,6 +164,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
+        crate::file_structure_popup::ACTION => item.enabled = editor.structure,
         "ReformatCode" => item.enabled = editor.refactorings[0],
         "RenameElement" => item.enabled = editor.refactorings[1],
         "OptimizeImports" => item.enabled = editor.refactorings[2],
@@ -243,6 +244,7 @@ mod tests {
             multiple_lines: true,
             can_fill: false,
             refactorings: [false; 3],
+            structure: false,
             comments: (true, false),
             in_search_field: false,
         };

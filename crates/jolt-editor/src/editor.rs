@@ -310,6 +310,8 @@ pub struct EditMenuState {
     pub comments: (bool, bool),
     /// Whether something can reformat the file, and rename things in it.
     pub refactorings: [bool; renaming::REFACTORINGS.len()],
+    /// Whether it is known what the file declares.
+    pub structure: bool,
     pub in_search_field: bool,
 }
 
@@ -2262,6 +2264,7 @@ impl Editor {
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
             refactorings: renaming::REFACTORINGS.map(|action| self.can_refactor(action, cx)),
+            structure: self.navigation.has_structure(cx),
         })
     }
 

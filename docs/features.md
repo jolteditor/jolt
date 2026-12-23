@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
@@ -926,10 +926,30 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
 | [Bookmarks](#bookmarks) | Line and file bookmarks | Partial |
 | [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
-| File structure | Structure popup and tool window | Todo (LSP document symbols) |
+| [File structure](#file-structure) | Structure popup and tool window | Partial: the popup |
 | [Go to declaration](#go-to-declaration) | Going from a name to its declaration, type or implementations | Partial |
 | [Find Usages](#find-usages) | A name's usages in the Find tool window | Partial |
-| Go to symbol | Code navigation | Todo (through LSP) |
+| [Go to symbol](#search-everywhere) | Classes and symbols by name | Partial: in Search Everywhere |
+
+#### File structure
+
+- **Works** (`file_structure_popup.rs`), in files whose language server knows what they declare:
+  - The File Structure popup (⌘F12, Navigate menu): the file's symbols as a tree with their details, the one the
+    caret is in selected. It keeps its size and place for each project.
+  - Typing, or pasting with ⌘V, searches the names and narrows the tree down to the matches and what they are in;
+    of equal matches, the one nearest the caret's symbol is selected. The gear's menu turns narrowing down off.
+  - Enter, F4 and a click go to the symbol. Escape ends the search, then closes the popup.
+- **Differs:** a search never selects the file itself, which doesn't show; in IntelliJ, Enter then goes nowhere.
+- **Missing:**
+  - The Structure tool window.
+  - Checkboxes and sorting (inherited members, by kind, alphabetically): IntelliJ has none either for what comes
+    from a language server.
+  - Files without a language server, and structure from tree-sitter for them.
+  - Following edits while the popup is open; the icon that shows it is updating.
+- **Checked:** against the reference's popup for a Java file, light and dark: size, place, title, toolbar, first rows,
+  search field, "not found", the gear's menu. Only text and icon edges differ. In Jolt with ty: each key and
+  click above, resizing.
+- **Not checked:** the window's edges on screen, Go and Rust, deprecated symbols.
 
 #### Search Everywhere
 

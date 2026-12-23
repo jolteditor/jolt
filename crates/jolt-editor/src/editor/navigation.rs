@@ -27,6 +27,11 @@ pub trait NavigationProvider {
     /// known that it leads anywhere. None if there is no one to ask.
     fn link(&self, action: &'static str, offset: usize, cx: &mut App) -> Option<Task<Option<Range<usize>>>>;
 
+    /// Whether it knows what the file declares.
+    fn has_structure(&self, _: &App) -> bool {
+        false
+    }
+
     /// Performs one of the [`NAVIGATION`] or [`USAGES`] actions at `offset`.
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
 }
@@ -41,6 +46,12 @@ pub(super) struct Navigation {
     pressed: Option<(Modifiers, MouseButton)>,
     /// Whether the action performed last was so while a hint showed.
     over_hint: bool,
+}
+
+impl Navigation {
+    pub(super) fn has_structure(&self, cx: &App) -> bool {
+        self.provider.as_ref().is_some_and(|provider| provider.has_structure(cx))
+    }
 }
 
 /// `CtrlMouseState`.

@@ -64,7 +64,11 @@ impl SpeedSearch {
     }
 
     /// `SpeedSearchComparator.obtainMatcher`, kept for the renderers.
-    fn matcher(&mut self, pattern: &str) -> Rc<MinusculeMatcher> {
+    pub(crate) fn popup_mut(&mut self) -> Option<&mut SearchPopup> {
+        self.popup.as_mut()
+    }
+
+    pub(crate) fn matcher(&mut self, pattern: &str) -> Rc<MinusculeMatcher> {
         if let Some((recent, matcher)) = &self.matcher
             && recent == pattern
         {
@@ -102,6 +106,11 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
 
     /// `findElement`: the first match from the selected element down, then from the top to it.
     fn find_element(&mut self, pattern: &str, cx: &App) -> Option<usize> {
+        self.find_element_in_order(pattern, cx)
+    }
+
+    /// `SpeedSearchBase`'s own `findElement`.
+    fn find_element_in_order(&mut self, pattern: &str, cx: &App) -> Option<usize> {
         let pattern = pattern.trim();
         let start = self.selected_element().unwrap_or(0);
         (start..self.element_count()).chain(0..start).find(|&index| self.element_matches(index, pattern, cx))

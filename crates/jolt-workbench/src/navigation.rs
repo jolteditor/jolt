@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Task, WeakEntity, Window};
 use jolt_editor::{Editor, NavigationProvider};
-use jolt_lsp::{Destination, Links, Reference, Target};
+use jolt_lsp::{Client, Destination, Links, Reference, Target};
 use ropey::Rope;
 
 use crate::editor_area::{EditorArea, EditorAreaEvent};
@@ -141,6 +141,10 @@ impl NavigationProvider for Navigator {
         Some(cx.background_spawn(
             async move { found.await.filter(|found| !found.targets.is_empty() || finds_usages).map(|found| found.range) },
         ))
+    }
+
+    fn has_structure(&self, cx: &App) -> bool {
+        self.servers.upgrade().is_some_and(|servers| servers.read(cx).clients_of(&self.path).any(Client::finds_file_symbols))
     }
 
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {

@@ -931,6 +931,7 @@ fn client_capabilities() -> ClientCapabilities {
             implementation: Some(link_support),
             references: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             document_highlight: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
+            document_symbol: Some(crate::document_symbols::capabilities()),
             hover: Some(HoverClientCapabilities {
                 dynamic_registration: Some(false),
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),

@@ -821,6 +821,15 @@ impl Workbench {
     }
 
     /// Search Everywhere on `tab`, what it chooses happening in this window.
+    /// `ViewStructureAction` for the selected editor.
+    fn show_file_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return };
+        let client = self.language_servers.read(cx).clients_of(&path).find(|client| client.finds_file_symbols()).cloned();
+        if let Some(client) = client {
+            crate::file_structure_popup::show(path, &client, &self.editors, self.root.clone(), window, cx);
+        }
+    }
+
     pub(crate) fn show_search_everywhere(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -2587,6 +2596,7 @@ impl Workbench {
             "GotoClass" => self.show_search_everywhere("ClassSearchEverywhereContributor", window, cx),
             "GotoSymbol" => self.show_search_everywhere("SymbolSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
+            crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             // `TextSearchAction`: on its Text tab.
             "TextSearchAction" => self.show_search_everywhere("TextSearchContributor", window, cx),
             // `GotoActionAction`: Search Everywhere on its Actions tab.

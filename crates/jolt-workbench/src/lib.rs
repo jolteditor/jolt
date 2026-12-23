@@ -21,6 +21,7 @@ mod diff_viewer;
 mod diff_window;
 mod editor_actions;
 mod editor_area;
+mod file_structure_popup;
 mod file_type;
 mod file_watcher;
 mod find_files;

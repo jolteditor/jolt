@@ -369,6 +369,7 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.set_enabled(true),
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => item.set_enabled(true),
+        crate::file_structure_popup::ACTION => item.set_enabled(true),
         "GotoSuperMethod"
         | "GotoRelated"
         | "Refactorings.QuickListPopupAction"
