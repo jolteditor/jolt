@@ -142,9 +142,37 @@ impl Editor {
     /// view move.
     fn edit_transparently(&mut self, edits: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) {
         let Some((range, text)) = crate::line_actions::merged(&self.document, &edits) else { return };
+        self.edit_beneath(range, text, |line| line, true, cx);
+    }
+
+    /// `reloadFromDisk`: takes the text that the file has now, as a change that can be undone. The carets stay on their
+    /// lines, wherever these went (`CaretImpl`'s `translateLineViaDiff`), and the view where it is.
+    pub fn reload(&mut self, new: &Document, cx: &mut Context<Self>) {
+        std::sync::Arc::make_mut(&mut self.document).format = new.format;
+        let (old, new) = (self.document.contents(), new.contents());
+        if old != new {
+            let hunks = crate::line_status::compute(&old, &new);
+            let (range, text) = difference(&old, &new);
+            self.edit_beneath(range, text.to_owned(), |line| line_after(line, &hunks), false, cx);
+        }
+        self.changed_lines.keep(&[]);
+        self.strip_later = false;
+        cx.notify();
+    }
+
+    /// Changes the text without moving the view; `line_after` says where the carets' lines are afterwards.
+    fn edit_beneath(
+        &mut self,
+        range: Range<usize>,
+        text: String,
+        line_after: impl Fn(usize) -> usize,
+        transparent: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut after = (*self.document).clone();
         after.replace(range.start, range.end, &text);
         let stay = |at: Position| {
+            let at = Position { line: line_after(at.line), ..at };
             let line = at.line.min(after.line_count() - 1);
             Position { line, column: if line < at.line { after.line_len(line) } else { at.column.min(after.line_len(line)) } }
         };
@@ -158,17 +186,47 @@ impl Editor {
         self.secondary = others;
         if let Some(edit) = self.undo.get_mut(steps..).and_then(|edits| edits.last_mut()) {
             edit.extra_after = self.secondary.clone();
-            edit.transparent = steps > 0;
-            edit.command = before;
+            if transparent {
+                edit.transparent = steps > 0;
+                edit.command = before;
+            }
         }
         (self.scroll, self.preferred_column, self.reveal_column) = (scroll, preferred, reveal);
         self.clamp_scroll(cx);
     }
 }
 
+/// The part of the old text that differs, in characters, and what is there in the new one.
+fn difference<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+    let same = |pair: &(char, char)| pair.0 == pair.1;
+    let prefix: usize = old.chars().zip(new.chars()).take_while(same).map(|(char, _)| char.len_utf8()).sum();
+    let start = old[..prefix].chars().count();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix: usize = old.chars().rev().zip(new.chars().rev()).take_while(same).map(|(char, _)| char.len_utf8()).sum();
+    (start..start + old[..old.len() - suffix].chars().count(), &new[..new.len() - suffix])
+}
+
+/// `DocumentLineDiff.translateLine`.
+fn line_after(line: usize, hunks: &[crate::line_status::LineStatusRange]) -> usize {
+    match hunks.iter().rev().find(|hunk| hunk.vcs_line1 <= line) {
+        Some(hunk) if line < hunk.vcs_line2 => (hunk.line1 + line - hunk.vcs_line1).min(hunk.line2),
+        Some(hunk) => hunk.line2 + line - hunk.vcs_line2,
+        None => line,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_after_a_reload() {
+        assert_eq!(difference("aébc", "aéXc"), (2..3, "X"));
+        assert_eq!(difference("aa", "aaa"), (2..2, "a"));
+        assert_eq!(difference("", "x"), (0..0, "x"));
+        let hunks = crate::line_status::compute("a\nb\nc\nd\ne\n", "x\ny\na\nb\nd\nE\n");
+        assert_eq!([0, 1, 2, 3, 4].map(|line| line_after(line, &hunks)), [2, 3, 4, 4, 5]);
+    }
 
     #[test]
     fn changed_lines_follow_the_text() {

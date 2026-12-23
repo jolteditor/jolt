@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/LspClientImpl.kt
+// - platform/lsp-impl/src/impl/LspDynamicCapabilities.kt
 // - platform/lsp-impl/src/impl/LspRequestExecutorBase.kt
 // - platform/lsp-impl/src/impl/LspServerNotificationsHandlerImpl.kt
 // - platform/lsp-impl/src/impl/connector/Lsp4jServerConnector.kt
@@ -31,6 +32,7 @@ use serde_json::{Value, json};
 use crate::documentation::Documentation;
 use crate::documents::{Highlighting, OpenDocument};
 use crate::process::{Connection, ServerCommand, terminate};
+use crate::watched_files::{FileEvent, FileWatch};
 use crate::workspace_edit::{ServerEdit, file_changes};
 use crate::{path_to_uri, to_position, to_range, transport, uri_to_path};
 
@@ -166,6 +168,8 @@ struct Shared {
     published: HashMap<PathBuf, Vec<Diagnostic>>,
     /// By the token as text, with the token as the server sent it.
     progress: HashMap<String, (NumberOrString, Progress)>,
+    /// By the registration's id (`LspDynamicCapabilities`).
+    watches: HashMap<String, Vec<FileWatch>>,
     error_output: String,
 }
 
@@ -194,6 +198,7 @@ impl Client {
             documents: HashMap::new(),
             published: HashMap::new(),
             progress: HashMap::new(),
+            watches: HashMap::new(),
             error_output: String::new(),
         };
         let client = Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }));
@@ -403,6 +408,18 @@ impl Client {
 
     pub(crate) fn saved_text_sources(&self) -> &[String] {
         &self.0.config.saved_text_sources
+    }
+
+    /// Tells the server about those of the changes on the disk that it wants to know of
+    /// (`processFileEvents`).
+    pub fn files_changed(&self, events: &[FileEvent]) {
+        let shared = self.lock();
+        let watches: Vec<&FileWatch> = shared.watches.values().flatten().collect();
+        let wanted = events.iter().filter(|event| watches.iter().any(|watch| watch.wants(event)));
+        let changes: Vec<_> = wanted.filter_map(|event| Some(lsp_types::FileEvent::new(uri_of(&event.path)?, event.kind))).collect();
+        if !changes.is_empty() && shared.state == State::Running {
+            shared.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes });
+        }
     }
 
     /// Tells the server whether its edit was made, or why not.
@@ -636,6 +653,23 @@ impl Client {
             }
             request::WorkspaceFoldersRequest::METHOD => Some(to_value(self.workspace_folders())),
             request::WorkDoneProgressCreate::METHOD => Some(Value::Null),
+            request::RegisterCapability::METHOD => {
+                let params: RegistrationParams = from_value(params).ok()?;
+                for registration in params.registrations {
+                    if registration.method == notification::DidChangeWatchedFiles::METHOD
+                        && let Some(options) = registration.register_options.and_then(|options| from_value(options).ok())
+                    {
+                        self.lock().watches.insert(registration.id, FileWatch::all(options));
+                    }
+                }
+                Some(Value::Null)
+            }
+            request::UnregisterCapability::METHOD => {
+                let params: UnregistrationParams = from_value(params).ok()?;
+                let mut shared = self.lock();
+                params.unregisterations.iter().for_each(|registration| drop(shared.watches.remove(&registration.id)));
+                Some(Value::Null)
+            }
             request::SemanticTokensRefresh::METHOD => {
                 self.emit(Event::NamesChanged);
                 Some(Value::Null)
@@ -854,6 +888,10 @@ fn client_capabilities() -> ClientCapabilities {
             configuration: Some(true),
             workspace_folders: Some(true),
             apply_edit: Some(true),
+            did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
+                dynamic_registration: Some(true),
+                relative_pattern_support: Some(true),
+            }),
             symbol: Some(WorkspaceSymbolClientCapabilities {
                 symbol_kind: Some(SymbolKindCapability { value_set: Some(crate::workspace_symbols::KINDS.to_vec()) }),
                 tag_support: Some(TagSupport { value_set: vec![SymbolTag::DEPRECATED] }),
@@ -1196,9 +1234,17 @@ mod tests {
 
     #[test]
     fn the_servers_requests() {
-        let (_client, mut server) = started(json!(2));
+        let (client, mut server) = started(json!(2));
         server.write(json!({"jsonrpc": "2.0", "id": "x", "method": "workspace/configuration", "params": {"items": [{}, {}]}}));
         assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": "x", "result": [null, null]}));
+        let watch = json!({"watchers": [{"globPattern": "**/*.py"}]});
+        let registration = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": watch}]});
+        server.write(json!({"jsonrpc": "2.0", "id": 2, "method": "client/registerCapability", "params": registration}));
+        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": 2, "result": null}));
+        let changed = |path: &str| FileEvent { path: path.into(), kind: FileChangeType::CHANGED };
+        client.files_changed(&[changed("/p/a.txt")]);
+        client.files_changed(&[changed("/p/a.txt"), changed("/p/a.py")]);
+        assert_eq!(server.read()["params"], json!({"changes": [{"uri": "file:///p/a.py", "type": 2}]}));
         server.write(json!({"jsonrpc": "2.0", "id": 1, "method": "no/such"}));
         assert_eq!(server.read()["error"]["code"], METHOD_NOT_FOUND);
     }

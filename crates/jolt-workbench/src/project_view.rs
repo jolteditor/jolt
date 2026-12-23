@@ -441,6 +441,19 @@ impl ProjectView {
         self.rebuild(cx);
     }
 
+    /// Reads the folders again if any that shows its children has changed.
+    pub(crate) fn files_changed(&mut self, changes: &crate::file_watcher::Changes, cx: &mut Context<Self>) {
+        let root = self.tree_root();
+        let expanded = self.tree.read(cx).expanded();
+        let shown = |folder: &Path| folder == root || expanded.contains(folder) || self.rows.borrow().parents.contains_key(folder);
+        let changed = changes.files.iter().any(|file| {
+            file.path.parent().is_some_and(shown) || file.path.file_name().is_some_and(|name| name == crate::analysis_ignore::FILE_NAME)
+        });
+        if changed || changes.concern(&root) {
+            self.rebuild(cx);
+        }
+    }
+
     /// The tree's structure: the project's folder, and the children of the expanded folders.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.expansion = None;

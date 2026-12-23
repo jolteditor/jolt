@@ -363,6 +363,19 @@ impl EditorArea {
         // Without a tab, the document is read again when next asked for.
         self.documents.retain(|document| document.path != path);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else { return };
+        // The editor stays, with its history, folds and place, unless the file can't have one any more.
+        if let TabContent::Editor(editor) = &tab.content
+            && let jolt_editor::document::Opened::Text(document) = jolt_editor::document::open(path)
+        {
+            tab.stamp = stamp(path);
+            if let Some(state) = tab.file.as_mut() {
+                state.clear();
+            }
+            tab.file = Some(FileState::new(document.clone()));
+            editor.update(cx, |editor, cx| editor.reload(&document, cx));
+            cx.emit(EditorAreaEvent::Refreshed(path.to_path_buf()));
+            return cx.notify();
+        }
         let (focused, offset) = match &tab.content {
             TabContent::Editor(ed) => (ed.focus_handle(cx).is_focused(window), ed.read(cx).caret_offset()),
             _ => (false, 0),
@@ -395,6 +408,14 @@ impl EditorArea {
 
     pub(crate) fn reload(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_files(paths, false, window, cx);
+    }
+
+    /// Reads the files again that other programs changed, if they are open.
+    pub(crate) fn changed_on_disk(&mut self, changes: &crate::file_watcher::Changes, window: &mut Window, cx: &mut Context<Self>) {
+        let changed: Vec<PathBuf> = self.document_paths().into_iter().filter(|path| changes.concern(path)).collect();
+        if !changed.is_empty() {
+            self.refresh_files(&changed, false, window, cx);
+        }
     }
 
     /// A refresh of the open files (`VirtualFileManager` refreshing them, and

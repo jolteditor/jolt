@@ -914,6 +914,21 @@ impl LanguageServers {
         }
     }
 
+    /// The document has the text that is on the disk, and the servers know its changes.
+    pub fn document_refreshed(&self, path: &Path, cx: &App) {
+        let Some(editor) = self.editors.read(cx).cached_editor(path) else { return };
+        for running in self.running.iter().filter(|running| running.open.contains(path)) {
+            running.client.set_saved_text(path, editor.read(cx).document().rope().clone());
+        }
+    }
+
+    /// Files changed on the disk.
+    pub(crate) fn files_changed(&self, changes: Rc<crate::file_watcher::Changes>, cx: &mut Context<Self>) {
+        let clients: Vec<Client> = self.clients().cloned().collect();
+        let files = changes.files.clone();
+        cx.background_spawn(async move { clients.iter().for_each(|client| client.files_changed(&files)) }).detach();
+    }
+
     pub fn document_saved(&self, path: &Path) {
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.save(path);

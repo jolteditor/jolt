@@ -72,6 +72,9 @@ pub struct Workbench {
     pub(crate) processes: Entity<crate::background_processes::BackgroundProcesses>,
     pub(crate) progress_panel: Entity<crate::progress_panel::ProgressPanel>,
     pub(crate) language_servers: Entity<crate::language_servers::LanguageServers>,
+    _file_watcher: Entity<crate::file_watcher::FileWatcher>,
+    /// What changed while the settings said not to look.
+    held_changes: crate::file_watcher::Changes,
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
@@ -173,6 +176,8 @@ impl Workbench {
                 // Files, nesting and last-modified details can change outside the IDE.
                 if syncs {
                     this.project_view.update(cx, |view, cx| view.refresh(cx));
+                    let held = std::mem::take(&mut this.held_changes);
+                    this.files_changed(held.into(), window, cx);
                 }
                 crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
             } else {
@@ -476,6 +481,7 @@ impl Workbench {
             }
             crate::editor_area::EditorAreaEvent::ToggleProblems(path) => this.toggle_problems(path, window, cx),
             crate::editor_area::EditorAreaEvent::WentToProblem(path, problem) => this.select_problem(path, problem, cx),
+            crate::editor_area::EditorAreaEvent::Refreshed(path) => this.language_servers.read(cx).document_refreshed(path, cx),
             crate::editor_area::EditorAreaEvent::Reloaded(path) => this.language_servers.read(cx).document_reloaded(path, cx),
             crate::editor_area::EditorAreaEvent::Saved(path) => {
                 this.language_servers.read(cx).document_saved(path);
@@ -501,6 +507,16 @@ impl Workbench {
         let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let progress_panel = cx.new(|cx| crate::progress_panel::ProgressPanel::new(processes.clone(), root.clone(), cx));
         cx.observe(&progress_panel, |_, _, cx| cx.notify()).detach();
+        let file_watcher = cx.new(|cx| crate::file_watcher::FileWatcher::new(root.clone(), cx));
+        cx.subscribe_in(&file_watcher, window, |this, _, event: &crate::file_watcher::FilesChanged, window, cx| {
+            let options = jolt_settings::GeneralOptions::get(cx);
+            if options.sync_in_background || options.sync_on_activation && window.is_window_active() {
+                this.files_changed(event.0.clone(), window, cx);
+            } else {
+                this.held_changes.extend(&event.0);
+            }
+        })
+        .detach();
         let language_servers = cx.new(|cx| {
             let (window, editors, processes) = (window.window_handle(), editors.clone(), processes.clone());
             crate::language_servers::LanguageServers::new(root.clone(), window, editors, processes, cx)
@@ -523,6 +539,8 @@ impl Workbench {
             processes,
             progress_panel,
             language_servers,
+            _file_watcher: file_watcher,
+            held_changes: Default::default(),
             trusted,
             focus_handles: layout::default_layout()
                 .iter()
@@ -1886,6 +1904,26 @@ impl Workbench {
             },
             cx,
         );
+    }
+
+    /// Other programs, or Jolt itself, changed files on the disk.
+    fn files_changed(&mut self, changes: std::rc::Rc<crate::file_watcher::Changes>, window: &mut Window, cx: &mut Context<Self>) {
+        if changes.is_empty() {
+            return;
+        }
+        self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
+        self.project_view.update(cx, |view, cx| view.files_changed(&changes, cx));
+        self.language_servers.update(cx, |servers, cx| servers.files_changed(changes.clone(), cx));
+        if changes.repository {
+            self.refresh_branch(cx);
+            self.editors.update(cx, |editors, cx| editors.reload_line_status_bases(cx));
+        } else {
+            let exclusions = self.project_view.read(cx).exclusions();
+            // Git doesn't look at what a build writes, as a rule.
+            if changes.index || changes.files.iter().any(|file| !exclusions.is_excluded(&file.path, false)) {
+                self.commit_view.update(cx, |view, cx| view.refresh(cx));
+            }
+        }
     }
 
     /// The Git views read the repository again, after an operation changed it.

@@ -22,6 +22,7 @@ mod diff_window;
 mod editor_actions;
 mod editor_area;
 mod file_type;
+mod file_watcher;
 mod find_files;
 mod git_operations;
 mod git_options;

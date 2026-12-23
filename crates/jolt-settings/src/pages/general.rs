@@ -38,11 +38,13 @@ pub struct GeneralOptions {
     pub save_on_deactivation: bool,
     /// `autoSyncFiles`.
     pub sync_on_activation: bool,
+    /// `backgroundSyncFiles`.
+    pub sync_in_background: bool,
 }
 
 impl Default for GeneralOptions {
     fn default() -> Self {
-        Self { save_when_idle: false, idle_seconds: 15, save_on_deactivation: true, sync_on_activation: true }
+        Self { save_when_idle: false, idle_seconds: 15, save_on_deactivation: true, sync_on_activation: true, sync_in_background: true }
     }
 }
 
@@ -73,6 +75,7 @@ impl GeneralOptions {
                 .map_or(default.idle_seconds, |seconds| seconds.clamp(*IDLE_SECONDS.start() as u64, *IDLE_SECONDS.end() as u64)),
             save_on_deactivation: flag("autoSaveFiles", default.save_on_deactivation),
             sync_on_activation: flag("autoSyncFiles", default.sync_on_activation),
+            sync_in_background: flag("backgroundSyncFiles", default.sync_in_background),
         }
     }
 
@@ -82,6 +85,7 @@ impl GeneralOptions {
             "inactiveTimeout": self.idle_seconds,
             "autoSaveFiles": self.save_on_deactivation,
             "autoSyncFiles": self.sync_on_activation,
+            "backgroundSyncFiles": self.sync_in_background,
         })
     }
 }
@@ -267,7 +271,13 @@ impl Render for GeneralPage {
                 cx,
             )])
             .indent(2),
-            Row::new(vec![unported(IDE, "checkbox.synchronize.files.in.background", false, true, window, cx)]).indent(2),
+            Row::new(vec![self.checkbox(
+                "checkbox.synchronize.files.in.background",
+                |options| &mut options.sync_in_background,
+                window,
+                cx,
+            )])
+            .indent(2),
             Row::new(vec![autosave]).top_gap(SMALL_ROW_GAP).indent(1),
         ];
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
@@ -285,7 +295,13 @@ mod tests {
 
     #[test]
     fn options_are_kept_and_fitted() {
-        let options = GeneralOptions { save_when_idle: true, idle_seconds: 20, save_on_deactivation: false, sync_on_activation: false };
+        let options = GeneralOptions {
+            save_when_idle: true,
+            idle_seconds: 20,
+            save_on_deactivation: false,
+            sync_on_activation: false,
+            sync_in_background: false,
+        };
         assert_eq!(GeneralOptions::load(&options.json()), options);
         assert_eq!(GeneralOptions::load(&Value::Null), GeneralOptions::default());
         assert_eq!(GeneralOptions::load(&json!({"inactiveTimeout": 0})).idle_seconds, 1);

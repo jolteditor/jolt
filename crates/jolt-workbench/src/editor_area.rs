@@ -296,7 +296,9 @@ pub enum EditorAreaEvent {
     Saved(PathBuf),
     /// Files were made, renamed or deleted.
     FilesChanged,
-    /// A file's document was read again, or replaced.
+    /// A file's document took the text the file has now.
+    Refreshed(PathBuf),
+    /// A file's document was replaced by another.
     Reloaded(PathBuf),
     /// An operation here changed the repository (a commit from a change marker's popup): the Git
     /// views read it again.

@@ -121,8 +121,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Selecting and copying the banner's text.
   - Edits to an open `.analysisignore` count only once it is saved.
   - The rest of Mark Directory As: Sources, Test Sources, Resources and Generated Sources Root.
-  - No file watcher: a `.analysisignore` changed outside Jolt shows in the Project view when Jolt's
-    window is activated. Searches started after the change use it.
 - **Checked** (against the reference build):
   - Dark: the menus' entries, the icons and the rows' color.
   - Dark and light: tabs (plain, hovered, selected, without the focus), the banner (wide, narrow, over
@@ -859,16 +857,28 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     changes queue `ConflictResolverDialog` (Load, Keep, Show Difference), which vetoes saves until
     answered; a deleted file's editors close.
   - Synchronize saves first.
+  - What other programs change shows at once, also while Jolt is in the background
+    (`file_watcher.rs`): open files, the Project view, the changes, and the branch.
+  - A reload keeps the editor's place and history: carets stay on their lines, and Undo brings the
+    text before it back.
   - Save errors show the Cannot Save Files dialog.
 - **Checked on screen:** the conflict dialog.
+- **Checked** (in Jolt only): files, folders and branches changed from a terminal; Undo after a reload.
 - **Missing:**
+  - Undoing a reload doesn't ask first (`UndoConfirmationPolicy.REQUEST_CONFIRMATION`).
+  - Only the project's folder is watched: other open files, Scratches and a worktree's or submodule's
+    Git folder elsewhere are read again when Jolt is activated.
+  - The Log tool window isn't told of what is staged, only of branches and commits.
   - Show Difference's dialog is narrower than IntelliJ's (not sized to its viewers); its viewer is
     unchecked.
   - Saving on focus loss also saves when one of Jolt's own dialogs takes the focus.
   - The Cannot Save Files dialog is unchecked (IntelliJ's async writes never reach it, see
     fork-candidates).
-- **Differs:** the recovery journal is Jolt's own; a recovered document is saved only explicitly.
-  Error texts are Rust's.
+- **Differs:**
+  - The recovery journal is Jolt's own; a recovered document is saved only explicitly.
+  - Error texts are Rust's.
+  - IntelliJ looks for changes when its window is activated and every 15 seconds while nobody uses it;
+    Jolt shows them as the system reports them.
 
 #### Scratch files
 
@@ -1767,7 +1777,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     Background Image and the color scheme gear do nothing.
   - Editor Appearance: rendered documentation, focus on the
     current declaration and the inlays' settings are left out.
-  - System Settings: only the idle time, saving when switching applications and syncing when switching
+  - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - The divider between the settings tree and the page can't be dragged.
   - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
@@ -1843,6 +1853,8 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - The status bar's Language Services widget (`language_service_widget.rs`): an icon for each of the
     file's servers with a dot for its state, and a popup that lists all servers with their versions,
     restarts them, stops those of other files, and shows what a crashed one last wrote.
+  - Servers hear of files that change on the disk, if they ask to (`workspace/didChangeWatchedFiles`):
+    Ruff takes new settings from `ruff.toml` at once.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
@@ -1857,7 +1869,8 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - A server that was installed outside Jolt is found only after the project is reopened.
   - Git doesn't use the login shell's environment yet.
   - Pulled diagnostics (`textDocument/diagnostic`); published ones only.
-  - Capabilities registered later (`client/registerCapability`) and watched files. Jolt doesn't announce them, so servers don't rely on them.
+  - Capabilities registered later (`client/registerCapability`) other than watched files. Jolt doesn't
+    announce them, so servers don't rely on them.
   - Settings a server asks for (`workspace/configuration`): always answered with none.
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
   - Sockets instead of standard streams, the server log view.
