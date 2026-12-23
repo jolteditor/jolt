@@ -616,6 +616,25 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Rust: no rule for a block's last expression: moving a statement below it leaves code that doesn't compile.
 - **Missing:** HTML and XML tags, YAML, CSS and the other languages (lines move).
 
+#### Unwrap/Remove
+
+- **Works:** ⌘⇧⌦ (Code | Unwrap/Remove…) lists what can go around the caret, from the innermost out. The text shows what
+  each would take away and what would stay; what stayed is highlighted until the next key. By the syntax tree in Rust, Go, Java,
+  JavaScript, TypeScript, C, C++, C#, PHP, Python and HTML:
+  - `if`, loops, `try`, `synchronized`, `unsafe`, `lock` and the like, and plain braces around what is in them.
+  - `else`: the branch alone, or without it. `catch` and Python's `elif` can go too.
+  - The branch of a `switch` or `match`, with those it falls through to.
+  - Lambdas, closures, anonymous classes and Go's `func`, with the call around them.
+  - A call around its argument, one operand of an operation, one side of `a ? b : c`, a type around its argument.
+  - HTML and JSX tags around what is in them.
+  - The start of a `for` and of Go's `if` stays as a statement; one undo; the caret stays with its text.
+- **Checked:** 120 of the 126 cases in IntelliJ's Java tests give the same text and caret, the others are about the caret, spacing
+  and broken code. The list and the highlights against the reference: the same entries, size and colors. Other languages by examples.
+- **Differs:** texts longer than 20 characters are cut in all entries; an `if` without braces gets them for more than one statement.
+- **Missing:** several carets (one is left), scripts in HTML, an `else` with nothing after it, other languages' own constructs
+  (`match` in Python, `elseif` in PHP).
+- **Not checked:** dark, window edges on screen, folded text.
+
 #### Completing statements
 
 - **Works:** Complete Current Statement (⌘⇧⏎) writes what is missing and puts the caret where the next thing goes, without a
@@ -1580,7 +1599,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename, extract and inline by language servers; what else they offer is in ⌥⏎ |
 | [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
-| Structural editing | Actions that know the code: [Move Statement, Move Element](#moving-statements-and-elements), [Complete Current Statement](#completing-statements) | Partial | By tree-sitter; Surround With and Unwrap are missing |
+| Structural editing | Actions that know the code: [Move Statement, Move Element](#moving-statements-and-elements), [Complete Current Statement](#completing-statements), [Unwrap/Remove](#unwrapremove) | Partial | By tree-sitter; Surround With is missing |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
 

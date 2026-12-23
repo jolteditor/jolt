@@ -86,7 +86,7 @@ fn case_statements(node: Node) -> Option<(Node, Node)> {
 }
 
 /// Whether a node's children are statements.
-fn has_statements(node: Node) -> bool {
+pub(crate) fn has_statements(node: Node) -> bool {
     is_case(node)
         || ["block", "compound_statement", "statement_list", "body_statement", "constructor_body"]
             .iter()
@@ -114,7 +114,7 @@ fn is_member(node: Node) -> bool {
     ["member", "field_expression", "attribute", "selector", "scoped_identifier"].iter().any(|name| node.kind().contains(name))
 }
 
-fn is_call(node: Node) -> bool {
+pub(crate) fn is_call(node: Node) -> bool {
     node.is_named() && (node.kind() == "call" || node.kind().contains("call_expression") || node.kind().contains("invocation"))
 }
 

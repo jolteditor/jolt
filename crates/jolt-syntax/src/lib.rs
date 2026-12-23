@@ -9,6 +9,7 @@ mod keys;
 mod language;
 mod moving;
 mod typing;
+mod unwrapping;
 
 use std::collections::HashMap;
 use std::ops::{ControlFlow, Range};
@@ -26,6 +27,7 @@ pub use keys::{Keys, is_comment, is_more_telling, is_string};
 pub use language::Language;
 pub use moving::{Between, Indent, Moved, Movement, element_movement};
 pub use typing::{Literal, Typing};
+pub use unwrapping::{Part, Unwrapping};
 
 /// Embedded texts in embedded texts are followed this deep (Markdown, its HTML, its scripts).
 const MAX_DEPTH: usize = 3;

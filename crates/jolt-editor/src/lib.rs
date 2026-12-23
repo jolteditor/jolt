@@ -32,6 +32,7 @@ mod statement_completion;
 mod statement_moving;
 mod text_actions;
 pub mod text_field;
+pub mod unwrapping;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};

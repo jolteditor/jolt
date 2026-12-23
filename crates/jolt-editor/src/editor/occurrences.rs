@@ -60,6 +60,8 @@ pub(super) struct Occurrences {
     kept: Vec<Occurrence>,
     /// Find Next and Previous found no more of `kept`: the next goes on from the other end (`HIGHLIGHTER_WAS_NOT_FOUND_KEY`).
     no_more: bool,
+    /// Ranges in the colors of these attributes, until something is done (`HIDE_BY_ANY_KEY`).
+    marked: Vec<(Range<usize>, &'static str)>,
 }
 
 impl Occurrences {
@@ -80,6 +82,7 @@ impl Occurrences {
         self.used.retain_mut(|(range, _)| moved(range));
         self.same.retain_mut(moved);
         self.kept.retain_mut(|(range, _)| moved(range));
+        self.marked.clear();
     }
 }
 
@@ -296,6 +299,11 @@ impl Editor {
         hides
     }
 
+    pub(super) fn mark_ranges(&mut self, marks: Vec<(Range<usize>, &'static str)>, cx: &mut Context<Self>) {
+        let changed = self.occurrences.marked.len() + marks.len();
+        self.set_occurrences(|found| std::mem::replace(&mut found.marked, marks).len().max(changed), cx);
+    }
+
     /// `highlightNextHighlighter`: Find Next and Previous go to what Highlight Usages in File highlighted. False if there
     /// is nothing.
     pub(super) fn find_next_kept(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
@@ -373,6 +381,13 @@ impl Editor {
                 attributes: theme.scheme_attributes(renamed_key(typed_in))?.clone(),
             })
         });
+        let marked = self.occurrences.marked.iter().filter_map(|(range, key)| {
+            Some(diagnostics::PaintedDiagnostic {
+                span: span((self.position_of(range.start), self.position_of(range.end))),
+                after_end_of_line: false,
+                attributes: theme.scheme_attributes(key)?.clone(),
+            })
+        });
         // `TemplateState.getSegmentHighlighter`, at `HighlighterLayer.ELEMENT_UNDER_CARET - 1`.
         let background = Some(theme.editor_scheme().default_background());
         let boxes = self.template_outlines().into_iter().map(|(range, _)| diagnostics::PaintedDiagnostic {
@@ -381,7 +396,7 @@ impl Editor {
             attributes: jolt_theme::TextAttributes { background, ..Default::default() },
         });
         let shown = self.occurrences.all().filter(|_| self.renaming.is_none());
-        renamed.chain(shown.filter_map(paint)).chain(boxes).collect()
+        renamed.chain(shown.filter_map(paint)).chain(boxes).chain(marked).collect()
     }
 
     /// `getLineTextErrorStripeTooltip`, for the usages only. The blanks it puts around the text don't show in HTML.
@@ -409,6 +424,10 @@ impl Editor {
         marks.extend(self.renamed_places().chain(self.occurrences.kept()).filter_map(|(range, typed_in)| {
             let color = cx.theme().scheme_attributes(renamed_key(typed_in))?.error_stripe?;
             Some((range.clone(), hsla(color), OCCURRENCE_LAYER, Some(self.line_tooltip(range.start))))
+        }));
+        marks.extend(self.occurrences.marked.iter().filter_map(|(range, key)| {
+            let color = cx.theme().scheme_attributes(key)?.error_stripe?;
+            Some((range.clone(), hsla(color), OCCURRENCE_LAYER, None))
         }));
         marks
     }

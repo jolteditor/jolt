@@ -85,6 +85,7 @@ mod tool_window;
 mod trusted_projects;
 mod unique_names;
 mod unstash_dialog;
+mod unwrap;
 mod update_process;
 mod update_project;
 mod usage_preview;

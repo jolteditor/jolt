@@ -66,6 +66,7 @@ mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
 mod text_actions;
+mod unwrapping;
 mod word_completion;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -354,6 +355,7 @@ pub struct EditMenuState {
     /// Whether lines can be indented by what they are in, and blocks of code folded.
     pub can_auto_indent: bool,
     pub can_fold_blocks: bool,
+    pub can_unwrap: bool,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
     pub refactorings: renaming::Refactorings,
@@ -2377,6 +2379,7 @@ impl Editor {
             can_fill: self.document.syntax().is_none(),
             can_auto_indent: crate::auto_indent::is_supported(&self.document),
             can_fold_blocks: self.can_fold_blocks(),
+            can_unwrap: self.can_unwrap(),
             can_move_element: crate::statement_moving::has_elements(&self.document, self.caret, self.selection()),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
@@ -3122,6 +3125,7 @@ impl Editor {
 
     fn perform_action(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = action.id.as_ref();
+        self.mark_ranges(Vec::new(), cx);
         self.forget_clones(id);
         if matches!(id, "EditorSelectWord" | "EditorUnSelectWord") {
             self.expand_selection(id == "EditorUnSelectWord", cx);

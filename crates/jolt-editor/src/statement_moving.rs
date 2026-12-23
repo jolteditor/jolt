@@ -41,7 +41,7 @@ impl Places {
     }
 }
 
-fn blanks(line: &str) -> &str {
+pub(crate) fn blanks(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
