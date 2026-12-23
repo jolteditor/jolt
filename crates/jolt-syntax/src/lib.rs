@@ -8,6 +8,7 @@ mod indents;
 mod keys;
 mod language;
 mod moving;
+mod surrounding;
 mod typing;
 mod unwrapping;
 
@@ -26,6 +27,7 @@ pub use indents::LineIndent;
 pub use keys::{Keys, is_comment, is_more_telling, is_string};
 pub use language::Language;
 pub use moving::{Between, Indent, Moved, Movement, element_movement};
+pub use surrounding::{Declared, Expression, Place, Sort, Statements, Surroundable, Values};
 pub use typing::{Literal, Typing};
 pub use unwrapping::{Part, Unwrapping};
 

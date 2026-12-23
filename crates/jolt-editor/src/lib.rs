@@ -30,6 +30,7 @@ pub mod settings;
 mod smart_keys;
 mod statement_completion;
 mod statement_moving;
+pub mod surrounding;
 mod text_actions;
 pub mod text_field;
 pub mod unwrapping;

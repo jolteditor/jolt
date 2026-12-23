@@ -1629,6 +1629,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 indent: 0,
                 tooltip: None,
                 search: Default::default(),
+                mnemonic: None,
             }),
         })
         .collect()

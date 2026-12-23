@@ -126,6 +126,8 @@ pub struct ListItem {
     pub unported: bool,
     /// Whether the item shows while the popup's speed search holds a pattern, or only then.
     pub search: SearchShow,
+    /// The letter or digit that chooses it (`MnemonicsSearch`).
+    pub mnemonic: Option<char>,
 }
 
 /// When an item shows in a popup with a speed search (`ListPopupImpl.shouldBeShowing` as
@@ -174,6 +176,7 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 indent: 0,
                 tooltip: None,
                 search: SearchShow::Always,
+                mnemonic: None,
             }),
         })
         .collect()
@@ -233,7 +236,13 @@ impl ListItem {
             submenu: false,
             toggle: false,
             search: SearchShow::Always,
+            mnemonic: None,
         }
+    }
+
+    pub fn mnemonic(mut self, mnemonic: char) -> Self {
+        self.mnemonic = Some(mnemonic);
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -1304,7 +1313,21 @@ impl ListPopup {
                     self.choose(index, cx);
                 }
             }
-            _ => return false,
+            _ => {
+                let modifiers = keystroke.modifiers;
+                let is_plain = !modifiers.control && !modifiers.alt && !modifiers.platform;
+                let typed = keystroke.key_char.as_deref().unwrap_or(&keystroke.key).to_lowercase();
+                let has_it = |entry: &ListEntry| match entry {
+                    ListEntry::Item(item) => item.mnemonic.is_some_and(|mnemonic| mnemonic.to_lowercase().eq(typed.chars())),
+                    _ => false,
+                };
+                // The last one of two with the same.
+                let Some(index) = self.entries.iter().rposition(has_it).filter(|_| is_plain && !self.is_searching()) else {
+                    return false;
+                };
+                self.set_selected(index, cx);
+                self.choose(index, cx);
+            }
         }
         true
     }

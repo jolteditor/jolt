@@ -239,6 +239,14 @@ pub(super) struct Snippet {
 }
 
 impl Snippet {
+    /// A text with these places to fill in, and where the caret ends.
+    pub fn with_places(text: String, places: Vec<Range<usize>>, end: usize) -> Self {
+        let variables = places.iter().map(|_| Vec::new()).collect();
+        let mut segments: Vec<_> = places.into_iter().enumerate().map(|(index, place)| (Some(index), place)).collect();
+        segments.push((None, end..end));
+        Self { text, segments, variables }
+    }
+
     /// `resolve` gives a variable's value, none for one that is unknown.
     pub fn parse(source: &str, resolve: impl Fn(&str) -> Option<String>) -> Self {
         let mut builder = Builder { resolve, segments: Vec::new(), numbered: BTreeMap::new(), unknown: Vec::new(), has_end: false };

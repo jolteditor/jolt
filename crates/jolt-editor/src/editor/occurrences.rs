@@ -304,6 +304,12 @@ impl Editor {
         self.set_occurrences(|found| std::mem::replace(&mut found.marked, marks).len().max(changed), cx);
     }
 
+    /// What looks selected without being so.
+    pub(super) fn shown_selection(&self) -> Option<(Position, Position)> {
+        let (range, _) = self.occurrences.marked.iter().find(|(_, key)| *key == super::surrounding::SELECTED)?;
+        Some((self.position_of(range.start), self.position_of(range.end)))
+    }
+
     /// `highlightNextHighlighter`: Find Next and Previous go to what Highlight Usages in File highlighted. False if there
     /// is nothing.
     pub(super) fn find_next_kept(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {

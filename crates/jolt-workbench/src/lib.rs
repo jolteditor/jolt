@@ -78,6 +78,7 @@ mod status_bar;
 mod structure;
 mod structure_chooser;
 mod structure_view;
+mod surround_with;
 mod switcher;
 mod tag_dialog;
 mod target_popup;

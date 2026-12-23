@@ -43,15 +43,15 @@ fn split(whole: Range<usize>, dividers: &[Range<usize>]) -> Vec<Range<usize>> {
 
 /// A text that gets built, with where the characters of the old one go.
 #[derive(Default)]
-struct Built {
-    text: String,
-    length: usize,
+pub(crate) struct Built {
+    pub text: String,
+    pub length: usize,
     /// Pieces of the old text and where each is now.
     pieces: Vec<(Range<usize>, usize)>,
 }
 
 impl Built {
-    fn push(&mut self, text: &str) {
+    pub(crate) fn push(&mut self, text: &str) {
         self.text.push_str(text);
         self.length += text.chars().count();
     }
@@ -62,7 +62,7 @@ impl Built {
     }
 
     /// The lines of a part, with the indentation `from` of its first line replaced by `to`.
-    fn part(&mut self, doc: &Document, range: Range<usize>, from: &str, to: &str) {
+    pub(crate) fn part(&mut self, doc: &Document, range: Range<usize>, from: &str, to: &str) {
         let first = doc.position_of(range.start).0;
         for line in first..=doc.position_of(range.end).0 {
             let start = doc.char_index(line, 0);
@@ -91,7 +91,7 @@ impl Built {
 }
 
 /// The indentation of the line with `at`.
-fn indent_at(doc: &Document, at: usize) -> String {
+pub(crate) fn indent_at(doc: &Document, at: usize) -> String {
     blanks(&doc.line(doc.position_of(at).0)).to_owned()
 }
 

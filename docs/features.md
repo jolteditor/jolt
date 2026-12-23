@@ -635,6 +635,28 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   (`match` in Python, `elseif` in PHP).
 - **Not checked:** dark, window edges on screen, folded text.
 
+#### Surround With
+
+- **Works:** ⌥⌘T (Code | Surround With…) lists what can go around the selection, or the statement in the caret's line, with what
+  each would make of the text beside it (F1 turns that off). A digit or letter chooses. By the syntax tree:
+  - Statements in Java, C#, JavaScript, TypeScript, PHP, C, C++, Rust, Go and Python: `if`, `if / else`, loops, `try`, plain
+    braces, and the language's own (`synchronized`, `Runnable`, `lock`, `unsafe`, `func() {...}()`, `return`).
+  - Expressions: parentheses, a cast, `!(…)`, `instanceof`, a condition around it, a check for null, `Some(…)`, `Ok(…)`, `match`,
+    `len(…)`. Which ones by the types the file itself declares; all where it says nothing.
+  - JSON: values and properties in an object, an array or quotes.
+  - Whole lines between comments that make a region, in every language with comments.
+  - A variable that is used after the statements is declared before what goes around them, and gets its value inside.
+  - The caret goes to what is to fill in, or Tab goes through it. One undo.
+- **Checked:** IntelliJ's own Java, Python and JSON tests: 42 of 70 the same, 20 more but for indentation (IntelliJ reindents with
+  its own width) or where a template's caret is; the rest are thrown types and the layout of JSON. All 13 ways around two Java samples in the reference: the same text and caret but for
+  what is under Differs. The list's size and entries in light, dark by eye; keys, mouse, Escape, undo.
+- **Differs:** the caret's line only looks selected while the list is open, IntelliJ leaves it selected. Several variables of one
+  declaration go before it all in the right order. `catch` always takes `Exception`: the thrown types aren't known. Parameters
+  don't become `final` for a `Runnable`. A `case` of a `switch` statement gets no `yield`. JSON around it isn't reformatted.
+- **Missing:** live templates in the list, several carets (one is left), scripts in HTML, tags, shell, Ruby, Java's
+  try-with-resources.
+- **Not checked:** window edges on screen, folded text.
+
 #### Completing statements
 
 - **Works:** Complete Current Statement (⌘⇧⏎) writes what is missing and puts the caret where the next thing goes, without a
@@ -1599,7 +1621,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename, extract and inline by language servers; what else they offer is in ⌥⏎ |
 | [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
-| Structural editing | Actions that know the code: [Move Statement, Move Element](#moving-statements-and-elements), [Complete Current Statement](#completing-statements), [Unwrap/Remove](#unwrapremove) | Partial | By tree-sitter; Surround With is missing |
+| Structural editing | Actions that know the code: [Move Statement, Move Element](#moving-statements-and-elements), [Complete Current Statement](#completing-statements), [Unwrap/Remove](#unwrapremove), [Surround With](#surround-with) | Partial | By tree-sitter |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
 

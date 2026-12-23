@@ -1093,7 +1093,7 @@ impl ContextMenu {
             closed: None,
             _subscription: subscription,
         };
-        menu(view).open = Some(open);
+        menu(view).set_open(open, cx);
         let keys = popup.downgrade();
         let owner = window.window_handle();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -1200,7 +1200,7 @@ impl ContextMenu {
             closed: None,
             _subscription: subscription,
         };
-        menu(view).open = Some(open);
+        menu(view).set_open(open, cx);
         // `PopupWindow` fits it on the screen.
         let size = popup.read(cx).size_for_window(window, cx).map(px);
         let mut bounds = gpui::Bounds::new(window.bounds().origin + position, size);
@@ -1250,9 +1250,21 @@ impl ContextMenu {
             closed: None,
             _subscription: subscription,
         };
-        menu(view).open = Some(open);
+        menu(view).set_open(open, cx);
         crate::input_popup::show(popup, window, cx);
         cx.notify();
+    }
+
+    /// One that is still open closes without a choice.
+    fn set_open(&mut self, open: OpenPopup, cx: &mut App) {
+        if let Some(before) = self.open.replace(open) {
+            cx.defer(move |cx| {
+                (before.dismiss)(cx);
+                if let Some(closed) = before.closed {
+                    closed(cx);
+                }
+            });
+        }
     }
 
     fn closed<V: 'static>(

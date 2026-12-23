@@ -65,6 +65,7 @@ pub(crate) mod semantic;
 mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
+mod surrounding;
 mod text_actions;
 mod unwrapping;
 mod word_completion;
@@ -354,6 +355,7 @@ pub struct EditMenuState {
     pub can_move_element: bool,
     /// Whether lines can be indented by what they are in, and blocks of code folded.
     pub can_auto_indent: bool,
+    pub can_surround: bool,
     pub can_fold_blocks: bool,
     pub can_unwrap: bool,
     /// Whether there are comments for lines, and for selections.
@@ -2379,6 +2381,7 @@ impl Editor {
             can_fill: self.document.syntax().is_none(),
             can_auto_indent: crate::auto_indent::is_supported(&self.document),
             can_fold_blocks: self.can_fold_blocks(),
+            can_surround: self.can_surround(),
             can_unwrap: self.can_unwrap(),
             can_move_element: crate::statement_moving::has_elements(&self.document, self.caret, self.selection()),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
@@ -3734,7 +3737,7 @@ impl Editor {
             focus_handle: self.focus_handle.clone(),
             secondary: self.secondary.iter().map(|caret| (pos(caret.0), self.shown_place(*caret, projection.as_deref()))).collect(),
             block: self.block(),
-            selection: self.selection().map(span),
+            selection: self.selection().or_else(|| self.shown_selection()).map(span),
             // `EditorImpl.isEditorOwningFocus`: anything in the editor's panel, the find bar over it included.
             focused: jolt_ui::popup_window::contains_focus(&self.focus_handle, window, cx)
                 || window.is_window_active() && self.search_bar.as_ref().is_some_and(|bar| bar.read(cx).is_focused(window, cx)),

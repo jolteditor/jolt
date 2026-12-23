@@ -84,11 +84,32 @@ impl EditorArea {
                 (editor.popup_position(cx), Some(editor.popup_line_top(cx).into()))
             }
         };
-        let style = ListStyle { choosing_action: Some("ShowIntentionActions"), ..ListStyle::default() };
+        let style = ListStyle { choosing_action: Some("ShowIntentionActions"), speed_search: true, ..ListStyle::default() };
+        let entries = entries(&actions);
+        let on_close = |editor: &Entity<Editor>, cx: &mut App| editor.update(cx, |editor, cx| editor.actions_closed(cx));
+        self.show_with_previews(None, entries, actions, style, (position, above), (editor, file), on_close, window, cx);
+    }
+
+    /// A list of actions with what each would change beside it (`PreviewHandler`). An entry's ID is its action's place.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn show_with_previews(
+        &mut self,
+        title: Option<SharedString>,
+        entries: Vec<ListEntry>,
+        actions: Vec<ContextAction>,
+        style: ListStyle,
+        (position, above): (gpui::Point<Pixels>, Option<f32>),
+        (editor, file): (Entity<Editor>, PathBuf),
+        on_close: impl Fn(&Entity<Editor>, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let preview: Rc<std::cell::RefCell<Option<Entity<IntentionPreview>>>> = Rc::default();
         let (selected, toggled) = (preview.clone(), preview.clone());
         let popup = cx.new(|cx| {
-            let list = ListPopup::new(None, entries(&actions), cx).with_style(style).with_speed_search().with_ad_text(advertisement(cx));
+            let searches = style.speed_search;
+            let list = ListPopup::new(title, entries, cx).with_style(style).with_ad_text(advertisement(cx));
+            let list = if searches { list.with_speed_search() } else { list };
             let list = list.with_on_select(move |_, cx| {
                 if let Some(preview) = selected.borrow().clone() {
                     preview.update(cx, |preview, cx| preview.update(cx));
@@ -116,7 +137,9 @@ impl EditorArea {
         *preview.borrow_mut() = Some(cx.new(|cx| IntentionPreview::new(file, document, shown, list, cx)));
         let editor = editor.downgrade();
         self.context_menu.on_close(move |cx| {
-            editor.update(cx, |editor, cx| editor.actions_closed(cx)).ok();
+            if let Some(editor) = editor.upgrade() {
+                on_close(&editor, cx);
+            }
             if let Some(preview) = preview.take() {
                 preview.update(cx, |preview, cx| preview.close(cx));
             }

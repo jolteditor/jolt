@@ -94,11 +94,11 @@ fn construct(kind: &str) -> Option<&'static str> {
     })
 }
 
-fn is_comment(node: Node) -> bool {
+pub(crate) fn is_comment(node: Node) -> bool {
     literal(node) == Some(Literal::Comment)
 }
 
-fn is_root(node: Node) -> bool {
+pub(crate) fn is_root(node: Node) -> bool {
     node.parent().is_none()
 }
 
@@ -106,13 +106,13 @@ fn is_field(node: Node, parent: Node, fields: &[&str]) -> bool {
     fields.iter().any(|field| parent.child_by_field_name(field) == Some(node))
 }
 
-fn named(node: Node) -> Vec<Node> {
+pub(crate) fn named(node: Node) -> Vec<Node> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).collect()
 }
 
 /// The statement that `node` is or that is only it.
-fn statement(node: Node) -> Option<Node> {
+pub(crate) fn statement(node: Node) -> Option<Node> {
     let mut node = node;
     while let Some(parent) = node.parent().filter(|parent| parent.kind() == "expression_statement") {
         node = parent;
@@ -122,7 +122,7 @@ fn statement(node: Node) -> Option<Node> {
 }
 
 /// Whether a statement is the body of another without braces.
-fn is_bare(node: Node) -> bool {
+pub(crate) fn is_bare(node: Node) -> bool {
     let Some(parent) = node.parent() else { return false };
     let is_control = parent.kind().ends_with("_statement") || parent.kind() == "else_clause";
     let is_body = is_field(node, parent, &["body", "consequence", "alternative"])
@@ -322,7 +322,7 @@ impl<'a> Finder<'a> {
                     is_expression(*last)
                         && brackets(*last).is_none()
                         && last
-                            .child(last.child_count().saturating_sub(1) as u32)
+                            .child(last.child_count().saturating_sub(1))
                             .is_none_or(|end| brackets(end).is_none_or(|(open, _)| open.kind() != "{"))
                 });
             parts.push(Part { range: trimmed_range(body.range, self.rope), end: if is_open { ";" } else { "" } });
@@ -655,7 +655,7 @@ impl<'a> Finder<'a> {
         let name = opening.and_then(|tag| tag.child_by_field_name("name").or_else(|| child(tag, &["tag_name"])));
         let Some(name) = name.map(|name| self.text(name)) else { return };
         let closing =
-            node.child(node.child_count().saturating_sub(1) as u32).filter(|tag| matches!(tag.kind(), "end_tag" | "jsx_closing_element"));
+            node.child(node.child_count().saturating_sub(1)).filter(|tag| matches!(tag.kind(), "end_tag" | "jsx_closing_element"));
         let mut parts = Vec::new();
         if let (Some(opening), Some(closing)) = (opening, closing) {
             let range = trimmed_range(opening.end_byte()..closing.start_byte(), self.rope);
@@ -725,7 +725,7 @@ impl<'a> Finder<'a> {
 }
 
 /// One or more labels with what comes after them.
-fn is_group(node: Node) -> bool {
+pub(crate) fn is_group(node: Node) -> bool {
     let kinds = [
         "switch_block_statement_group",
         "switch_case",
@@ -742,7 +742,7 @@ fn is_group(node: Node) -> bool {
 }
 
 /// The statements and comments after a label.
-fn after_label(node: Node) -> Vec<Node> {
+pub(crate) fn after_label(node: Node) -> Vec<Node> {
     let mut cursor = node.walk();
     let children: Vec<_> = node.children(&mut cursor).collect();
     let colon = children.iter().rposition(|child| child.kind() == ":").map_or(0, |at| at + 1);
@@ -755,7 +755,7 @@ fn after_label(node: Node) -> Vec<Node> {
     found
 }
 
-fn trimmed_range(range: Range<usize>, rope: &Rope) -> Range<usize> {
+pub(crate) fn trimmed_range(range: Range<usize>, rope: &Rope) -> Range<usize> {
     let mut range = range;
     while range.start < range.end && rope.get_byte(range.end - 1).is_some_and(|byte| byte.is_ascii_whitespace()) {
         range.end -= 1;

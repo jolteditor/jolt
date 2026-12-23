@@ -2816,6 +2816,11 @@ impl Workbench {
                 let Some(editor) = editor else { return false };
                 self.editors.update(cx, |editors, cx| crate::refactor_this::show(editors, &editor, window, cx));
             }
+            crate::surround_with::ACTION => {
+                let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return false };
+                let Some(editor) = self.editors.read(cx).cached_editor(&path) else { return false };
+                self.editors.update(cx, |editors, cx| crate::surround_with::show(editors, &editor, path, window, cx));
+            }
             crate::unwrap::ACTION => {
                 let editors = self.editors.read(cx);
                 let editor = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path)));
