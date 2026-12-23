@@ -39,6 +39,7 @@ mod line_status;
 pub(crate) use line_status::line_status_ranges;
 mod storage;
 mod workspace;
+mod zoom_indicator;
 
 use std::path::{Path, PathBuf};
 
@@ -252,6 +253,7 @@ pub struct EditorArea {
     /// The open change marker popup, a hint in the window (`LineStatusMarkerPopupService`'s
     /// `LightweightHint`, forced lightweight).
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
+    zoom_indicator: zoom_indicator::ZoomIndicator,
     pub(crate) context_menu: ContextMenu,
     /// Where each tab (its index and side) was painted, cut to the visible part.
     tab_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize), gpui::Bounds<Pixels>>>>,
@@ -342,6 +344,7 @@ impl EditorArea {
             diffs_requested: Default::default(),
             chunk_commit: Default::default(),
             line_status_popup: None,
+            zoom_indicator: Default::default(),
             context_menu: ContextMenu::default(),
             tab_bounds: Default::default(),
             find_files: None,
@@ -781,6 +784,8 @@ impl EditorArea {
                             });
                         });
                     }
+                    EditorEvent::FontSizeChanged => this.show_zoom_indicator(editor, cx),
+                    EditorEvent::FontSizeOfAllChanged => jolt_settings::save(cx),
                     EditorEvent::OpenSettings(page) => {
                         let name = this.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
                         jolt_settings::open_at(Some((name.into(), this.root.clone())), page, cx);
@@ -1739,6 +1744,7 @@ impl Render for EditorArea {
                 }
             }
         }
+        let zoom_indicator = self.render_zoom_indicator(window, cx);
         let window: &Window = window;
         let cx: &Context<Self> = cx;
         self.groups.main = Some(window.window_handle());
@@ -1756,6 +1762,7 @@ impl Render for EditorArea {
             .id("editor-area")
             .child(canvas(|_, _, _| {}, move |bounds, _, _, _| area.set(bounds)).absolute().size_full())
             .children(line_status_popup)
+            .children(zoom_indicator)
             // `LineStatusMakerEscEditorHandler`: Escape in an editor closes the marker popup first.
             .capture_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| {
                 if action.id == "EditorEscape" {

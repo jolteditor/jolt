@@ -7,6 +7,8 @@ use gpui::{App, FontWeight, Pixels, SharedString, px};
 use jolt_ui::FontMetrics;
 
 /// `FontPreferences.DEFAULT_LINE_SPACING`.
+/// `ide.new.ui.editor.normalized.line.height`.
+const NORMALIZED_LINE_HEIGHT: f32 = 18.;
 pub const DEFAULT_LINE_SPACING: f32 = 1.2;
 
 #[derive(Clone, Copy, Debug)]
@@ -17,6 +19,8 @@ pub struct EditorMetrics {
     pub descent: i32,
     /// The width of a space, the column width of a monospaced font.
     pub space_width: f32,
+    /// How much larger the lines are than the New UI's usual ones (`EditorImpl.getScale`).
+    pub scale: f32,
     pub font: FontMetrics,
 }
 
@@ -31,7 +35,14 @@ impl EditorMetrics {
         let text_system = cx.text_system();
         let id = text_system.resolve_font(&gpui::font(family.clone()));
         let space_width = text_system.advance(id, size, ' ').map(|a| f32::from(a.width)).unwrap_or(f32::from(size) * 0.6);
-        Self { line_height, ascent: line_height - descent, descent, space_width, font }
+        Self {
+            line_height,
+            ascent: line_height - descent,
+            descent,
+            space_width,
+            scale: line_height as f32 / line_spacing / NORMALIZED_LINE_HEIGHT,
+            font,
+        }
     }
 
     pub fn line_height_px(&self) -> Pixels {

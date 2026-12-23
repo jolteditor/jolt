@@ -121,7 +121,13 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "ConvertIndentsToSpaces"
         | "ConvertIndentsToTabs"
         | "HippieCompletion"
-        | "HippieBackwardCompletion" => {}
+        | "HippieBackwardCompletion"
+        | "EditorIncreaseFontSize"
+        | "EditorDecreaseFontSize"
+        | "EditorIncreaseFontSizeGlobal"
+        | "EditorDecreaseFontSizeGlobal"
+        | "EditorResetFontSize"
+        | "EditorResetFontSizeGlobal" => {}
         "FillParagraph" => item.enabled = editor.can_fill,
         "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" | "ShowErrorDescription" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,

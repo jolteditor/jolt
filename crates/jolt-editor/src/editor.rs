@@ -39,6 +39,7 @@ mod each_caret;
 pub(crate) mod excerpt;
 mod expand_word;
 pub(crate) mod find_next;
+pub(crate) mod font_size;
 mod highlighting;
 pub(crate) mod hover_popup;
 pub(crate) mod inspection_popup;
@@ -265,6 +266,12 @@ pub const ACTIONS: &[&str] = &[
     "EditorScrollDown",
     "EditorScrollLeft",
     "EditorScrollRight",
+    "EditorIncreaseFontSize",
+    "EditorDecreaseFontSize",
+    "EditorIncreaseFontSizeGlobal",
+    "EditorDecreaseFontSizeGlobal",
+    "EditorResetFontSize",
+    "EditorResetFontSizeGlobal",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -313,6 +320,10 @@ pub enum EditorEvent {
     FindAll(String, crate::search::SearchOptions),
     /// A page of the Settings dialog, by its id.
     OpenSettings(&'static str),
+    /// This editor's font has another size (`PROP_FONT_SIZE`), as whole points.
+    FontSizeChanged,
+    /// The scheme's font has another size.
+    FontSizeOfAllChanged,
     /// The choice of [`EditorSettings::code_lens`].
     ShowCodeLens(bool),
     /// A click on the inspection widget (`UIController.toggleProblemsView`).
@@ -464,6 +475,12 @@ pub struct Editor {
     /// An `EditorTextField`'s font, from the look and feel, its lines a font height apart; else the
     /// editor font.
     field_font: Option<(gpui::Font, Pixels)>,
+    /// Its own, unlike the scheme's (`EditorColorSchemeDelegate`).
+    font_size: Option<Pixels>,
+    /// How far the wheel has turned without changing the font's size yet.
+    wheel_turn: f32,
+    /// The screen's scale when it was last painted.
+    device_scale: Cell<f32>,
     /// The field font keeps the scheme's line spacing (an `EditorTextField` inheriting its font).
     field_font_spaced: bool,
     /// `EditorEx.setOneLineMode`: Enter, Up, Down, the page keys and Tab are left to the component
@@ -857,6 +874,10 @@ impl Editor {
         self.annotation.is_some()
     }
 
+    fn gutter_scale(&self, cx: &App) -> crate::gutter::GutterScale {
+        crate::gutter::GutterScale { editor: self.metrics(cx).scale, device: self.device_scale.get() }
+    }
+
     /// The gutter's layout with the editor's annotations.
     fn gutter(&self, cx: &App) -> GutterLayout {
         if let Some(excerpt) = &self.excerpt {
@@ -865,18 +886,24 @@ impl Editor {
         let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
         let file_editor = self.kind == EditorKind::MainEditor;
         let start = if file_editor { crate::gutter::ICONS_AREA_WIDTH } else { 0. };
+        let scale = self.gutter_scale(cx);
         let mut rows: Vec<(usize, Vec<f32>)> = Vec::new();
         for highlighter in self.highlighters.iter() {
             if let Some(icon) = &highlighter.gutter_icon {
                 let line = highlighter.first_line(&self.document);
                 match rows.iter_mut().find(|(at, _)| *at == line) {
-                    Some((_, row)) => row.push(icon.size),
-                    None => rows.push((line, vec![icon.size])),
+                    Some((_, row)) => row.push(scale.icon_width(icon.size)),
+                    None => rows.push((line, vec![scale.icon_width(icon.size)])),
                 }
             }
         }
-        let icons = crate::markup::icons_area_width(start, rows.iter().map(|(_, row)| row.as_slice()), crate::gutter::GAP_BETWEEN_ICONS);
-        let layout = gutter_layout(&self.document, self.embedded.is_some(), annotations, icons, file_editor, cx);
+        let icons = crate::markup::icons_area_width(
+            scale.width(start),
+            rows.iter().map(|(_, row)| row.as_slice()),
+            crate::gutter::GAP_BETWEEN_ICONS,
+        );
+        let font_size = self.font_size.unwrap_or(cx.theme().editor_font_size);
+        let layout = gutter_layout(&self.document, self.embedded.is_some(), annotations, icons, file_editor, (font_size, scale), cx);
         // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
         if self.line_markers_hidden {
             return layout.without_line_markers();
@@ -996,6 +1023,7 @@ impl Editor {
         }
         let metrics = self.metrics(cx);
         let line_height = metrics.line_height;
+        let scale = self.gutter_scale(cx);
         let view = self.painted_bounds().size.height;
         let mut next_x: Vec<(usize, f32)> = Vec::new();
         let mut icons = Vec::new();
@@ -1014,8 +1042,9 @@ impl Editor {
                 }
             };
             let left = *x;
-            *x += icon.size + crate::gutter::GAP_BETWEEN_ICONS;
-            let size = icon.size as i32;
+            let (icon_size, icon_width) = (scale.icon(icon.size), scale.icon_width(icon.size));
+            *x += icon_width + crate::gutter::GAP_BETWEEN_ICONS;
+            let size = icon_width as i32;
             let shift = ((line_height - size) / 2).max(metrics.ascent - size);
             let on_click = icon.on_click.clone();
             icons.push(
@@ -1025,7 +1054,7 @@ impl Editor {
                     .top(top + px(shift as f32))
                     .when(self.mirrored, |d| d.right(px(left)))
                     .when(!self.mirrored, |d| d.left(px(left)))
-                    .size(px(icon.size))
+                    .size(px(icon_size))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |event, window, cx| {
@@ -1033,7 +1062,7 @@ impl Editor {
                             on_click(window, cx);
                         }
                     })
-                    .child(jolt_ui::icon(icon.path.clone()).size(px(icon.size)))
+                    .child(jolt_ui::icon(icon.path.clone()).size(px(icon_size)))
                     .when(icon.unported, jolt_ui::unported::Unported::unported)
                     .into_any_element(),
             );
@@ -1178,6 +1207,9 @@ impl Editor {
             line_status: None,
             marker_hover_y: None,
             field_font: None,
+            font_size: None,
+            wheel_turn: 0.,
+            device_scale: Cell::new(window.scale_factor()),
             field_font_spaced: false,
             one_line: false,
             caret_width: CARET_WIDTH,
@@ -1478,7 +1510,10 @@ impl Editor {
                 let spacing = if self.field_font_spaced && !self.one_line { Self::line_spacing(cx) } else { 1. };
                 EditorMetrics::new(&font.family, *size, spacing, cx)
             }
-            None => Self::editor_metrics(cx),
+            None => {
+                let (_, size) = self.font(cx);
+                EditorMetrics::new(&cx.theme().editor_font_family, size, Self::line_spacing(cx), cx)
+            }
         }
     }
 
@@ -1489,7 +1524,7 @@ impl Editor {
     }
 
     fn font(&self, cx: &App) -> (gpui::Font, Pixels) {
-        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), cx.theme().editor_font_size))
+        self.field_font.clone().unwrap_or_else(|| (cx.theme().editor_font(), self.font_size.unwrap_or(cx.theme().editor_font_size)))
     }
 
     fn editor_metrics(cx: &App) -> EditorMetrics {
@@ -1528,7 +1563,10 @@ impl Editor {
         self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
     }
 
-    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zoom_by_wheel(event, window, cx) {
+            return;
+        }
         let line_height = self.metrics(cx).line_height_px();
         self.hint = None;
         self.close_link(cx);
@@ -2919,6 +2957,9 @@ impl Editor {
             }
             return;
         }
+        if self.embedded.is_none() && !self.one_line && font_size::ACTIONS.contains(&id) {
+            return self.font_size_action(id, window, cx);
+        }
         if self.embedded.is_none() && !self.one_line && matches!(id, "HippieCompletion" | "HippieBackwardCompletion") {
             return self.expand_word(id == "HippieCompletion", cx);
         }
@@ -3326,11 +3367,12 @@ impl Editor {
     }
 
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
+        self.device_scale.set(window.scale_factor());
         let search = self.visible_search(cx);
         let expanded_from = self.expanded_from.as_ref().map(|from| from.range);
         let theme = cx.theme();
         let metrics = self.metrics(cx);
-        let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
+        let number_font_size = (self.font_size.unwrap_or(theme.editor_font_size) + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
         let span = |(a, b)| (pos(a), pos(b));
@@ -3916,12 +3958,9 @@ impl Frame {
         // the change's color over its rows, or one 2 * 5 - 2 tall around a deletion's place.
         if let Some(ranges) = self.line_status.as_ref().filter(|_| !embedded) {
             let theme = cx.theme();
-            let width = theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32;
-            let x = self.gutter_x(
-                bounds,
-                gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET,
-                theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32,
-            );
+            let scale = self.metrics.scale;
+            let width = (theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32 * scale).round();
+            let x = self.gutter_x(bounds, gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET, width);
             let visual_line = |line: usize| self.projection.as_ref().map_or(line, |p| p.visual(Position { line, column: 0 }).line);
             // `LineStatusMarkerDrawUtil.groupBlocks`: the block under the pointer's height in the
             // free painters area is painted wider by `getHoveredMarkerExtraWidth` to the left. A
@@ -3966,7 +4005,7 @@ impl Frame {
             for (index, range) in ranges.iter().enumerate() {
                 let Some(color) = theme.scheme_color(range.color_key()) else { continue };
                 let (top, bottom) = if range.line1 == range.line2 {
-                    let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
+                    let half = (crate::line_status::DELETED_MARKER_HALF_HEIGHT * scale).round();
                     let y = line_top(visual_line(range.line1)).max(line_top(0) + px(half));
                     (y - px(half) + px(1.), y + px(half) - px(1.))
                 } else {
@@ -4730,21 +4769,29 @@ fn paint_frame(row: Row, radius: f32, color: Hsla, window: &mut Window) {
 }
 
 /// The same gutter layout for painting, scrolling, and hit testing.
-fn gutter_layout(document: &Document, embedded: bool, annotations: Annotations, icons: f32, file_editor: bool, cx: &App) -> GutterLayout {
+fn gutter_layout(
+    document: &Document,
+    embedded: bool,
+    annotations: Annotations,
+    icons: f32,
+    file_editor: bool,
+    (font_size, scale): (Pixels, crate::gutter::GutterScale),
+    cx: &App,
+) -> GutterLayout {
     if embedded {
         return GutterLayout::none();
     }
     if EditorSettings::get(cx).line_numbers {
-        GutterLayout::with_icons_area(line_number_width(document.line_count(), cx), annotations, icons, file_editor)
+        GutterLayout::with_icons_area(line_number_width(document.line_count(), font_size, cx), annotations, icons, file_editor, scale)
     } else {
-        GutterLayout::without_line_numbers(annotations, icons, file_editor)
+        GutterLayout::without_line_numbers(annotations, icons, file_editor, scale)
     }
 }
 
 /// `calcLineNumbersAreaWidth`.
-fn line_number_width(number: usize, cx: &App) -> f32 {
+fn line_number_width(number: usize, font_size: Pixels, cx: &App) -> f32 {
     let theme = cx.theme();
-    let size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
+    let size = (font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
     let text_system = cx.text_system();
     let id = text_system.resolve_font(&theme.editor_font());
     let digits = number.to_string();

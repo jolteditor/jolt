@@ -284,6 +284,14 @@ pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefe
     Placement { position, x, y, width, height, target, pointer }
 }
 
+/// Where a balloon without a pointer shows: around `point` (`setShowCallout(false)`).
+pub fn place_without_pointer(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), pane: (f32, f32)) -> Placement {
+    let (top, left, bottom, right) = style.insets;
+    let size = (content.0 + left + right, content.1 + top + bottom);
+    let (x, y, width, height) = updated_bounds(style, Position::Below, point, size, false, pane);
+    Placement { position: Position::Below, x, y, width, height, target: point, pointer: false }
+}
+
 /// The balloon's outline (`getPointingShape` with `Shaper`, or `getPointlessShape`'s
 /// `RoundRectangle2D`), in the pane.
 pub fn shape(style: &BalloonStyle, placement: &Placement) -> Vec<Segment> {

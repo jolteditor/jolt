@@ -24,8 +24,14 @@ pub struct Excerpt {
 impl Excerpt {
     pub(super) fn gutter(&self, cx: &App) -> GutterLayout {
         match self.first_line {
-            Some(_) => GutterLayout::with_icons_area(line_number_width(self.largest_number, cx), Annotations::default(), 0., false)
-                .without_line_markers(),
+            Some(_) => GutterLayout::with_icons_area(
+                line_number_width(self.largest_number, cx.theme().editor_font_size, cx),
+                Annotations::default(),
+                0.,
+                false,
+                crate::gutter::GutterScale { editor: Editor::editor_metrics(cx).scale, ..crate::gutter::GutterScale::ONE },
+            )
+            .without_line_markers(),
             None => GutterLayout::none(),
         }
     }

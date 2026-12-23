@@ -1330,3 +1330,19 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`UndoRedoStacksHolder.collectClashingActions` looks at the last global command).
 - **Jolt:** `undo_command` in `crates/jolt-workbench/src/editor_area/commands.rs`.
 - **Fork:** only ask when the two have a file in common.
+
+### Reset in all editors leaves some as they are
+
+- **IntelliJ:** "Reset to 13pt in all editors" changes only the scheme's size, so an editor whose size was changed by
+  Increase Font Size keeps its own (`ResetFontSizeActionBase.AllEditorsStrategy`). The size it goes back to is the one of the
+  first start with the color scheme, not the Font page's (`ResetFontSizeAppInitListener`).
+- **Jolt:** `reset_font_size` in `crates/jolt-editor/src/editor/font_size.rs`, `remember_font_size_to_reset` in
+  `crates/jolt-settings/src/storage.rs`.
+- **Fork:** clear every editor's own size, and reset to the Font page's.
+
+### The font size balloon can close early
+
+- **IntelliJ:** closing the balloon leaves its 5 second timer, which then closes the next one
+  (`ZoomIndicatorManager.cancelBalloonAlarmRequest`).
+- **Jolt:** `alarm` in `crates/jolt-workbench/src/editor_area/zoom_indicator.rs`.
+- **Fork:** give each balloon its own timer, started again by each change.

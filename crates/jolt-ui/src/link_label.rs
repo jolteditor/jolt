@@ -7,7 +7,7 @@
 
 use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::text_metrics::java_string_width;
@@ -25,6 +25,7 @@ pub struct LinkLabel {
     color: Option<Hsla>,
     font_size: Option<Pixels>,
     html: bool,
+    disabled: bool,
     /// An icon after the text, a pixel lower (a drop-down link's chevron).
     icon_after: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -32,7 +33,16 @@ pub struct LinkLabel {
 
 impl LinkLabel {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), color: None, font_size: None, html: false, icon_after: None, on_click: None }
+        Self {
+            id: id.into(),
+            text: text.into(),
+            color: None,
+            font_size: None,
+            html: false,
+            disabled: false,
+            icon_after: None,
+            on_click: None,
+        }
     }
 
     /// The text's color, in place of the theme's link color (`getTextColor` overridden).
@@ -45,6 +55,12 @@ impl LinkLabel {
     /// (`DefaultLinkButtonUI`).
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = Some(size);
+        self
+    }
+
+    /// Gray, and without its action (`JBUI.CurrentTheme.Link.Foreground.DISABLED`).
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -81,6 +97,9 @@ impl RenderOnce for LinkLabel {
         let label_size = Self::size(&self.text, self.icon_after.is_some(), window, cx);
         let theme = cx.theme();
         let color = self.color.unwrap_or_else(|| theme.color_or("Link.activeForeground", 0x548AF7));
+        let disabled = self.disabled;
+        let gray = theme.color_or("Label.disabledForeground", 0x999999);
+        let color = if disabled { theme.color_opt("Link.disabledForeground").unwrap_or(gray) } else { color };
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = self.font_size.unwrap_or(theme.ui_font_size);
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
@@ -99,7 +118,7 @@ impl RenderOnce for LinkLabel {
             .flex_none()
             .w(px(width))
             .h(px(height))
-            .cursor_pointer()
+            .when(!disabled, |link| link.cursor_pointer())
             .child(
                 div()
                     .absolute()
@@ -122,13 +141,13 @@ impl RenderOnce for LinkLabel {
                     .h(px(1.))
                     .bg(color)
                     .opacity(0.)
-                    .group_hover(group, |style| style.opacity(1.)),
+                    .when(!disabled, |line| line.group_hover(group, |style| style.opacity(1.))),
             )
             .children(self.icon_after.map(|icon| {
                 div().absolute().left(px(text_width + ICON_GAP)).top(px(((height - 16.) / 2.).floor() + 1.)).child(crate::icon(icon))
             }));
         link = link.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-        if let Some(handler) = self.on_click {
+        if let Some(handler) = self.on_click.filter(|_| !disabled) {
             link = link.on_click(handler);
         }
         link

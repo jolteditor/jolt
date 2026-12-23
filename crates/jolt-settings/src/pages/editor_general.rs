@@ -247,10 +247,32 @@ impl Render for EditorGeneralPage {
 
         let mut rows = vec![
             Row::group(label("group.advanced.mouse.usages", cx)),
-            Row::new(vec![unported(WHEEL, false, false, true, window, cx)]).indent(1),
+            Row::new(vec![self.toggle(
+                WHEEL,
+                false,
+                (settings.wheel_zooms, true),
+                |page, on, _| page.settings.wheel_zooms = on,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::new(vec![
-                unported("radio.enable.ctrl.mousewheel.changes.font.size.current", true, true, false, window, cx),
-                unported("radio.enable.ctrl.mousewheel.changes.font.size.all", true, false, false, window, cx),
+                self.toggle(
+                    "radio.enable.ctrl.mousewheel.changes.font.size.current",
+                    true,
+                    (!settings.wheel_zooms_all, settings.wheel_zooms),
+                    |page, _, _| page.settings.wheel_zooms_all = false,
+                    window,
+                    cx,
+                ),
+                self.toggle(
+                    "radio.enable.ctrl.mousewheel.changes.font.size.all",
+                    true,
+                    (settings.wheel_zooms_all, settings.wheel_zooms),
+                    |page, _, _| page.settings.wheel_zooms_all = true,
+                    window,
+                    cx,
+                ),
             ])
             .indent(2),
             Row::new(vec![

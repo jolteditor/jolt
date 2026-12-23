@@ -621,8 +621,9 @@ impl Render for Scrollbar {
         let thumb_frame = self.thumb.value();
         div().size_full().child(
             canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
+                // Not under what covers the bar.
+                |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                move |bounds, hitbox, window, cx| {
                     let range = range.get();
                     let geometry = Geometry::new(bounds, axis, range, track_frame);
                     // `updateThumbBounds` animates the thumb when the value or the track moves,
@@ -682,6 +683,7 @@ impl Render for Scrollbar {
                     }
 
                     let handler_entity = entity.clone();
+                    let hover = hitbox.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;
@@ -694,20 +696,18 @@ impl Render for Scrollbar {
                                 if let Some(paging) = this.paging.as_mut() {
                                     paging.mouse = event.position;
                                 }
-                                this.track_hover(
-                                    if tabs {
-                                        geometry.thumb.is_some_and(|t| t.contains(&event.position))
-                                    } else {
-                                        geometry.track.contains(&event.position)
-                                    },
-                                    cx,
-                                );
+                                let over = if tabs {
+                                    geometry.thumb.is_some_and(|t| t.contains(&event.position))
+                                } else {
+                                    geometry.track.contains(&event.position)
+                                };
+                                this.track_hover(over && hover.is_hovered(window), cx);
                             }
                         });
                     });
                     let handler_entity = entity.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !bounds.contains(&event.position) {
+                        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
                             return;
                         }
                         let geometry = Geometry::new(bounds, axis, range, track_frame);

@@ -218,6 +218,9 @@ pub struct GeneralSettings {
     pub wrap_extra_indent: u32,
     /// Wraps have their signs on every line, not only the caret's (`IS_ALL_SOFTWRAPS_SHOWN`).
     pub all_wrap_signs: bool,
+    /// The wheel changes the font's size (`IS_WHEEL_FONTCHANGE_ENABLED`), in all editors with the second (`IS_WHEEL_FONTCHANGE_PERSISTENT`).
+    pub wheel_zooms: bool,
+    pub wheel_zooms_all: bool,
     /// `ADDITIONAL_PAGE_AT_BOTTOM`.
     pub page_at_bottom: bool,
 }
@@ -232,6 +235,8 @@ impl Default for GeneralSettings {
             wrap_at_indent: true,
             wrap_extra_indent: 0,
             all_wrap_signs: false,
+            wheel_zooms: false,
+            wheel_zooms_all: false,
             page_at_bottom: false,
         }
     }

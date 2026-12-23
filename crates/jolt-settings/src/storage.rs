@@ -224,6 +224,8 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Array(ids)) = options.get("doNotAsk") {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
+    remember_font_size_to_reset(cx);
+    cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
 }
 
 /// Editor | General's options from the file.
@@ -260,11 +262,13 @@ fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String,
     saved
 }
 
-fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 8] {
+fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 10] {
     [
         ("softWraps", &mut settings.soft_wraps),
         ("wrapAtIndent", &mut settings.wrap_at_indent),
         ("allWrapSigns", &mut settings.all_wrap_signs),
+        ("wheelZooms", &mut settings.wheel_zooms),
+        ("wheelZoomsAll", &mut settings.wheel_zooms_all),
         ("pageAtBottom", &mut settings.page_at_bottom),
         ("refrainFromScrolling", &mut settings.scrolling.refrain),
         ("keepSpacesOnCaretLine", &mut settings.on_save.keep_spaces_on_caret_line),
@@ -394,6 +398,28 @@ impl ProjectProperties {
 
 /// The application's properties (`PropertiesComponent.getInstance()`), shared by all projects.
 pub struct AppProperties;
+
+/// `resetFontSizeAppInitListener`: keeps the font's size as the one to reset to when the scheme is another than before.
+fn remember_font_size_to_reset(cx: &mut App) {
+    const SCHEME: &str = "previousColorScheme";
+    const SIZE: &str = "fontSizeToResetEditor";
+    let (scheme, size) = (cx.theme().id().to_owned(), f32::from(cx.theme().editor_font_size));
+    if cx.try_global::<SchemeOfReset>().is_some_and(|last| last.0 == scheme) {
+        return;
+    }
+    let known = AppProperties::get(SCHEME).is_some_and(|last| last.as_str() == Some(&scheme));
+    let kept = AppProperties::get(SIZE).and_then(|size| size.as_f64()).filter(|_| known);
+    if kept.is_none() {
+        AppProperties::set(SCHEME, json!(scheme));
+        AppProperties::set(SIZE, json!(size));
+    }
+    cx.set_global(jolt_editor::FontSizeToReset(kept.map_or(size, |size| size as f32)));
+    cx.set_global(SchemeOfReset(scheme));
+}
+
+struct SchemeOfReset(String);
+
+impl gpui::Global for SchemeOfReset {}
 
 impl AppProperties {
     fn path() -> Option<PathBuf> {

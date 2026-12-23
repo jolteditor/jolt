@@ -33,6 +33,7 @@ pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, 
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::Excerpt;
+pub use editor::font_size::FontSizeToReset;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};

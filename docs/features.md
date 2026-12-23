@@ -855,12 +855,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
-  - Editor > General: zooming with the wheel, dragging text, placing the caret past a line's end or in tabs, where word
+  - Editor > General: dragging text, placing the caret past a line's end or in tabs, where word
     moves stop, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
     A number field with something else in it doesn't show an error, here and in Code Editing.
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
-  - View > Active Editor items are disabled; no font zoom.
+  - View > Active Editor items are disabled.
+  - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
 - **Not checked:** the Code Editing page in dark; the tooltip delay against the reference.
@@ -1319,6 +1320,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape ends it.
   - At every caret where the same text is typed.
   - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
+  - Font size of one editor or all: Increase, Decrease and Reset (⌃⇧. and ⌃⇧, for all), and ⌘+wheel (Ctrl elsewhere) once
+    Settings > Editor > General allows it, which keeps the line under the pointer in place. The gutter grows with it; a
+    balloon tells the size, with a link to reset it and a button to the setting.
   - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
     open files. The word it came from is highlighted until the next key.
   - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
@@ -1342,6 +1346,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
   19 lists. Cyclic Expand Word: 240 runs with one other file open, its highlight and stripe mark.
+  - Font size: gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
+    balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
+    sideways, gutter icons and change markers when zoomed.
 - **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
   14 pixels further right, under the scroll bar. A word that starts with digits (`12ab`) replaces all
   that is typed of it; IntelliJ leaves the digits and inserts them again. The list moves along when the editor scrolls.

@@ -299,7 +299,7 @@ impl State {
                     let event = ScrollEvent {
                         position,
                         delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
-                        modifiers: Modifiers::default(),
+                        modifiers: self.held,
                         touch_phase: TouchPhase::Moved,
                         source: ScrollSource::Pointer,
                     };
