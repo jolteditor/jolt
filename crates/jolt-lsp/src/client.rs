@@ -107,6 +107,8 @@ pub enum Event {
     NamesChanged,
     /// The hints between characters may have changed in any file (`workspace/inlayHint/refresh`).
     HintsChanged,
+    /// What there is to tell about the code may have changed in any file (`workspace/codeLens/refresh`).
+    LensesChanged,
     /// A message for the user (`window/showMessage`).
     Message(MessageType, String),
     /// The server asks to change files (`workspace/applyEdit`): answer with
@@ -680,6 +682,10 @@ impl Client {
                 self.emit(Event::HintsChanged);
                 Some(Value::Null)
             }
+            request::CodeLensRefresh::METHOD => {
+                self.emit(Event::LensesChanged);
+                Some(Value::Null)
+            }
             request::ShowMessageRequest::METHOD => {
                 let params: ShowMessageRequestParams = from_value(params).ok()?;
                 self.emit(Event::Message(params.typ, params.message));
@@ -905,6 +911,7 @@ fn client_capabilities() -> ClientCapabilities {
             }),
             semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities { refresh_support: Some(true) }),
             inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
+            code_lens: Some(CodeLensWorkspaceClientCapabilities { refresh_support: Some(true) }),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
                 resource_operations: Some(vec![
@@ -968,6 +975,7 @@ fn client_capabilities() -> ClientCapabilities {
             }),
             semantic_tokens: Some(crate::semantic_tokens::capabilities()),
             inlay_hint: Some(crate::inlay_hints::capabilities()),
+            code_lens: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             folding_range: Some(crate::folding_ranges::capabilities()),
             formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
@@ -984,8 +992,11 @@ fn client_capabilities() -> ClientCapabilities {
             position_encodings: Some(vec![PositionEncodingKind::UTF16]),
             ..GeneralClientCapabilities::default()
         }),
-        // rust-analyzer's own way of asking for edits that are snippets.
-        experimental: Some(json!({"snippetTextEdit": true})),
+        // rust-analyzer's own: edits that are snippets, and the commands it may use, without which it tells nothing about code.
+        experimental: Some(json!({
+            "snippetTextEdit": true,
+            "commands": {"commands": [crate::code_lens::SHOW_REFERENCES, crate::code_lens::GO_TO_LOCATION]},
+        })),
         ..ClientCapabilities::default()
     }
 }

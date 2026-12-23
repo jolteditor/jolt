@@ -95,6 +95,38 @@ async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut As
     texts
 }
 
+/// `navigateOrShowPopup`: goes to the only place, or lets one be chosen at the mouse.
+pub(crate) fn show_places(
+    editors: WeakEntity<EditorArea>,
+    editor: Entity<Editor>,
+    title: String,
+    targets: Vec<Target>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let [] | [_] = &targets[..] {
+        let Some(target) = targets.first() else { return };
+        return editors.update(cx, |editors, cx| editors.navigate_to_target(target, window, cx)).unwrap_or_default();
+    }
+    let mouse = window.mouse_position();
+    window
+        .spawn(cx, async move |cx| {
+            let texts = texts(&targets, &editors, cx).await;
+            let shown: Vec<_> = targets.iter().map(|target| declaration(target, &texts)).collect();
+            let choose = move |editors: &mut EditorArea, index: Option<usize>, window: &mut Window, cx: &mut Context<EditorArea>| {
+                if let Some(target) = index.and_then(|index| targets.get(index)) {
+                    editors.navigate_to_target(target, window, cx);
+                }
+            };
+            editors
+                .update_in(cx, |editors, window, cx| {
+                    target_popup::show(editors, &editor, title.into(), TargetRows::Declarations, &shown, Some(mouse), choose, window, cx);
+                })
+                .ok();
+        })
+        .detach();
+}
+
 /// `computeDefinitionPresentation`.
 fn declaration(target: &Target, texts: &HashMap<PathBuf, Rope>) -> TargetPresentation {
     let empty = Rope::new();
@@ -264,7 +296,7 @@ fn choose(
             (None, None) => {}
         }
     };
-    target_popup::show(editors, editor, title.into(), rows, &shown, choose, window, cx);
+    target_popup::show(editors, editor, title.into(), rows, &shown, None, choose, window, cx);
 }
 
 #[cfg(test)]

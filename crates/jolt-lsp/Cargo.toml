@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 futures = "0.3"
+regex.workspace = true
 globset = "0.4"
 jolt-env.workspace = true
 log.workspace = true

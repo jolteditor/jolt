@@ -394,7 +394,11 @@ impl Editor {
         }
         let distance = if paged { page } else { 1 };
         let last = view.as_ref().map_or(&self.document, |view| &view.doc).line_count() - 1;
-        let target = if up { shown.line.checked_sub(distance) } else { Some(shown.line + distance).filter(|row| *row <= last) };
+        let target = match &view {
+            Some(view) => view.row_from(shown.line, up, paged.then_some(page)),
+            None if up => shown.line.checked_sub(distance),
+            None => Some(shown.line + distance).filter(|row| *row <= last),
+        };
         let (to, past) = match target {
             Some(row) => {
                 let document = view.as_ref().map_or(&self.document, |view| &view.doc);

@@ -56,15 +56,20 @@ impl FontMetrics {
 
     /// `EffectPainter2D.paintUnderline` for `LINE_UNDERSCORE` with `ide.text.effect.new.metrics`:
     /// the line's offset below the baseline and its thickness, from the font's underline at
-    /// `size` ([`crate::fonts::underline_metrics`]), at least a pixel each, the offset kept inside
-    /// the descent, both rounded down.
-    pub fn underline(&self, family: &str, size: Pixels, weight: FontWeight) -> (f32, f32) {
+    /// `size` ([`crate::fonts::underline_metrics`]), at least one of the screen's pixels at `scale` each, the offset kept
+    /// inside `height`, both rounded down to such pixels.
+    pub fn underline(family: &str, size: Pixels, weight: FontWeight, height: f32, scale: f32) -> (f32, f32) {
         let size = f32::from(size);
+        let pixel = 1. / scale;
+        let align = |value: f32| (value * scale).floor() / scale;
         let (offset, thickness) = crate::fonts::underline_metrics(family, weight).map_or((1., 1.), |(o, t)| (o * size, t * size));
-        let thickness = thickness.floor().max(1.);
-        let offset = offset.max(1.).min(self.descent as f32 - thickness);
-        let offset = if offset < 1. { if self.descent > 3 { 1. } else { 0. } } else { offset.floor() };
-        (offset, thickness)
+        let thickness = align(thickness).max(pixel);
+        let offset = offset.max(pixel).min(height - thickness);
+        if offset < pixel {
+            let offset = if height > 3. * pixel { pixel } else { 0. };
+            return (offset, align(thickness.min(height - offset)));
+        }
+        (align(offset), thickness)
     }
 
     /// `EffectPainter2D.STRIKE_THROUGH` with `ide.text.effect.new.metrics`: the line's offset above the baseline and

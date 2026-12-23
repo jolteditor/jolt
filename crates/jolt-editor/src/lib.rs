@@ -31,6 +31,7 @@ pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
+pub use editor::code_lens::{CodeLens, CodeLensProvider};
 pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};

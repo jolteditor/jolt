@@ -105,6 +105,7 @@ impl Editor {
         let doc = projection.as_ref().map_or(&self.document, |view| &view.doc);
         let row = ((point.y - bounds.origin.y + self.scroll.y) / metrics.line_height_px()).floor().max(0.) as usize;
         let line = row.min(doc.line_count() - 1);
+        let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
         let (font, size) = self.font(cx);
         let gaps = self.gaps(line, cx);

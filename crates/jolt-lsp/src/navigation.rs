@@ -105,7 +105,7 @@ struct Link {
 pub struct Links(Vec<Link>);
 
 impl Links {
-    fn new(response: GotoDefinitionResponse, text: &Rope) -> Self {
+    pub(crate) fn new(response: GotoDefinitionResponse, text: &Rope) -> Self {
         let links = match response {
             GotoDefinitionResponse::Scalar(location) => vec![to_link(location)],
             GotoDefinitionResponse::Array(locations) => locations.into_iter().map(to_link).collect(),

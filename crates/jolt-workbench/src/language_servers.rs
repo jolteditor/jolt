@@ -264,6 +264,12 @@ impl LanguageServers {
                 path: file.clone(),
                 found: Default::default(),
             });
+            let lenses = Rc::new(crate::code_lens::Lenses {
+                servers: cx.weak_entity(),
+                editors: self.editors.downgrade(),
+                path: file.clone(),
+                found: Default::default(),
+            });
             let folding = Rc::new(crate::folding::Ranges { servers: cx.weak_entity(), path: file.clone() });
             let (this, leveled) = (cx.weak_entity(), file.clone());
             let level_handler: jolt_editor::LevelHandler =
@@ -283,6 +289,7 @@ impl LanguageServers {
                 editor.set_refactoring_provider(Some(refactoring));
                 editor.set_semantic_provider(Some(names));
                 editor.set_inlay_hint_provider(Some(hints));
+                editor.set_code_lens_provider(Some(lenses));
                 editor.set_folding_provider(Some(folding));
             });
         }
@@ -291,6 +298,7 @@ impl LanguageServers {
             editor.update(cx, |editor, cx| {
                 editor.refresh_names(cx);
                 editor.refresh_inlay_hints(cx);
+                editor.refresh_code_lenses(cx);
                 editor.refresh_folding(cx);
             });
         }
@@ -766,6 +774,13 @@ impl LanguageServers {
                 for path in &self.running[index].open {
                     for editor in self.editors.read(cx).editors_of(path) {
                         editor.update(cx, |editor, cx| editor.refresh_inlay_hints(cx));
+                    }
+                }
+            }
+            Event::LensesChanged => {
+                for path in &self.running[index].open {
+                    for editor in self.editors.read(cx).editors_of(path) {
+                        editor.update(cx, |editor, cx| editor.refresh_code_lenses(cx));
                     }
                 }
             }

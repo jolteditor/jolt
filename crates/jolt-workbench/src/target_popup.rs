@@ -50,7 +50,7 @@ pub(crate) struct TargetPresentation {
     pub location_icon: Option<&'static str>,
 }
 
-/// Shows the list at the caret of `editor`; `choose` gets the place in `targets` of the one chosen,
+/// Shows the list at `mouse`, or at the caret of `editor`; `choose` gets the place in `targets` of the one chosen,
 /// or none for the button that opens them all in the Find tool window, which implementations have.
 pub(crate) fn show(
     area: &mut EditorArea,
@@ -58,18 +58,19 @@ pub(crate) fn show(
     title: SharedString,
     rows: TargetRows,
     targets: &[TargetPresentation],
+    mouse: Option<gpui::Point<gpui::Pixels>>,
     choose: impl Fn(&mut EditorArea, Option<usize>, &mut Window, &mut Context<EditorArea>) + 'static,
     window: &mut Window,
     cx: &mut Context<EditorArea>,
 ) {
     let (position, line_top) = {
         let editor = editor.read(cx);
-        (editor.popup_position(cx), editor.popup_line_top(cx))
+        mouse.map_or_else(|| (editor.popup_position(cx), Some(editor.popup_line_top(cx).into())), |mouse| (mouse, None))
     };
     let could_pin = rows == TargetRows::Implementations;
     let style = ListStyle {
         speed_search: true,
-        above: Some(line_top.into()),
+        above: line_top,
         chooser: true,
         html_title: could_pin,
         movable: could_pin,

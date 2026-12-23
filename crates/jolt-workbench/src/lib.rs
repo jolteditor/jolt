@@ -11,6 +11,7 @@ mod change_diff;
 mod changes_comparator;
 mod changes_ui;
 mod clipboard_diff;
+mod code_lens;
 mod commit_details;
 mod commit_view;
 mod context_menus;
@@ -382,6 +383,15 @@ pub fn debug_folding(window: &mut gpui::Window, found: &str, cx: &mut App) -> Re
     Ok(editor.update(cx, |editor, cx| editor.debug_folding(found, cx)))
 }
 
+/// For the debug port: the lenses above the selected editor's lines, or shows others.
+pub fn debug_code_lenses(window: &mut gpui::Window, lenses: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    Ok(editor.update(cx, |editor, cx| editor.debug_code_lenses(lenses, cx)))
+}
+
 /// For the debug port: the hints of the selected editor, or shows others.
 pub fn debug_inlay_hints(window: &mut gpui::Window, hints: &str, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
@@ -540,7 +550,7 @@ pub fn debug_targets(window: &mut gpui::Window, file: Option<&str>, implementati
         true => (format!("Choose Implementation of name ({} found)", targets.len()), TargetRows::Implementations),
         false => ("Choose Declaration".into(), TargetRows::Declarations),
     };
-    area.update(cx, |area, cx| target_popup::show(area, &editor, title.into(), rows, &targets, |_, _, _, _| {}, window, cx));
+    area.update(cx, |area, cx| target_popup::show(area, &editor, title.into(), rows, &targets, None, |_, _, _, _| {}, window, cx));
     Ok("ok".into())
 }
 

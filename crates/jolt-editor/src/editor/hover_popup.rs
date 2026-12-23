@@ -236,7 +236,7 @@ impl Editor {
         if line >= document.line_count() {
             return None;
         }
-        if self.is_over_hint(point, window, cx) {
+        if self.is_over_hint(point, window, cx) || self.is_over_lens_row(point, cx) {
             return None;
         }
         let position = self.position_at(point, window, cx);

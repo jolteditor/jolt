@@ -8,6 +8,7 @@
 mod checked_text;
 mod client;
 mod code_actions;
+mod code_lens;
 mod completion;
 mod document_symbols;
 mod documentation;
@@ -28,6 +29,7 @@ mod workspace_symbols;
 
 pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, State};
 pub use code_actions::Action;
+pub use code_lens::{CodeLens, LensAction};
 pub use completion::{Suggestion, SuggestionDetails, Suggestions};
 pub use document_symbols::FileSymbol;
 pub use documentation::Documentation;

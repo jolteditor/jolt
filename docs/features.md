@@ -25,14 +25,14 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
 which a plugin in `plugins/` names.
 
-| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Folding |
-|---|---|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Yes |
-| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | Yes |
-| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Yes |
-| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | Yes |
-| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | Yes |
-| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | By hand |
+| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Code lenses | Folding |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Implementations | Yes |
+| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
+| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
+| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
 
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
@@ -516,6 +516,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Gutter menu](#gutter-menu) | Right-click menu in the gutter | Partial |
 | [Editor settings](#editor-settings) | Editor, appearance and font pages | Partial |
 | [Inlay hints](#inlay-hints) | Inline type and parameter hints | Partial |
+| [Code lenses](#code-lenses) | Rows above declarations that tell about them | Partial |
 | Image viewer | Opening images in the editor | Todo |
 
 #### Text editing
@@ -829,8 +830,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     by Extend Selection's caret), clicks and drags; the signs' places.
 - **Differs:** the sign before a row is a column wide, a pixel more than IntelliJ's; files over 2.5 MB don't wrap by
   themselves.
-- **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines with folded text, or in a split
-  editor, wraps the whole text again.
+- **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
+  editor wraps the whole text again.
 
 #### Inlay hints
 
@@ -856,6 +857,30 @@ The language servers' hints, such as `: usize` after a name or `radius:` before 
   letters differs.
 - **Not checked:** dark, hovered links and the places where lines wrap against the reference; tooltips in the app, as
   none of the servers sent any.
+
+#### Code lenses
+
+What the language servers tell about a declaration, in a row of its own above it, such as `3 implementations`
+(`code_lens.rs` in `jolt-lsp`, `jolt-editor` and `jolt-workbench`). IntelliJ calls this Code Vision.
+
+- **Works:**
+  - Lenses of all the file's servers. They follow edits until the server answers again, and are shown in every split,
+    in wrapped lines and beside folded text. The text in view stays in place when rows come or go.
+  - A click runs the lens: it goes to the place, lists several at the mouse, or runs the server's command.
+  - The caret and the line numbers skip the rows, and a press on one leaves the caret alone.
+  - Right-click: hide the servers' lenses or all of them, or open the settings.
+  - rust-analyzer: implementations. gopls: its commands in `go.mod`, `go generate` and others.
+- **Missing:**
+  - The settings page, so hidden lenses can't be shown again in the app yet.
+  - Running, testing and debugging from a lens, which needs run configurations. rust-analyzer isn't asked for them.
+  - rust-analyzer's counts of references, which it leaves off unless its settings ask for them.
+  - Icons in lenses, the position to the right of a line, and More… when there are over five in a row.
+  - The rows are hidden in column selection mode.
+- **Differs:** a lens in a later row of a wrapped line shows above the line's first row.
+- **Checked:** against the reference, light and dark, with the same lenses in both: places, looks, hovering, selections,
+  the menu, clicks on and beside them, Up and Down, Enter and undo. Only the smoothing of the letters differs. With
+  rust-analyzer and gopls: showing, clicking, hiding.
+- **Not checked:** Page Up and Page Down, as the reference's editor was lower; the menu's window on the screen.
 
 #### Indent guides, whitespace and sticky lines
 
@@ -1943,7 +1968,7 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for call and type hierarchies, code lenses, and formatting while typing.
+  - Asking a server for call and type hierarchies, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
   - Settings for servers, servers of one's own. Without them a server's row in the widget's popup does
     nothing, and has no settings button.

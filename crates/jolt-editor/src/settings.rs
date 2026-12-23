@@ -281,6 +281,10 @@ pub struct GeneralSettings {
     pub all_wrap_signs: bool,
     /// Hints between the characters of the text (`InlayHintsSettings.hintsEnabledGlobally`).
     pub inlay_hints: bool,
+    /// Rows above lines that tell about the code (`CodeVisionSettings.codeVisionEnabled`), and in them what language servers
+    /// tell (`isProviderEnabled`).
+    pub code_vision: bool,
+    pub server_lenses: bool,
     /// The wheel changes the font's size (`IS_WHEEL_FONTCHANGE_ENABLED`), in all editors with the second (`IS_WHEEL_FONTCHANGE_PERSISTENT`).
     pub wheel_zooms: bool,
     pub wheel_zooms_all: bool,
@@ -309,6 +313,8 @@ impl Default for GeneralSettings {
             wrap_extra_indent: 0,
             all_wrap_signs: false,
             inlay_hints: true,
+            code_vision: true,
+            server_lenses: true,
             wheel_zooms: false,
             wheel_zooms_all: false,
             drag_text: true,
@@ -328,6 +334,10 @@ impl Global for GeneralSettings {}
 impl GeneralSettings {
     pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn shows_code_lenses(&self) -> bool {
+        self.code_vision && self.server_lenses
     }
 
     /// `EditorSettingsState.computeUseSoftWraps`.

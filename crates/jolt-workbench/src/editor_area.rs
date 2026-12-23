@@ -780,6 +780,13 @@ impl EditorArea {
                         cx.set_global(jolt_editor::EditorSettings { code_lens: *shown, ..settings });
                         jolt_settings::save(cx);
                     }
+                    EditorEvent::HideCodeLenses { all } => {
+                        let mut settings = jolt_editor::GeneralSettings::get(cx);
+                        *if *all { &mut settings.code_vision } else { &mut settings.server_lenses } = false;
+                        cx.set_global(settings);
+                        jolt_settings::save(cx);
+                        cx.refresh_windows();
+                    }
                     EditorEvent::ToggleProblems | EditorEvent::WentToProblem(_) => {
                         let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
                         let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));

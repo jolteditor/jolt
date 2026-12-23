@@ -487,6 +487,7 @@ impl Editor {
         let view = self.projection(cx);
         let (document, caret) = (view.as_ref().map_or(&self.document, |view| &view.doc), self.shown_caret(view.as_deref()));
         let line = row.min(document.line_count() - 1);
+        let line = view.as_ref().map_or(line, |view| view.text_row(line));
         let to = Position { line, column: caret.column.min(document.line_len(line)) };
         view.as_ref().map_or(to, |view| view.logical(to))
     }

@@ -468,6 +468,11 @@ impl State {
                 "hints" => {
                     return jolt_workbench::debug_inlay_hints(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
                 }
+                // lenses [START END TEXT;…]: what is told above the selected editor's lines; or tells this about the characters, or
+                // nothing (`lenses clear`).
+                "lenses" => {
+                    return jolt_workbench::debug_code_lenses(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
+                }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.

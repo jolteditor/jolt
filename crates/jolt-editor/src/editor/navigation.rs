@@ -90,6 +90,7 @@ impl Editor {
     /// `CtrlMouseHandler2.mouseMoved`.
     pub(super) fn on_link_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.update_hint_link(event.position, event.modifiers, window, cx);
+        self.update_hovered_lens(Some(event.position).filter(|_| event.pressed_button.is_none()), cx);
         if event.pressed_button.is_some() || self.navigation.provider.is_none() {
             return;
         }

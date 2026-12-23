@@ -31,6 +31,7 @@
 
 mod braces;
 mod carets;
+pub(crate) mod code_lens;
 mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
@@ -359,6 +360,8 @@ pub enum EditorEvent {
     FontSizeOfAllChanged,
     /// The choice of [`EditorSettings::code_lens`].
     ShowCodeLens(bool),
+    /// Not to show what language servers tell above lines, or anything there ([`crate::GeneralSettings::code_vision`]).
+    HideCodeLenses { all: bool },
     /// A click on the inspection widget (`UIController.toggleProblemsView`).
     ToggleProblems,
     /// The caret went to the next or previous problem.
@@ -460,6 +463,7 @@ pub struct Editor {
     /// the next one's indentation.
     beside_wrap: Option<(Position, Position)>,
     inlay_hints: inlay_hints::InlayHints,
+    code_lenses: code_lens::CodeLenses,
     folding: folding::Folding,
     /// Where the caret stays in moves up and down past hints, from the text's left; only while `preferred_column` is set.
     preferred_x: Option<Pixels>,
@@ -776,6 +780,7 @@ struct Frame {
     source: Arc<Document>,
     hints: inlay_hints::ShownHints,
     hint_style: Option<inlay_hints::HintStyle>,
+    lenses: Option<code_lens::ShownLenses>,
     /// How many of the hints at the caret's place are before it.
     caret_past_hints: usize,
     secondary: Vec<Span>,
@@ -1240,6 +1245,7 @@ impl Editor {
             preferred_column: None,
             beside_wrap: None,
             inlay_hints: Default::default(),
+            code_lenses: Default::default(),
             folding: Default::default(),
             preferred_x: None,
             caret_memory: Vec::new(),
@@ -1322,6 +1328,7 @@ impl Editor {
         self.diagnostics = source.diagnostics.clone();
         self.take_names(source);
         self.take_inlay_hints(source);
+        self.take_code_lenses(source);
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
         self.changed_lines = source.changed_lines.clone();
@@ -2460,6 +2467,8 @@ impl Editor {
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
         let y = point.y - bounds.origin.y + self.scroll.y;
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(doc.line_count() - 1);
+        // `yToVisualLine`: what is above a line belongs to it.
+        let line = projection.as_ref().map_or(line, |view| view.text_row(line));
         let x = point.x - self.text_left(bounds, &gutter, cx) + self.scroll.x;
         let (font, size) = self.font(cx);
         let (mut column, past_hints) = column_for_x(doc, line, x, &metrics, font, size, self.gaps(line, cx), window);
@@ -2482,13 +2491,17 @@ impl Editor {
         window.focus(&self.focus_handle, cx);
         if position.x - bounds.origin.x < px(self.gutter(cx).width) {
             cx.emit(EditorEvent::GutterPopup { position, line: target.line });
+        } else if self.press_lens(event, cx) {
+            // Its menu comes when the button is released.
         } else {
             // EditorUtil.isCaretInsideSelection includes both endpoints. Keep the selection
             // there so the popup's cut/copy/paste actions operate on the whole range.
-            if !self.block().map_or_else(
-                || self.selection().is_some_and(|(a, b)| a <= target && target <= b),
-                |block| block.contains(&self.document, target),
-            ) {
+            if !self.is_press_on_lenses(position, cx)
+                && !self.block().map_or_else(
+                    || self.selection().is_some_and(|(a, b)| a <= target && target <= b),
+                    |block| block.contains(&self.document, target),
+                )
+            {
                 self.preferred_column = None;
                 self.without_scrolling(|this| this.set_caret(target, false, cx));
             }
@@ -2513,7 +2526,7 @@ impl Editor {
             cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y), width: bounds.origin.x + bounds.size.width - x });
             return;
         }
-        if self.press_hint(event, window, cx) {
+        if self.press_hint(event, window, cx) || self.press_lens(event, cx) || self.is_press_on_lenses(event.position, cx) {
             return;
         }
         if event.button == MouseButton::Left {
@@ -2855,12 +2868,15 @@ impl Editor {
         let deletes = text.is_empty() && start < end && (start..=end).contains(&self.caret_offset());
         let hints_beside = (self.count_hints(start), self.count_hints(end));
         self.move_inlay_hints(start, end, text.chars().count());
+        self.move_code_lenses(start, end, text.chars().count());
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
         self.folds_changed(self.document.rope().clone(), start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let hints = self.hint_columns(cx);
-        self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), &hints);
+        let above = self.lens_places();
+        let beside = projection::Beside { hints: &hints, above: &above };
+        self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), beside);
         let inserted_lines = text.matches('\n').count();
         self.changed_lines.changed(first_line, last_line, inserted_lines);
         let change = crate::DocumentChange {
@@ -3272,15 +3288,14 @@ impl Editor {
                 self.scroll_page(base.ends_with("Down"), cx);
             }
             let mut p = self.shown_caret(Some(&view));
-            let distance = if paged { page } else { 1 };
+            let distance = page;
             p.column = self.preferred_column.unwrap_or(p.column);
             let last = view.doc.line_count() - 1;
-            let to = if base.ends_with("Up") {
-                p.line.checked_sub(distance).map_or(Position::default(), |line| Position { line, ..p })
-            } else if p.line + distance > last {
-                Position { line: last, column: view.doc.line_len(last) }
-            } else {
-                Position { line: p.line + distance, ..p }
+            let up = base.ends_with("Up");
+            let to = match view.row_from(p.line, up, paged.then_some(distance)) {
+                Some(line) => Position { line, ..p },
+                None if up => Position::default(),
+                None => Position { line: last, column: view.doc.line_len(last) },
             };
             self.set_shown_caret(&view, to, extend, cx);
             self.preferred_column = Some(p.column);
@@ -3556,7 +3571,7 @@ impl Editor {
             })
             .collect();
         Frame {
-            has_link: self.link().is_some() || self.is_over_hint_link(),
+            has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens(),
             thumbnail: false,
             excerpt: self.excerpt,
             line_height: metrics.line_height_px(),
@@ -3564,6 +3579,7 @@ impl Editor {
             source: self.document.clone(),
             hint_style: (!self.inlay_hints().is_empty()).then(|| inlay_hints::HintStyle::new(self, cx)),
             hints: self.shown_hints(cx),
+            lenses: self.shown_lenses(cx),
             caret_past_hints: if self.drop_caret.is_some() { 0 } else { self.past_hints() },
             embedded: self.embedded.clone(),
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
@@ -3785,6 +3801,7 @@ impl Render for Editor {
         self.watch_occurrences(cx);
         self.watch_names(cx);
         self.watch_inlay_hints(cx);
+        self.watch_code_lenses(cx);
         self.watch_folding(cx);
         self.follow_rows(cx);
         self.update_search_marks(cx);
@@ -3854,6 +3871,7 @@ impl Render for Editor {
                 }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::release_lens))
             .on_mouse_move(cx.listener(Self::on_hover_move))
             .on_mouse_move(cx.listener(Self::on_link_move))
             .on_mouse_move(cx.listener(Self::on_folding_move))
@@ -3863,6 +3881,7 @@ impl Render for Editor {
                 if !inside {
                     this.on_gutter_hover(false, cx);
                     this.close_folded_text(cx);
+                    this.update_hovered_lens(None, cx);
                 }
             }))
             .child(self.hover_watch(cx))
@@ -3872,6 +3891,7 @@ impl Render for Editor {
                     // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
                     this.release_kept(cx);
                     this.release_placeholder(event.position, window, cx);
+                    this.release_lens(event, window, cx);
                     if this.end_drag() {
                         cx.notify();
                     }
@@ -3979,6 +3999,7 @@ impl Render for Editor {
             .children(preview)
             .children(folded_text)
             .children(self.stripe_hover.menu.render(window))
+            .children(self.render_lens_menu(window))
     }
 }
 
@@ -4074,6 +4095,7 @@ impl Frame {
                 }
             }
         }
+        self.select_lens_rows(&mut layout.selection, first..last, bounds, text_area, window);
         for shown in self.placeholders(first..last) {
             let place = |at| {
                 let (line, column) = self.document.position_of(at);
@@ -4404,6 +4426,12 @@ impl Frame {
                             false => display.x_for_column(column, &shaped, &self.metrics),
                         }
                 };
+                if let Some((lenses, row)) = self.lenses.as_ref().zip(self.lens_row(line)) {
+                    let (left, top) = (f32::from(text_x), f32::from(line_top(line)));
+                    let is_selected = self.paint_selection && self.is_row_selected(line);
+                    lenses.paint(row, left, top, self.metrics.ascent, is_selected, window, cx);
+                    continue;
+                }
                 self.paint_diagnostic_effects(line, line_top(line), text_x, x_for_column, window, cx);
                 if !embedded && settings.whitespaces {
                     let source =
@@ -4832,6 +4860,9 @@ impl Frame {
             if line >= self.document.line_count() {
                 break;
             }
+            if self.lens_row(line).is_some() {
+                continue;
+            }
             let display = self.display_line(line, text_area.size.width);
             let run = TextRun {
                 len: display.text.len(),
@@ -4861,6 +4892,44 @@ impl Frame {
             rows.push(Row { top: snap(top), bottom: snap(top + f32::from(self.line_height)), left: snap(left), right: snap(right) });
         }
         rows
+    }
+
+    /// The lenses in a row.
+    fn lens_row(&self, row: usize) -> Option<&code_lens::LensRow> {
+        self.lenses.as_ref()?.rows.iter().find(|shown| shown.row == row)
+    }
+
+    /// `isBlockInlayInSelection`: whether a row above a line is between the first and the last line selected.
+    fn is_row_selected(&self, row: usize) -> bool {
+        let selected = self.selection.into_iter().chain(self.secondary.iter().map(|&(a, b)| (a.min(b), a.max(b))));
+        selected.into_iter().any(|(start, end)| {
+            let last = match (&self.projection, end.column) {
+                (Some(view), 0) => view.next_row(end.line, true),
+                _ => Some(end.line),
+            };
+            start != end && start.line <= row && last.is_some_and(|last| row < last)
+        })
+    }
+
+    /// `paintBetweenLines`: the selection in the rows above lines, from the text's left to past the lenses.
+    fn select_lens_rows(
+        &self,
+        selection: &mut Vec<Row>,
+        rows: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        text_area: Bounds<Pixels>,
+        window: &Window,
+    ) {
+        let snap = |value: f32| snap(value, window.scale_factor());
+        let left = f32::from(text_area.origin.x - self.scroll.x);
+        for shown in self.lenses.iter().flat_map(|lenses| &lenses.rows) {
+            if rows.contains(&shown.row) && self.block.is_none() && self.is_row_selected(shown.row) {
+                let top = f32::from(bounds.origin.y + self.line_height * shown.row as f32 - self.scroll.y);
+                let (right, bottom) = (left + shown.right() + self.metrics.space_width, top + f32::from(self.line_height));
+                selection.push(Row { top: snap(top), bottom: snap(bottom), left: snap(left), right: snap(right) });
+            }
+        }
+        selection.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)));
     }
 
     /// The outline of a range over several lines, or none while it is out of view (`EditorPainter.paintBorderEffect`).

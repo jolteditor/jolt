@@ -59,18 +59,13 @@ impl Layout {
         self.before_edit = self.cache.get_mut().take();
         self.folds.edit(start, end, inserted.chars().count());
     }
-    /// After an edit that replaced `start..end` by `inserted`: wraps the lines it changed only, or replaces it in the text
-    /// shown, unless lines are wrapped with something folded, or the edit is in something folded.
-    pub fn rewrap(&mut self, source: &Arc<Document>, start: usize, end: usize, inserted: &str, indent: Indent, hints: &[Hint]) {
+    /// After an edit that replaced `start..end` by `inserted`: lays out the lines it changed only, unless it is in something
+    /// folded.
+    pub fn rewrap(&mut self, source: &Arc<Document>, start: usize, end: usize, inserted: &str, indent: Indent, beside: Beside) {
         let Some(before) = self.before_edit.take() else { return };
-        let after = if before.folds.0.is_empty() && before.width > 0 {
-            before.rewrapped(source, start, end, inserted.chars().count(), indent, hints)
-        } else if before.width == 0 && before.folds.0.iter().all(|(fold, _)| fold.end <= start || fold.start >= end) {
-            before.refolded(source, start, end, inserted)
-        } else {
-            return;
-        };
-        *self.cache.get_mut() = Some(Rc::new(after));
+        if before.folds.0.iter().all(|(fold, _)| fold.end <= start || fold.start >= end) {
+            *self.cache.get_mut() = Some(Rc::new(before.edited(source, start, end, inserted, indent, beside)));
+        }
     }
 }
 
@@ -86,6 +81,14 @@ impl Map {
         }
         let (s, d) = &self.0[n - 1];
         if i < s.end { d.start } else { d.end + (i - s.end) }
+    }
+    /// Where `i` ends up, before what is put in there.
+    fn before(&self, i: usize) -> usize {
+        match self.0.partition_point(|(s, _)| s.start < i).checked_sub(1).map(|n| &self.0[n]) {
+            Some((s, d)) if i >= s.end => d.end + (i - s.end),
+            Some((_, d)) => d.start,
+            None => i,
+        }
     }
     /// Where the source range `r` ends up, without the substitutes for its parts.
     fn pieces(&self, r: Range<usize>, out: &mut Vec<Range<usize>>) {
@@ -134,11 +137,59 @@ pub(super) struct Projection {
     pub source: Arc<Document>,
     width: usize,
     folds: Map,
+    /// The text with what is folded replaced.
+    folded: Arc<Document>,
+    /// The wraps' signs and the empty rows above lines, put into `folded`.
     wraps: Map,
 }
 
 /// Something before a character that takes room but is no text: where it is, and how many columns wide.
 pub(super) type Hint = (usize, usize);
+
+/// What is shown beside the text.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Beside<'a> {
+    pub hints: &'a [Hint],
+    /// Places in the lines that have an empty row above.
+    pub above: &'a [usize],
+}
+
+/// What is put in for an empty row above a line; the signs of a wrap are longer.
+const EMPTY_ROW: &str = "\n";
+
+fn is_empty_row(shown: &Range<usize>) -> bool {
+    shown.len() == EMPTY_ROW.len()
+}
+
+impl Beside<'_> {
+    /// Its places in the text with folds, without those in folded text.
+    fn folded(&self, folds: &Map) -> (Vec<Hint>, Vec<usize>) {
+        let shows = |at: usize| folds.backward(folds.forward(at)) == at;
+        (
+            self.hints.iter().filter(|(at, _)| shows(*at)).map(|&(at, columns)| (folds.forward(at), columns)).collect(),
+            self.above.iter().filter(|at| shows(**at)).map(|&at| folds.forward(at)).collect(),
+        )
+    }
+}
+
+/// What is put into the lines, and where.
+fn put_in(
+    doc: &Document,
+    lines: Range<usize>,
+    width: usize,
+    folds: &Map,
+    indent: Indent,
+    (hints, above): (&[Hint], &[usize]),
+) -> Vec<(usize, String)> {
+    let first = doc.char_index(lines.start, 0);
+    let last = doc.char_index(lines.end - 1, doc.line_len(lines.end - 1));
+    let above = above.iter().filter(|at| (first..=last).contains(*at));
+    let mut rows: Vec<_> = above.map(|&at| (doc.char_index(doc.position_of(at).0, 0), EMPTY_ROW.to_owned())).collect();
+    rows.extend(wrap_offsets(doc, lines, width, folds, indent, hints).into_iter().map(|(at, indent)| (at, wrap_text(indent))));
+    rows.sort_by_key(|(at, _)| *at);
+    rows.dedup_by_key(|(at, _)| *at);
+    rows
+}
 
 /// Where lines are wrapped, and how many columns the rows after are indented by.
 fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, indent: Indent, hints: &[Hint]) -> Vec<(usize, usize)> {
@@ -220,42 +271,42 @@ pub(super) fn wrapped_lines(doc: &Document, width: usize, indent: Indent) -> usi
 }
 
 impl Projection {
-    fn build(source: Arc<Document>, width: usize, folded: &[(Range<usize>, SharedString)], indent: Indent, hints: &[Hint]) -> Self {
+    fn build(source: Arc<Document>, width: usize, folded: &[(Range<usize>, SharedString)], indent: Indent, beside: Beside) -> Self {
         let mut folds = Map::default();
         let mut wraps = Map::default();
         let folded = folds.replace(&source, folded.iter().map(|(range, placeholder)| (range.clone(), placeholder.to_string())));
-        let doc = folded.as_ref().unwrap_or(&source);
-        // Those in folded text don't show.
-        let hints = hints.iter().filter(|(at, _)| folds.backward(folds.forward(*at)) == *at);
-        let hints: Vec<_> = hints.map(|&(at, columns)| (folds.forward(at), columns)).collect();
-        let breaks = wrap_offsets(doc, 0..doc.line_count(), width, &folds, indent, &hints);
-        let doc = wraps
-            .replace(doc, breaks.into_iter().map(|(at, indent)| (at..at, wrap_text(indent))))
-            .or(folded)
-            .map(Arc::new)
-            .unwrap_or_else(|| source.clone());
-        Self { doc, source, width, folds, wraps }
+        let folded = folded.map_or_else(|| source.clone(), Arc::new);
+        let (hints, above) = beside.folded(&folds);
+        let rows = put_in(&folded, 0..folded.line_count(), width, &folds, indent, (&hints, &above));
+        let doc = wraps.replace(&folded, rows.into_iter().map(|(at, text)| (at..at, text)));
+        let doc = doc.map_or_else(|| folded.clone(), Arc::new);
+        Self { doc, source, width, folds, folded, wraps }
     }
-    fn rewrapped(&self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent, hints: &[Hint]) -> Self {
-        let (first, _) = source.position_of(start);
-        let (last, _) = source.position_of(start + inserted);
-        let (from, to) = (source.char_index(first, 0), source.char_index(last, source.line_len(last)));
-        let before_to = to + (end - start) - inserted;
-        let (shown_from, shown_to) = (self.wraps.forward(from), self.wraps.forward(before_to));
+    /// After an edit apart from what is folded.
+    fn edited(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str, indent: Indent, beside: Beside) -> Self {
+        let length = inserted.chars().count();
+        let (folds, folded) = self.refolded(source, start, end, inserted);
+        let (hints, above) = beside.folded(&folds);
+        let (start, end) = (self.folds.forward(start), self.folds.forward(end));
+
+        let (first, _) = folded.position_of(start);
+        let (last, _) = folded.position_of(start + length);
+        let (from, to) = (folded.char_index(first, 0), folded.char_index(last, folded.line_len(last)));
+        let before_to = to + (end - start) - length;
+        let (shown_from, shown_to) = (self.wraps.before(from), self.wraps.forward(before_to));
 
         let mut wraps = Map(self.wraps.0[..self.wraps.0.partition_point(|(at, _)| at.start < from)].to_vec());
         let mut text = String::new();
         let (mut done, mut length) = (from, shown_from);
-        for (at, indent) in wrap_offsets(source, first..last + 1, self.width, &Map::default(), indent, hints) {
-            let sign = wrap_text(indent);
-            text.push_str(&source.text(done, at));
-            text.push_str(&sign);
+        for (at, put) in put_in(&folded, first..last + 1, self.width, &folds, indent, (&hints, &above)) {
+            text.push_str(&folded.text(done, at));
+            text.push_str(&put);
             let shown = length + at - done;
-            length = shown + sign.chars().count();
+            length = shown + put.chars().count();
             done = at;
             wraps.0.push((at..at, shown..length));
         }
-        text.push_str(&source.text(done, to));
+        text.push_str(&folded.text(done, to));
         length += to - done;
         let after = &self.wraps.0[self.wraps.0.partition_point(|(at, _)| at.start <= before_to)..];
         wraps.0.extend(after.iter().map(|(at, shown)| {
@@ -264,11 +315,14 @@ impl Projection {
         }));
         let mut doc = (*self.doc).clone();
         doc.replace(shown_from, shown_to, &text);
-        Self { doc: Arc::new(doc), source: source.clone(), width: self.width, folds: Map::default(), wraps }
+        Self { doc: Arc::new(doc), source: source.clone(), width: self.width, folds, folded, wraps }
     }
-    /// Without wraps, after an edit apart from what is folded.
-    fn refolded(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str) -> Self {
-        let mut doc = (*self.doc).clone();
+    /// What is folded after an edit apart from it, and the text with it replaced.
+    fn refolded(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str) -> (Map, Arc<Document>) {
+        if self.folds.0.is_empty() {
+            return (Map::default(), source.clone());
+        }
+        let mut doc = (*self.folded).clone();
         doc.replace(self.folds.forward(start), self.folds.forward(end), inserted);
         let length = inserted.chars().count();
         let moved = |r: &Range<usize>| r.start - end + start + length..r.end - end + start + length;
@@ -277,8 +331,7 @@ impl Projection {
             let by = |r: &Range<usize>, from: usize| r.start + length + start - from..r.end + length + start - from;
             if fold.start >= end { (moved(fold), by(shown, end)) } else { (fold.clone(), shown.clone()) }
         });
-        let folds = Map(folds.collect());
-        Self { doc: Arc::new(doc), source: source.clone(), width: 0, folds, wraps: Map::default() }
+        (Map(folds.collect()), Arc::new(doc))
     }
     /// What is folded in the characters `r`, with where its placeholder shows.
     pub fn placeholders(&self, r: Range<usize>) -> Vec<(Range<usize>, Range<usize>)> {
@@ -295,7 +348,41 @@ impl Projection {
     /// Whether a row starts at `p` in the middle of a line.
     pub fn wraps_at(&self, p: Position) -> bool {
         let at = self.folds.forward(self.source.char_index(p.line, p.column));
-        self.wraps.0.binary_search_by_key(&at, |(wrap, _)| wrap.start).is_ok()
+        self.wraps.0.binary_search_by_key(&at, |(wrap, _)| wrap.start).is_ok_and(|n| !is_empty_row(&self.wraps.0[n].1))
+    }
+    /// Whether a row is an empty one above a line.
+    pub fn is_empty_row(&self, row: usize) -> bool {
+        let start = self.doc.char_index(row, 0);
+        self.wraps.0.binary_search_by_key(&start, |(_, shown)| shown.start).is_ok_and(|n| is_empty_row(&self.wraps.0[n].1))
+    }
+    /// The row itself, or the one under an empty one above a line.
+    pub fn text_row(&self, row: usize) -> usize {
+        row + usize::from(self.is_empty_row(row))
+    }
+    /// The next row of text up or down.
+    pub fn next_row(&self, row: usize, up: bool) -> Option<usize> {
+        if up {
+            let above = row.checked_sub(1)?;
+            above.checked_sub(usize::from(self.is_empty_row(above)))
+        } else {
+            (row + 1 < self.doc.line_count()).then(|| self.text_row(row + 1))
+        }
+    }
+    /// The row that the caret goes to up or down: the next one, or `page` rows away.
+    pub fn row_from(&self, row: usize, up: bool, page: Option<usize>) -> Option<usize> {
+        match page {
+            None => self.next_row(row, up),
+            Some(page) if up => row.checked_sub(page).map(|row| self.text_row(row)),
+            Some(page) => Some(row + page).filter(|row| *row < self.doc.line_count()).map(|row| self.text_row(row)),
+        }
+    }
+    /// The empty row above the line of a place in the text, if it has one and the place isn't in folded text.
+    pub fn row_above(&self, offset: usize) -> Option<usize> {
+        let at = self.folds.forward(offset);
+        let start = self.folded.char_index(self.folded.position_of(at).0, 0);
+        let n = self.wraps.0.binary_search_by_key(&start, |(at, _)| at.start).ok()?;
+        let shown = &self.wraps.0[n].1;
+        (is_empty_row(shown) && self.folds.backward(at) == offset).then(|| self.doc.position_of(shown.start).0)
     }
     /// The last place in a row: before the sign, if it is wrapped, and whether it is.
     pub fn row_end(&self, row: usize) -> (Position, bool) {
@@ -336,11 +423,12 @@ impl Projection {
     /// The signs of the wraps in the characters `r`, in order.
     pub fn wrap_signs(&self, r: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
         let first = self.wraps.0.partition_point(|(_, shown)| shown.end <= r.start);
-        self.wraps.0[first..].iter().map(|(_, shown)| shown.clone()).take_while(move |shown| shown.start < r.end)
+        let signs = self.wraps.0[first..].iter().map(|(_, shown)| shown.clone()).filter(|shown| !is_empty_row(shown));
+        signs.take_while(move |shown| shown.start < r.end)
     }
     pub fn number(&self, line: usize) -> Option<usize> {
         let p = self.logical(Position { line, column: 0 });
-        (p.column == 0).then_some(p.line)
+        (p.column == 0 && !self.is_empty_row(line)).then_some(p.line)
     }
 }
 
@@ -374,7 +462,7 @@ impl Editor {
         }
     }
     pub(super) fn projection(&self, cx: &App) -> Option<Rc<Projection>> {
-        if self.column_mode || (!self.layout.soft && self.layout.folds.outermost().next().is_none()) {
+        if self.column_mode || (!self.layout.soft && self.layout.folds.outermost().next().is_none() && !self.has_lens_rows()) {
             return None;
         }
         let width = if self.layout.soft {
@@ -389,7 +477,9 @@ impl Editor {
         if cache.as_ref().is_none_or(|p| p.width != width) {
             let hints = if width > 0 { self.hint_columns(cx) } else { Vec::new() };
             let folded: Vec<_> = self.layout.folds.outermost().map(|region| (region.range.clone(), region.placeholder.clone())).collect();
-            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &folded, wrap_indent(cx), &hints)));
+            let above = self.lens_places();
+            let beside = Beside { hints: &hints, above: &above };
+            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &folded, wrap_indent(cx), beside)));
         }
         cache.clone()
     }
@@ -417,7 +507,7 @@ mod tests {
     #[test]
     fn source_ranges_as_shown() {
         let source = Arc::new(Document::from_text("abcdefghij"));
-        let p = Projection::build(source, 7, &[(2..7, "...".into())], None, &[]);
+        let p = Projection::build(source, 7, &[(2..7, "...".into())], None, Beside::default());
         let shown = |r| p.shown_ranges(r).into_iter().map(|r| p.doc.text(r.start, r.end)).collect::<Vec<_>>();
         assert_eq!(p.doc.contents(), "ab⤦\n⤥...hij");
         assert_eq!(shown(0..10), ["ab", "hij"]);
@@ -428,14 +518,21 @@ mod tests {
 
     #[test]
     fn wrapped_rows_start_at_the_text() {
-        let wrapped = |text: &str, indent| Projection::build(Arc::new(Document::from_text(text)), 12, &[], indent, &[]).doc.contents();
+        let wrapped =
+            |text: &str, indent| Projection::build(Arc::new(Document::from_text(text)), 12, &[], indent, Beside::default()).doc.contents();
         assert_eq!(wrapped("  one two three four", Some(0)), "  one two ⤦\n  ⤥three ⤦\n  ⤥four");
         assert_eq!(wrapped("  one two three", Some(2)), "  one two ⤦\n    ⤥three");
         assert_eq!(wrapped("  one two three", None), "  one two ⤦\n⤥three");
         assert_eq!(wrapped("\tone three\n", Some(0)), "\tone ⤦\n    ⤥three\n");
         // What is no text takes room too, in the row of the character after it.
         let hints = [(6, 4)];
-        let hinted = Projection::build(Arc::new(Document::from_text("  one two three")), 12, &[], None, &hints);
+        let hinted = Projection::build(
+            Arc::new(Document::from_text("  one two three")),
+            12,
+            &[],
+            None,
+            Beside { hints: &hints, ..Beside::default() },
+        );
         assert_eq!(hinted.doc.contents(), "  one ⤦\n⤥two ⤦\n⤥three");
         // A line wrapped in its indentation has none to keep.
         assert_eq!(wrapped("            ab", Some(0)), "           ⤦\n⤥ ab");
@@ -444,27 +541,9 @@ mod tests {
     }
 
     #[test]
-    fn edits_wrap_their_lines_as_the_whole_text_would_be() {
-        let text = "one two three four five\r\n  six seven eight nine\n\n\tten eleven twelve\nlast one of these lines";
-        let length = text.chars().count();
-        for (start, end) in (0..length).flat_map(|start| [0, 1, 9, 40].map(|n| (start, (start + n).min(length)))) {
-            for new in ["", "x", " a longer piece of text", "\n", "b c\n  d e f g h i j k l m n\n"] {
-                let mut source = Document::from_text(text);
-                let before = Projection::build(Arc::new(source.clone()), 12, &[], Some(0), &[]);
-                source.replace(start, end, new);
-                let source = Arc::new(source);
-                let whole = Projection::build(source.clone(), 12, &[], Some(0), &[]);
-                let part = before.rewrapped(&source, start, end, new.chars().count(), Some(0), &[]);
-                assert_eq!(part.doc.contents(), whole.doc.contents(), "{start}..{end} {new:?}");
-                assert_eq!(part.wraps.0, whole.wraps.0, "{start}..{end} {new:?}");
-            }
-        }
-    }
-
-    #[test]
     fn wraps_keep_source_offsets() {
         let doc = Arc::new(Document::from_text("😀abc def ghi\r\nx"));
-        let p = Projection::build(doc.clone(), 7, &[], None, &[]);
+        let p = Projection::build(doc.clone(), 7, &[], None, Beside::default());
         assert_eq!(p.doc.line(0), "😀abc ⤦");
         assert_eq!(p.number(1), None);
         for i in 0..doc.len_chars() {
@@ -477,7 +556,7 @@ mod tests {
     }
     #[test]
     fn multiline_placeholder() {
-        let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &[(2..6, "...".into())], None, &[]);
+        let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &[(2..6, "...".into())], None, Beside::default());
         assert_eq!(p.doc.line(0), "😀a...!");
         assert_eq!(p.number(1), Some(2));
         assert_eq!(p.logical(Position { line: 0, column: 5 }), Position { line: 1, column: 2 });
@@ -486,29 +565,65 @@ mod tests {
     }
 
     #[test]
-    fn edits_beside_folds_show_as_the_whole_text_would() {
-        let text = "one {\n two\n} three (\n four\n)\nfive";
-        let folds: [(Range<usize>, SharedString); 2] = [(4..12, "{...}".into()), (19..28, "(..)".into())];
-        let before = Projection::build(Arc::new(Document::from_text(text)), 0, &folds, None, &[]);
+    fn edits_show_as_the_whole_text_would() {
+        let text = "one two three four five {\r\n  six seven\n} eight nine\n\n\tten (\n eleven\n) twelve\nlast one of these lines";
         let length = text.chars().count();
-        for (start, end) in (0..=length).flat_map(|start| [0, 1, 3].map(|n| (start, (start + n).min(length)))) {
-            if folds.iter().any(|(fold, _)| fold.end > start && fold.start < end) {
-                continue;
-            }
-            for new in ["", "x", "a\nb\n"] {
-                let mut source = Document::from_text(text);
-                source.replace(start, end, new);
-                let source = Arc::new(source);
-                let move_by = new.len() as isize - (end - start) as isize;
-                let moved = folds.clone().map(|(fold, text)| {
-                    let by = |at: usize| if fold.start >= end { at.strict_add_signed(move_by) } else { at };
-                    (by(fold.start)..by(fold.end), text)
-                });
-                let whole = Projection::build(source.clone(), 0, &moved, None, &[]);
-                let part = before.refolded(&source, start, end, new);
-                assert_eq!(part.doc.contents(), whole.doc.contents(), "{start}..{end} {new:?}");
-                assert_eq!(part.folds.0, whole.folds.0, "{start}..{end} {new:?}");
+        let place = |of: &str| text.replace("\r\n", "\n").find(of).unwrap();
+        let source = Document::from_text(text);
+        let length = length.min(source.len_chars());
+        let all: [(Range<usize>, SharedString); 2] =
+            [(place("{")..place("}") + 1, "{...}".into()), (place("(")..place(")") + 1, "(..)".into())];
+        let above = [0, place("two"), place("seven"), place("ten"), place("last one")];
+        for (width, folds, above) in [
+            (12, &all[..0], &above[..0]),
+            (0, &all[..], &above[..0]),
+            (0, &all[..0], &above[..]),
+            (0, &all[..], &above[..]),
+            (12, &all[..], &above[..]),
+        ] {
+            let before = Projection::build(Arc::new(source.clone()), width, folds, Some(0), Beside { hints: &[], above });
+            for (start, end) in (0..=length).flat_map(|start| [0, 1, 3, 9, 40].map(|n| (start, (start + n).min(length)))) {
+                if folds.iter().any(|(fold, _)| fold.end > start && fold.start < end) {
+                    continue;
+                }
+                for new in ["", "x", "\n", " a longer piece of text", "b c\n  d e f g h i j k l m n\n"] {
+                    let mut source = source.clone();
+                    source.replace(start, end, new);
+                    let source = Arc::new(source);
+                    let move_by = new.len() as isize - (end - start) as isize;
+                    let by = |at: usize, from: usize| if from >= end { at.strict_add_signed(move_by) } else { at };
+                    let folds: Vec<_> =
+                        folds.iter().map(|(fold, text)| (by(fold.start, fold.start)..by(fold.end, fold.start), text.clone())).collect();
+                    let above = above.iter().filter(|at| **at < start || **at >= end).map(|&at| by(at, at));
+                    let above: Vec<_> = above.collect();
+                    let beside = Beside { hints: &[], above: &above };
+                    let whole = Projection::build(source.clone(), width, &folds, Some(0), beside);
+                    let part = before.edited(&source, start, end, new, Some(0), beside);
+                    assert_eq!(part.doc.contents(), whole.doc.contents(), "{width} {start}..{end} {new:?}");
+                    assert_eq!(part.folds.0, whole.folds.0, "{width} {start}..{end} {new:?}");
+                    assert_eq!(part.wraps.0, whole.wraps.0, "{width} {start}..{end} {new:?}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn empty_rows_are_above_their_lines() {
+        let above = [0, 6, 8, 11];
+        let p = Projection::build(
+            Arc::new(Document::from_text("ab\ncd (\nx\ny)\nlast")),
+            0,
+            &[(6..12, "...".into())],
+            None,
+            Beside { hints: &[], above: &above },
+        );
+        assert_eq!(p.doc.contents(), "\nab\n\ncd ...\nlast");
+        assert_eq!((0..5).map(|row| p.number(row)).collect::<Vec<_>>(), [None, Some(0), None, Some(1), Some(4)]);
+        assert_eq!(p.visual(Position { line: 1, column: 0 }), Position { line: 3, column: 0 });
+        assert_eq!(p.logical(Position { line: 2, column: 0 }), Position { line: 1, column: 0 });
+        assert_eq!(above.map(|at| p.row_above(at)), [Some(0), Some(2), None, None]);
+        assert_eq!((p.next_row(1, true), p.next_row(3, true), p.next_row(1, false)), (None, Some(1), Some(3)));
+        assert_eq!((p.next_row(3, false), p.next_row(4, false)), (Some(4), None));
+        assert!(!p.wraps_at(Position { line: 1, column: 0 }) && p.wrap_signs(0..99).next().is_none());
     }
 }

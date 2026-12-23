@@ -3193,6 +3193,7 @@ dependencies = [
  "log",
  "lsp-types",
  "percent-encoding",
+ "regex",
  "ropey",
  "serde",
  "serde_json",

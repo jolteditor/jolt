@@ -300,6 +300,16 @@ impl Editor {
         let caret = self.shown_caret(projection.as_deref());
         let moved = |from: usize, by: i32| from.saturating_add_signed(by as isize);
         let line = moved(caret.line, down).min(document.line_count().saturating_sub(1));
+        let line = match projection.as_ref() {
+            Some(view) if view.is_empty_row(line) => {
+                if down < 0 {
+                    line.saturating_sub(1)
+                } else {
+                    line + 1
+                }
+            }
+            _ => line,
+        };
         let position = Position { line, column: moved(caret.column, across).min(document.line_len(line)) };
         let position = projection.as_ref().map_or(position, |view| view.logical(position));
         self.scroll_at_once();

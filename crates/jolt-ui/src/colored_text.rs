@@ -126,7 +126,13 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
         // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
         let underline = fragment.underline.then(|| {
             let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
-            let (offset, thickness) = metrics.underline(&theme.ui_font_family, theme.ui_font_size, fragment.weight);
+            let (offset, thickness) = FontMetrics::underline(
+                &theme.ui_font_family,
+                theme.ui_font_size,
+                fragment.weight,
+                metrics.descent as f32,
+                window.scale_factor(),
+            );
             let baseline = metrics.exact_ascent();
             div().absolute().left(px(x)).top(px(baseline + offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
