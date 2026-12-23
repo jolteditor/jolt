@@ -899,6 +899,14 @@ fn client_capabilities() -> ClientCapabilities {
                 resolve_support: Some(CodeActionCapabilityResolveSupport { properties: vec!["edit".into(), "command".into()] }),
                 honors_change_annotations: Some(false),
             }),
+            formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
+            range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
+            rename: Some(RenameClientCapabilities {
+                dynamic_registration: Some(false),
+                prepare_support: Some(true),
+                prepare_support_default_behavior: Some(PrepareSupportDefaultBehavior::IDENTIFIER),
+                honors_change_annotations: Some(false),
+            }),
             ..TextDocumentClientCapabilities::default()
         }),
         window: Some(WindowClientCapabilities { work_done_progress: Some(true), ..WindowClientCapabilities::default() }),

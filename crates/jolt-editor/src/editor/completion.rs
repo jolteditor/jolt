@@ -824,7 +824,7 @@ impl Editor {
         self.replace_typed(None, text, cx);
         self.show_parameters_automatically(window, cx);
         // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
-        if self.viewer || self.one_line {
+        if self.viewer || self.one_line || self.renaming.is_some() {
             return;
         }
         let caret = self.caret_offset();

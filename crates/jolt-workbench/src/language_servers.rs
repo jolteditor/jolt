@@ -220,6 +220,7 @@ impl LanguageServers {
                 path: file.clone(),
                 root: self.root.clone(),
             });
+            let refactoring = Rc::new(crate::refactoring::Refactorer { servers: cx.weak_entity(), path: file.clone() });
             let (this, leveled) = (cx.weak_entity(), file.clone());
             let level_handler: jolt_editor::LevelHandler =
                 Rc::new(move |level, cx| drop(this.update(cx, |this, cx| this.set_highlight_level(&leveled, level, cx))));
@@ -235,6 +236,7 @@ impl LanguageServers {
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));
                 editor.set_navigation_provider(Some(navigation));
+                editor.set_refactoring_provider(Some(refactoring));
             });
         }
         for path in closed_files.iter().chain(&fresh) {
@@ -248,6 +250,34 @@ impl LanguageServers {
     /// The servers a file is open in.
     pub(crate) fn clients_of(&self, path: &Path) -> impl Iterator<Item = &Client> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| &running.client)
+    }
+
+    /// Waits for an answer as a process that the user can see and cancel; none if cancelled.
+    pub(crate) fn wait_for<T: 'static>(
+        &self,
+        title: &str,
+        answer: impl Future<Output = T> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<T>> {
+        let (cancel, cancelled) = futures::channel::oneshot::channel::<()>();
+        let cancel = std::cell::Cell::new(Some(cancel));
+        let cancel: Rc<dyn Fn(&mut App)> = Rc::new(move |_| drop(cancel.take()));
+        let processes = self.processes.clone();
+        let status = Status { text: "".into(), details: "".into(), fraction: None };
+        let id = processes.update(cx, |processes, cx| processes.start(title.to_owned(), Some(cancel), status, cx));
+        cx.spawn(async move |_, cx| {
+            let answer = match futures::future::select(Box::pin(answer), cancelled).await {
+                futures::future::Either::Left((answer, _)) => Some(answer),
+                futures::future::Either::Right(_) => None,
+            };
+            processes.update(cx, |processes, cx| processes.finish(id, cx));
+            answer
+        })
+    }
+
+    /// The servers a file is open in, each with its run.
+    pub(crate) fn runs_of(&self, path: &Path) -> impl Iterator<Item = (usize, &Client)> {
+        self.running.iter().filter(move |running| running.open.contains(path)).map(|running| (running.run, &running.client))
     }
 
     fn level_key(&self, path: &Path) -> String {
@@ -443,7 +473,7 @@ impl LanguageServers {
     }
 
     /// Changes files as a server says, all of them or none (`applyWorkspaceEdit`).
-    fn make_changes(
+    pub(crate) fn make_changes(
         &self,
         run: usize,
         name: &str,

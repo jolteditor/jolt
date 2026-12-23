@@ -146,7 +146,7 @@ impl Editor {
 }
 
 /// Where an offset is after `edits`, moving as [`Editor::replace_text`] says.
-fn offset_after(offset: usize, edits: &[(Range<usize>, String)]) -> usize {
+pub(super) fn offset_after(offset: usize, edits: &[(Range<usize>, String)]) -> usize {
     let mut delta = 0;
     for (range, text) in edits {
         if range.start < offset && offset < range.end {

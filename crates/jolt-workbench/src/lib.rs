@@ -52,6 +52,7 @@ mod push_operation;
 mod rebase_dialog;
 mod rebase_process;
 mod ref_dialog;
+mod refactoring;
 mod remotes_dialog;
 mod rename_dialog;
 mod reset_dialog;

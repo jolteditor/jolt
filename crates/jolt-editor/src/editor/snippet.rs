@@ -222,8 +222,11 @@ impl Editor {
                 }
                 true
             }
+            // `EscapeHandler`: the selection goes first.
             "EditorEscape" => {
-                self.templates.pop();
+                if self.anchor.take().is_none() {
+                    self.templates.pop();
+                }
                 cx.notify();
                 true
             }
@@ -238,7 +241,8 @@ impl Editor {
     /// The places to outline: the current one's and the others' (`LIVE_TEMPLATE_ATTRIBUTES` and
     /// `LIVE_TEMPLATE_INACTIVE_SEGMENT`). The last place, where the caret ends, has none.
     pub(super) fn template_outlines(&self) -> Vec<(Range<usize>, &'static str)> {
-        let Some(template) = self.templates.last() else { return Vec::new() };
+        let renamed = self.renamed_place().map(|place| (place, "LIVE_TEMPLATE_ATTRIBUTES"));
+        let Some(template) = self.templates.last() else { return renamed.into_iter().collect() };
         let segments = template.stops[..template.stops.len() - 1].iter().enumerate();
         segments
             .map(|(index, stop)| {

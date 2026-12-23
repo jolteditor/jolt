@@ -294,6 +294,7 @@ pub(crate) fn editor_menu(
     can_fold: bool,
     selection: bool,
     column_mode: bool,
+    renames: bool,
     file: Option<&FileContext>,
     cx: &App,
 ) -> (Vec<MenuEntry>, std::collections::HashSet<gpui::SharedString>) {
@@ -322,6 +323,10 @@ pub(crate) fn editor_menu(
             "CopyAsRichText" => {
                 item.set_enabled(true);
                 selection && !jolt_editor::GeneralSettings::get(cx).rich_copy
+            }
+            "RenameElement" => {
+                item.set_enabled(renames);
+                true
             }
             _ => present_editor(item, selection, column_mode),
         }
@@ -361,7 +366,6 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
             item.unported = true;
         }
         "PasteMultiple" => item.set_enabled(true),
-        "RenameElement" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.set_enabled(true),
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => item.set_enabled(true),

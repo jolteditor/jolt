@@ -118,7 +118,7 @@ impl Editor {
             && EditorSettings::get(cx).intention_bulb
             && self.hint.is_none()
             && self.secondary.is_empty()
-            && self.templates.is_empty()
+            && !self.fills_in()
             && !self.light_bulb.escaped;
         if shows {
             self.hide_light_bulb_by_keys(owner, cx);

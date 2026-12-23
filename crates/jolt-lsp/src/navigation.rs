@@ -73,11 +73,15 @@ impl Target {
 
 /// The word around the offset, unless it touches none (`wordAt`).
 pub fn word_at(text: &Rope, offset: usize) -> Option<String> {
+    word_range(text, offset).map(|range| text.slice(range).to_string())
+}
+
+pub(crate) fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
     let is_part = |character: char| character.is_alphanumeric() || matches!(character, '_' | '$');
     let offset = offset.min(text.len_chars());
     let before = text.chars_at(offset).reversed().take_while(|character| is_part(*character)).count();
     let after = text.chars_at(offset).take_while(|character| is_part(*character)).count();
-    (before + after > 0).then(|| text.slice(offset - before..offset + after).to_string())
+    (before + after > 0).then(|| offset - before..offset + after)
 }
 
 /// What a place refers to.
@@ -255,7 +259,7 @@ impl Client {
         })
     }
 
-    fn place(&self, path: &Path, text: &Rope, offset: usize) -> Option<TextDocumentPositionParams> {
+    pub(crate) fn place(&self, path: &Path, text: &Rope, offset: usize) -> Option<TextDocumentPositionParams> {
         Some(TextDocumentPositionParams::new(TextDocumentIdentifier::new(path_to_uri(path).ok()?), to_position(text, offset)))
     }
 }

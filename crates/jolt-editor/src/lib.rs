@@ -41,6 +41,7 @@ pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandle
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};
 pub use editor::parameter_info::ParameterInfoProvider;
+pub use editor::renaming::{REFACTORINGS, RefactoringProvider};
 pub use editor::snippet::plain_text;
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
 pub use range_marker::{DocumentChange, apply_change};

@@ -164,6 +164,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
+        "ReformatCode" => item.enabled = editor.refactorings[0],
+        "RenameElement" => item.enabled = editor.refactorings[1],
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
         "CopyAsRichText" => item.visible = editor.selection && !editor.rich_copy,
@@ -239,6 +241,7 @@ mod tests {
             redo: true,
             multiple_lines: true,
             can_fill: false,
+            refactorings: [false; 2],
             comments: (true, false),
             in_search_field: false,
         };

@@ -16,6 +16,9 @@ const MOST_OCCURRENCES: usize = 50;
 /// `HighlighterLayer.ELEMENT_UNDER_CARET`.
 const LAYER: i32 = 5500;
 
+/// `HighlightManagerImpl.OCCURRENCE_LAYER`: below the selection.
+const OCCURRENCE_LAYER: i32 = 5999;
+
 /// Where something is used in the text, and whether it is written there.
 pub type Occurrence = (Range<usize>, bool);
 
@@ -68,6 +71,11 @@ fn attributes_key(written: bool) -> &'static str {
     if written { "WRITE_IDENTIFIER_UNDER_CARET_ATTRIBUTES" } else { "IDENTIFIER_UNDER_CARET_ATTRIBUTES" }
 }
 
+/// `InplaceRefactoring.variableHighlights`.
+fn renamed_key(typed_in: bool) -> &'static str {
+    if typed_in { "WRITE_SEARCH_RESULT_ATTRIBUTES" } else { "SEARCH_RESULT_ATTRIBUTES" }
+}
+
 impl Editor {
     pub fn set_occurrence_provider(&mut self, provider: Option<Rc<dyn OccurrenceProvider>>) {
         self.occurrences.provider = provider;
@@ -89,7 +97,7 @@ impl Editor {
         }
         let (start, end) = self.selected_chars();
         let off = !EditorSettings::get(cx).highlight_occurrences;
-        let busy = off || !self.templates.is_empty() || !self.secondary.is_empty() || self.search.is_some();
+        let busy = off || self.fills_in() || !self.secondary.is_empty() || self.search.is_some();
         // With the option off the selection plays no part.
         let selection = if off { self.caret_offset()..self.caret_offset() } else { start..end };
         let usages = CodeEditingSettings::get(cx).usages_at_caret;
@@ -205,7 +213,22 @@ impl Editor {
                 attributes: theme.scheme_attributes(attributes_key(written))?.clone(),
             })
         };
-        self.occurrences.all().filter_map(paint).collect()
+        let renamed = self.renamed_places().filter_map(|(range, typed_in)| {
+            Some(diagnostics::PaintedDiagnostic {
+                span: span((self.position_of(range.start), self.position_of(range.end))),
+                after_end_of_line: false,
+                attributes: theme.scheme_attributes(renamed_key(typed_in))?.clone(),
+            })
+        });
+        // `TemplateState.getSegmentHighlighter`, at `HighlighterLayer.ELEMENT_UNDER_CARET - 1`.
+        let background = Some(theme.editor_scheme().default_background());
+        let boxes = self.template_outlines().into_iter().map(|(range, _)| diagnostics::PaintedDiagnostic {
+            span: span((self.position_of(range.start), self.position_of(range.end))),
+            after_end_of_line: false,
+            attributes: jolt_theme::TextAttributes { background, ..Default::default() },
+        });
+        let shown = self.occurrences.all().filter(|_| self.renaming.is_none());
+        renamed.chain(shown.filter_map(paint)).chain(boxes).collect()
     }
 
     /// `getLineTextErrorStripeTooltip`, for the usages only. The blanks it puts around the text don't show in HTML.
@@ -228,7 +251,13 @@ impl Editor {
             let tooltip = (index < used).then(|| self.line_tooltip(range.start));
             Some((range.clone(), color(written)?, LAYER, tooltip))
         };
-        self.occurrences.all().enumerate().filter_map(mark).collect()
+        let shown = self.occurrences.all().filter(|_| self.renaming.is_none());
+        let mut marks: Vec<_> = shown.enumerate().filter_map(mark).collect();
+        marks.extend(self.renamed_places().filter_map(|(range, typed_in)| {
+            let color = cx.theme().scheme_attributes(renamed_key(typed_in))?.error_stripe?;
+            Some((range.clone(), hsla(color), OCCURRENCE_LAYER, Some(self.line_tooltip(range.start))))
+        }));
+        marks
     }
 
     /// The occurrences highlighted now, for the debug port.

@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
 | Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
 | Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
@@ -152,7 +152,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Paths, Copy as Plain or Rich Text without an editor, Extract/Introduce) and keeps texts `update` would change
     (Enter Presentation Mode, Zoom IDE's scale).
   - About 116 of 494 main menu items can be enabled (none in Help, Run, Refactor, Tools).
-  - Some actions that work by shortcut show disabled in the menu (Rename, Annotate).
+  - Some actions that work by shortcut show disabled in the menu (Rename of a file, Annotate).
   - No menu button on Linux and Windows.
   - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
   - The Keymap page's gaps are under [Keymap page](#keymap-page).
@@ -1332,8 +1332,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | [Parameter info](#parameter-info) | What the call at the caret takes, by ⌘P and after `(` | Partial | From language servers |
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
-| Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
-| Reformat Code | Formatting a file or selection | Todo | LSP formatting |
+| [Refactorings](#rename-and-reformat-code) | Rename, extract and others | Partial | Rename by language servers; what else they offer is in ⌥⏎ |
+| [Reformat Code](#rename-and-reformat-code) | Formatting a file or selection | Partial | By language servers |
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
@@ -1352,7 +1352,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Backspace, ← and → narrow and widen. A click selects, a double click inserts. Once an item is chosen by
     hand, `.`, `,`, `;`, `(` and the like insert it too.
   - What comes with an item: imports elsewhere in the file, in the same undo step; the server's command.
-  - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape ends it.
+  - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape first drops the selection, then ends it.
   - At every caret where the same text is typed.
   - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
   - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
@@ -1478,6 +1478,40 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Not checked:** the bulb with folded or wrapped lines and while scrolling; the preview cut at the
   screen's edges and to the list's left, wrapped lines in it (the screen was asleep); the list in light
   against the reference, a fix too long for the popup, a list near the screen's bottom, a server's command, Windows and Linux.
+
+#### Rename and Reformat Code
+
+`refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
+`LspRenameHandler`, `InplaceRefactoring`, `TemplateState` and `LspFormattingService`.
+
+- **Works:**
+  - Rename (⇧F6, the Refactor menu and the editor's menu): the new name is typed over the old one, in a box.
+    The name's other places in the file are tinted and follow what is typed.
+  - Enter and Tab rename, in all files that use the name, as one step to undo. Escape first drops the
+    selection, then puts the old name back; Undo does that at once.
+  - An edit elsewhere ends it and leaves what was typed, as one step to undo.
+  - What the server says against a name or place shows in a hint above the caret.
+  - Reformat Code (⌥⌘L, the Code menu): the whole file, with the file's own indent size, as one step to undo.
+  - Both are disabled where no server can do them, and with several carets. A slow answer shows as a process
+    that can be cancelled.
+- **Missing:**
+  - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
+  - Renaming files along with what is in them, and telling servers of files renamed in the Project view.
+  - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on save, on paste, and folders.
+  - Optimize Imports: rust-analyzer doesn't offer it.
+  - Extract, inline, move and Change Signature from the Refactor menu, and Refactor This.
+- **Differs:**
+  - The name's other places follow the typing, as IntelliJ does for Java. For language servers it changes
+    only the one typed in. If the server is slow to tell them (over .5 s), Jolt does that too.
+  - Asking the server doesn't block the window as IntelliJ's modal progress does: typing before the box
+    shows goes into the text, and no name is asked for.
+  - With a selection that the server can't reformat, a hint says so. In IntelliJ nothing happens.
+- **Checked:**
+  - The box and the tints pixel by pixel against IntelliJ's rename of a Java variable, before and after
+    typing: they differ only in text smoothing.
+  - With rust-analyzer: in one file and across two, undo, Escape, an edit elsewhere, a bad name, an empty
+    name, a keyword; 2,000 uses of a name; the file open in two editors side by side.
+- **Not checked:** dark themes, a name on a wrapped or folded line.
 
 #### Errors in the editor
 
@@ -1787,8 +1821,8 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server, except completion, documentation, quick fixes, going to a
-    declaration and finding usages: renaming, formatting and so on.
+  - Asking a server for semantic tokens, symbols of the file and the project, call and type hierarchies,
+    inlay hints, code lenses, folding, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the

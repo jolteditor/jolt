@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use jolt_lsp::{Client, Event, ServerCommand, ServerConfig, State};
+use jolt_lsp::{Client, Event, FileChange, ServerCommand, ServerConfig, State};
 use ropey::Rope;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -65,6 +65,19 @@ fn errors_come_and_go() {
     let mut found = futures::executor::block_on(client.occurrences(&path, name).unwrap());
     found.sort_by_key(|(range, _)| range.start);
     assert_eq!(found, [(name..name + 4, false), (range.clone(), false)]);
+
+    let (range_to_rename, placeholder) = futures::executor::block_on(client.prepare_rename(&path, name).unwrap()).unwrap().unwrap();
+    assert_eq!((range_to_rename, placeholder), (name..name + 4, None));
+    let renamed = futures::executor::block_on(client.rename(&path, name, "title".into()).unwrap()).unwrap();
+    println!("{renamed:?}");
+    let [FileChange::Edit { path: of, edits, .. }] = &renamed[..] else { panic!("one file's edits") };
+    assert_eq!((of, edits.len()), (&path, 2));
+    let refused = futures::executor::block_on(client.rename(&path, name, "1 2".into()).unwrap());
+    println!("{:?}", refused.map_err(jolt_lsp::message).unwrap_err());
+    let formatted = futures::executor::block_on(client.format(&path, None, (4, false)).unwrap()).unwrap();
+    println!("{formatted:?}");
+    assert!(!formatted.is_empty());
+    assert!(client.format(&path, Some(0..5), (4, false)).is_none());
 
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");

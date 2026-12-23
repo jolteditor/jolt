@@ -867,6 +867,7 @@ impl EditorArea {
                                             ed.can_fold_selection(),
                                             ed.has_selection(),
                                             ed.column_mode(),
+                                            ed.can_refactor("RenameElement", cx),
                                             file.as_ref(),
                                             cx,
                                         );

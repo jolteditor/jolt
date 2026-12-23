@@ -54,6 +54,7 @@ mod on_save;
 pub(crate) mod parameter_info;
 mod paste_text;
 mod projection;
+pub(crate) mod renaming;
 mod scrolling;
 mod smart_typing;
 pub(crate) mod snippet;
@@ -215,6 +216,8 @@ pub const ACTIONS: &[&str] = &[
     "GotoDeclarationOnly",
     "GotoTypeDeclaration",
     "GotoImplementation",
+    "ReformatCode",
+    "RenameElement",
     "FindUsages",
     "ShowUsages",
     "CodeCompletion",
@@ -303,6 +306,8 @@ pub struct EditMenuState {
     pub can_fill: bool,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
+    /// Whether something can reformat the file, and rename things in it.
+    pub refactorings: [bool; 2],
     pub in_search_field: bool,
 }
 
@@ -413,6 +418,8 @@ pub struct Editor {
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
     navigation: navigation::Navigation,
+    refactoring: Option<Rc<dyn renaming::RefactoringProvider>>,
+    renaming: Option<renaming::Renaming>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -1177,6 +1184,8 @@ impl Editor {
             braces: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
+            refactoring: None,
+            renaming: None,
             action_provider: None,
             focus_handle,
             scroll: Point::default(),
@@ -1264,6 +1273,7 @@ impl Editor {
     pub fn sync_document(&mut self, source: &gpui::Entity<Self>, cx: &mut Context<Self>) {
         let source = source.read(cx);
         let view = self.viewport();
+        self.renaming = None;
         self.document = source.document.clone();
         self.diagnostics = source.diagnostics.clone();
         self.undo.clone_from(&source.undo);
@@ -2245,6 +2255,7 @@ impl Editor {
             can_fill: self.document.syntax().is_none(),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
+            refactorings: renaming::REFACTORINGS.map(|action| self.can_refactor(action, cx)),
         })
     }
 
@@ -2683,6 +2694,7 @@ impl Editor {
         if self.viewer && !self.programmatic {
             return;
         }
+        self.leave_renaming(start, end, cx);
         let removed = self.document.text(start, end);
         if removed == inserted
             && let Some((caret, anchor)) = after
@@ -2727,6 +2739,7 @@ impl Editor {
             _ => self.undo.push(edit),
         }
         self.redo.clear();
+        self.repeat_name(cx);
     }
 
     /// Inserts typed text in place of the range or the selection, at every caret.
@@ -2794,6 +2807,7 @@ impl Editor {
         self.expanded_from = None;
         self.close_link(cx);
         self.templates_changed(start, end, change.inserted);
+        self.renaming_changed(start, end, change.inserted);
         self.parameters.text_changed = true;
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {
@@ -2904,7 +2918,10 @@ impl Editor {
             }
             completion::Handled::No => {
                 // `EscapeHandler` of a template, then of the hints.
-                if !self.template_action(&action.id, cx) && !(action.id == "EditorEscape" && self.hide_parameters(cx)) {
+                if !self.renaming_action(&action.id, window, cx)
+                    && !self.template_action(&action.id, cx)
+                    && !(action.id == "EditorEscape" && self.hide_parameters(cx))
+                {
                     self.perform_action(action, window, cx);
                 }
             }
@@ -2996,6 +3013,12 @@ impl Editor {
                 self.go(action, window, cx);
             }
             return;
+        }
+        if let Some(action) = renaming::REFACTORINGS.into_iter().find(|action| *action == id) {
+            if self.embedded.is_some() || self.one_line {
+                return cx.propagate();
+            }
+            return self.refactor(action, window, cx);
         }
         if self.embedded.is_none() && self.view_action(base, cx) {
             return;
@@ -4323,8 +4346,10 @@ impl Frame {
             let current = self.current_match.as_ref().map(|current| (std::slice::from_ref(current), self.colors.current_match_frame, 1.));
             // `EditorLivePreviewPresentation.selectionAttributes`.
             let selected = (&self.selected_matches[..], self.colors.selected_match_frame, 1.);
-            let templates = self.templates.iter().map(|(range, color)| (&range[..], *color, 0.));
-            for (ranges, color, radius) in frames.into_iter().chain([selected]).chain(current).chain(templates) {
+            let frames = frames.into_iter().chain([selected]).chain(current).map(|frame| (frame, 0.));
+            // `EffectType.SLIGHTLY_WIDER_BOX`, which `TemplateState.getSegmentHighlighter` makes of them.
+            let templates = self.templates.iter().map(|(range, color)| ((&range[..], *color, 0.), 1.));
+            for ((ranges, color, radius), margin) in frames.chain(templates) {
                 for &(start, mut end) in ranges {
                     // A whole line with its line break is outlined as the line alone.
                     if end == (Position { line: start.line + 1, column: 0 }) && start.column == 0 {
@@ -4343,6 +4368,10 @@ impl Frame {
                             let left = if row.left > text_start { row.left - 1. } else { row.left };
                             (row.left, row.right) = (left, left + 2.);
                         }
+                        if row.left - margin >= text_start {
+                            row.left -= margin;
+                        }
+                        row.right += margin;
                         // `EditorLivePreviewPresentation.emptyRangeAttributes`: framed in the results' background.
                         let color = self.colors.search_result.filter(|_| empty && radius == 0.).unwrap_or(color);
                         paint_frame(row, radius, color, window);
