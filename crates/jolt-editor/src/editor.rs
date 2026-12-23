@@ -166,6 +166,7 @@ pub const ACTIONS: &[&str] = &[
     "MoveElementLeft",
     "MoveElementRight",
     "EditorCompleteStatement",
+    "AutoIndentLines",
     "EditorMatchBrace",
     "EditorCodeBlockStart",
     "EditorCodeBlockEnd",
@@ -227,6 +228,7 @@ pub const ACTIONS: &[&str] = &[
     "EditorDeleteLine",
     "EditorToggleUseSoftWraps",
     "CollapseSelection",
+    "CollapseBlock",
     "ExpandRegion",
     "CollapseRegion",
     "ExpandRegionRecursively",
@@ -349,6 +351,9 @@ pub struct EditMenuState {
     pub can_fill: bool,
     /// Whether there is an element to move among others.
     pub can_move_element: bool,
+    /// Whether lines can be indented by what they are in, and blocks of code folded.
+    pub can_auto_indent: bool,
+    pub can_fold_blocks: bool,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
     pub refactorings: renaming::Refactorings,
@@ -2370,6 +2375,8 @@ impl Editor {
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
             can_fill: self.document.syntax().is_none(),
+            can_auto_indent: crate::auto_indent::is_supported(&self.document),
+            can_fold_blocks: self.can_fold_blocks(),
             can_move_element: crate::statement_moving::has_elements(&self.document, self.caret, self.selection()),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
@@ -3266,6 +3273,9 @@ impl Editor {
         }
         if base == "EditorIndentSelection" {
             return;
+        }
+        if base == "AutoIndentLines" {
+            return self.auto_indent(cx);
         }
         if base == "EditorCompleteStatement" {
             return self.complete_statement(window, cx);

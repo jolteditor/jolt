@@ -643,6 +643,20 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The number of arguments a method takes isn't known, so missing `)` go to the end.
 - **Missing:** the next `@param` in a doc comment, Python's reST docstrings, Ruby, shell, CSS and the other languages.
 
+#### Auto-Indent Lines
+
+- **Works:** ⌃⌥I gives the selected lines, or the caret's, the indentation of what they are in, by the syntax tree (`jolt-syntax`)
+  and in the file's own style. The caret goes on to the next line. All languages with colors but YAML and Markdown.
+- **Checked:** against the reference in Java: 41 cases, the same text and caret. Files with all their indentation taken away
+  and given back: 11 of 6,927 lines differ in Rust, 4 of 15,443 in Go, 28 of 2,744 in Java, 55 of 4,481 in TypeScript, 47 of 2,769 in
+  TSX, 6 of 6,022 in CSS, 73 of 1,962 in shell. C and C++ differ more (408 of 5,339 and 716 of 3,041), as the samples mix styles.
+- **Differs:**
+  - Python: only lines in brackets change, as the rest says by its indentation what it belongs to. IntelliJ leaves those too
+    when nothing is selected.
+  - Text in `<pre>` and lines of strings stay as they are.
+  - rustfmt's and gofmt's ways in Rust and Go.
+- **Missing:** code style options, `.editorconfig`, languages within others (scripts in HTML), several carets (one is left).
+
 #### Indentation and saving
 
 - **Works:**
@@ -849,7 +863,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Regions named by comments (`region`, `<editor-fold>`), also in files with a server.
   - Arrows in the gutter, fading in while the mouse is over it. A click folds or unfolds, with Option (Alt) also what is inside.
   - Folding inside folding, and all the actions: Expand and Collapse, Recursively, All (in two steps), To Level 1 to 5, Documentation
-    Comments, Fold Selection, and the toggle.
+    Comments, Fold Selection, and the toggle. Fold Code Block folds the block around the caret, and the next one out if
+    pressed again, in all languages with braces (Java only in IntelliJ).
   - What is folded shows as the server's text or `...`; a click unfolds it, and hovering it shows its lines.
   - Imports, file headers and some of Markdown and HTML are folded in a newly opened file. Settings | Editor | General |
     Code Folding says what, and has the arrows' options.
@@ -857,7 +872,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Each side of a split folds on its own. Sticky lines work with folds.
 - **Missing:**
   - Remembering what is folded when a file is opened again.
-  - Fold Code Block (disabled).
   - Java's one-line methods, closures, generic parameters and I18n strings; Markdown's table of contents and `<details>`;
     HTML entities by name other than the basic ones. The Java and JSON groups on the settings page.
   - The hint with a region's first lines at its bottom arrow.
@@ -871,6 +885,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - 120,000 regions in a 2.5 MB JSON file: no delay when moving and typing.
   - 1,000 random runs of the actions and caret moves against the reference: 1 differs, by the column kept when moving up
     from a placeholder. Left and Right were left out.
+  - Fold Code Block from 78 places in Java, three times each: the same regions and caret as the reference.
   - Arrows, placeholders, the hover popup and the settings page against the reference, light. Only text smoothing differs.
   - Rust, Go and Python servers, typing beside folds, undo, split, wrapped lines, dark drawing.
 - **Not checked:** dark against the reference; several carets in folded text; folding in very large files with wrapped lines.

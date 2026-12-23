@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use super::carets::Change;
 use super::*;
+use crate::auto_indent;
 use crate::comments;
 use crate::settings::SmartKeysSettings;
 use crate::smart_keys::{Code, Edit as SmartEdit};
@@ -89,6 +90,7 @@ impl Editor {
                         "MoveElementLeft",
                         "MoveElementRight",
                         "EditorCompleteStatement",
+                        "AutoIndentLines",
                     ];
                     match MORE.get(key as usize - 0xe000) {
                         Some(id) => id,
@@ -248,6 +250,53 @@ impl Editor {
         }
         if SmartKeysSettings::get(cx).tab_exits {
             self.tab_outs.extend(closed);
+        }
+    }
+
+    /// `AutoIndentLinesHandler`: the selected lines, or the caret's, which goes on to the next then.
+    pub(super) fn auto_indent(&mut self, cx: &mut Context<Self>) {
+        if self.viewer || self.one_line || self.embedded.is_some() || !auto_indent::is_supported(&self.document) {
+            return;
+        }
+        self.document.parse(Some(highlighting::PARSE_BUDGET));
+        self.secondary.clear();
+        let selected = {
+            let (start, end) = self.selected_chars();
+            start..end
+        };
+        let lines = if selected.is_empty() {
+            self.caret.line..self.caret.line + 1
+        } else {
+            self.position_of(selected.start).line..self.position_of(selected.end - 1).line + 1
+        };
+        let edits = auto_indent::indented(&self.document, (lines, selected.is_empty()), SmartKeysSettings::get(cx));
+        let caret = self.caret;
+        if let Some((whole, text)) = crate::line_actions::merged(&self.document, &edits) {
+            let mut after = (*self.document).clone();
+            after.replace(whole.start, whole.end, &text);
+            // What is selected stays so, and a caret stays with its text.
+            let moved = |at: Position| {
+                let offset = self.char_index(at);
+                let mut shift = 0_isize;
+                for (range, text) in &edits {
+                    let length = text.chars().count();
+                    if range.end <= offset {
+                        shift += length as isize - range.len() as isize;
+                    } else if range.start < offset {
+                        shift -= (offset - range.start).saturating_sub(length) as isize;
+                    }
+                }
+                let (line, column) = after.position_of(offset.saturating_add_signed(shift));
+                Position { line, column }
+            };
+            let anchor = self.anchor.map(moved);
+            let caret = moved(self.caret);
+            self.replace_and_place(whole, text, vec![(anchor.unwrap_or(caret), caret)], false, cx);
+        }
+        if selected.is_empty() && caret.line + 1 < self.document.line_count() {
+            let line = caret.line + 1;
+            self.anchor = None;
+            self.move_caret(Position { line, column: caret.column.min(self.document.line_len(line)) }, cx);
         }
     }
 

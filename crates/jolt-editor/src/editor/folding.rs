@@ -15,6 +15,7 @@
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseExpandDocCommentsHandler.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/FoldingUtil.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/actions/BaseFoldingHandler.java, and the actions beside it
+// - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseBlockHandlerImpl.java
 
 //! The parts of the text that can be folded: which there are, folding them, and their arrows in the gutter.
 
@@ -49,6 +50,7 @@ const HIDING: Duration = Duration::from_millis(150);
 /// The actions that fold and unfold.
 pub const ACTIONS: &[&str] = &[
     "CollapseSelection",
+    "CollapseBlock",
     "ExpandRegion",
     "CollapseRegion",
     "ExpandRegionRecursively",
@@ -290,6 +292,37 @@ impl Folds {
         self.0.push(Region { range, collapsed: true, placeholder: PLACEHOLDER.into(), by_default: None });
         self.0.sort_by_key(|region| (region.range.start, region.range.end));
         true
+    }
+
+    /// Collapses the first of some blocks that isn't yet; one made by hand for a block in it goes. Gives what is collapsed then.
+    fn collapse_block(&mut self, blocks: impl Iterator<Item = Range<usize>>) -> Option<Range<usize>> {
+        let (mut last, mut by_hand) = (None, None);
+        for block in blocks {
+            if let Some(known) = self.0.iter_mut().find(|region| region.range == block) {
+                if !known.collapsed {
+                    known.collapsed = true;
+                    return Some(block);
+                }
+                if known.by_default.is_none() {
+                    by_hand = Some(block.clone());
+                }
+                last = Some(block);
+                continue;
+            }
+            if !self.add(block.clone()) {
+                break;
+            }
+            for region in &mut self.0 {
+                if region.range == block {
+                    region.placeholder = "{...}".into();
+                }
+            }
+            self.0.retain(|region| by_hand.as_ref() != Some(&region.range));
+            return Some(block);
+        }
+        // With none left the last one made by hand unfolds.
+        self.0.retain(|region| by_hand.as_ref() != Some(&region.range));
+        last
     }
 
     /// Takes the regions `found`, with whether each is collapsed by default, for those found before. The same regions, and those
@@ -683,6 +716,10 @@ impl Editor {
             self.collapse_selection(window, cx);
             return true;
         }
+        if id == "CollapseBlock" {
+            self.collapse_block(cx);
+            return true;
+        }
         let offset = self.caret_offset();
         let line = self.line_chars(self.caret.line);
         let carets: Vec<_> = self.carets().into_iter().map(|(_, caret)| (self.char_index(caret), self.line_chars(caret.line))).collect();
@@ -731,6 +768,27 @@ impl Editor {
         };
         self.change_folds(true, change, cx);
         true
+    }
+
+    /// Whether its language has blocks of code to fold.
+    pub fn can_fold_blocks(&self) -> bool {
+        self.document.syntax().is_some_and(|syntax| {
+            !matches!(syntax.language().name, "python" | "yaml" | "json" | "toml" | "html" | "markdown" | "markdown_inline" | "ruby")
+        })
+    }
+
+    /// `CollapseBlockHandlerImpl`: the innermost block of code around the caret that isn't folded.
+    fn collapse_block(&mut self, cx: &mut Context<Self>) {
+        self.document.parse(Some(super::highlighting::PARSE_BUDGET));
+        let Some(syntax) = self.document.syntax() else { return };
+        let rope = self.document.rope();
+        let blocks = syntax.code_blocks(rope, rope.char_to_byte(self.caret_offset()));
+        let blocks = blocks.into_iter().map(|block| rope.byte_to_char(block.start)..rope.byte_to_char(block.end));
+        let mut folds = self.layout.folds.clone();
+        let Some(range) = folds.collapse_block(blocks) else { return };
+        self.anchor = None;
+        self.caret = self.position_of(range.end);
+        self.change_folds(true, |now| *now = folds, cx);
     }
 
     /// `CollapseSelectionHandler`.

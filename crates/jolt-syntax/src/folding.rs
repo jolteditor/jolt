@@ -745,6 +745,22 @@ impl<'a> Finder<'a> {
 }
 
 impl Syntax {
+    /// The blocks of code around a byte or ending there, from the innermost out, for Fold Code Block (`JavaCollapseBlockHandler`).
+    pub fn code_blocks(&self, rope: &Rope, at: usize) -> Vec<Range<usize>> {
+        let Some(tree) = self.tree() else { return Vec::new() };
+        // The end of the one before it first.
+        let ends = at > 0 && rope.get_byte(at - 1) == Some(b'}');
+        let from = if ends { at - 1 } else { at };
+        let leaf = tree.root_node().descendant_for_byte_range(from, from + 1);
+        let is_code = |node: &Node| {
+            let kind = node.kind();
+            let names = ["block", "compound_statement", "constructor_body", "switch_body"];
+            names.iter().any(|name| kind.contains(name)) && brackets(*node).is_some_and(|(open, _)| open.kind() == "{")
+        };
+        let around = std::iter::successors(leaf, |node| node.parent()).filter(is_code).map(|node| node.byte_range());
+        around.filter(|range| range.start <= at && at <= range.end).collect()
+    }
+
     /// What can be folded, in any order; two parts can overlap. None until the text is parsed. For a background thread.
     pub fn folds(&self, rope: &Rope) -> Vec<Fold> {
         let text = rope.to_string();

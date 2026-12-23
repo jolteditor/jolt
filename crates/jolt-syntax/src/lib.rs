@@ -4,6 +4,7 @@
 
 mod elements;
 mod folding;
+mod indents;
 mod keys;
 mod language;
 mod moving;
@@ -20,6 +21,7 @@ use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, Str
 
 pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
+pub use indents::LineIndent;
 pub use keys::{Keys, is_comment, is_more_telling, is_string};
 pub use language::Language;
 pub use moving::{Between, Indent, Moved, Movement, element_movement};

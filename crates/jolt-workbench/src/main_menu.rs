@@ -185,6 +185,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "UnselectPreviousOccurrence" => {}
         "EditorToggleUseSoftWraps" => item.checked = editor.soft_wraps,
         "CollapseSelection" => item.enabled = editor.can_fold,
+        "CollapseBlock" => item.enabled = editor.can_fold_blocks,
+        "AutoIndentLines" => item.enabled = editor.can_auto_indent,
         id if jolt_editor::FOLDING_ACTIONS.contains(&id) => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
@@ -306,6 +308,8 @@ mod tests {
             multiple_lines: true,
             can_fill: false,
             can_move_element: true,
+            can_auto_indent: true,
+            can_fold_blocks: true,
             refactorings: Default::default(),
             structure: false,
             hierarchies: (false, false),
