@@ -14,6 +14,7 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
+use jolt_editor::feature_usage::{FeatureUsage, Statistics};
 use jolt_editor::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
     StripSpaces,
@@ -241,6 +242,7 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Array(ids)) = options.get("doNotAsk") {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
+    load_feature_usage(cx);
     remember_font_size_to_reset(cx);
     cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
 }
@@ -455,6 +457,40 @@ impl ProjectProperties {
 
 /// The application's properties (`PropertiesComponent.getInstance()`), shared by all projects.
 pub struct AppProperties;
+
+/// `FeatureUsageTrackerImpl`'s state.
+const FEATURE_USAGE: &str = "features.usage.statistics";
+
+fn load_feature_usage(cx: &mut App) {
+    let saved = AppProperties::get(FEATURE_USAGE).unwrap_or_default();
+    let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let features = saved.get("features").and_then(Value::as_object).into_iter().flatten().map(|(id, feature)| {
+        let statistics = Statistics {
+            count: number(feature, "count") as u32,
+            shown_count: number(feature, "shown-count") as u32,
+            last_shown: number(feature, "last-shown"),
+            last_used: number(feature, "last-used"),
+        };
+        (id.clone(), statistics)
+    });
+    let usage = FeatureUsage { first_run: number(&saved, "first-run"), features: features.collect() };
+    cx.set_global(usage);
+    cx.observe_global::<FeatureUsage>(|cx| {
+        let usage = cx.global::<FeatureUsage>();
+        let features = usage.features.iter().map(|(id, feature)| {
+            let statistics = json!({
+                "count": feature.count,
+                "shown-count": feature.shown_count,
+                "last-shown": feature.last_shown,
+                "last-used": feature.last_used,
+            });
+            (id.clone(), statistics)
+        });
+        let features: Map<String, Value> = features.collect();
+        AppProperties::set(FEATURE_USAGE, json!({ "first-run": usage.first_run, "features": features }));
+    })
+    .detach();
+}
 
 /// `resetFontSizeAppInitListener`: keeps the font's size as the one to reset to when the scheme is another than before.
 fn remember_font_size_to_reset(cx: &mut App) {

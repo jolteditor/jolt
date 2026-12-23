@@ -55,6 +55,9 @@ const DOCUMENTATION_MIN_HEIGHT: f32 = 300.;
 /// `PositionAdjuster.DEFAULT_GAP`.
 const POPUP_GAP: f32 = 5.;
 
+/// `Advertiser.Item` ends with these.
+const TIP_END: &str = "  ";
+
 /// `CodeInsightBundle`'s and `ActionsBundle`'s texts.
 const NEXT_TIP: &str = "Next Tip";
 const SORT_BY_NAME: &str = "Sort by Name";
@@ -122,6 +125,8 @@ pub struct LookupContents {
     pub limits: LookupLimits,
     /// These are other texts for a place of a template (`InteractiveTemplateStateProcessor.runLookup`), not suggestions.
     pub is_choice: bool,
+    /// What the bottom line says besides which keys choose.
+    pub tips: Rc<Vec<SharedString>>,
 }
 
 /// The line that the list is for: where the text that is being completed starts, at the line's bottom,
@@ -410,7 +415,9 @@ struct LookupView {
     scrollbar: Entity<Scrollbar>,
     range: Rc<Cell<ScrollRange>>,
     spinner: Entity<SpinningIcon>,
-    advertisement: SharedString,
+    /// The bottom line's texts (`Advertiser.myTexts`), and which of them shows.
+    advertisements: Vec<SharedString>,
+    advertisement: usize,
     menu: Option<(Entity<ListPopup>, PopupWindow)>,
     on_event: OnLookupEvent,
     /// Makes the window follow the size.
@@ -477,13 +484,18 @@ impl Lookup {
             above: Cell::new(false),
         });
         let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).unwrap_or_default();
-        // `completion.ad.press.0.to.insert.1.to.replace`; `Advertiser.Item` ends with two spaces.
+        // `completion.ad.press.0.to.insert.1.to.replace`.
         let keys = (shortcut("EditorChooseLookupItem", cx), shortcut("EditorChooseLookupItemReplace", cx));
         let advertisement = match contents.is_choice {
             // `popup.advertisement.press.or.to.replace`.
-            true => format!("Press {} or {} to replace  ", keys.0, keys.1),
-            false => format!("Press {} to insert, {} to replace  ", keys.0, keys.1),
+            true => format!("Press {} or {} to replace", keys.0, keys.1),
+            false => format!("Press {} to insert, {} to replace", keys.0, keys.1),
         };
+        let tips = contents.tips.iter().map(|tip| format!("{tip}{TIP_END}").into());
+        let advertisements: Vec<SharedString> = std::iter::once(format!("{advertisement}{TIP_END}").into()).chain(tips).collect();
+        // `Advertiser.showRandomText`.
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.subsec_micros());
+        let advertisement = time as usize % advertisements.len();
         let host: Rc<RefCell<Option<Rc<PopupHost>>>> = Rc::default();
         let view = cx.new(|cx: &mut Context<LookupView>| {
             let scroll = UniformListScrollHandle::new();
@@ -520,7 +532,8 @@ impl Lookup {
                 scrollbar,
                 range,
                 spinner: cx.new(|_| SpinningIcon::default()),
-                advertisement: advertisement.into(),
+                advertisements,
+                advertisement,
                 menu: None,
                 on_event,
                 on_wider,
@@ -542,6 +555,10 @@ impl Lookup {
         let bounds = self.view.read(cx).bounds(&self.place, cx);
         self.host.place(bounds, cx);
         self.place_documentation(cx);
+    }
+
+    pub fn tips(&self, cx: &App) -> Rc<Vec<SharedString>> {
+        self.view.read(cx).contents.tips.clone()
     }
 
     /// Selects an item.
@@ -692,12 +709,13 @@ impl LookupView {
         self.contents.items.len().min(self.contents.limits.rows)
     }
 
-    /// `LookupBottomLayout.preferredLayoutSize`: the text, the hidden "Next Tip", the light bulb's
+    /// `LookupBottomLayout.preferredLayoutSize`: the longest text, "Next Tip" (also when hidden), the light bulb's
     /// button and the menu's.
     fn preferred_panel_width(&self, window: &Window) -> f32 {
         let (font, size, insets) = (&self.style.advertiser_font, self.style.advertiser_font_size, &self.style.advertiser);
         let width = |text: &str| f32::from(crate::text_metrics::java_string_width(text, font, size, window));
-        width(&self.advertisement) + width(NEXT_TIP) + 2. * BUTTON + insets.left + insets.right
+        let texts = self.advertisements.iter().map(|text| width(text)).fold(0., f32::max);
+        texts + width(NEXT_TIP) + 2. * BUTTON + insets.left + insets.right
     }
 
     fn bounds(&self, place: &Place, cx: &App) -> Bounds<Pixels> {
@@ -870,7 +888,7 @@ impl LookupView {
             )
     }
 
-    fn render_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let (theme, style) = (cx.theme(), &self.style);
         let foreground = theme.color_chain(
             &["CompletionPopup.Advertiser.foreground", "Popup.Advertiser.foreground"],
@@ -883,16 +901,36 @@ impl LookupView {
         let metrics = FontMetrics::new(&theme.ui_font_family, style.advertiser_font_size, FontWeight::NORMAL, cx);
         // Each is centered in whole pixels in what holds it: the label in its line, that in the panel.
         let top = style.advertiser.top + ((BUTTON - metrics.height as f32) / 2.).floor();
-        let text = div()
-            .absolute()
-            .left(px(style.advertiser.left))
-            .top(px(top) + metrics.top_for_baseline(metrics.ascent))
-            .line_height(metrics.line_height())
-            .whitespace_nowrap()
-            .font(style.advertiser_font.clone())
-            .text_size(style.advertiser_font_size)
-            .text_color(foreground)
-            .child(self.advertisement.clone());
+        let label = |left: f32, color: Hsla| {
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top) + metrics.top_for_baseline(metrics.ascent))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .font(style.advertiser_font.clone())
+                .text_size(style.advertiser_font_size)
+                .text_color(color)
+        };
+        let (font, font_size) = (&style.advertiser_font, style.advertiser_font_size);
+        let width = |text: &str| f32::from(crate::text_metrics::java_string_width(text, font, font_size, window));
+        // `AdvertiserLayout.layoutContainer`: "Next Tip" follows the text, which gives way.
+        let end = self.row_width - style.advertiser.right - BUTTON - if self.contents.calculating { ICON } else { BUTTON };
+        let room = end - style.advertiser.left - width(NEXT_TIP);
+        let text = &self.advertisements[self.advertisement];
+        let text_width = width(text).min(room);
+        let shown = crate::text_metrics::clip_string(text, room, font, font_size, window);
+        let next = (self.advertisements.len() > 1).then(|| {
+            label(style.advertiser.left + text_width, theme.color_or("Link.activeForeground", 0x589DF6))
+                .id("next-tip")
+                .cursor(gpui::CursorStyle::PointingHand)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.advertisement = (this.advertisement + 1) % this.advertisements.len();
+                    cx.notify();
+                }))
+                .child(NEXT_TIP)
+        });
+        let text = label(style.advertiser.left, foreground).child(shown);
         let this = cx.weak_entity();
         let menu = ActionButton::new("lookup-menu", crate::icons::general::MORE_VERTICAL).size(px(BUTTON)).on_click_bounds(
             move |bounds, window, cx| {
@@ -911,6 +949,7 @@ impl LookupView {
             .h(px(self.panel_height()))
             .bg(background)
             .child(text)
+            .children(next)
             .children(self.contents.calculating.then(|| place(BUTTON, ICON).child(self.spinner.clone())))
             .child(place(0., BUTTON).child(menu))
     }
@@ -979,7 +1018,7 @@ impl Render for LookupView {
                     .child(watch)
                     .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)),
             );
-        let content = div().size_full().flex().flex_col().bg(background(cx)).child(list).child(self.render_panel(cx));
+        let content = div().size_full().flex().flex_col().bg(background(cx)).child(list).child(self.render_panel(window, cx));
         div()
             .size_full()
             .capture_any_mouse_down(move |_, _, cx| drop(this.update(cx, |this, cx| this.close_menu(cx))))

@@ -21,12 +21,13 @@ use std::ops::Range;
 use jolt_ui::documentation_pane::Documentation;
 use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupEvent, LookupItem};
 use jolt_ui::name_matcher::{MatcherBuilder, MatchingMode, MinusculeMatcher};
-use jolt_ui::popup_menu::ActionKeystrokes;
+use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 
 use super::carets::Change;
 use super::snippet::Snippet;
 use super::word_completion::{Words, suggestions};
 use super::*;
+use crate::feature_usage::{self, FeatureUsage};
 use crate::settings::CompletionSettings;
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
@@ -584,6 +585,10 @@ impl Editor {
                 row.matched = found.unwrap_or_default();
             }
         }
+        let tips = match &session.lookup {
+            Some(lookup) => lookup.tips(cx),
+            None => self.completion_tips(session, &settings, cx),
+        };
         let first = arranged.items[0];
         let start = self.typed_for(session, &session.list.items[first]).map_or(session.caret, |range| range.start);
         let contents = LookupContents {
@@ -595,6 +600,7 @@ impl Editor {
             calculating: waiting,
             is_choice: session.is_choice,
             limits: settings.limits,
+            tips,
         };
         let anchor = self.completion_anchor(start, window, cx);
         let session = self.completion.session.as_mut().expect("just seen");
@@ -675,6 +681,39 @@ impl Editor {
         }));
     }
 
+    /// `CompletionProgressIndicator.addDefaultAdvertisements`, after the keys that choose.
+    fn completion_tips(&self, session: &Session, settings: &CompletionSettings, cx: &mut Context<Self>) -> Rc<Vec<SharedString>> {
+        let mut tips = Vec::new();
+        if session.is_choice {
+            return tips.into();
+        }
+        let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).filter(|text| !text.is_empty());
+        let caret = session.caret;
+        let is_inside = self.document.rope().get_char(caret).is_some_and(is_identifier_part);
+        if is_inside
+            && FeatureUsage::should_show(feature_usage::COMPLETION_REPLACE, cx)
+            && let Some(replace) = shortcut("EditorChooseLookupItemReplace", cx)
+        {
+            tips.push(format!("Use {replace} to overwrite the current identifier with the chosen variant").into());
+        }
+        if session.explicit {
+            return tips.into();
+        }
+        if !settings.select_by_characters
+            && FeatureUsage::is_advertised(feature_usage::COMPLETION_CONTROL_DOT, cx)
+            && let Some(dot) = shortcut("EditorChooseLookupItemDot", cx)
+        {
+            tips.push(format!("Press {dot} to choose the selected (or first) suggestion and insert a dot afterwards").into());
+        }
+        if !self.one_line
+            && FeatureUsage::is_advertised(feature_usage::COMPLETION_CONTROL_ARROWS, cx)
+            && let Some((down, up)) = shortcut("EditorLookupDown", cx).zip(shortcut("EditorLookupUp", cx))
+        {
+            tips.push(format!("{down} and {up} will move caret down and up in the editor").into());
+        }
+        tips.into()
+    }
+
     fn on_completion_event(&mut self, event: LookupEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             LookupEvent::Selected(row) => self.select_completion(row, window, cx),
@@ -749,10 +788,12 @@ impl Editor {
         }
         let matches = |id: &str| ActionKeystrokes::matches(id, key, cx);
         if matches("EditorChooseLookupItemReplace") {
+            FeatureUsage::used(feature_usage::COMPLETION_REPLACE, cx);
             self.choose_with(true, None, false, window, cx);
         } else if matches("EditorChooseLookupItem") {
             self.choose_with(false, None, false, window, cx);
         } else if matches("EditorChooseLookupItemDot") {
+            FeatureUsage::used(feature_usage::COMPLETION_CONTROL_DOT, cx);
             self.choose_with(false, Some("."), false, window, cx);
         } else if matches("QuickJavaDoc") {
             self.document_now(window, cx);
@@ -799,6 +840,7 @@ impl Editor {
             "EditorBackSpace" | "EditorLeft" | "EditorRight" if self.selection().is_none() => return Handled::Follow,
             // `EditorLookupUp` and `EditorLookupDown`: the caret goes instead.
             "EditorLookupUp" | "EditorLookupDown" => {
+                FeatureUsage::used(feature_usage::COMPLETION_CONTROL_ARROWS, cx);
                 self.close_completion(cx);
                 return Handled::No;
             }

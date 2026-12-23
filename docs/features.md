@@ -1541,6 +1541,8 @@ What the language servers tell about a declaration, in a row of its own above it
     setting shows it by itself.
   - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
   - The rest of a selected item that is too wide shows past the list's edge, unless the documentation is there.
+  - Tips in the bottom line, with Next Tip: that Tab overwrites the identifier the caret is in, and that ⌃. adds a dot. Each
+    stops for a while once it is used, and for good once it is known (`feature_usage.rs`).
   - The list resizes by its edges, and keeps how wide (from 500 pixels) and how many rows (from 5) it was made.
   - Settings > Editor > General > Code Completion > Popup: matching case, inserting a single suggestion,
     the order, opening while typing, inserting by characters, the documentation and its delay.
@@ -1549,7 +1551,6 @@ What the language servers tell about a declaration, in a row of its own above it
     names, full signatures (marked). The Inline page is empty.
   - Quick Definition of an item: servers don't say where a suggestion is declared. The light bulb with an item's own
     actions (⌥⏎ in the list).
-  - Tips in the list's bottom line.
   - Suggestions without a server: file names, live templates, text of other strings.
   - Smart Type (⌃⇧Space).
   - "No suggestions" comes once the server has answered; IntelliJ shows an empty list meanwhile.
