@@ -3,6 +3,7 @@
 // - platform/core-ui/src/ui/BadgeIcon.kt
 // - platform/core-ui/src/ui/BadgeDotProvider.kt
 // - platform/core-ui/src/ui/icons/HoledIcon.kt
+// - platform/core-ui/src/util/IconUtil.kt (colorize)
 
 //! Icons: SVGs from `jolt-icons`, recolored for the active theme and rasterized at the
 //! window's scale factor. gpui's own `svg()` element paints a single color, which would flatten
@@ -21,8 +22,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    App, DevicePixels, Global, Hsla, ImageSource, IntoElement, Pixels, RenderImage, RenderOnce, SharedString, Styled, SvgSize, Window, div,
-    img, px,
+    App, DevicePixels, Global, Hsla, ImageSource, IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, SharedString, Styled,
+    SvgSize, Window, div, img, px,
 };
 use jolt_theme::Color;
 
@@ -34,6 +35,10 @@ struct Style {
     disabled: bool,
     /// Drawn as a stroke icon in this color (`toStrokeIcon`), as `0xRRGGBBAA`.
     stroke: Option<u32>,
+    /// In shades of this color (`IconUtil.colorize`), as `0xRRGGBBAA`.
+    tint: Option<u32>,
+    /// The icon drawn over it (`LayeredIcon`).
+    mark: Option<&'static str>,
     /// The color of the dot in its corner (`BadgeIcon`), as `0xRRGGBBAA`.
     badge: Option<u32>,
 }
@@ -47,18 +52,67 @@ struct IconCache {
 
 impl Global for IconCache {}
 
+/// An icon's drawing in the theme's colors and its style, without its badge.
+fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
+    let theme: &Theme = cx.theme();
+    let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette());
+    let spinning = crate::spinning_icon::frame_svg(path, theme);
+    let svg: std::borrow::Cow<'static, [u8]> = match style.stroke {
+        Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
+        None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
+        // Check boxes take the theme's palette by element id, switches the colors their elements
+        // name; other icons by color.
+        None => jolt_icons::load(path, theme.is_dark()).map(|svg| match checkbox_palette {
+            Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),
+            None if jolt_icons::toggle::in_scope(path) => {
+                let colors = theme.defaults();
+                jolt_icons::toggle::patch_keys(&svg, |key| colors.color(&format!("ColorPalette.{key}"))).into_owned().into()
+            }
+            None => jolt_icons::patch_colors(&svg, theme.icon_palette()).into_owned().into(),
+        }),
+    }?;
+    let svg = match style.tint {
+        Some(rgba) => jolt_icons::colorize(&svg, color_from_u32(rgba)).into_owned(),
+        None => svg.into_owned(),
+    };
+    let svg = match style.mark.and_then(|mark| icon_svg(mark, Style::default(), cx)) {
+        Some(mark) => {
+            let [icon, mark] = [&svg, &mark].map(|svg| sized(&element(svg), MARKED_SIZE));
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{MARKED_SIZE}" height="{MARKED_SIZE}">{icon}{mark}</svg>"#)
+                .into_bytes()
+        }
+        None => svg,
+    };
+    Some(if style.disabled { jolt_icons::gray_out(&svg, &theme.gray_filter()).into_owned() } else { svg })
+}
+
+/// The size of the icons that marks are for.
+const MARKED_SIZE: f32 = 16.;
+
+/// An SVG file's `<svg>` element.
+fn element(svg: &[u8]) -> String {
+    let text = String::from_utf8_lossy(svg);
+    text[text.find("<svg").unwrap_or(0)..].to_owned()
+}
+
 fn render_icon(path: &SharedString, area: gpui::Size<Pixels>, style: Style, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    render_svg(path, area, style, |cx| icon_svg(path, style, cx), window, cx)
+}
+
+/// What `svg` draws, `area` large, with the style's badge; kept for `path` and the style.
+fn render_svg(
+    path: &SharedString,
+    area: gpui::Size<Pixels>,
+    style: Style,
+    svg: impl FnOnce(&App) -> Option<Vec<u8>>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
     let scale = window.scale_factor();
-    let size = area.width;
     let device = |side: Pixels| (f32::from(side) * scale).round() as i32;
-    let device_size = device(size);
+    let device_size = device(area.height);
     let theme: &Theme = cx.theme();
     let generation = theme.generation();
-    let dark = theme.is_dark();
-    let palette: Vec<_> = theme.icon_palette().to_vec();
-    let checkbox_palette = jolt_icons::checkbox::in_scope(path).then(|| theme.checkbox_palette().clone());
-    let gray_filter = theme.gray_filter();
-    let spinning = crate::spinning_icon::frame_svg(path, theme);
     let badge = Badge::new(theme);
 
     let cache = cx.default_global::<IconCache>();
@@ -66,38 +120,20 @@ fn render_icon(path: &SharedString, area: gpui::Size<Pixels>, style: Style, wind
         cache.generation = generation;
         cache.images.clear();
     }
-    let key = (path.clone(), [device_size, device(area.height)], style);
+    let key = (path.clone(), [device(area.width), device_size], style);
     if let Some(image) = cache.images.get(&key) {
         return image.clone();
     }
 
-    let svg = match style.stroke {
-        Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
-        None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
-        // Check boxes take the theme's palette by element id, switches the colors their elements
-        // name; other icons by color.
-        None => jolt_icons::load(path, dark).map(|svg| match &checkbox_palette {
-            Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),
-            None if jolt_icons::toggle::in_scope(path) => {
-                let colors = cx.theme().defaults();
-                jolt_icons::toggle::patch_keys(&svg, |key| colors.color(&format!("ColorPalette.{key}"))).into_owned().into()
-            }
-            None => jolt_icons::patch_colors(&svg, &palette).into_owned().into(),
-        }),
-    };
-    let image = svg.and_then(|svg| {
-        let svg = if style.disabled { jolt_icons::gray_out(&svg, &gray_filter).into_owned() } else { svg.into_owned() };
+    let own = area.map(f32::from);
+    let image = svg(cx).and_then(|svg| {
         let svg = match style.badge {
-            Some(color) => badge.draw(&svg, f32::from(size), color),
+            Some(color) => badge.draw(&svg, own, color),
             None => svg,
         };
         let renderer = cx.svg_renderer();
         let factor = supersampling(device_size);
-        let bounds = if style.badge.is_some() {
-            badge.combined_bounds(f32::from(size))
-        } else {
-            gpui::Bounds::new(gpui::point(0., 0.), gpui::size(f32::from(size), f32::from(area.height)))
-        };
+        let bounds = if style.badge.is_some() { badge.combined_bounds(own) } else { gpui::Bounds::new(gpui::point(0., 0.), own) };
         let exact = SvgSize::ExactSize(bounds.size.map(|side| DevicePixels((side * scale).round() as i32 * factor)));
         renderer
             .parse_svg(&svg)
@@ -135,25 +171,24 @@ impl Badge {
 
     /// `HoledIcon.combinedBounds`: the icon, `size` large at the origin, and the hole's whole
     /// pixels, which reach past it. The badged icon is as large as both.
-    fn combined_bounds(&self, size: f32) -> gpui::Bounds<f32> {
-        let (x, y, radius) = (size * self.x, size * self.y, size * (self.radius + self.border));
+    fn combined_bounds(&self, size: gpui::Size<f32>) -> gpui::Bounds<f32> {
+        let (x, y, radius) = (size.width * self.x, size.height * self.y, size.width.min(size.height) * (self.radius + self.border));
         let (left, top) = ((x - radius).floor().min(0.), (y - radius).floor().min(0.));
-        let (right, bottom) = ((x + radius).ceil().max(size), (y + radius).ceil().max(size));
+        let (right, bottom) = ((x + radius).ceil().max(size.width), (y + radius).ceil().max(size.height));
         gpui::Bounds::new(gpui::point(left, top), gpui::size(right - left, bottom - top))
     }
 
     /// `HoledIcon.paintIcon`: the icon `svg`, drawn `size` large, with the dot in `color` over it
     /// and a hole cut around the dot, filling the combined bounds.
-    fn draw(&self, svg: &[u8], size: f32, color: u32) -> Vec<u8> {
-        let text = String::from_utf8_lossy(svg);
-        let Some(start) = text.find("<svg") else { return svg.to_vec() };
+    fn draw(&self, svg: &[u8], size: gpui::Size<f32>, color: u32) -> Vec<u8> {
         let bounds = self.combined_bounds(size);
         let (left, top, width, height) = (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
-        let (x, y) = (size * self.x, size * self.y);
-        let (hole, dot) = (size * (self.radius + self.border), size * self.radius);
+        let (x, y) = (size.width * self.x, size.height * self.y);
+        let least = size.width.min(size.height);
+        let (hole, dot) = (least * (self.radius + self.border), least * self.radius);
         let (rgb, alpha) = (color >> 8, (color & 0xFF) as f32 / 255.);
         // The icon at its size, whatever its own is.
-        let icon = sized(&text[start..], size);
+        let icon = sized_to(&element(svg), size);
         let area = format!(r#"x="{left}" y="{top}" width="{width}" height="{height}""#);
         format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{left} {top} {width} {height}"><mask id="badge-hole" maskUnits="userSpaceOnUse" {area}><rect {area} fill="white"/><circle cx="{x}" cy="{y}" r="{hole}" fill="black"/></mask><g mask="url(#badge-hole)">{icon}</g><circle cx="{x}" cy="{y}" r="{dot}" fill="#{rgb:06x}" fill-opacity="{alpha}"/></svg>"##
@@ -165,6 +200,10 @@ impl Badge {
 /// The `<svg>` element at the start of `svg` made `size` large, its drawing scaled to that by its
 /// view box, which it is given from its width and height if it has none.
 fn sized(svg: &str, size: f32) -> String {
+    sized_to(svg, gpui::size(size, size))
+}
+
+fn sized_to(svg: &str, size: gpui::Size<f32>) -> String {
     let end = svg.find('>').unwrap_or(svg.len());
     let mut tag = svg[..end].to_owned();
     let mut take = |name: &str| {
@@ -178,7 +217,7 @@ fn sized(svg: &str, size: f32) -> String {
     let (width, height, view) = (take("width"), take("height"), take("viewBox"));
     let side = |side: Option<String>| side.map_or("16".to_owned(), |side| side.trim_end_matches("px").to_owned());
     let view = view.unwrap_or_else(|| format!("0 0 {} {}", side(width), side(height)));
-    format!(r#"{tag} width="{size}" height="{size}" viewBox="{view}"{}"#, &svg[end..])
+    format!(r#"{tag} width="{}" height="{}" viewBox="{view}"{}"#, size.width, size.height, &svg[end..])
 }
 
 /// How many times larger an icon is rasterized: Marlin's 8 subpixel rows (`subPixel_log2_Y` 3),
@@ -276,6 +315,18 @@ impl Icon {
         self
     }
 
+    /// Draws `mark` over the icon (`LayeredIcon`).
+    pub fn marked(mut self, mark: Option<&'static str>) -> Self {
+        self.style.mark = mark;
+        self
+    }
+
+    /// Draws the icon in shades of `color` (`IconUtil.colorize`).
+    pub fn tint(mut self, color: Hsla) -> Self {
+        self.style.tint = Some(color_to_u32(color));
+        self
+    }
+
     /// Draws the icon as outlines in `color` (`toStrokeIcon`), as IntelliJ does for icons on a
     /// colored background, such as a selected tool window button.
     pub fn stroke(mut self, color: Hsla) -> Self {
@@ -284,12 +335,69 @@ impl Icon {
     }
 }
 
+/// How large an icon of `size` is with its badge.
+pub fn badged_size(size: gpui::Size<Pixels>, cx: &App) -> gpui::Size<Pixels> {
+    Badge::new(cx.theme()).combined_bounds(size.map(f32::from)).size.map(px)
+}
+
+/// Icons beside each other as one (`RowIcon`), which can have a badge.
+#[derive(IntoElement)]
+pub struct IconRow {
+    icons: Vec<Icon>,
+    gap: Pixels,
+    badge: Option<Hsla>,
+}
+
+pub fn icon_row(icons: Vec<Icon>, gap: Pixels) -> IconRow {
+    IconRow { icons, gap, badge: None }
+}
+
+impl IconRow {
+    pub fn badge(mut self, color: Option<Hsla>) -> Self {
+        self.badge = color;
+        self
+    }
+
+    fn own_size(&self) -> gpui::Size<Pixels> {
+        let width = self.icons.iter().map(|icon| icon.size.width).sum::<Pixels>();
+        let height = self.icons.iter().map(|icon| icon.size.height).fold(px(0.), Pixels::max);
+        gpui::size(width + self.gap * self.icons.len().saturating_sub(1), height)
+    }
+
+    pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
+        if self.badge.is_some() { badged_size(self.own_size(), cx) } else { self.own_size() }
+    }
+}
+
+impl RenderOnce for IconRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (own, size) = (self.own_size(), self.size(cx));
+        let name = self.icons.iter().map(|icon| format!("{}{:?}", icon.path, icon.style)).collect::<Vec<_>>().join(",");
+        let style = Style { badge: self.badge.map(color_to_u32), ..Default::default() };
+        let (icons, gap) = (&self.icons, f32::from(self.gap));
+        let draw = |cx: &App| {
+            let mut x = 0.;
+            let mut drawn = String::new();
+            for icon in icons {
+                let size = icon.size.map(f32::from);
+                let svg = sized_to(&element(&icon_svg(&icon.path, icon.style, cx)?), size);
+                drawn += &format!(r#"<g transform="translate({x} 0)">{svg}</g>"#);
+                x += size.width + gap;
+            }
+            let (width, height) = (f32::from(own.width), f32::from(own.height));
+            Some(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{drawn}</svg>"#).into_bytes())
+        };
+        let image = render_svg(&name.into(), own, style, draw, window, cx);
+        div().w(size.width).h(size.height).flex_none().children(image.map(|image| img(ImageSource::Render(image)).size_full()))
+    }
+}
+
 impl RenderOnce for Icon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match render_icon(&self.path, self.size, self.style, window, cx) {
             Some(image) => {
                 let size = match self.style.badge {
-                    Some(_) => Badge::new(cx.theme()).combined_bounds(f32::from(self.size.width)).size.map(px),
+                    Some(_) => badged_size(self.size, cx),
                     None => self.size,
                 };
                 img(ImageSource::Render(image)).w(size.width).h(size.height).flex_none().into_any_element()
@@ -306,7 +414,7 @@ mod tests {
     #[test]
     fn a_badge_enlarges_its_icon() {
         let badge = Badge { x: 16.5 / 20., y: 3.5 / 20., radius: 3.5 / 20., border: 1.5 / 20. };
-        let bounds = badge.combined_bounds(16.);
+        let bounds = badge.combined_bounds(gpui::size(16., 16.));
         assert_eq!((bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height), (0., -2., 18., 18.));
         assert_eq!(
             sized(r#"<svg width="13" height="13" fill="none"><path/></svg>"#, 16.),

@@ -1361,3 +1361,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   itself rather than doubling it (`CopyAction.prepareSelectionToCopy`; an advanced setting turns it off).
 - **Jolt:** `select_lines_to_copy` in `crates/jolt-editor/src/editor/paste_text.rs`.
 - **Fork:** leave the caret and selection alone.
+
+### A badge on several icons sits in the middle of the last one
+
+- **IntelliJ:** a badge's place is a share of the icon's width (`BadgeDotProvider.createShape`). On several icons in a
+  row, as the Language Services widget shows them, that puts the dot on the last icon's middle, covering part of it.
+- **Jolt:** `Badge::combined_bounds` and `IconRow` in `crates/jolt-ui/src/icon.rs`.
+- **Fork:** put the dot in the last icon's corner, or give each server's icon its own dot.

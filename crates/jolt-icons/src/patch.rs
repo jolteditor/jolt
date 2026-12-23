@@ -25,6 +25,16 @@ pub fn gray_out<'a>(svg: &'a [u8], filter: &GrayFilter) -> Cow<'a, [u8]> {
     map_colors(svg, |color| Some(filter.filter(color)))
 }
 
+/// An SVG's colors as shades of `color` (`IconUtil.colorize`'s `ColorFilter`, which keeps the
+/// brightness): each has its hue and saturation, and its brightness times the color's own.
+pub fn colorize(svg: &[u8], color: Color) -> Cow<'_, [u8]> {
+    map_colors(svg, |own| {
+        let brightness = f32::from(own.r.max(own.g).max(own.b)) / 255.;
+        let channel = |value: u8| (f32::from(value) * brightness + 0.5) as u8;
+        Some(Color::rgba(channel(color.r), channel(color.g), channel(color.b), own.a))
+    })
+}
+
 /// Replaces the hex colors of the `fill`, `stroke` and `stop-color` attributes with what `map`
 /// returns for them; `None` keeps a color.
 pub(crate) fn map_colors<'a>(svg: &'a [u8], map: impl Fn(Color) -> Option<Color>) -> Cow<'a, [u8]> {

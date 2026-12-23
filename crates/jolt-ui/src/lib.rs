@@ -96,7 +96,7 @@ pub mod window_mouse;
 pub mod words;
 pub mod wrapped_text;
 
-pub use action_button::{ActionButton, ActionButtonWithText, TextToggle, live_indicator, on_press_with_bounds, with_bounds};
+pub use action_button::{ActionButton, ActionButtonWithText, TextToggle, live_indicator, on_press_with_bounds, warning_badge, with_bounds};
 
 /// Runs the IntelliJ action with this id (from a menu or the keymap). The focused component gets
 /// it first and handles the ids it implements.
@@ -105,7 +105,7 @@ pub use action_button::{ActionButton, ActionButtonWithText, TextToggle, live_ind
 pub struct PerformAction {
     pub id: gpui::SharedString,
 }
-pub use icon::{Icon, icon};
+pub use icon::{Icon, IconRow, icon, icon_row};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use text_metrics::FontMetrics;

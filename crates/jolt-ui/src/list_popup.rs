@@ -4,6 +4,9 @@
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/PopupListElementRenderer.java
+// - platform/platform-impl/src/com/intellij/ui/popup/list/PopupInlineActionsSupportImpl.kt
+// - platform/platform-impl/src/com/intellij/ui/popup/list/InlineActionsUtil.kt
+// - platform/platform-impl/src/com/intellij/ui/popup/PopupFactoryImpl.java (scaleIconToSize)
 // - platform/platform-api/src/com/intellij/openapi/ui/popup/util/PopupUtil.java (configListRendererFixedHeight)
 // - platform/platform-impl/src/com/intellij/ui/popup/list/ComboBoxPopup.java
 // - platform/platform-api/src/com/intellij/ui/ScrollingUtil.java
@@ -80,6 +83,14 @@ impl std::fmt::Debug for CustomRow {
     }
 }
 
+/// A button at the end of a selected row (`ActionUtil.INLINE_ACTIONS`), which chooses `id`.
+#[derive(Clone, Debug)]
+pub struct InlineButton {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub icon: SharedString,
+}
+
 /// Stands for the check mark of a toggle that is on ([`ListItem::checked`]), whose icon depends on
 /// the theme and the row's state.
 const CHECKMARK: &str = "checkmark";
@@ -90,6 +101,10 @@ pub struct ListItem {
     pub text: SharedString,
     pub shortcut: Option<SharedString>,
     pub icon: Option<SharedString>,
+    /// The dot in the icon's corner, and the icon drawn over it.
+    pub badge: Option<gpui::Hsla>,
+    pub mark: Option<&'static str>,
+    pub buttons: Vec<InlineButton>,
     pub enabled: bool,
     /// Grey text in a column after the text (`OptionListCellRenderer`'s option).
     pub column: Option<SharedString>,
@@ -149,6 +164,9 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 text: item.text,
                 shortcut: item.shortcut,
                 enabled: item.enabled,
+                badge: None,
+                mark: None,
+                buttons: Vec::new(),
                 column: None,
                 selected_icon: None,
                 custom: None,
@@ -201,6 +219,9 @@ impl ListItem {
             text: text.into(),
             shortcut: None,
             icon: None,
+            badge: None,
+            mark: None,
+            buttons: Vec::new(),
             enabled: true,
             unported: false,
             column: None,
@@ -308,6 +329,8 @@ pub struct ListStyle {
     /// Where its bottom goes, in its owner's window, when it doesn't fit below its position on the
     /// screen.
     pub above: Option<f32>,
+    /// Its bottom goes at its position (`EditorBasedStatusBarPopup.showPopup`).
+    pub rises: bool,
     /// A border around each separator (`createSeparator`'s, vertical and horizontal).
     pub separator_border: (f32, f32),
     /// A renderer of its own (a `SimpleColoredComponent`, as `OptionListCellRenderer`): every row
@@ -428,6 +451,8 @@ pub struct ListPopup {
     title: Option<SharedString>,
     entries: Vec<ListEntry>,
     selected: Option<usize>,
+    /// The selected row's active button (`ListWithInlineButtons`).
+    selected_button: Option<usize>,
     /// Told of each item the selection moves to (`addListSelectionListener`).
     on_select: Option<std::rc::Rc<dyn Fn(&SharedString, &mut App)>>,
     /// Takes a key before the list does (`WizardPopup.registerAction`).
@@ -481,6 +506,7 @@ impl ListPopup {
             title,
             entries,
             selected,
+            selected_button: None,
             on_select: None,
             on_key: None,
             screen_bounds: None,
@@ -894,6 +920,7 @@ impl ListPopup {
     /// The mouse over a row: it is selected (`MyMouseMotionListener`), and becomes the hint's key.
     fn mouse_over(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.set_selected(index, cx);
+        self.select_button(None, cx);
         if self.style.width.is_some() {
             let focused = self.focus_handle(cx).is_focused(window);
             self.expandable.mouse_key(Some(index), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
@@ -937,7 +964,7 @@ impl ListPopup {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
-        let text_x = SELECTION_INSET + INNER_INSET + self.icon_room(item) + self.mnemonic_room(window, cx);
+        let text_x = SELECTION_INSET + INNER_INSET + self.icon_room(item, cx) + self.mnemonic_room(window, cx);
         let text_width = f32::from(java_string_width(&item.text, &font, font_size, window));
         let selected = self.selected == Some(*index) && item.enabled;
         let list = self.background(cx);
@@ -985,8 +1012,33 @@ impl ListPopup {
             return;
         }
         self.selected = Some(index);
+        self.selected_button = None;
         self.tell_selected(cx);
         cx.notify();
+    }
+
+    fn select_button(&mut self, button: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected_button != button {
+            self.selected_button = button;
+            cx.notify();
+        }
+    }
+
+    /// Right and Left on a row with buttons (`nextExtendedButton`, `prevExtendedButton`): whether
+    /// there was one to go to.
+    fn step_button(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(ListEntry::Item(item)) = self.selected.and_then(|index| self.entries.get(index)) else { return false };
+        let next = match (self.selected_button, forward) {
+            (None, true) => Some(0),
+            (Some(button), true) => Some(button + 1),
+            (Some(button), false) => button.checked_sub(1),
+            (None, false) => return false,
+        };
+        if next.is_some_and(|next| next >= item.buttons.len()) {
+            return false;
+        }
+        self.select_button(next, cx);
+        true
     }
 
     fn tell_selected(&self, cx: &mut Context<Self>) {
@@ -1079,11 +1131,66 @@ impl ListPopup {
         crate::help_tooltip::HelpTooltip::new(name.unwrap_or_default()).install_on(button, "list-popup-pin-tooltip", window, cx)
     }
 
+    /// A selected row's buttons (`createExtraButton`), each with its own look under the mouse, after
+    /// a line (`createButtonsSeparator`).
+    fn render_buttons(
+        &self,
+        row: usize,
+        buttons: &[InlineButton],
+        icon_size: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let line = theme.color_chain(&["List.Button.separatorColor", "Popup.background"], 0x26282C);
+        let hover = theme.color_or("List.Button.hoverBackground", 0x393B40);
+        let inset = theme.int("List.Button.separatorInset", 4) as f32;
+        let width = button_width(cx);
+        let active = self.selected_button;
+        let buttons: Vec<_> = buttons
+            .iter()
+            .enumerate()
+            .map(|(index, button)| {
+                let id = ("list-popup-button", index);
+                let shown = div()
+                    .id(id)
+                    .w(px(width))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(active == Some(index), |button| button.rounded(px(SELECTION_ARC / 2.)).bg(hover))
+                    .child(icon(button.icon.clone()).size(px(icon_size)))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_selected(row, cx);
+                        this.select_button(Some(index), cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_selected(row, cx);
+                        this.select_button(Some(index), cx);
+                        this.choose(row, cx);
+                    }));
+                crate::help_tooltip::HelpTooltip::new(button.text.clone()).install_on(shown, id, window, cx)
+            })
+            .collect();
+        div()
+            .absolute()
+            .top_0()
+            .right(px(SELECTION_INSET))
+            .h_full()
+            .flex()
+            .child(div().w(px(1.)).mx(px(1.)).my(px(inset)).bg(line))
+            .children(buttons)
+    }
+
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled
         {
-            cx.emit(ListPopupEvent::Chosen(item.id.clone()));
+            let button = self.selected_button.filter(|_| self.selected == Some(index)).and_then(|button| item.buttons.get(button));
+            cx.emit(ListPopupEvent::Chosen(button.map_or(&item.id, |button| &button.id).clone()));
         }
     }
 
@@ -1165,6 +1272,8 @@ impl ListPopup {
                 }
             }
             "escape" => cx.emit(ListPopupEvent::Dismissed),
+            "right" if self.step_button(true, cx) => {}
+            "left" if self.step_button(false, cx) => {}
             // `WizardPopup`'s Right: the selected item's next step.
             "right"
                 if self
@@ -1192,9 +1301,15 @@ impl ListPopup {
         true
     }
 
+    /// How large the rows' icons are (`calcMaxIconSize`): as the largest, which is one with a badge.
+    fn icon_size(&self, cx: &App) -> f32 {
+        let badged = self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.badge.is_some()));
+        if badged { crate::icon::badged_size(gpui::size(px(ICON_SIZE), px(ICON_SIZE)), cx).width.into() } else { ICON_SIZE }
+    }
+
     /// The room an item's icon takes: its size and gap when any item has one
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
-    fn icon_room(&self, item: &ListItem) -> f32 {
+    fn icon_room(&self, item: &ListItem, cx: &App) -> f32 {
         if self.style.combo_box {
             return if item.icon.is_some() { ICON_SIZE + LCR_GAP } else { 0. };
         }
@@ -1206,7 +1321,7 @@ impl ListPopup {
             .entries
             .iter()
             .any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some() || item.selected_icon.is_some() || item.toggle));
-        let slot = self.style.sized_icons.map_or(ICON_SIZE, |(slot, _)| slot);
+        let slot = self.style.sized_icons.map_or_else(|| self.icon_size(cx), |(slot, _)| slot);
         if let Some(renderer) = self.style.colored_renderer {
             let icon = if any || !renderer.icon_when_any { slot } else { 0. };
             return icon + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
@@ -1287,9 +1402,11 @@ impl ListPopup {
                     Some(
                         SELECTION_INSET
                             + INNER_INSET
-                            + self.icon_room(item)
+                            + self.icon_room(item, cx)
                             + self.mnemonic_room(window, cx)
                             + text
+                            // `isReserveSpaceForExtraButtons`: the room of one button.
+                            + if item.buttons.is_empty() { 0. } else { button_width(cx) }
                             // `customizeComponent`: the label's text is five spaces, then the shortcut.
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(&format!("     {shortcut}"), &font))
                             + next_step_width(item)
@@ -1547,6 +1664,8 @@ impl Render for ListPopup {
         let column_color = theme.color_or("Label.infoForeground", 0x73767C);
         let colored = self.style.colored_renderer.is_some();
         let sized_icons = self.style.sized_icons;
+        let icon_size = self.icon_size(cx);
+        let button_width = button_width(cx);
         let separator_height = self.separator_height();
         let (separator_y, separator_x) =
             (self.style.separator_border.0 + SEPARATOR_INSET_Y, self.style.separator_border.1 + SEPARATOR_INSET_X);
@@ -1607,7 +1726,7 @@ impl Render for ListPopup {
                         foreground
                     };
                     let content_x = SELECTION_INSET + INNER_INSET;
-                    let text_x = content_x + self.icon_room(item) + mnemonic_room + indent_width(item, window, cx);
+                    let text_x = content_x + self.icon_room(item, cx) + mnemonic_room + indent_width(item, window, cx);
                     // The number, right-aligned in its column, in the selection's color while selected.
                     let mnemonic = self.mnemonic(index).map(|digit| {
                         let digit = digit.to_string();
@@ -1649,9 +1768,15 @@ impl Render for ListPopup {
                                     .left(px(content_x + sized_icons.map_or(0., |(slot, size)| ((slot - size) / 2.).trunc())))
                                     .top(px(match sized_icons {
                                         Some((slot, size)) => ((ROW_HEIGHT - slot) / 2.).floor() + ((slot - size) / 2.).trunc(),
-                                        None => ((ROW_HEIGHT - ICON_SIZE) / 2.).floor(),
+                                        None => ((ROW_HEIGHT - icon_size) / 2.).floor(),
                                     }))
-                                    .child(icon(path).size(px(sized_icons.map_or(ICON_SIZE, |(_, size)| size))).disabled(!item.enabled))
+                                    .child({
+                                        // An icon with a badge is as large as the others with it.
+                                        let own = if item.badge.is_some() { ICON_SIZE } else { icon_size };
+                                        let shown = icon(path).size(px(sized_icons.map_or(own, |(_, size)| size)));
+                                        let shown = shown.disabled(!item.enabled).marked(item.mark);
+                                        if let Some(color) = item.badge { shown.badge(color) } else { shown }
+                                    })
                                     .when_some(self.on_icon_click.clone(), |icon, on_icon_click| {
                                         icon.on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
@@ -1674,6 +1799,15 @@ impl Render for ListPopup {
                                 0.,
                                 color,
                             )),
+                            // Cut off at the buttons.
+                            None if selected && !item.buttons.is_empty() => {
+                                let taken = SELECTION_INSET + item.buttons.len() as f32 * button_width + BUTTON_SEPARATOR_WIDTH;
+                                div().absolute().top_0().left(px(text_x)).right(px(taken)).h_full().overflow_hidden().child(text(
+                                    item.text.clone(),
+                                    0.,
+                                    color,
+                                ))
+                            }
                             None => text(item.text.clone(), text_x, color).when(item.bold, |text| text.font_weight(FontWeight::SEMIBOLD)),
                         })
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
@@ -1709,6 +1843,9 @@ impl Render for ListPopup {
                                     .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
                                     .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
                             )
+                        })
+                        .when(selected && !item.buttons.is_empty(), |row| {
+                            row.child(self.render_buttons(index, &item.buttons, icon_size, window, cx))
                         })
                         .children(self.expandable.bounds_recorder(&index))
                         .on_mouse_move(cx.listener(move |this, _, window, cx| this.mouse_over(index, window, cx)))
@@ -1804,6 +1941,11 @@ impl Render for ListPopup {
 
 /// `createButtonsSeparator`'s preferred width: a line with a gap of 1 at each side.
 const BUTTON_SEPARATOR_WIDTH: f32 = 1. + 2. * 1.;
+
+/// `InlineActionsUtil.buttonWidth`.
+fn button_width(cx: &App) -> f32 {
+    ICON_SIZE + 2. * cx.theme().int("List.Button.leftRightInset", 8) as f32
+}
 
 fn bold(font: &gpui::Font) -> gpui::Font {
     gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() }

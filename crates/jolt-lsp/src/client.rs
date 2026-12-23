@@ -159,6 +159,8 @@ struct Shared {
     next_id: i64,
     pending: HashMap<i64, Callback>,
     capabilities: ServerCapabilities,
+    /// `serverInfo.version`.
+    version: Option<String>,
     documents: HashMap<PathBuf, OpenDocument>,
     /// The diagnostics last sent of each file that has any, open or not.
     published: HashMap<PathBuf, Vec<Diagnostic>>,
@@ -188,6 +190,7 @@ impl Client {
             next_id: 0,
             pending: HashMap::new(),
             capabilities: ServerCapabilities::default(),
+            version: None,
             documents: HashMap::new(),
             published: HashMap::new(),
             progress: HashMap::new(),
@@ -210,6 +213,11 @@ impl Client {
     /// What the server can do; nothing before it runs.
     pub fn capabilities(&self) -> ServerCapabilities {
         self.lock().capabilities.clone()
+    }
+
+    /// The server's version, if it says so once it runs.
+    pub fn server_version(&self) -> Option<String> {
+        self.lock().version.clone()
     }
 
     /// The end of what the server wrote to its error stream, and why it stopped.
@@ -508,6 +516,7 @@ impl Client {
             }
             shared.state = State::Running;
             shared.capabilities = result.capabilities;
+            shared.version = result.server_info.as_ref().and_then(|info| info.version.clone());
             shared.notify::<notification::Initialized>(InitializedParams {});
         }
         let version = result.server_info.map(|info| format!("{} {}", info.name, info.version.unwrap_or_default()));

@@ -34,11 +34,13 @@ const HORIZONTAL_PADDING: f32 = 10.;
 /// `NavBarItemComponent.iconTextGap`.
 const NAV_ICON_TEXT_GAP: f32 = 4.;
 /// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
-const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
+pub(crate) const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
 /// `CodeStyleStatusBarPanel`'s strut, between its icon, which Jolt doesn't show, and its text.
 const INDENT_STRUT: f32 = 4.;
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
 const HOVER_ARC: f32 = 4.;
+/// The group of a widget and its hover background.
+const HOVERED_WIDGET: &str = "status-widget";
 
 pub(crate) enum Widget {
     Position(SharedString),
@@ -47,6 +49,7 @@ pub(crate) enum Widget {
     /// The columns of a level, or none for a tab.
     Indent(Option<usize>),
     ReadOnly(bool),
+    LanguageServices(crate::language_service_widget::StatusIcon),
 }
 
 /// `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
@@ -70,7 +73,7 @@ pub(crate) fn hover_insets(theme: &Theme) -> Insets {
     )
 }
 
-fn font(cx: &App) -> (gpui::Pixels, FontMetrics) {
+pub(crate) fn font(cx: &App) -> (gpui::Pixels, FontMetrics) {
     let theme = cx.theme();
     let size = theme.ui_font_size + px(theme.int("StatusBar.fontSizeOffset", 0) as f32);
     (size, FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx))
@@ -181,13 +184,7 @@ fn widget(
     editors: gpui::Entity<crate::editor_area::EditorArea>,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let hover_insets = hover_insets(theme);
-    let hover_background = status_bar::widget_hover_background(theme);
-    let hover_foreground = status_bar::widget_hover_foreground(theme);
-    let foreground = status_bar::widget_foreground(theme);
-    let group = SharedString::from(format!("status-widget-{index}"));
+) -> gpui::AnyElement {
     let id = ("status-widget", index);
     let strut = if matches!(widget, Widget::Indent(_)) { INDENT_STRUT } else { 0. };
     let (item, content) = match widget {
@@ -200,6 +197,7 @@ fn widget(
             });
             (item, text_at_baseline(text, metrics.string_y(height), metrics).into_any_element())
         }
+        Widget::LanguageServices(status) => return status.render(id, height, metrics, window, cx),
         Widget::ReadOnly(locked) => {
             let help = if locked { "Make file writable" } else { "Make file read-only" };
             let item = jolt_ui::with_help(div().id(id), id, help, window, cx).on_click(move |_, window, cx| {
@@ -246,12 +244,22 @@ fn widget(
             )
         }
     };
-    item.group(group.clone())
+    framed(item, height, content, cx).pl(px(WIDGET_INSETS.left as f32 + strut)).into_any_element()
+}
+
+/// A widget around its content: its insets, and its look while hovered.
+pub(crate) fn framed(item: gpui::Stateful<Div>, height: i32, content: gpui::AnyElement, cx: &App) -> gpui::Stateful<Div> {
+    let theme = cx.theme();
+    let hover_insets = hover_insets(theme);
+    let hover_background = status_bar::widget_hover_background(theme);
+    let hover_foreground = status_bar::widget_hover_foreground(theme);
+    let foreground = status_bar::widget_foreground(theme);
+    item.group(HOVERED_WIDGET)
         .relative()
         .h(px(height as f32))
         .flex()
         .flex_none()
-        .pl(px(WIDGET_INSETS.left as f32 + strut))
+        .pl(px(WIDGET_INSETS.left as f32))
         .pr(px(WIDGET_INSETS.right as f32))
         .text_color(foreground)
         .hover(move |s| s.text_color(hover_foreground))
@@ -264,13 +272,13 @@ fn widget(
                 .right(px(hover_insets.right as f32))
                 .rounded(px(HOVER_ARC / 2.))
                 .invisible()
-                .group_hover(group, move |s| s.visible().bg(hover_background)),
+                .group_hover(HOVERED_WIDGET, move |s| s.visible().bg(hover_background)),
         )
         .child(content)
 }
 
 /// Single-line text placed so its baseline is `baseline` pixels below the top of its row.
-fn text_at_baseline(text: SharedString, baseline: i32, metrics: &FontMetrics) -> impl IntoElement {
+pub(crate) fn text_at_baseline(text: SharedString, baseline: i32, metrics: &FontMetrics) -> impl IntoElement {
     div().flex_none().whitespace_nowrap().mt(metrics.top_for_baseline(baseline)).line_height(metrics.line_height()).child(text)
 }
 

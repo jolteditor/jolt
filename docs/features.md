@@ -1840,13 +1840,18 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - A crashed server restarts, up to three times in three minutes.
   - rust-analyzer gets every Cargo workspace in the project, not only the one in its folder.
   - A missing server is offered for installation, saying the command that runs.
+  - The status bar's Language Services widget (`language_service_widget.rs`): an icon for each of the
+    file's servers with a dot for its state, and a popup that lists all servers with their versions,
+    restarts them, stops those of other files, and shows what a crashed one last wrote.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
   - Asking a server for symbols of the file, call and type hierarchies,
     inlay hints, code lenses, folding, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
-  - The language server widget (state, restart, log), settings for servers, servers of one's own.
+  - Settings for servers, servers of one's own. Without them a server's row in the widget's popup does
+    nothing, and has no settings button.
+  - The widget's More Languages, which would look for plugins, and the widget in a detached window.
   - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the
     first 20 are loaded.
   - A server that was installed outside Jolt is found only after the project is reopened.
@@ -1856,12 +1861,15 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Settings a server asks for (`workspace/configuration`): always answered with none.
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
   - Sockets instead of standard streams, the server log view.
-- **Differs:** Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
+- **Differs:**
+  - Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
+  - A crashed server's error output opens as a temporary file, not as one only in memory.
 - **Checked:** gopls 0.25.0, and ty 1.5.0 with Ruff 0.17.8, on small projects: errors, fixes, completion with imports, parameters, documentation,
   usages, symbols, colors, renaming and reformatting. rust-analyzer 1.100.1, on a small project and on Jolt itself
   (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`). In the app: starting, edits, undo,
   saves, a crash, quitting, an untrusted project, a failed installation.
-- **Not checked:** an installation that succeeds; running on Windows and Linux; other servers.
+- **Not checked:** an installation that succeeds; the widget against the reference, which has no
+  servers; running on Windows and Linux; other servers.
 
 ## Git (`plugins/git4idea`)
 

@@ -43,6 +43,11 @@ pub fn live_indicator(theme: &crate::Theme) -> Hsla {
     theme.color_or("IconBadge.successBackground", if theme.is_dark() { 0x5FAD65 } else { 0x55A76A })
 }
 
+/// `JBUI.CurrentTheme.IconBadge.WARNING`.
+pub fn warning_badge(theme: &crate::Theme) -> Hsla {
+    theme.color_or("IconBadge.warningBackground", if theme.is_dark() { 0xF2C55C } else { 0xFFAF0F })
+}
+
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 

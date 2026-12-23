@@ -91,7 +91,7 @@ pub struct Workbench {
     right_weight: f32,
     bottom_weight: f32,
     /// A tool window's popup menu while it shows.
-    context_menu: jolt_ui::popup_menu::ContextMenu,
+    pub(crate) context_menu: jolt_ui::popup_menu::ContextMenu,
     /// The tool window whose header opened `context_menu` (`ToolWindowHeader.isPopupShowing`).
     header_menu_tool: Option<&'static str>,
     /// A tool window dragged by its stripe button or header (`ToolWindowDragHelper`).
@@ -507,6 +507,7 @@ impl Workbench {
         });
         let problems_view = cx.new(|cx| crate::problems_view::ProblemsView::new(root.clone(), &editors, language_servers.clone(), cx));
         cx.observe(&problems_view, |_, _, cx| cx.notify()).detach();
+        cx.observe(&language_servers, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&problems_view, window, Self::problems_view_event).detach();
 
         let mut workbench = Self {
@@ -4231,7 +4232,10 @@ impl Workbench {
             None => {}
         }
         // The editor widgets: caret position, line separator, encoding, indent.
-        let widgets = self.editors.read(cx).status_widgets(None, cx);
+        let mut widgets = self.editors.read(cx).status_widgets(None, cx);
+        // After the position, before the line separator.
+        let services = self.language_services_widget(cx).map(status_bar::Widget::LanguageServices);
+        widgets.splice(widgets.len().min(1)..widgets.len().min(1), services);
         div()
             .w_full()
             .flex_none()

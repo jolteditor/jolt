@@ -28,6 +28,7 @@ mod git_options;
 mod intention_preview;
 mod island;
 mod language_servers;
+mod language_service_widget;
 mod line_status_popup;
 mod log_changes;
 mod log_filter;

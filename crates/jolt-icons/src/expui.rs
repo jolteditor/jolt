@@ -86,6 +86,7 @@ icons! {
         SOURCE_ROOT = "expui/nodes/sourceRoot.svg",
         EXCLUDE_ROOT = "expui/nodes/excludeRoot.svg",
         EXCLUDED_FROM_COMPILE = "nodes/excludedFromCompile.svg",
+        ERROR_MARK = "nodes/errorMark.svg",
     }
     file_types {
         TEXT = "expui/fileTypes/text.svg",

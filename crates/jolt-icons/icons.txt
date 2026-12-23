@@ -55,6 +55,7 @@ platform/icons/src/expui/nodes/module8x8.svg
 platform/icons/src/expui/nodes/sourceRoot.svg
 platform/icons/src/expui/nodes/excludeRoot.svg
 platform/icons/src/nodes/excludedFromCompile.svg
+platform/icons/src/nodes/errorMark.svg
 platform/icons/src/expui/nodes/textArea.svg
 
 # File types
@@ -183,6 +184,7 @@ platform/icons/src/expui/status/error.svg
 platform/icons/src/expui/status/success.svg
 # The buttons that cancel background tasks
 platform/icons/src/expui/progress/stop.svg
+platform/icons/src/actions/stopAndRestart.svg
 platform/icons/src/expui/progress/stopHovered.svg
 platform/icons/src/expui/general/chevronUp.svg
 platform/icons/src/expui/general/previewHorizontally.svg

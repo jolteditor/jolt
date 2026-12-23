@@ -5,6 +5,8 @@
 // - platform/lsp-impl/src/impl/LspOpenedFilesService.kt
 // - platform/lsp-impl/src/impl/LspServerNotificationsHandlerImpl.kt
 // - platform/lsp-impl/src/impl/documentSync/LspDocumentSyncManager.kt
+// - platform/lsp-impl/src/impl/lsWidget/LspWidgetItemsProvider.kt
+// - platform/lsp-impl/src/impl/lsWidget/LspWidgetInternalServiceImpl.kt
 // - platform/lsp/src/api/LspClientDescriptor.kt
 // - platform/lsp/src/api/LspCrashPolicy.kt
 // - platform/lsp/src/api/customization/LspCompletionCustomizer.kt
@@ -47,6 +49,8 @@ const MESSAGES: &str = "LSP window/showMessage";
 /// The notifications about servers that aren't there, which have no counterpart in IntelliJ's LSP
 /// support: there, each language's plugin asks in its own way.
 const INSTALLATION: &str = "Language server installation";
+/// The notification group `language.service.stopped.or.restarted`.
+const STOPPED: &str = "Language service stopped or restarted";
 /// The project property with the files' levels.
 const HIGHLIGHT_LEVELS_KEY: &str = "highlighting.levels";
 
@@ -71,6 +75,23 @@ impl Server {
     }
 }
 
+/// A server as the status bar shows it (`LspClientWidgetItem`).
+#[derive(Clone, Debug)]
+pub(crate) struct Service {
+    pub run: usize,
+    /// With its version.
+    pub name: String,
+    pub state: State,
+    /// Whether it is for the current file.
+    pub for_file: bool,
+    pub has_error_output: bool,
+}
+
+/// A message of LangBundle.
+pub(crate) fn lang_message(key: &str, args: &[&str], cx: &App) -> gpui::SharedString {
+    jolt_ui::popup_menu::ActionTexts::message("messages.LangBundle", key, args, cx).unwrap_or_default()
+}
+
 struct Running {
     /// Which run its events are from.
     run: usize,
@@ -93,6 +114,10 @@ pub(crate) struct LanguageServers {
     /// Empty until the plugins are loaded.
     servers: Vec<Server>,
     running: Vec<Running>,
+    /// Those that stopped unexpectedly, until they start again.
+    terminated: Vec<(usize, Server, Client)>,
+    /// Stopped by the user while these files were open: one starts again when another opens.
+    halted: HashMap<ServerKey, HashSet<PathBuf>>,
     /// Being looked for, or about to be restarted.
     pending: HashSet<ServerKey>,
     /// Not there, or crashed too often: these don't start by themselves.
@@ -143,6 +168,8 @@ impl LanguageServers {
             processes,
             servers: Vec::new(),
             running: Vec::new(),
+            terminated: Vec::new(),
+            halted: HashMap::new(),
             pending: HashSet::new(),
             blocked: HashSet::new(),
             crashes: HashMap::new(),
@@ -183,13 +210,20 @@ impl LanguageServers {
         self.shown = shown.iter().map(|(_, editor)| editor.entity_id()).collect();
         let mut missing = Vec::new();
         let mut opened = Vec::new();
+        self.halted.retain(|_, files| {
+            files.retain(|file| wanted.contains(file));
+            !files.is_empty()
+        });
         for server in &self.servers {
             let mut files = wanted.iter().filter(|path| server.supports(path)).peekable();
             if files.peek().is_none() {
                 continue;
             }
             let Some(running) = self.running.iter_mut().find(|running| running.server.key() == server.key()) else {
-                missing.push(*server);
+                let halted = self.halted.get(&server.key());
+                if files.any(|file| halted.is_none_or(|halted| !halted.contains(file))) {
+                    missing.push(*server);
+                }
                 continue;
             };
             if running.client.state() != State::Running {
@@ -253,6 +287,83 @@ impl LanguageServers {
         for server in missing {
             self.locate(server, cx);
         }
+    }
+
+    /// The servers that run or crashed, for the status bar (`LspWidgetItemsProvider`): those for
+    /// `file` come before the others.
+    pub(crate) fn services(&self, file: Option<&Path>) -> Vec<Service> {
+        let running = self.running.iter().map(|running| (running.run, running.server, &running.client));
+        let terminated = self.terminated.iter().map(|(run, server, client)| (*run, *server, client));
+        let mut services: Vec<_> = running.chain(terminated).collect();
+        // As the plugins list them, whichever started first.
+        services.sort_by_key(|(_, server, _)| self.servers.iter().position(|listed| listed.key() == server.key()));
+        let services = services.into_iter().map(|(run, server, client)| Service {
+            run,
+            name: match client.server_version() {
+                Some(version) => format!("{} {version}", server.server.name),
+                None => server.server.name.clone(),
+            },
+            state: client.state(),
+            for_file: file.is_some_and(|file| file.starts_with(&self.root) && server.supports(file)),
+            has_error_output: !client.error_output().is_empty(),
+        });
+        let mut services: Vec<_> = services.collect();
+        services.sort_by_key(|service| (!service.for_file, service.state != State::ShutdownUnexpectedly));
+        services
+    }
+
+    /// Stops a server and starts it anew (`restartClient`).
+    pub(crate) fn restart(&mut self, run: usize, cx: &mut Context<Self>) {
+        let Some(server) = self.halt(run, cx) else { return };
+        self.halted.remove(&server.key());
+        self.crashes.remove(&server.key());
+        self.blocked.remove(&server.key());
+        self.locate(server, cx);
+        let title = lang_message("language.services.0.server.restarted.notification.title", &[&server.server.name], cx);
+        self.notify_user(Notification::new(STOPPED, title, "", NotificationType::Information), cx);
+    }
+
+    /// Stops a server until a file needs it (`stopRunningServer`).
+    pub(crate) fn stop(&mut self, run: usize, cx: &mut Context<Self>) {
+        let Some(server) = self.halt(run, cx) else { return };
+        let title = lang_message("language.services.0.server.stopped.notification.title", &[&server.server.name], cx);
+        let content = lang_message("language.services.server.stopped.notification.content", &[], cx);
+        self.notify_user(Notification::new(STOPPED, title, content, NotificationType::Information), cx);
+    }
+
+    fn halt(&mut self, run: usize, cx: &mut Context<Self>) -> Option<Server> {
+        if let Some(index) = self.terminated.iter().position(|(terminated, ..)| *terminated == run) {
+            return Some(self.terminated.remove(index).1);
+        }
+        let index = self.running.iter().position(|running| running.run == run)?;
+        let running = self.running.remove(index);
+        running.client.stop();
+        let (server, client) = (running.server, running.client.clone());
+        self.forget(running, cx);
+        log::info!("{client}: stopped by the user");
+        let open = self.editors.read(cx).open_text_files(cx).into_iter().filter(|path| server.supports(path));
+        self.halted.insert(server.key(), open.collect());
+        Some(server)
+    }
+
+    /// Clears what a server that is gone showed.
+    fn forget(&mut self, running: Running, cx: &mut Context<Self>) {
+        for path in &running.open {
+            self.show_diagnostics(path, cx);
+        }
+        for id in running.progress.into_values() {
+            self.processes.update(cx, |processes, cx| processes.finish(id, cx));
+        }
+        cx.emit(ProblemsChanged);
+        cx.notify();
+    }
+
+    /// What a server wrote to its error stream, by its name (`openLspServerErrorOutput`).
+    pub(crate) fn error_output(&self, run: usize) -> Option<(String, String)> {
+        let terminated = self.terminated.iter().map(|(run, server, client)| (*run, server, client));
+        let mut all = self.running.iter().map(|running| (running.run, &running.server, &running.client)).chain(terminated);
+        let (_, server, client) = all.find(|(found, ..)| *found == run)?;
+        Some((server.server.name.clone(), client.error_output()))
     }
 
     /// Those that run, whatever files are open.
@@ -581,6 +692,7 @@ impl LanguageServers {
             saved_text_sources: server.server.saved_text_sources.clone(),
             check_progress: server.server.check_progress.clone(),
         };
+        self.terminated.retain(|(_, terminated, _)| terminated.key() != server.key());
         self.last_run += 1;
         let (run, events) = (self.last_run, self.events.clone());
         let client = Client::start(config, Box::new(move |event| drop(events.try_send((run, event)))));
@@ -591,20 +703,18 @@ impl LanguageServers {
     fn received(&mut self, run: usize, event: Event, cx: &mut Context<Self>) {
         let Some(index) = self.running.iter().position(|running| running.run == run) else { return };
         match event {
-            Event::StateChanged(State::Running) => self.sync(cx),
+            Event::StateChanged(State::Running) => {
+                self.sync(cx);
+                cx.notify();
+            }
             Event::StateChanged(state) if state.is_stopped() => {
                 let running = self.running.remove(index);
-                for path in &running.open {
-                    self.show_diagnostics(path, cx);
-                }
-                for id in running.progress.into_values() {
-                    self.processes.update(cx, |processes, cx| processes.finish(id, cx));
-                }
+                let (server, client) = (running.server, running.client.clone());
+                self.forget(running, cx);
                 if state == State::ShutdownUnexpectedly {
-                    self.crashed(running.server, cx);
+                    self.terminated.push((run, server, client));
+                    self.crashed(server, cx);
                 }
-                cx.emit(ProblemsChanged);
-                cx.notify();
             }
             Event::StateChanged(_) => {}
             Event::Diagnostics(path) => {
@@ -811,7 +921,6 @@ impl LanguageServers {
     }
 }
 
-/// A server's documentation for the pane that shows it.
 /// The servers' suggestions in a file.
 struct Suggestions {
     servers: gpui::WeakEntity<LanguageServers>,

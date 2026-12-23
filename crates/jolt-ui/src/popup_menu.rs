@@ -1161,6 +1161,10 @@ impl ContextMenu {
             let list = if style.speed_search { list.with_speed_search() } else { list };
             if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
         });
+        let mut position = position;
+        if style.rises {
+            position.y -= px(popup.read(cx).size_for_window(window, cx).height);
+        }
         Self::show_popup(view, menu, popup, position, style.above, on_choose, window, cx);
     }
 

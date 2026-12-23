@@ -477,7 +477,7 @@ impl EditorArea {
             )
         };
         let entries = options.iter().filter(|(_, f)| *f != fmt).map(|(label, _)| ListEntry::Item(ListItem::new(*label, *label))).collect();
-        let style = ListStyle { above: Some(origin.y.into()), ..Default::default() };
+        let style = ListStyle { rises: true, ..Default::default() };
         ContextMenu::show_list_with(
             self,
             |this| &mut this.context_menu,
