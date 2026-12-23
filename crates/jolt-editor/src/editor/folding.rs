@@ -70,12 +70,7 @@ pub const ACTIONS: &[&str] = &[
     "CollapseDocComments",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FoldingKind {
-    Comment,
-    Imports,
-    Region,
-}
+pub use jolt_syntax::FoldKind as FoldingKind;
 
 /// A part of the text that can be folded.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +106,45 @@ impl Region {
 fn crosses(one: &Range<usize>, other: &Range<usize>) -> bool {
     one.start < other.start && other.start < one.end && one.end < other.end
         || other.start < one.start && one.start < other.end && other.end < one.end
+}
+
+/// The first and the last line of some characters.
+fn lines(range: &Range<usize>, text: &ropey::Rope) -> (usize, usize) {
+    let line = |at: usize| text.char_to_line(at.min(text.len_chars()));
+    (line(range.start), line(range.end.saturating_sub(1).max(range.start)))
+}
+
+fn found_in_tree(syntax: &jolt_syntax::Syntax, text: &ropey::Rope) -> Vec<FoldingRange> {
+    syntax.parse(text, None);
+    let found = syntax.folds(text).into_iter();
+    let shown = |fold: jolt_syntax::Fold| FoldingRange {
+        range: text.byte_to_char(fold.range.start)..text.byte_to_char(fold.range.end),
+        kind: fold.kind,
+        placeholder: Some(fold.placeholder.into()),
+    };
+    found.map(shown).collect()
+}
+
+/// What servers found, with what only the syntax tree tells: which are methods and documentation, the comment at the
+/// start of the file, and the regions that comments name.
+fn completed(mut found: Vec<FoldingRange>, parsed: Vec<FoldingRange>, text: &ropey::Rope) -> Vec<FoldingRange> {
+    let mut on_lines: HashMap<_, usize> = HashMap::new();
+    for (i, range) in found.iter().enumerate().rev() {
+        on_lines.insert(lines(&range.range, text), i);
+    }
+    for fold in parsed {
+        let on = lines(&fold.range, text);
+        match on_lines.get(&on) {
+            Some(&i) if on.0 < on.1 => {
+                if matches!(found[i].kind, None | Some(FoldingKind::Comment)) {
+                    found[i].kind = fold.kind;
+                }
+            }
+            _ if matches!(fold.kind, Some(FoldingKind::FileHeader | FoldingKind::Region { .. })) => found.push(fold),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The regions by their start, then their end (`FoldRegionsTree`). One is within another, or they are apart.
@@ -299,6 +333,24 @@ impl Folds {
         self.0.sort_by_key(|region| (region.range.start, region.range.end));
     }
 
+    /// Gives the regions the ranges of those in `found` on the same lines: a server and the syntax tree can differ about
+    /// where on a line one starts.
+    fn follow(&mut self, found: &[(FoldingRange, bool)], text: &ropey::Rope) {
+        let exact: std::collections::HashSet<_> = found.iter().map(|(found, _)| (found.range.start, found.range.end)).collect();
+        let on_lines: HashMap<_, _> = found.iter().rev().map(|(found, _)| (lines(&found.range, text), &found.range)).collect();
+        let mut taken: std::collections::HashSet<_> = self.0.iter().map(|region| (region.range.start, region.range.end)).collect();
+        for region in self.0.iter_mut().filter(|region| region.by_default.is_some()) {
+            if exact.contains(&(region.range.start, region.range.end)) {
+                continue;
+            }
+            let on = lines(&region.range, text);
+            if let Some(range) = on_lines.get(&on).filter(|range| on.0 < on.1 && taken.insert((range.start, range.end))) {
+                region.range = (*range).clone();
+            }
+        }
+        self.0.sort_by_key(|region| (region.range.start, region.range.end));
+    }
+
     /// `FoldingAnchorsOverlayStrategy.getAnchorsToDisplay`: the arrows of the rows that show the characters `shown`, in which a
     /// character's row is `row`, and those for the regions' ends if `endings`.
     fn arrows(&self, shown: Range<usize>, endings: bool, line: impl Fn(usize) -> usize, row: impl Fn(usize) -> usize) -> Vec<Arrow> {
@@ -456,7 +508,9 @@ impl Editor {
 
     /// Asks about the text shown, if it isn't the one asked about before.
     pub(super) fn watch_folding(&mut self, cx: &mut Context<Self>) {
-        let Some(provider) = self.folding.provider.clone() else { return };
+        if self.kind != EditorKind::MainEditor || self.folding.provider.is_none() && self.document.syntax().is_none() {
+            return;
+        }
         // `applyCodeFoldingSettingsChanges`.
         let settings = CodeFoldingSettings::get(cx);
         if self.folding.asked_with != settings {
@@ -472,9 +526,20 @@ impl Editor {
         };
         let text = self.document.rope().clone();
         self.folding.asked = Some(text.clone());
+        let (provider, syntax) = (self.folding.provider.clone(), self.document.syntax().cloned());
         self.folding.request = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(Some(asked)) = this.update(cx, |_, cx| provider.ranges(cx)) else { return };
+            let rope = text.clone();
+            let parsed = cx.background_spawn(async move { syntax.map(|syntax| found_in_tree(&syntax, &rope)).unwrap_or_default() }).await;
+            let asked = this.update(cx, |this, cx| {
+                let asked = provider.and_then(|provider| provider.ranges(cx));
+                // At first also until the servers answer, which can take a while.
+                if text.is_instance(this.document.rope()) && (asked.is_none() || !this.folding.applied) {
+                    this.take_found(parsed.clone(), cx);
+                }
+                asked
+            });
+            let Ok(Some(asked)) = asked else { return };
             let found = asked.await;
             this.update(cx, |this, cx| {
                 if !text.is_instance(this.document.rope()) {
@@ -483,14 +548,14 @@ impl Editor {
                 match found {
                     Some(found) => {
                         this.folding.failures = 0;
-                        this.take_found(found, cx);
+                        this.take_found(completed(found, parsed, &text), cx);
                     }
                     None if this.folding.failures < RETRIES => {
                         this.folding.failures += 1;
                         this.folding.asked = None;
                         cx.notify();
                     }
-                    None => {}
+                    None => this.take_found(parsed, cx),
                 }
             })
             .ok();
@@ -521,14 +586,25 @@ impl Editor {
         let settings = CodeFoldingSettings::get(cx);
         let by_default = |found: &FoldingRange| match found.kind {
             Some(FoldingKind::Imports) => settings.imports,
-            Some(FoldingKind::Region) => settings.custom_regions,
-            Some(FoldingKind::Comment) => settings.doc_comments && self.is_doc_comment(&found.range),
-            None => false,
+            Some(FoldingKind::FileHeader) => settings.file_header,
+            Some(FoldingKind::DocComment) => settings.doc_comments,
+            Some(FoldingKind::Method) => settings.methods,
+            Some(FoldingKind::Region { collapsed }) => settings.custom_regions || collapsed,
+            Some(FoldingKind::FrontMatter) => settings.front_matter,
+            Some(FoldingKind::Link) => settings.links,
+            Some(FoldingKind::Table) => settings.tables,
+            Some(FoldingKind::CodeFence) => settings.code_fences,
+            Some(FoldingKind::Tag) => settings.xml_tags,
+            Some(FoldingKind::StyleAttribute) => settings.style_attributes,
+            Some(FoldingKind::Entity) => settings.entities,
+            Some(FoldingKind::DataUri) => settings.data_uris,
+            Some(FoldingKind::Comment) | None => false,
         };
         let found: Vec<_> = found.into_iter().map(|found| (by_default(&found), found)).map(|(default, found)| (found, default)).collect();
         let first = (!std::mem::replace(&mut self.folding.applied, true)).then(|| self.line_chars(self.caret.line));
         let caret = self.caret_offset();
         let mut folds = self.layout.folds.clone();
+        folds.follow(&found, self.document.rope());
         folds.update(found, first, caret);
         if folds.0 != self.layout.folds.0 {
             self.change_folds(true, |now| *now = folds, cx);

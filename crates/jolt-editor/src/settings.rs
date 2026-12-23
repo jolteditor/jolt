@@ -79,6 +79,17 @@ pub struct CodeFoldingSettings {
     pub doc_comments: bool,
     pub methods: bool,
     pub custom_regions: bool,
+    /// `MarkdownCodeFoldingSettings`: `collapseFrontMatter`, `collapseLinks`, `collapseTables` and `collapseCodeFences`.
+    pub front_matter: bool,
+    pub links: bool,
+    pub tables: bool,
+    pub code_fences: bool,
+    /// `XmlFoldingSettings`: `COLLAPSE_XML_TAGS`, `COLLAPSE_HTML_STYLE_ATTRIBUTE`, `COLLAPSE_ENTITIES` and
+    /// `COLLAPSE_DATA_URI`.
+    pub xml_tags: bool,
+    pub style_attributes: bool,
+    pub entities: bool,
+    pub data_uris: bool,
 }
 
 impl Default for CodeFoldingSettings {
@@ -92,6 +103,14 @@ impl Default for CodeFoldingSettings {
             doc_comments: false,
             methods: false,
             custom_regions: false,
+            front_matter: true,
+            links: true,
+            tables: false,
+            code_fences: false,
+            xml_tags: false,
+            style_attributes: true,
+            entities: true,
+            data_uris: true,
         }
     }
 }

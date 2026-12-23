@@ -362,7 +362,7 @@ fn editor_general_options_are_kept() {
 }
 
 /// The Smart Keys options that are on or off, by their names in the file.
-fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool); 8] {
+fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool); 16] {
     [
         ("arrows", &mut settings.arrows),
         ("arrowsOnHover", &mut settings.arrows_on_hover),
@@ -372,6 +372,14 @@ fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool
         ("docComments", &mut settings.doc_comments),
         ("methods", &mut settings.methods),
         ("customRegions", &mut settings.custom_regions),
+        ("frontMatter", &mut settings.front_matter),
+        ("links", &mut settings.links),
+        ("tables", &mut settings.tables),
+        ("codeFences", &mut settings.code_fences),
+        ("xmlTags", &mut settings.xml_tags),
+        ("styleAttributes", &mut settings.style_attributes),
+        ("entities", &mut settings.entities),
+        ("dataUris", &mut settings.data_uris),
     ]
 }
 

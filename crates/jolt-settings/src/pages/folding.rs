@@ -2,8 +2,11 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/application/options/editor/CodeFoldingConfigurable.kt
 // - platform/lang-impl/src/com/intellij/application/options/editor/BaseCodeFoldingOptionsProvider.kt
+// - plugins/markdown/core/frontend/src/com/intellij/markdown/frontend/settings/provider/MarkdownCodeFoldingOptionsProvider.kt
+// - xml/impl/src/com/intellij/application/options/editor/XmlCodeFoldingOptionsProvider.java
 
-//! Editor | General | Code Folding. The options that IntelliJ's language plugins add aren't there.
+//! Editor | General | Code Folding. Of the options that IntelliJ's language plugins add, it has those of
+//! Markdown and XML.
 
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
@@ -23,17 +26,51 @@ const ALWAYS: &str = "checkbox.show.code.folding.outline.always";
 const ON_HOVER: &str = "checkbox.show.code.folding.outline.on.hover";
 const BOTTOM_ARROWS: &str = "checkbox.show.bottom.arrows";
 const BY_DEFAULT: &str = "label.fold.by.default";
-const GENERAL: &str = "title.general";
 
 type Option_ = fn(&mut CodeFoldingSettings) -> &mut bool;
 
-/// What is folded in a new editor, and whether language servers tell which parts are that.
-const FOLDED: [(&str, Option_, bool); 5] = [
-    ("checkbox.collapse.file.header", |settings| &mut settings.file_header, false),
-    ("checkbox.collapse.title.imports", |settings| &mut settings.imports, true),
-    ("checkbox.collapse.javadoc.comments", |settings| &mut settings.doc_comments, true),
-    ("checkbox.collapse.method.bodies", |settings| &mut settings.methods, false),
-    ("checkbox.collapse.custom.folding.regions", |settings| &mut settings.custom_regions, true),
+const MARKDOWN: &str = "messages.MarkdownBundle";
+const XML: &str = "messages.XmlBundle";
+
+/// Options with their texts' keys.
+type Options = &'static [(&'static str, Option_)];
+
+/// What is folded in a new editor: each group's title, and the bundle of its options' texts.
+const GROUPS: [(&str, &str, &str, Options); 3] = [
+    (
+        BUNDLE,
+        "title.general",
+        BUNDLE,
+        &[
+            ("checkbox.collapse.file.header", |settings| &mut settings.file_header),
+            ("checkbox.collapse.title.imports", |settings| &mut settings.imports),
+            ("checkbox.collapse.javadoc.comments", |settings| &mut settings.doc_comments),
+            ("checkbox.collapse.method.bodies", |settings| &mut settings.methods),
+            ("checkbox.collapse.custom.folding.regions", |settings| &mut settings.custom_regions),
+        ],
+    ),
+    (
+        MARKDOWN,
+        "markdown.settings.name",
+        MARKDOWN,
+        &[
+            ("markdown.code.folding.configurable.collapse.front.matter", |settings| &mut settings.front_matter),
+            ("markdown.code.folding.configurable.collapse.links", |settings| &mut settings.links),
+            ("markdown.code.folding.configurable.collapse.tables", |settings| &mut settings.tables),
+            ("markdown.code.folding.configurable.collapse.code.fences", |settings| &mut settings.code_fences),
+        ],
+    ),
+    (
+        "messages.XmlCoreBundle",
+        "options.xml.display.name",
+        XML,
+        &[
+            ("checkbox.collapse.xml.tags", |settings| &mut settings.xml_tags),
+            ("checkbox.collapse.html.style.attribute", |settings| &mut settings.style_attributes),
+            ("checkbox.collapse.entities", |settings| &mut settings.entities),
+            ("checkbox.collapse.data.uri", |settings| &mut settings.data_uris),
+        ],
+    ),
 ];
 
 /// `CodeFoldingConfigurable`.
@@ -82,42 +119,41 @@ impl CodeFoldingPage {
         cx.notify();
     }
 
-    fn check(&self, key: &'static str, option: Option_, enabled: bool, ported: bool, window: &Window, cx: &mut Context<Self>) -> Cell {
-        let text = message(BUNDLE, key, cx);
+    fn check(&self, bundle: &str, key: &'static str, option: Option_, enabled: bool, window: &Window, cx: &mut Context<Self>) -> Cell {
+        let text = message(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         let check = CheckBox::new(key, text.clone(), *option(&mut self.settings.clone())).enabled(enabled);
-        let check = if ported {
-            check.on_toggle(move |checked, _, cx| {
-                page.update(cx, |page, cx| {
-                    *option(&mut page.settings) = checked;
-                    cx.notify();
-                })
-                .ok();
+        let check = check.on_toggle(move |checked, _, cx| {
+            page.update(cx, |page, cx| {
+                *option(&mut page.settings) = checked;
+                cx.notify();
             })
-        } else {
-            check.unported()
-        };
+            .ok();
+        });
         Cell::checkbox(check, width).searchable(text)
     }
 }
 
 impl Render for CodeFoldingPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let arrows = self.check(ARROWS, |settings| &mut settings.arrows, true, true, window, cx).gap(SMALL_GAP);
+        let arrows = self.check(BUNDLE, ARROWS, |settings| &mut settings.arrows, true, window, cx).gap(SMALL_GAP);
         let when = Cell::combo(self.when.clone(), self.when.read(cx).preferred_width(window, cx));
         let when = when.searchable_items(super::appearance::items(&self.when, cx));
-        let bottom = self.check(BOTTOM_ARROWS, |settings| &mut settings.bottom_arrows, self.settings.arrows, true, window, cx);
+        let bottom = self.check(BUNDLE, BOTTOM_ARROWS, |settings| &mut settings.bottom_arrows, self.settings.arrows, window, cx);
         let by_default = message(BUNDLE, BY_DEFAULT, cx);
         let mut rows = vec![
             Row::new(vec![arrows, when]),
             Row::new(vec![bottom]).indent(1),
             Row::new(vec![Cell::label(by_default.clone(), window, cx).searchable(by_default)]).top_gap(MEDIUM_ROW_GAP),
-            // `groupTopGap = TopGap.NONE`.
-            Row::group(message(BUNDLE, GENERAL, cx)).indent(1).top_gap(0.),
         ];
-        for (key, option, ported) in FOLDED {
-            rows.push(Row::new(vec![self.check(key, option, true, ported, window, cx)]).indent(2));
+        for (i, (title_bundle, title, bundle, options)) in GROUPS.into_iter().enumerate() {
+            let group = Row::group(message(title_bundle, title, cx)).indent(1);
+            // `groupTopGap = TopGap.NONE`.
+            rows.push(if i == 0 { group.top_gap(0.) } else { group });
+            for &(key, option) in options {
+                rows.push(Row::new(vec![self.check(bundle, key, option, true, window, cx)]).indent(2));
+            }
         }
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
         if width != self.preferred_width {
@@ -130,6 +166,9 @@ impl Render for CodeFoldingPage {
 
 /// The page's texts, for the settings search.
 pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
-    let keys = [ARROWS, ALWAYS, ON_HOVER, BOTTOM_ARROWS, BY_DEFAULT, GENERAL].into_iter().chain(FOLDED.map(|(key, ..)| key));
-    keys.map(|key| message(BUNDLE, key, cx)).collect()
+    let general = [ARROWS, ALWAYS, ON_HOVER, BOTTOM_ARROWS, BY_DEFAULT].map(|key| (BUNDLE, key));
+    let options = GROUPS.into_iter().flat_map(|(title_bundle, title, bundle, options)| {
+        std::iter::once((title_bundle, title)).chain(options.iter().map(move |(key, _)| (bundle, *key)))
+    });
+    general.into_iter().chain(options).map(|(bundle, key)| message(bundle, key, cx)).collect()
 }

@@ -30,8 +30,8 @@ which a plugin in `plugins/` names.
 | Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Yes |
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Yes |
-| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | By hand |
-| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | By hand |
+| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | Yes |
+| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | Yes |
 | Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | By hand |
 
 - **Rust:**
@@ -783,23 +783,33 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Folding
 
 - **Works:**
-  - What can be folded comes from the language servers (all of a file's), and is asked for again after edits.
+  - What can be folded comes from the language servers (all of a file's), and is asked for again after edits. Until they
+    answer, and in languages without one, it comes from the syntax tree (`jolt-syntax`), by the rules of IntelliJ's open
+    plugins: Java, JSON, YAML, TOML, shell, Markdown, HTML and Python. Others get Java's rules, Ruby its own.
+  - The text in place of what is folded says what it is, such as `{ 3 keys }` or a documentation comment's first line.
+  - Regions named by comments (`region`, `<editor-fold>`), also in files with a server.
   - Arrows in the gutter, fading in while the mouse is over it. A click folds or unfolds, with Option (Alt) also what is inside.
   - Folding inside folding, and all the actions: Expand and Collapse, Recursively, All (in two steps), To Level 1 to 5, Documentation
     Comments, Fold Selection, and the toggle.
   - What is folded shows as the server's text or `...`; a click unfolds it, and hovering it shows its lines.
-  - Imports are folded in a newly opened file. Settings | Editor | General | Code Folding has this and the arrows' options.
+  - Imports, file headers and some of Markdown and HTML are folded in a newly opened file. Settings | Editor | General |
+    Code Folding says what, and has the arrows' options.
   - A caret that gets hidden comes back to its place when unfolded. Moving or searching into folded text unfolds it.
   - Each side of a split folds on its own. Sticky lines work with folds.
 - **Missing:**
-  - Folding in languages without a server, except by hand.
   - Remembering what is folded when a file is opened again.
-  - Fold Code Block (disabled); folding file headers and method bodies by default (servers don't tell which those are).
+  - Fold Code Block (disabled).
+  - Java's one-line methods, closures, generic parameters and I18n strings; Markdown's table of contents and `<details>`;
+    HTML entities by name other than the basic ones. The Java and JSON groups on the settings page.
   - The hint with a region's first lines at its bottom arrow.
 - **Differs:**
   - Left and Right step over folded text at once. In IntelliJ the caret goes through each character of the placeholder.
   - A folded region stays folded when an edit moves only one of its ends, where IntelliJ unfolds it.
+  - Both kinds of region comments work in one file. IntelliJ knows only the kind it meets first.
+  - A YAML file's first comments fold on their own, not with the first document. Styles and scripts in HTML fold inside too.
 - **Checked:**
+  - What can be folded, and as what, in sample files of the seven languages the reference knows: the same but for the above.
+  - 120,000 regions in a 2.5 MB JSON file: no delay when moving and typing.
   - 1,000 random runs of the actions and caret moves against the reference: 1 differs, by the column kept when moving up
     from a placeholder. Left and Right were left out.
   - Arrows, placeholders, the hover popup and the settings page against the reference, light. Only text smoothing differs.

@@ -32,7 +32,7 @@ impl FoldingProvider for Ranges {
                 kind: found.kind.map(|kind| match kind {
                     jolt_lsp::FoldingKind::Comment => FoldingKind::Comment,
                     jolt_lsp::FoldingKind::Imports => FoldingKind::Imports,
-                    jolt_lsp::FoldingKind::Region => FoldingKind::Region,
+                    jolt_lsp::FoldingKind::Region => FoldingKind::Region { collapsed: false },
                 }),
                 placeholder: found.collapsed_text.map(Into::into),
             };

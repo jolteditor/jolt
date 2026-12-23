@@ -19,3 +19,6 @@ VcsLogBundle
 XDebuggerBundle
 GitBundle
 ProjectConceptBundle
+XmlBundle
+XmlCoreBundle
+MarkdownBundle

@@ -172,8 +172,8 @@ echo "synced $(wc -l <<< "$action_icon_list" | tr -d ' ') action icons"
 # crates/jolt-settings/bundles.txt. Copied under crates/jolt-settings/upstream/ at their upstream paths.
 settings_dst="$root/crates/jolt-settings/upstream"
 clear_copies "$settings_dst"
-# Git's pages come from the git4idea plugin, so its bundles are looked up there too.
-settings_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- platform plugins/git4idea)"
+# Git's pages come from the git4idea plugin, and Code Folding has options of the XML and Markdown ones.
+settings_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- platform plugins/git4idea plugins/markdown xml)"
 grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-settings/bundles.txt" | while read -r bundle; do
   path="$(grep -E "/messages/$bundle\.properties$" <<< "$settings_files" | grep -v -E '/(test|testData)/' | head -1 || true)"
   if [[ -n "$path" ]]; then copy "$path" "$settings_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi

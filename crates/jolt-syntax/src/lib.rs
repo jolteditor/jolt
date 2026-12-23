@@ -3,6 +3,7 @@
 //! color scheme's, by IntelliJ's keys.
 
 mod elements;
+mod folding;
 mod keys;
 mod language;
 mod typing;
@@ -17,6 +18,7 @@ use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
 pub use elements::{Element, ElementKind};
+pub use folding::{Fold, FoldKind};
 pub use keys::{Keys, is_comment, is_more_telling, is_string};
 pub use language::Language;
 pub use typing::{Literal, Typing};
@@ -198,10 +200,25 @@ fn paint(
         painted[start..end.max(start)].fill(Some(keys));
     }
 
-    let (Some(query), Some(parsed)) = (&config.injections, parsed) else { return };
-    if depth == MAX_DEPTH {
-        return;
+    let Some(parsed) = parsed.filter(|_| depth < MAX_DEPTH) else { return };
+    for (embedded, tree) in embedded_trees(config, tree, rope, range, parsed) {
+        paint(embedded, &tree, rope, range, painted, Some(parsed), depth + 1);
     }
+}
+
+/// The texts in other languages in the bytes `range`, parsed once.
+fn embedded_trees(
+    config: &language::Config,
+    tree: &Tree,
+    rope: &Rope,
+    range: &Range<usize>,
+    parsed: &Parsed,
+) -> Vec<(&'static Language, Tree)> {
+    let Some(query) = &config.injections else { return Vec::new() };
+    let text = |node: Node| rope.get_byte_slice(node.byte_range()).into_iter().flat_map(|slice| slice.chunks()).map(str::as_bytes);
+    let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(range.clone());
+    let mut trees = Vec::new();
     let content = query.capture_index_for_name("injection.content");
     let named = query.capture_index_for_name("injection.language");
     let mut matches = cursor.matches(query, tree.root_node(), text);
@@ -224,9 +241,25 @@ fn paint(
                 parsed.embedded.lock().unwrap_or_else(PoisonError::into_inner).insert(key, tree.clone());
                 tree
             });
-            if let Some(tree) = tree {
-                paint(embedded, &tree, rope, range, painted, Some(parsed), depth + 1);
-            }
+            trees.extend(tree.map(|tree| (embedded, tree)));
+        }
+    }
+    trees
+}
+
+/// Calls `show` with the text's tree, once it is parsed, and those of the texts in it.
+fn for_each_tree(syntax: &Syntax, rope: &Rope, mut show: impl FnMut(&'static str, &Tree)) {
+    let Some(parsed) = syntax.parsed.get() else { return };
+    let mut open = vec![(syntax.language, parsed.tree.clone(), 0)];
+    while let Some((language, tree, depth)) = open.pop() {
+        show(language.name, &tree);
+        if depth < MAX_DEPTH
+            && let Some(config) = language.config()
+        {
+            let range = 0..rope.len_bytes();
+            open.extend(
+                embedded_trees(config, &tree, rope, &range, parsed).into_iter().map(|(language, tree)| (language, tree, depth + 1)),
+            );
         }
     }
 }

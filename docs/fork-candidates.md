@@ -1368,3 +1368,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   row, as the Language Services widget shows them, that puts the dot on the last icon's middle, covering part of it.
 - **Jolt:** `Badge::combined_bounds` and `IconRow` in `crates/jolt-ui/src/icon.rs`.
 - **Fork:** put the dot in the last icon's corner, or give each server's icon its own dot.
+
+### The caret goes through a folded region's placeholder
+
+- **IntelliJ:** Left and Right move through each character of the placeholder, though the caret's place in the text stays at
+  the region's start (`CaretImpl.moveCaretRelatively`).
+- **Jolt:** steps over the placeholder at once (`jolt-editor/src/editor/folding.rs`).
+- **Fork:** done already; nothing to keep.

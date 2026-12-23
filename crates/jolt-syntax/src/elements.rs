@@ -53,7 +53,7 @@ pub struct Element {
 }
 
 /// Not the line break that some grammars have in a node.
-fn range(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Range<usize> {
+pub(crate) fn range(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Range<usize> {
     let mut range = node.byte_range();
     while range.end > range.start && text(range.end - 1).is_some_and(|byte| byte.is_ascii_whitespace()) {
         range.end -= 1;
@@ -62,7 +62,7 @@ fn range(node: Node, text: &impl Fn(usize) -> Option<u8>) -> Range<usize> {
 }
 
 /// A node's brackets. Those around types are none.
-fn brackets(node: Node) -> Option<(Node, Node)> {
+pub(crate) fn brackets(node: Node) -> Option<(Node, Node)> {
     let (first, last) = (node.child(0)?, node.child(node.child_count().checked_sub(1)? as u32)?);
     matches!((first.kind(), last.kind()), ("{", "}") | ("(", ")") | ("[", "]")).then_some((first, last))
 }
@@ -93,7 +93,7 @@ fn has_statements(node: Node) -> bool {
             .any(|name| node.kind().contains(name))
 }
 
-fn child<'a>(node: Node<'a>, kinds: &[&str]) -> Option<Node<'a>> {
+pub(crate) fn child<'a>(node: Node<'a>, kinds: &[&str]) -> Option<Node<'a>> {
     let mut cursor = node.walk();
     node.children(&mut cursor).find(|child| kinds.contains(&child.kind()))
 }
