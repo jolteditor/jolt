@@ -141,6 +141,8 @@ pub struct CompletionSettings {
     /// `AUTO_POPUP_PARAMETER_INFO` and `PARAMETER_INFO_DELAY`.
     pub parameter_info: bool,
     pub parameter_info_delay_ms: u64,
+    /// How large the list gets by itself.
+    pub limits: jolt_ui::lookup_popup::LookupLimits,
 }
 
 impl Default for CompletionSettings {
@@ -155,6 +157,7 @@ impl Default for CompletionSettings {
             documentation_delay_ms: 500,
             parameter_info: true,
             parameter_info_delay_ms: 1000,
+            limits: Default::default(),
         }
     }
 }

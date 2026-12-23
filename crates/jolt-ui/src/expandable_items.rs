@@ -24,7 +24,7 @@ use crate::ActiveTheme;
 pub type ItemPainter = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// `isPaintBorder`: a line a pixel wide (`JBColor.border()`).
-const BORDER: f32 = 1.;
+pub const BORDER: f32 = 1.;
 /// `updateAlarm.request(10, ...)`: the hint shows this long after the mouse settles on an item.
 pub const SHOW_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
 
@@ -41,6 +41,8 @@ pub struct ExpandedItem {
     /// The renderer's selection inset at its end (`getSelectionInsets().right`), which the hint
     /// leaves out.
     pub inset_right: f32,
+    /// The line around the hint (`isPaintBorder`), [`BORDER`] or none.
+    pub border: f32,
 }
 
 impl ExpandedItem {
@@ -58,6 +60,7 @@ struct Hint {
     item_size: gpui::Size<Pixels>,
     background: Hsla,
     arc: f32,
+    line: f32,
     /// The owner window, where mouse input over the hint goes.
     owner: gpui::AnyWindowHandle,
     /// The hint's origin in the owner window, to translate positions.
@@ -81,7 +84,7 @@ impl Render for Hint {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let (arc, background) = (self.arc, self.background);
+        let (arc, background, line) = (self.arc, self.background, self.line);
         div()
             .id("expanded-item")
             // The window's text in the UI font, as the owner's.
@@ -97,7 +100,7 @@ impl Render for Hint {
                     move |bounds, _, window, _| {
                         for y in 0..height as i32 {
                             let outer = shape_right(y, width, height, arc, 0.);
-                            let inner = shape_right(y, width, height, arc, BORDER);
+                            let inner = shape_right(y, width, height, arc, line);
                             let top = bounds.origin.y + px(y as f32);
                             let row = |from: f32, to: f32, color: Hsla, window: &mut Window| {
                                 if to > from {
@@ -107,7 +110,7 @@ impl Render for Hint {
                                     ));
                                 }
                             };
-                            let in_border = y < BORDER as i32 || y >= (height - BORDER) as i32;
+                            let in_border = y < line as i32 || y >= (height - line) as i32;
                             if in_border {
                                 row(0., outer, border, window);
                             } else {
@@ -122,20 +125,20 @@ impl Render for Hint {
                 .left_0()
                 .size_full(),
             )
-            // The renderer, kept off the rounded end.
+            // The renderer, kept off the rounded end unless it rounds its own.
             .child(
                 div()
                     .absolute()
-                    .top(px(BORDER))
+                    .top(px(line))
                     .left_0()
-                    .w(px(width - BORDER - if arc > 0. { (arc / 2.).ceil() } else { 0. }))
-                    .h(px(height - 2. * BORDER))
+                    .w(px(width - line - if arc > 0. && line > 0. { (arc / 2.).ceil() } else { 0. }))
+                    .h(px(height - 2. * line))
                     .overflow_hidden()
                     .child(
                         div()
                             .absolute()
                             .left(self.shift.x)
-                            .top(self.shift.y - px(BORDER))
+                            .top(self.shift.y - px(line))
                             .w(self.item_size.width)
                             .h(self.item_size.height)
                             .child(content),
@@ -224,11 +227,11 @@ impl ExpandableItems {
         let cell = item.cell;
         // The hint starts at the visible edge, a border above the cell, as wide as what is cut
         // off and a border, as tall as the cell and the borders.
-        let width = cell.right() - px(item.inset_right) - item.visible_right + px(BORDER);
-        let height = cell.size.height + px(2. * BORDER);
-        let origin_in_owner = point(item.visible_right, cell.origin.y - px(BORDER));
+        let width = cell.right() - px(item.inset_right) - item.visible_right + px(item.border);
+        let height = cell.size.height + px(2. * item.border);
+        let origin_in_owner = point(item.visible_right, cell.origin.y - px(item.border));
         let screen = owner.bounds().origin + origin_in_owner;
-        let shift = point(cell.origin.x - item.visible_right, px(BORDER));
+        let shift = point(cell.origin.x - item.visible_right, px(item.border));
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(screen, size(width, height)))),
             titlebar: None,
@@ -257,7 +260,7 @@ impl ExpandableItems {
             // `MovablePopup`'s window isn't focusable: a click on the hint leaves the owner active.
             crate::drag_image::make_unfocusable(window);
             let arc = item.arc;
-            cx.new(|_| Hint { painter, shift, item_size, background, arc, owner: owner_handle, origin_in_owner })
+            cx.new(|_| Hint { painter, shift, item_size, background, arc, line: item.border, owner: owner_handle, origin_in_owner })
         });
         let slot: HintSlot = Rc::default();
         let opened = slot.clone();
@@ -323,15 +326,29 @@ pub struct ExpandableItemsHandler<K> {
     expanded: Option<K>,
     enabled: bool,
     was_focused: bool,
+    /// Its window never has the focus, so that it isn't needed (`CompletionExtender.onFocusLost`).
+    ignores_focus: bool,
 }
 
 impl<K> Default for ExpandableItemsHandler<K> {
     fn default() -> Self {
-        Self { hint: ExpandableItems::default(), key: None, bounds: Rc::default(), expanded: None, enabled: true, was_focused: false }
+        Self {
+            hint: ExpandableItems::default(),
+            key: None,
+            bounds: Rc::default(),
+            expanded: None,
+            enabled: true,
+            was_focused: false,
+            ignores_focus: false,
+        }
     }
 }
 
 impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
+    pub fn ignoring_focus() -> Self {
+        Self { ignores_focus: true, ..Self::default() }
+    }
+
     /// The key (`myKey`).
     pub fn key(&self) -> Option<&K> {
         self.key.as_ref()
@@ -472,7 +489,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         };
         // `MovablePopup`'s window focus listener: the owner's window inactive, the hint hides and
         // the key goes (`onAncestorFocusLost`).
-        if !window.is_window_active() {
+        if !window.is_window_active() && !this.ignores_focus {
             this.hide_hint(cx);
             return;
         }

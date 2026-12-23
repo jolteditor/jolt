@@ -18,6 +18,7 @@ use jolt_editor::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
     StripSpaces,
 };
+use jolt_ui::lookup_popup::LookupLimits;
 use jolt_ui::name_matcher::MatchingMode;
 
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
@@ -199,6 +200,13 @@ pub fn load(cx: &mut App) {
                 .get("parameterInfoDelay")
                 .and_then(Value::as_u64)
                 .unwrap_or(defaults.parameter_info_delay_ms),
+            limits: LookupLimits {
+                width: completion.get("maxLookupWidth").and_then(Value::as_u64).map_or(defaults.limits.width, |width| width as u32),
+                rows: completion
+                    .get("maxLookupListHeight")
+                    .and_then(Value::as_u64)
+                    .map_or(defaults.limits.rows, |rows| rows.max(1) as usize),
+            },
         });
     }
     if let Some(Value::Object(keys)) = options.get("smartKeys") {
@@ -577,6 +585,8 @@ pub fn save(cx: &App) {
                 "documentationDelay": completion.documentation_delay_ms,
                 "parameterInfo": completion.parameter_info,
                 "parameterInfoDelay": completion.parameter_info_delay_ms,
+                "maxLookupWidth": completion.limits.width,
+                "maxLookupListHeight": completion.limits.rows,
             }),
         );
     }

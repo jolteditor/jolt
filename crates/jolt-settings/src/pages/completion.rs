@@ -103,6 +103,7 @@ impl CompletionPopupPage {
         CompletionSettings {
             documentation_delay_ms: delay(&self.documentation_delay).unwrap_or(current.documentation_delay_ms),
             parameter_info_delay_ms: delay(&self.parameter_info_delay).unwrap_or(current.parameter_info_delay_ms),
+            limits: current.limits,
             ..self.settings.clone()
         }
     }

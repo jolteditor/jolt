@@ -2957,6 +2957,7 @@ impl GitLogView {
             visible_right: bounds.right(),
             arc: if outer { cx.theme().int("Popup.Selection.arc", 8) as f32 } else { 0. },
             inset_right: if view + 1 == self.columns.len() { SELECTION_INSET } else { 0. },
+            border: jolt_ui::expandable_items::BORDER,
         };
         self.expanded_width = width;
         let background = self.row_background(index, window, cx);

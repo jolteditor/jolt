@@ -1539,14 +1539,15 @@ What the language servers tell about a declaration, in a row of its own above it
   - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
     setting shows it by itself.
   - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
+  - The rest of a selected item that is too wide shows past the list's edge, unless the documentation is there.
+  - The list resizes by its edges, and keeps how wide (from 500 pixels) and how many rows (from 5) it was made.
   - Settings > Editor > General > Code Completion > Popup: matching case, inserting a single suggestion,
     the order, opening while typing, inserting by characters, the documentation and its delay.
 - **Missing:**
   - On the settings page: Type-Matching Completion, inserting parentheses, inserting parameter
     names, full signatures (marked). The Inline page is empty.
   - Quick Definition; the light bulb with an item's own actions (⌥⏎ in the list).
-  - The rest of a selected item that is too wide, shown past the list's edge.
-  - Resizing the list by its corner; tips in its bottom line.
+  - Tips in the list's bottom line.
   - Suggestions without a server: file names, live templates, text of other strings.
   - Smart Type (⌃⇧Space).
   - "No suggestions" comes once the server has answered; IntelliJ shows an empty list meanwhile.

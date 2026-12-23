@@ -21,6 +21,7 @@ use gpui::{
 };
 
 use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink, PaneScroll, PlacedPane};
+use crate::expandable_items::{ExpandableDetails, ExpandableItemsHandler, ExpandedItem, ItemPainter};
 use crate::highlight_hover_popup::Highlight;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
 use crate::popup_menu::ActionShortcuts;
@@ -28,12 +29,9 @@ use crate::popup_window::{self, PopupHost};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::spinning_icon::SpinningIcon;
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
+use crate::window_mouse::{WindowMouse, resize_zones};
 use crate::{ActionButton, ActiveTheme, FontMetrics, Insets};
 
-/// `LookupPresentation`'s `maxVisibleItemsCount` (`UISettings.maxLookupListHeight`).
-const MAX_VISIBLE_ITEMS: usize = 11;
-/// `UISettings.maxLookupWidth`.
-const MAX_LOOKUP_WIDTH: f32 = 500.;
 /// `LookupCellRenderer.lookupTextWidth` before any item.
 const LEAST_TEXT_WIDTH: f32 = 50.;
 /// `nameComponent.iconTextGap`.
@@ -63,7 +61,7 @@ const SORT_BY_NAME: &str = "Sort by Name";
 const SETTINGS: &str = "Code Completion Settings";
 
 /// A row (`LookupElementPresentation`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LookupItem {
     pub text: SharedString,
     pub bold: bool,
@@ -87,12 +85,29 @@ pub enum LookupEvent {
     Document,
     /// "Code Completion Settings" of the menu.
     Settings,
+    Resized(LookupLimits),
 }
 
 pub type OnLookupEvent = Rc<dyn Fn(LookupEvent, &mut App)>;
 
+/// How large the list gets by itself. Resizing it changes this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LookupLimits {
+    pub width: u32,
+    pub rows: usize,
+}
+
+impl Default for LookupLimits {
+    fn default() -> Self {
+        Self { width: LEAST_LIMITS.width, rows: 11 }
+    }
+}
+
+/// `LookupLayeredPane.layoutContainer` and `LookupPresentation.maxVisibleItemsProperty`: a smaller list is forgotten.
+const LEAST_LIMITS: LookupLimits = LookupLimits { width: 500, rows: 5 };
+
 /// What it shows.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct LookupContents {
     pub items: Rc<Vec<LookupItem>>,
     pub selected: usize,
@@ -103,6 +118,8 @@ pub struct LookupContents {
     pub documents: bool,
     /// More may come.
     pub calculating: bool,
+    /// The most that it takes (`UISettings.maxLookupWidth`, `maxLookupListHeight`).
+    pub limits: LookupLimits,
     /// These are other texts for a place of a template (`InteractiveTemplateStateProcessor.runLookup`), not suggestions.
     pub is_choice: bool,
 }
@@ -196,9 +213,194 @@ impl Style {
     }
 }
 
+/// How a row looks (`LookupCellRenderer`), which is all that drawing it needs.
+#[derive(Clone)]
+struct Row {
+    style: Rc<Style>,
+    item: LookupItem,
+    has_icons: bool,
+    is_current: bool,
+    focused: bool,
+    /// The list's width.
+    width: f32,
+}
+
+/// The texts of a row as far as they show, each with its width.
+struct RowTexts {
+    name: (String, f32),
+    tail: (String, f32),
+    type_text: (String, f32),
+}
+
+impl Row {
+    /// Without the focus the selected row is drawn as the others, but for its background.
+    fn is_selected(&self) -> bool {
+        self.is_current && self.focused
+    }
+
+    fn icon_width(&self) -> f32 {
+        if self.has_icons { ICON } else { 0. }
+    }
+
+    fn ipad(&self) -> f32 {
+        if self.has_icons { ICON_IPAD } else { IPAD }
+    }
+
+    /// `getTextIndent`: how far the texts are from the left.
+    fn text_indent(&self) -> f32 {
+        self.style.left() + self.ipad() + self.icon_width() + ICON_TEXT_GAP
+    }
+
+    fn font(&self) -> &Font {
+        if self.item.bold { &self.style.bold } else { &self.style.font }
+    }
+
+    fn texts(&self, window: &Window) -> RowTexts {
+        let (style, item, selected) = (&self.style, &self.item, self.is_selected());
+        let mut allowed = self.width - (self.ipad() + self.icon_width() + ICON_TEXT_GAP) - 2. * LABEL_SPACING;
+        let trim = |text: &str, allowed: f32, bold: bool| {
+            if selected { text.to_owned() } else { style.trimmed(text, allowed, bold, window) }
+        };
+        let name = trim(&item.text, allowed, item.bold);
+        allowed -= style.width(&name, item.bold, window);
+        let type_text = match item.type_text.as_ref() {
+            "" => String::new(),
+            text if selected || allowed > 0. => trim(&format!(" {text}"), allowed, false),
+            _ => String::new(),
+        };
+        allowed -= style.width(&type_text, false, window);
+        let tail = if selected || allowed >= 0. { trim(&item.tail, allowed, false) } else { String::new() };
+        // `SimpleColoredComponent.computePreferredSize`, unlike what the texts are trimmed by.
+        let measured = |text: String, font: &Font| {
+            let width = crate::text_metrics::java_text_width(&text, font, style.size, window).ceil();
+            (text, width)
+        };
+        RowTexts { name: measured(name, self.font()), tail: measured(tail, &style.font), type_text: measured(type_text, &style.font) }
+    }
+
+    /// The renderer's preferred width.
+    fn preferred_width(&self, window: &Window) -> f32 {
+        let texts = self.texts(window);
+        self.text_indent() + texts.name.1 + texts.tail.1 + texts.type_text.1 + 2. * LABEL_SPACING + self.style.right()
+    }
+
+    /// `getListCellRendererComponent`, laid out `width` wide.
+    fn render(&self, width: f32, window: &Window, cx: &App) -> gpui::Div {
+        let (theme, style, item) = (cx.theme(), &self.style, &self.item);
+        let (is_current, selected) = (self.is_current, self.is_selected());
+        let height = style.row_height(cx);
+        let foreground = theme.color_chain(&["CompletionPopup.foreground", "Label.foreground"], 0xBBBBBB);
+        let matching = theme.color_chain(&["CompletionPopup.matchForeground", "Link.activeForeground"], 0x589DF6);
+        // `UIUtil.getContextHelpForeground`.
+        let grayed = theme.color_or("Label.infoForeground", if theme.is_dark() { 0x919191 } else { 0x808080 });
+        let RowTexts { name: (name, name_width), tail: (tail, tail_width), type_text: (type_text, type_width) } = self.texts(window);
+
+        let baseline =
+            style.metrics.colored_component_baseline((height - style.inner.top - style.inner.bottom) as i32) + style.inner.top as i32;
+        let (top, line_height) = style.metrics.whole_line(baseline);
+        let label = |text: String, x: f32, font: &Font, color: Hsla| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(top)
+                .line_height(line_height)
+                .whitespace_nowrap()
+                .font(font.clone())
+                .text_size(style.size)
+                .text_color(color)
+                .child(text)
+        };
+        let font = self.font();
+        let name_x = self.text_indent();
+        let mut names = Vec::new();
+        // `SpeedSearchUtil.appendColoredFragments`.
+        let mut x = name_x;
+        let mut add = |text: String, color: Hsla| {
+            let width = crate::text_metrics::java_text_width(&text, font, style.size, window);
+            names.push(label(text, x, font, color));
+            x += width;
+        };
+        let characters: Vec<char> = name.chars().collect();
+        let mut from = 0;
+        for range in &item.matched {
+            let (start, end) = (range.start.min(characters.len()), range.end.min(characters.len()));
+            for (part, color) in [(from..start, foreground), (start..end, matching)] {
+                if part.start < part.end {
+                    add(characters[part].iter().collect(), color);
+                }
+            }
+            from = end.max(from);
+        }
+        if from < characters.len() {
+            add(characters[from..].iter().collect(), foreground);
+        }
+        let strikeout = item.strikeout.then(|| {
+            let (offset, thickness) = style.metrics.strikeout(&style.font.family, style.size, window.scale_factor());
+            let line = |x: f32, width: f32, color: Hsla| {
+                div().absolute().left(px(x)).top(px(baseline as f32 - offset)).w(px(width)).h(px(thickness)).bg(color)
+            };
+            [line(name_x, name_width, foreground), line(name_x + name_width + TEXT_BORDER, tail_width, grayed)]
+        });
+        let tail_x = name_x + name_width + TEXT_BORDER;
+        // A selected row too wide for the list has its parts one after the other (`BoxLayout`).
+        let overflows = selected && name_x - style.left() + name_width + tail_width + type_width + 2. * LABEL_SPACING > width;
+        let type_x =
+            if overflows { tail_x + tail_width + LABEL_SPACING } else { width - style.right() - LABEL_BORDER - TEXT_BORDER - type_width };
+        let selection = is_current.then(|| {
+            let color = match (selected, theme.is_dark()) {
+                (true, dark) => theme.color_or("CompletionPopup.selectionBackground", if dark { 0x113A5C } else { 0xC5DFFC }),
+                (false, dark) => theme.color_or("CompletionPopup.selectionInactiveBackground", if dark { 0x515457 } else { 0xE0E0E0 }),
+            };
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(style.body.left))
+                .right(px(style.body.right))
+                .rounded(selection_radius(cx))
+                .bg(color)
+        });
+        let icon = item.icon.clone().map(|path| {
+            let place =
+                |element: gpui::Div| element.absolute().left(px(style.left() + self.ipad())).top(px(((height - ICON) / 2.).floor()));
+            place(div()).size(px(ICON)).child(crate::icon(path))
+        });
+        div()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .children(selection)
+            .children(icon)
+            .children(names)
+            .child(label(tail, tail_x, &style.font, grayed))
+            .child(label(type_text, type_x, &style.font, grayed))
+            .children(strikeout.into_iter().flatten())
+    }
+}
+
+/// What the hint of the selected row depends on.
+#[derive(PartialEq)]
+struct Seen {
+    contents: LookupContents,
+    offset: Pixels,
+    bounds: Bounds<Pixels>,
+    beside: Option<Bounds<Pixels>>,
+}
+
 struct LookupView {
     contents: LookupContents,
-    style: Style,
+    style: Rc<Style>,
+    /// The list's width at its last paint.
+    row_width: f32,
+    expandable: ExpandableItemsHandler<usize>,
+    seen: Option<Seen>,
+    mouse: Entity<WindowMouse>,
+    /// The size it was dragged to, and what that made the limits.
+    dragged: Option<gpui::Size<f32>>,
+    limits: Option<LookupLimits>,
+    on_dragged: Rc<dyn Fn(Bounds<Pixels>)>,
+    /// Where the documentation is on the screen.
+    beside: Option<Bounds<Pixels>>,
     /// The bottom panel's preferred width.
     panel_width: f32,
     /// The widest item seen (`lookupTextWidth`), and whether any had an icon (`emptyIcon`).
@@ -288,6 +490,12 @@ impl Lookup {
             let scrollbar = scrollbar::for_handle(&scroll.0.borrow().base_handle.clone(), cx);
             let range = scrollbar.read(cx).range();
             let (this, host, place) = (cx.weak_entity(), host.clone(), place.clone());
+            let shown = host.clone();
+            let on_dragged = Rc::new(move |bounds| {
+                if let Some(host) = &*shown.borrow() {
+                    host.moved(bounds);
+                }
+            });
             let on_wider = Rc::new(move |cx: &mut App| {
                 let Some((view, host)) = this.upgrade().zip(host.borrow().clone()) else { return };
                 let bounds = view.read(cx).bounds(&place, cx);
@@ -296,7 +504,15 @@ impl Lookup {
             cx.on_release(|this: &mut LookupView, cx| this.close_menu(cx)).detach();
             LookupView {
                 contents: LookupContents::default(),
-                style: Style::new(font, font_size, cx),
+                style: Rc::new(Style::new(font, font_size, cx)),
+                row_width: 0.,
+                expandable: ExpandableItemsHandler::ignoring_focus(),
+                seen: None,
+                mouse: cx.new(|_| WindowMouse::default()),
+                dragged: None,
+                limits: None,
+                on_dragged,
+                beside: None,
                 panel_width: 0.,
                 text_width: LEAST_TEXT_WIDTH,
                 has_icons: false,
@@ -339,7 +555,7 @@ impl Lookup {
 
     /// How many items a page has (`LookupActionHandler.PageDownHandler`).
     pub fn page(&self, cx: &App) -> usize {
-        self.view.read(cx).contents.items.len().clamp(1, MAX_VISIBLE_ITEMS)
+        self.view.read(cx).visible_rows().max(1)
     }
 
     /// Whether it is over its line.
@@ -371,6 +587,7 @@ impl Lookup {
             let host = PopupHost::open(view, self.documentation_bounds(height, cx), cx);
             *self.documentation.borrow_mut() = Some((host, height));
         }
+        self.documentation_placed(cx);
         // The new one shows before the old one goes.
         if let Some((host, _)) = shown {
             host.close(cx);
@@ -385,6 +602,16 @@ impl Lookup {
         if let Some((host, height)) = &*self.documentation.borrow() {
             host.place(self.documentation_bounds(*height, cx), cx);
         }
+        self.documentation_placed(cx);
+    }
+
+    fn documentation_placed(&self, cx: &mut App) {
+        let beside = self.documentation.borrow().as_ref().map(|(host, _)| host.bounds());
+        self.view.update(cx, |view, cx| {
+            if std::mem::replace(&mut view.beside, beside) != beside {
+                cx.notify();
+            }
+        });
     }
 
     /// `LookupPopupBoundsHandler.popupBounds`: right of the list, or left where there is no room.
@@ -408,7 +635,10 @@ impl Lookup {
     }
 
     pub fn close(self, cx: &mut App) {
-        self.view.update(cx, |view, cx| view.close_menu(cx));
+        self.view.update(cx, |view, cx| {
+            view.close_menu(cx);
+            view.expandable.set_enabled(false, cx);
+        });
         if let Some((host, _)) = self.documentation.into_inner() {
             host.close(cx);
         }
@@ -421,23 +651,24 @@ impl LookupView {
         self.has_icons |= contents.items.iter().any(|item| item.icon.is_some());
         let selected = contents.selected;
         self.contents = contents;
+        (self.dragged, self.limits) = (None, None);
         let top = if from_top {
             let top = selected.saturating_sub(1);
             self.scroll.scroll_to_item(top, ScrollStrategy::Top);
             top
         } else {
             self.scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
-            selected.saturating_sub(MAX_VISIBLE_ITEMS - 1)
+            selected.saturating_sub(self.contents.limits.rows - 1)
         };
         self.panel_width = self.preferred_panel_width(window);
-        let end = (top + MAX_VISIBLE_ITEMS).min(self.contents.items.len());
+        let end = (top + self.contents.limits.rows).min(self.contents.items.len());
         self.widen(top..end, window);
         cx.notify();
     }
 
     /// `updateLookupWidthFromVisibleItems`; whether it is wider now.
     fn widen(&mut self, shown: Range<usize>, window: &Window) -> bool {
-        let start = shown.end.saturating_sub(MAX_VISIBLE_ITEMS).min(shown.start);
+        let start = shown.end.saturating_sub(self.contents.limits.rows).min(shown.start);
         let widest = self.contents.items[start..shown.end].iter().map(|item| self.style.item_width(item, window)).fold(0., f32::max);
         let wider = widest > self.text_width;
         self.text_width = self.text_width.max(widest);
@@ -458,7 +689,7 @@ impl LookupView {
     }
 
     fn visible_rows(&self) -> usize {
-        self.contents.items.len().min(MAX_VISIBLE_ITEMS)
+        self.contents.items.len().min(self.contents.limits.rows)
     }
 
     /// `LookupBottomLayout.preferredLayoutSize`: the text, the hidden "Next Tip", the light bulb's
@@ -469,17 +700,48 @@ impl LookupView {
         width(&self.advertisement) + width(NEXT_TIP) + 2. * BUTTON + insets.left + insets.right
     }
 
-    /// `LookupLayeredPane.preferredLayoutSize`.
     fn bounds(&self, place: &Place, cx: &App) -> Bounds<Pixels> {
+        place.bounds(self.preferred_size(cx), self.text_indent(), cx)
+    }
+
+    /// `LookupLayeredPane.preferredLayoutSize`.
+    fn preferred_size(&self, cx: &App) -> gpui::Size<f32> {
         let style = &self.style;
-        let scrollbar = if self.contents.items.len() > MAX_VISIBLE_ITEMS { f32::from(scrollbar::THICKNESS) } else { 0. };
-        let list = (scrollbar + self.text_width + self.text_indent()).min(MAX_LOOKUP_WIDTH);
+        let scrollbar = if self.contents.items.len() > self.contents.limits.rows { f32::from(scrollbar::THICKNESS) } else { 0. };
+        let list = (scrollbar + self.text_width + self.text_indent()).min(self.contents.limits.width as f32);
         let width = list.max(self.panel_width);
         // `JBViewport.getPreferredScrollableViewportSize`: half a row more to show that there are others.
         let row = style.row_height(cx);
-        let half = if self.contents.items.len() > MAX_VISIBLE_ITEMS { (row / 2.).floor() } else { 0. };
+        let half = if self.contents.items.len() > self.contents.limits.rows { (row / 2.).floor() } else { 0. };
         let rows = self.visible_rows() as f32 * row + half + style.list.top + style.list.bottom;
-        place.bounds(size(width.ceil(), rows + self.panel_height()), self.text_indent(), cx)
+        size(width.ceil(), rows + self.panel_height())
+    }
+
+    /// `LookupLayeredPane.layoutContainer`: what the user drags the list to is how large it gets from then on.
+    fn follow_mouse(&mut self, content: gpui::Size<f32>, window: &Window, cx: &mut Context<Self>) {
+        if !self.mouse.read(cx).is_busy() || self.dragged == Some(content) {
+            return;
+        }
+        self.dragged = Some(content);
+        (self.on_dragged.clone())(window.bounds());
+        let preferred = self.preferred_size(cx);
+        let mut limits = self.limits.unwrap_or(self.contents.limits);
+        if preferred.width != content.width {
+            limits.width = LEAST_LIMITS.width.max(content.width as u32);
+        }
+        let row = self.style.row_height(cx);
+        let top = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let height = content.height - self.panel_height() - self.style.list.top - self.style.list.bottom;
+        let count = self.contents.items.len();
+        let rows = (((top + height) / row).ceil().max(0.) as usize).min(count).saturating_sub((top / row).floor() as usize);
+        if rows != count && rows != self.visible_rows() && preferred.height != content.height {
+            limits.rows = LEAST_LIMITS.rows.max(rows);
+        }
+        self.contents.limits.width = limits.width;
+        if self.limits.replace(limits) != Some(limits) {
+            let on_event = self.on_event.clone();
+            cx.defer(move |cx| on_event(LookupEvent::Resized(limits), cx));
+        }
     }
 
     fn panel_height(&self) -> f32 {
@@ -530,122 +792,75 @@ impl LookupView {
         self.menu = Some((list, shown));
     }
 
-    /// `getListCellRendererComponent`.
-    fn render_row(&self, index: usize, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let (theme, style, item) = (cx.theme(), &self.style, &self.contents.items[index]);
-        // Without the focus the selected row is drawn as the others, but for its background.
-        let is_current = index == self.contents.selected;
-        let selected = is_current && self.contents.focused;
-        let height = style.row_height(cx);
-        let foreground = theme.color_chain(&["CompletionPopup.foreground", "Label.foreground"], 0xBBBBBB);
-        let matching = theme.color_chain(&["CompletionPopup.matchForeground", "Link.activeForeground"], 0x589DF6);
-        // `UIUtil.getContextHelpForeground`.
-        let grayed = theme.color_or("Label.infoForeground", if theme.is_dark() { 0x919191 } else { 0x808080 });
-        let mut allowed = width - (self.ipad() + self.icon_width() + ICON_TEXT_GAP) - 2. * LABEL_SPACING;
-        let trim = |text: &str, allowed: f32, bold: bool| {
-            if selected { text.to_owned() } else { style.trimmed(text, allowed, bold, window) }
-        };
-        let name = trim(&item.text, allowed, item.bold);
-        let name_width = style.width(&name, item.bold, window);
-        allowed -= name_width;
-        let type_text = match item.type_text.as_ref() {
-            "" => String::new(),
-            text if selected || allowed > 0. => trim(&format!(" {text}"), allowed, false),
-            _ => String::new(),
-        };
-        let type_width = style.width(&type_text, false, window);
-        allowed -= type_width;
-        let tail = if selected || allowed >= 0. { trim(&item.tail, allowed, false) } else { String::new() };
-        let tail_width = style.width(&tail, false, window);
+    fn row(&self, index: usize) -> Row {
+        let contents = &self.contents;
+        Row {
+            style: self.style.clone(),
+            item: contents.items[index].clone(),
+            has_icons: self.has_icons,
+            is_current: index == contents.selected,
+            focused: contents.focused,
+            width: self.row_width,
+        }
+    }
 
-        let baseline =
-            style.metrics.colored_component_baseline((height - style.inner.top - style.inner.bottom) as i32) + style.inner.top as i32;
-        let (top, line_height) = style.metrics.whole_line(baseline);
-        let label = |text: String, x: f32, font: &Font, color: Hsla| {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(top)
-                .line_height(line_height)
-                .whitespace_nowrap()
-                .font(font.clone())
-                .text_size(style.size)
-                .text_color(color)
-                .child(text)
-        };
-        let font = if item.bold { &style.bold } else { &style.font };
-        let name_x = self.text_indent();
-        let mut names = Vec::new();
-        // `SpeedSearchUtil.appendColoredFragments`.
-        let mut x = name_x;
-        let mut add = |text: String, color: Hsla| {
-            let width = crate::text_metrics::java_text_width(&text, font, style.size, window);
-            names.push(label(text, x, font, color));
-            x += width;
-        };
-        let characters: Vec<char> = name.chars().collect();
-        let mut from = 0;
-        for range in &item.matched {
-            let (start, end) = (range.start.min(characters.len()), range.end.min(characters.len()));
-            for (part, color) in [(from..start, foreground), (start..end, matching)] {
-                if part.start < part.end {
-                    add(characters[part].iter().collect(), color);
-                }
-            }
-            from = end.max(from);
+    /// `ListExpandableItemsHandler.getCellRendererAndBounds`, for `CompletionExtender`.
+    fn expanded_details(
+        &mut self,
+        index: &usize,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ExpandableDetails> {
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        if *index >= self.contents.items.len() || bounds.top() < list.top() || bounds.bottom() > list.bottom() {
+            return None;
         }
-        if from < characters.len() {
-            add(characters[from..].iter().collect(), foreground);
-        }
-        let strikeout = item.strikeout.then(|| {
-            let (offset, thickness) = style.metrics.strikeout(&style.font.family, style.size, window.scale_factor());
-            let line = |x: f32, width: f32, color: Hsla| {
-                div().absolute().left(px(x)).top(px(baseline as f32 - offset)).w(px(width)).h(px(thickness)).bg(color)
-            };
-            [line(name_x, name_width, foreground), line(name_x + name_width + TEXT_BORDER, tail_width, grayed)]
-        });
-        // `SimpleColoredComponent.computePreferredSize`, unlike what the texts are trimmed by.
-        let preferred = |text: &str, font: &Font| crate::text_metrics::java_text_width(text, font, style.size, window).ceil();
-        let (type_width, name_width) = (preferred(&type_text, &style.font), preferred(&name, font));
-        let tail_x = name_x + name_width + TEXT_BORDER;
-        // A selected row too wide for the list has its parts one after the other (`BoxLayout`).
-        let overflows = selected && name_x - style.left() + name_width + tail_width + type_width + 2. * LABEL_SPACING > width;
-        let type_x = if overflows {
-            tail_x + preferred(&tail, &style.font) + LABEL_SPACING
-        } else {
-            width - style.right() - LABEL_BORDER - TEXT_BORDER - type_width
+        let row = self.row(*index);
+        let width = row.preferred_width(window);
+        let item = ExpandedItem {
+            cell: Bounds::new(bounds.origin, size(px(width), bounds.size.height)),
+            visible_right: bounds.right(),
+            arc: 2. * f32::from(selection_radius(cx)),
+            inset_right: self.style.body.right,
+            border: 0.,
         };
-        let selection = is_current.then(|| {
-            let color = match (selected, theme.is_dark()) {
-                (true, dark) => theme.color_or("CompletionPopup.selectionBackground", if dark { 0x113A5C } else { 0xC5DFFC }),
-                (false, dark) => theme.color_or("CompletionPopup.selectionInactiveBackground", if dark { 0x515457 } else { 0xE0E0E0 }),
-            };
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(style.body.left))
-                .right(px(style.body.right))
-                .rounded(crate::current_theme::radius(theme.int("Popup.Selection.arc", 8)))
-                .bg(color)
-        });
-        let icon = item.icon.clone().map(|path| {
-            let place =
-                |element: gpui::Div| element.absolute().left(px(style.left() + self.ipad())).top(px(((height - ICON) / 2.).floor()));
-            place(div()).size(px(ICON)).child(crate::icon(path))
-        });
+        // `noIntersections`: the documentation is in the way.
+        let start = window.bounds().origin + point(item.visible_right, bounds.top());
+        let end = px(width - self.style.body.right) - bounds.size.width;
+        let hint = Bounds::new(start, size(end, bounds.size.height));
+        if self.beside.is_some_and(|beside| start.x + px(10.) >= beside.left() && hint.intersects(&beside)) {
+            return None;
+        }
+        let painter: ItemPainter = Rc::new(move |window, cx| row.render(width, window, cx).into_any_element());
+        Some(ExpandableDetails { item, background: background(cx), painter })
+    }
+
+    /// `CompletionExtender`: the selected row shows whole, wherever the mouse is.
+    fn expand_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let offset = self.scroll.0.borrow().base_handle.offset().y;
+        let seen = Seen { contents: self.contents.clone(), offset, bounds: window.bounds(), beside: self.beside };
+        if self.seen.as_ref() == Some(&seen) {
+            return;
+        }
+        let selected = (seen.contents.selected < seen.contents.items.len()).then_some(seen.contents.selected);
+        self.seen = Some(seen);
+        self.expandable.selection_change(selected, true, false, |this| &mut this.expandable, Self::expanded_details, window, cx);
+    }
+
+    fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let row = self.row(index);
+        // Its other part shows past the edge (`ExpandedItemRendererComponentWrapper`).
+        let is_expanded = self.expandable.expanded() == Some(&index);
+        let width = if is_expanded { row.preferred_width(window).max(row.width) } else { row.width };
         div()
             .id(index)
             .relative()
             .w_full()
-            .h(px(height))
+            .h(px(row.style.row_height(cx)))
             .overflow_hidden()
-            .children(selection)
-            .children(icon)
-            .children(names)
-            .child(label(tail, tail_x, &style.font, grayed))
-            .child(label(type_text, type_x, &style.font, grayed))
-            .children(strikeout.into_iter().flatten())
+            .child(row.render(width, window, cx))
+            .children(self.expandable.bounds_recorder(&index))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -701,6 +916,10 @@ impl LookupView {
     }
 }
 
+fn selection_radius(cx: &App) -> Pixels {
+    crate::current_theme::radius(cx.theme().int("Popup.Selection.arc", 8))
+}
+
 /// The scheme's `LOOKUP_COLOR`, else the theme's.
 fn background(cx: &App) -> Hsla {
     let theme = cx.theme();
@@ -713,6 +932,10 @@ impl Render for LookupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = popup_window::default_content_border(cx);
         let width = f32::from(window.viewport_size().width) - 2. * popup_window::border_inset(border);
+        self.row_width = width;
+        let height = f32::from(window.viewport_size().height) - 2. * popup_window::border_inset(border);
+        self.follow_mouse(size(width, height), window, cx);
+        self.expand_selected(window, cx);
         let base = self.scroll.0.borrow().base_handle.clone();
         let (range, this) = (self.range.clone(), cx.weak_entity());
         let bar = self.scrollbar.clone();
@@ -725,7 +948,7 @@ impl Render for LookupView {
                     let on_wider = this.on_wider.clone();
                     cx.defer(move |cx| on_wider(cx));
                 }
-                range.map(|index| this.render_row(index, width, window, cx)).collect::<Vec<_>>()
+                range.map(|index| this.render_row(index, window, cx)).collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
@@ -760,7 +983,9 @@ impl Render for LookupView {
         div()
             .size_full()
             .capture_any_mouse_down(move |_, _, cx| drop(this.update(cx, |this, cx| this.close_menu(cx))))
+            .relative()
             .child(popup_window::bordered(border, content))
+            .child(resize_zones(&self.mouse, size(1., 1.)))
     }
 }
 

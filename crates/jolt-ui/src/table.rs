@@ -366,6 +366,7 @@ impl Table {
             visible_right: bounds.right(),
             arc,
             inset_right: inset,
+            border: crate::expandable_items::BORDER,
         };
         let background = self.row_background(row, focused, cx);
         let painter = (self.renderer.clone())(row, column, state, window, cx);
@@ -391,6 +392,7 @@ impl Table {
             visible_right: bounds.right(),
             arc: 0.,
             inset_right: 0.,
+            border: crate::expandable_items::BORDER,
         };
         let background = table::header_background(theme);
         let (foreground, top) = (table::header_foreground(theme), header_text_top(cx));

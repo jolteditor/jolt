@@ -1366,6 +1366,7 @@ impl<T: TreeId> Tree<T> {
             visible_right: view_right,
             arc: 2. * f32::from(tree::selection_radius(cx.theme())),
             inset_right: 0.,
+            border: crate::expandable_items::BORDER,
         };
         let theme = cx.theme();
         let focused = crate::popup_window::has_focus(&self.focus_handle, window) || self.always_focused;

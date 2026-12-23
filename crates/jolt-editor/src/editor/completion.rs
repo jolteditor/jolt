@@ -594,6 +594,7 @@ impl Editor {
             documents: settings.documentation,
             calculating: waiting,
             is_choice: session.is_choice,
+            limits: settings.limits,
         };
         let anchor = self.completion_anchor(start, window, cx);
         let session = self.completion.session.as_mut().expect("just seen");
@@ -687,6 +688,10 @@ impl Editor {
                 self.show_completion(false, window, cx);
             }
             LookupEvent::Document => self.document_now(window, cx),
+            LookupEvent::Resized(limits) => {
+                let settings = CompletionSettings { limits, ..CompletionSettings::get(cx) };
+                cx.set_global(settings);
+            }
             LookupEvent::Settings => {
                 self.close_completion(cx);
                 cx.emit(EditorEvent::OpenSettings("editor.preferences.completion.popup"));

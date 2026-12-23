@@ -179,6 +179,7 @@ impl JbList {
             visible_right: bounds.right(),
             arc: 0.,
             inset_right: 0.,
+            border: crate::expandable_items::BORDER,
         };
         // The renderer as the row lays it out: centered in the row's height.
         let content = (self.renderer)(row, selected, focused, window, cx);

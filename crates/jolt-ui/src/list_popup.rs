@@ -998,6 +998,7 @@ impl ListPopup {
             visible_right: bounds.right(),
             arc: if selected { SELECTION_ARC } else { 0. },
             inset_right: SELECTION_INSET,
+            border: crate::expandable_items::BORDER,
         };
         Some(crate::expandable_items::ExpandableDetails { item, background, painter })
     }

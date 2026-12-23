@@ -37,6 +37,11 @@ struct Session {
 }
 
 impl WindowMouse {
+    /// Whether it moves or resizes the window now.
+    pub fn is_busy(&self) -> bool {
+        self.session.is_some()
+    }
+
     /// A press on a part of the window nothing else took: a drag from it moves the window
     /// (`WindowMoveListener.installTo`).
     pub fn press_to_move(&mut self, event: &MouseDownEvent, window: &Window, _: &mut Context<Self>) {

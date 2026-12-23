@@ -327,6 +327,12 @@ impl PopupHost {
         self.follow(cx);
     }
 
+    /// The user has moved or resized it.
+    pub fn moved(&self, bounds: Bounds<Pixels>) {
+        let mut state = self.0.borrow_mut();
+        (state.bounds, state.shown) = (bounds, bounds);
+    }
+
     fn follow(&self, cx: &mut App) {
         let (window, from, to) = {
             let mut state = self.0.borrow_mut();
