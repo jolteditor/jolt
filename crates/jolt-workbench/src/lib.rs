@@ -357,7 +357,7 @@ pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, Str
 
 /// For the debug port: puts `text` in the selected editor, types `keys` at its bar (Enter, Backspace and Tab as `\n`, `\u{8}` and
 /// `\t`) and gives the text with the bar where the caret is.
-pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, cx: &mut App) -> Result<String, String> {
+pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: &[String], cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
@@ -373,6 +373,12 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, cx: &mut 
         let length = editor.document().len_chars();
         editor.replace_text(0, length, &text.replace('|', ""), cx);
         editor.type_at(caret, anchor, keys, window, cx);
+        if !actions.is_empty() {
+            let mut carets = editor.perform_all(actions, window, cx);
+            let own = carets.pop();
+            carets.sort_by_key(|caret| caret.1);
+            return serde_json::json!([editor.text(), carets, own]).to_string();
+        }
         let mut text: Vec<char> = editor.text().chars().collect();
         let (start, end) = editor.selected_range();
         text.insert(end, '|');

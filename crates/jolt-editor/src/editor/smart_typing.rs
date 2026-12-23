@@ -99,6 +99,17 @@ impl Editor {
         }
     }
 
+    /// For the debug port: performs actions, and gives every caret with its selection's other end, by offset, the primary one last.
+    pub fn perform_all(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Vec<(usize, usize)> {
+        for id in ids {
+            self.document.parse(None);
+            self.perform_action(&PerformAction { id: id.clone().into() }, window, cx);
+        }
+        let mut carets: Vec<_> = self.secondary.iter().map(|(a, b)| (self.char_index(*a), self.char_index(*b))).collect();
+        carets.push((self.anchor.map_or(self.caret_offset(), |anchor| self.char_index(anchor)), self.caret_offset()));
+        carets
+    }
+
     /// For the debug port: how far the view is scrolled, and where the caret is.
     pub fn view_state(&self) -> String {
         let (scroll, caret) = (self.scroll, self.caret);

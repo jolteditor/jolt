@@ -21,7 +21,7 @@ pub(super) struct Change {
 
 impl Editor {
     pub(super) fn ranges(&self) -> Vec<Span> {
-        let mut ranges = self.secondary.clone();
+        let mut ranges: Vec<_> = self.secondary.iter().map(|(a, b)| (*a.min(b), *a.max(b))).collect();
         ranges.push(self.selection().unwrap_or((self.caret, self.caret)));
         ranges.sort_unstable();
         ranges.dedup();
@@ -37,14 +37,13 @@ impl Editor {
         if self.caret == span.1 && self.anchor.unwrap_or(self.caret) == span.0 {
             return;
         }
-        let old = self.selection().unwrap_or((self.caret, self.caret));
-        self.secondary.push(old);
+        self.secondary.push((self.anchor.unwrap_or(self.caret), self.caret));
         self.anchor = (span.0 != span.1).then_some(span.0);
         self.move_caret(span.1, cx);
     }
 
     pub(super) fn click_caret(&mut self, p: Position, cx: &mut Context<Self>) {
-        if let Some(i) = self.secondary.iter().position(|&(a, b)| a <= p && p <= b) {
+        if let Some(i) = self.secondary.iter().position(|&(a, b)| a.min(b) <= p && p <= a.max(b)) {
             self.secondary.remove(i);
             cx.notify();
         } else if self.caret == p {
@@ -154,12 +153,6 @@ impl Editor {
                 }
                 insert = format!("\n{indent}");
             }
-            if id == "EditorDuplicate" {
-                let change = crate::line_actions::duplicate(&self.document, b, (a != b).then_some((a, b)));
-                start = change.start;
-                end = change.end;
-                insert = change.text;
-            }
             let caret = Some(insert.chars().count());
             changes.push(Change { range: start..end, text: insert, caret, anchor: None });
         }
@@ -241,28 +234,18 @@ impl Editor {
         true
     }
 
-    pub(super) fn multi_action(&mut self, id: &str, extend: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn multi_action(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         match id {
             "SelectNextOccurrence" | "SelectAllOccurrences" => self.occurrences(id == "SelectAllOccurrences", cx),
             "UnselectPreviousOccurrence" => self.pop_caret(cx),
-            "EditorCloneCaretAbove" | "EditorCloneCaretBelow" => {
-                let down = id == "EditorCloneCaretBelow";
-                let line = if down { self.caret.line + 1 } else { self.caret.line.saturating_sub(1) };
-                if line >= self.document.line_count() || line == self.caret.line {
-                    return true;
-                }
-                if self.secondary.last().is_some_and(|s| s.1.line == line) {
-                    self.pop_caret(cx);
-                    return true;
-                }
-                let pos = |p: Position| Position { line, column: p.column.min(self.document.line_len(line)) };
-                let (a, b) = self.selection().unwrap_or((self.caret, self.caret));
-                self.promote((pos(a), pos(b)), cx);
-            }
+            "EditorCloneCaretAbove" | "EditorCloneCaretBelow" => self.clone_carets(id == "EditorCloneCaretBelow", cx),
             _ if self.secondary.is_empty() => return false,
+            // `retainOldestCaret`, with nothing selected.
             "EditorEscape" => {
+                let oldest = self.secondary[0].1;
                 self.secondary.clear();
-                cx.notify();
+                self.preferred_column = None;
+                self.set_caret(oldest, false, cx);
             }
             "$Copy" | "CopyAsPlainText" | "$Cut" => {
                 jolt_ui::clipboard::write(self.multi_text(), cx);
@@ -282,33 +265,7 @@ impl Editor {
             | "EditorDeleteToWordEnd"
             | "EditorTab"
             | "EditorEnter"
-            | "EditorStartNewLine"
-            | "EditorDuplicate" => self.many_edit(id, "", cx),
-            "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorLineStart" | "EditorLineEnd" | "EditorNextWord"
-            | "EditorPreviousWord"
-                if !extend =>
-            {
-                let mut carets = std::mem::take(&mut self.secondary);
-                for (a, b) in &mut carets {
-                    let mut p = if id == "EditorLeft" { *a } else { *b };
-                    match id {
-                        "EditorLeft" if a == b => p.column = p.column.saturating_sub(1),
-                        "EditorRight" if a == b => p.column += 1,
-                        "EditorUp" => p.line = p.line.saturating_sub(1),
-                        "EditorDown" => p.line = (p.line + 1).min(self.document.line_count() - 1),
-                        "EditorLineStart" => p = self.line_start(p, cx),
-                        "EditorLineEnd" => p = self.line_end(p),
-                        "EditorNextWord" => p = self.next_word(p, cx),
-                        "EditorPreviousWord" => p = self.previous_word(p, cx),
-                        _ => {}
-                    }
-                    p.column = p.column.min(self.document.line_len(p.line));
-                    *a = p;
-                    *b = p;
-                }
-                self.secondary = carets;
-                return false;
-            }
+            | "EditorStartNewLine" => self.many_edit(id, "", cx),
             "$Undo" | "$Redo" | "CompareClipboard" | "PasteMultiple" => return false,
             _ => {
                 self.secondary.clear();

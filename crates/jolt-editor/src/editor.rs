@@ -35,6 +35,7 @@ mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
+mod each_caret;
 pub(crate) mod excerpt;
 pub(crate) mod find_next;
 mod highlighting;
@@ -237,6 +238,7 @@ pub const ACTIONS: &[&str] = &[
     "ConvertIndentsToTabs",
     "FillParagraph",
     "EditorSelectLine",
+    "EditorAddCaretPerSelectedLine",
     "EditorSelectSingleLineAtCaret",
     "EditorSwapSelectionBoundaries",
     "EditorForwardParagraph",
@@ -399,6 +401,9 @@ pub struct Editor {
     anchor: Option<Position>,
     /// The column up and down moves keep through shorter lines.
     preferred_column: Option<usize>,
+    caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
+    /// An action runs for one of several carets.
+    for_each_caret: bool,
     /// A mouse selection in progress, and what it extends by.
     drag: Option<Granularity>,
     drag_scroll: scrolling::DragScroll,
@@ -1128,6 +1133,8 @@ impl Editor {
             secondary: Vec::new(),
             anchor: None,
             preferred_column: None,
+            caret_memory: Vec::new(),
+            for_each_caret: false,
             drag: None,
             drag_scroll: Default::default(),
             reveal_column: false,
@@ -1902,6 +1909,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// `EditorUtil.notifyMaxCarets`.
+    fn max_carets_hint(&mut self, cx: &mut Context<Self>) {
+        let count = MAX_CARET_COUNT.to_string();
+        let text = jolt_ui::popup_menu::ActionTexts::message("messages.EditorBundle", "editor.max.carets.hint", &[&count], cx);
+        self.information_hint(text.unwrap_or_default(), cx);
+    }
+
     /// `EditorSearchSession.selectAllOccurrences`: a caret and a selection for every match, the view going to the
     /// first from the caret on when `reveal`.
     pub(crate) fn select_all_matches(&mut self, reveal: bool, cx: &mut Context<Self>) {
@@ -1913,9 +1927,7 @@ impl Editor {
             .map(|&(start, end)| (self.position_of(start), self.position_of(end)))
             .collect();
         if spans.len() > MAX_CARET_COUNT {
-            let count = MAX_CARET_COUNT.to_string();
-            let text = jolt_ui::popup_menu::ActionTexts::message("messages.EditorBundle", "editor.max.carets.hint", &[&count], cx);
-            return self.information_hint(text.unwrap_or_default(), cx);
+            return self.max_carets_hint(cx);
         }
         let before = self.caret;
         let Some((&(start, end), others)) = spans.split_last() else { return };
@@ -2648,6 +2660,7 @@ impl Editor {
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
         self.expansion.clear();
+        self.forget_clones("");
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
@@ -2746,7 +2759,7 @@ impl Editor {
         let camel = crate::SmartKeysSettings::get(cx).camel_words;
         let expansion = std::mem::take(&mut self.expansion);
         let grown = |(a, b): Span| {
-            let selection = self.char_index(a)..self.char_index(b);
+            let selection = self.char_index(a.min(b))..self.char_index(a.max(b));
             // In IntelliJ the caret stays where it was.
             let caret = expansion.iter().find(|entry| entry.0 == selection).map_or(selection.end, |entry| entry.1);
             let next = if !shrink {
@@ -2759,11 +2772,11 @@ impl Editor {
         let secondary: Vec<_> = self.secondary.iter().map(|span| grown(*span)).collect();
         let own = grown(self.selection().unwrap_or((self.caret, self.caret)));
         self.secondary = secondary.iter().map(|(range, _)| (self.position_of(range.start), self.position_of(range.end))).collect();
-        self.secondary.dedup();
         self.anchor = (!own.0.is_empty()).then(|| self.position_of(own.0.start));
         self.without_scrolling(|this| this.move_caret(this.position_of(own.0.end), cx));
         self.expansion = secondary;
         self.expansion.push(own);
+        self.merge_carets();
         cx.notify();
     }
 
@@ -2791,6 +2804,7 @@ impl Editor {
 
     fn perform_action(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = action.id.as_ref();
+        self.forget_clones(id);
         if matches!(id, "EditorSelectWord" | "EditorUnSelectWord") {
             self.expand_selection(id == "EditorUnSelectWord", cx);
             return;
@@ -2826,7 +2840,10 @@ impl Editor {
             cx.propagate();
             return;
         }
-        if id == base && self.smart_action(base, cx) {
+        if self.embedded.is_none() && self.move_each_caret(base, action, window, cx) {
+            return;
+        }
+        if id == base && !self.for_each_caret && self.smart_action(base, cx) {
             return;
         }
         // `calcVisualLineIncrement`: the line a page's height away.
@@ -2834,6 +2851,18 @@ impl Editor {
             let (bounds, _) = self.painted.get();
             ((bounds.size.height / self.metrics(cx).line_height_px()).ceil() as usize).max(1)
         };
+        // `MoveCaretUpOrDownHandler`: from the selection's end down, and from its start up.
+        if !extend
+            && !self.column_mode
+            && matches!(base, "EditorUp" | "EditorDown")
+            && let Some((start, end)) = self.selection()
+        {
+            let from = if base == "EditorUp" { start } else { end };
+            if from != self.caret {
+                self.caret = from;
+                self.preferred_column = None;
+            }
+        }
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
         if !matches!(base, "SelectNextOccurrence" | "SelectAllOccurrences" | "UnselectPreviousOccurrence" | "FindNext" | "FindPrevious") {
@@ -2897,7 +2926,7 @@ impl Editor {
         if base == "EditorIndentSelection" {
             return;
         }
-        if self.embedded.is_none() && self.multi_action(base, extend, cx) {
+        if self.embedded.is_none() && (self.change_lines_of_carets(base, cx) || self.multi_action(base, cx)) {
             return;
         }
         let selection = self.selection();
@@ -2983,9 +3012,19 @@ impl Editor {
         }
         let vertical = |this: &mut Self, line: usize| {
             if this.column_mode {
-                return crate::column::position(&this.document, line, crate::column::logical(&this.document, this.caret));
+                return crate::column::position(
+                    &this.document,
+                    if line == usize::MAX { 0 } else { line.min(last_line) },
+                    crate::column::logical(&this.document, this.caret),
+                );
             }
             let preferred = *this.preferred_column.get_or_insert(column);
+            // Past the first line to its start, and past the last to its end (`moveCaretRelatively`).
+            if line == usize::MAX {
+                return Position::default();
+            } else if line > last_line {
+                return Position { line: last_line, column: this.document.line_len(last_line) };
+            }
             Position { line, column: preferred.min(this.document.line_len(line)) }
         };
         if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
@@ -2997,10 +3036,16 @@ impl Editor {
             }
             let mut p = view.visual(self.caret);
             let distance = if paged { page } else { 1 };
-            p.line =
-                if base.ends_with("Up") { p.line.saturating_sub(distance) } else { (p.line + distance).min(view.doc.line_count() - 1) };
             p.column = self.preferred_column.unwrap_or(p.column);
-            self.set_caret_keeping_column(view.logical(p), extend, cx);
+            let last = view.doc.line_count() - 1;
+            let to = if base.ends_with("Up") {
+                p.line.checked_sub(distance).map_or(Position::default(), |line| Position { line, ..p })
+            } else if p.line + distance > last {
+                Position { line: last, column: view.doc.line_len(last) }
+            } else {
+                Position { line: p.line + distance, ..p }
+            };
+            self.set_caret_keeping_column(view.logical(to), extend, cx);
             self.preferred_column = Some(p.column);
             return;
         }
@@ -3037,21 +3082,21 @@ impl Editor {
                 _ => self.caret,
             },
             "EditorUp" => {
-                let target = vertical(self, line.saturating_sub(1));
+                let target = vertical(self, line.wrapping_sub(1));
                 return self.set_caret_keeping_column(target, extend, cx);
             }
             "EditorDown" => {
-                let target = vertical(self, (line + 1).min(last_line));
+                let target = vertical(self, line + 1);
                 return self.set_caret_keeping_column(target, extend, cx);
             }
             "EditorPageUp" => {
                 self.scroll_page(false, cx);
-                let target = vertical(self, line.saturating_sub(page));
+                let target = vertical(self, line.checked_sub(page).unwrap_or(usize::MAX));
                 return self.set_caret_keeping_column(target, extend, cx);
             }
             "EditorPageDown" => {
                 self.scroll_page(true, cx);
-                let target = vertical(self, (line + page).min(last_line));
+                let target = vertical(self, line + page);
                 return self.set_caret_keeping_column(target, extend, cx);
             }
             "EditorLineStart" => self.line_start(self.caret, cx),
@@ -3669,6 +3714,7 @@ impl Frame {
         let text = window.insert_hitbox(text_area, gpui::HitboxBehavior::Normal);
         let mut layout = TextLayout { first, last, text, selection: Vec::new(), selected_text: Vec::new() };
         for &(a, b) in &self.secondary {
+            let (a, b) = (a.min(b), a.max(b));
             if a != b {
                 layout.selection.extend(self.rows(a, b, first, last, bounds, text_area, true, window));
             }

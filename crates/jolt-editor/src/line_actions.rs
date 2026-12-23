@@ -128,7 +128,7 @@ pub(crate) fn indent(doc: &Document, spans: &[(Position, Position)], back: bool)
 }
 
 /// The line starting exactly at the end of a selection is outside it.
-fn lines((a, b): (Position, Position)) -> (usize, usize) {
+pub(crate) fn lines((a, b): (Position, Position)) -> (usize, usize) {
     (a.line, b.line - usize::from(b.column == 0 && b.line > a.line))
 }
 
@@ -237,7 +237,9 @@ pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, i
     let down = id == "MoveLineDown";
     if moving {
         if down {
-            if last + 1 >= doc.line_count() {
+            // `checkLineMoverAvailable`: not past the text's last line break.
+            let count = doc.line_count();
+            if last + 1 >= count - usize::from(doc.line_len(count - 1) == 0) {
                 return None;
             }
             last += 1;

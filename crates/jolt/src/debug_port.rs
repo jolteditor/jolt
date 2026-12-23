@@ -421,7 +421,10 @@ impl State {
                         .and_then(|(_, request)| serde_json::from_str(request).ok())
                         .ok_or("expected {\"text\": …, \"keys\": …}")?;
                     let part = |name: &str| request[name].as_str().unwrap_or_default().to_owned();
-                    return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), cx);
+                    // "actions": performed after the keys; all carets are given then.
+                    let actions = request["actions"].as_array().into_iter().flatten();
+                    let actions: Vec<String> = actions.filter_map(|id| id.as_str().map(str::to_owned)).collect();
+                    return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), &actions, cx);
                 }
                 // eoffset: the selected editor's scroll offsets and caret.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),

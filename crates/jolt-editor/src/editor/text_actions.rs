@@ -435,12 +435,14 @@ impl Editor {
                 };
                 let secondary = self.secondary.iter().map(|&(a, b)| {
                     let to = target(b);
-                    if extend { (a.min(to), a.max(to)) } else { (to, to) }
+                    if extend { (a, to) } else { (to, to) }
                 });
                 let (secondary, to) = (secondary.collect(), target(self.caret));
                 self.secondary = secondary;
                 self.set_caret(to, extend, cx);
+                self.merge_carets();
             }
+            "EditorAddCaretPerSelectedLine" => self.add_carets_to_line_ends(cx),
             // `selectEntireLines`: from the selection's first line through the one it ends in, or only the caret's.
             "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => {
                 let single = id == "EditorSelectSingleLineAtCaret";
@@ -449,10 +451,11 @@ impl Editor {
                     (Position { line: first, column: 0 }, self.line_range(b.line).1)
                 };
                 let own = self.selection().filter(|_| !single).unwrap_or((self.caret, self.caret));
-                let ((start, end), secondary) = (lines(own), self.secondary.iter().map(|span| lines(*span)).collect());
+                let ((start, end), secondary) = (lines(own), self.secondary.iter().map(|(a, b)| lines((*a.min(b), *a.max(b)))).collect());
                 self.secondary = secondary;
                 self.anchor = Some(if single { end } else { start });
                 self.move_caret(if single { start } else { end }, cx);
+                self.merge_carets();
             }
             "EditorSwapSelectionBoundaries" => {
                 if let Some(anchor) = self.anchor {
@@ -470,7 +473,6 @@ impl Editor {
                     ((self.scroll.y + height) / line_height).floor() - 1.
                 };
                 let to = self.caret_on_row(row.max(0.) as usize, cx);
-                self.secondary.clear();
                 // `moveCaretPageTop` doesn't scroll.
                 self.without_scrolling(|this| this.set_caret(to, extend, cx));
             }

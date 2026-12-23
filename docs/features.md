@@ -678,9 +678,19 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Multiple carets and column selection
 
+- **Works:**
+  - Every caret makes the moves, with and without selecting, each with its own direction and column; carets that meet
+    become one.
+  - Clone Caret Above and Below: with selections, past lines too short for one, and back in the other direction.
+  - Move Line, Duplicate and Delete Line at every caret; Add Carets to Ends of Selected Lines.
+  - Escape leaves the first caret.
+- **Checked:** against the reference: 858 sequences of actions in three texts.
+- **Differs:**
+  - A caret is always at an end of its selection, so what follows Extend Selection may start elsewhere.
+  - Move Line with selections that share a line: IntelliJ leaves carets outside of what they select.
 - **Missing:**
-  - Shift+arrows and other selecting moves, page moves, Move Line and Sort Lines drop all but one caret.
-  - Alt+drag and middle-button column selection, Add Carets to Ends of Selected Lines.
+  - Sort, Reverse and Unique Lines leave only one caret.
+  - Alt+drag and middle-button column selection; carets in folded text.
 
 #### Find and replace
 
