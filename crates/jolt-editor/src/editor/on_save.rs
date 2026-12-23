@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::settings::{OnSaveSettings, StripSpaces};
+use crate::settings::{GeneralSettings, StripSpaces};
 
 /// The lines changed since the last save, as ranges in order that don't touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl Editor {
 
     /// Changes the text as the options say before it is saved. `active`: a caret keeps the spaces before it.
     pub fn prepare_to_save(&mut self, active: bool, cx: &mut Context<Self>) {
-        let settings = OnSaveSettings::get(cx);
+        let settings = GeneralSettings::get(cx).on_save;
         self.strip_later = false;
         let carets: Vec<_> = if active && settings.keep_spaces_on_caret_line { self.all_carets().collect() } else { Vec::new() };
         // Two spaces are a line break in Markdown (`MarkdownSettings.isStripTrailingSpacesOnSave`, off).
@@ -126,7 +126,7 @@ impl Editor {
     /// The text is what the file has now.
     pub fn saved(&mut self, active: bool, cx: &App) {
         // The lines whose spaces a caret kept are stripped the next time.
-        let kept = active && OnSaveSettings::get(cx).strip == StripSpaces::Changed;
+        let kept = active && GeneralSettings::get(cx).on_save.strip == StripSpaces::Changed;
         let lines: Vec<_> = if kept { self.all_carets().map(|caret| caret.line).collect() } else { Vec::new() };
         let trailing = |line: &usize| self.document.line(*line).ends_with([' ', '\t']);
         let lines: Vec<_> = lines.into_iter().filter(trailing).collect();

@@ -27,12 +27,20 @@ pub struct Document {
     pub language_features: bool,
     /// The syntax tree, for a text in a known language (`set_language`).
     syntax: Option<Syntax>,
+    /// The name of the file it was given (`set_language`).
+    name: Option<Arc<str>>,
 }
 
 impl Document {
     pub fn from_text(text: &str) -> Self {
         let size = text.len() as u64;
-        Self { format: FileFormat::default(), rope: Rope::from_str(text), language_features: size <= INTELLISENSE_LIMIT, syntax: None }
+        Self {
+            format: FileFormat::default(),
+            rope: Rope::from_str(text),
+            language_features: size <= INTELLISENSE_LIMIT,
+            syntax: None,
+            name: None,
+        }
     }
 
     pub fn line_count(&self) -> usize {
@@ -137,6 +145,7 @@ impl Document {
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
     /// language features. Parses nothing yet.
     pub fn set_language(&mut self, path: &Path) {
+        self.name = path.file_name().map(|name| name.to_string_lossy().into());
         let language = Language::for_path(path).filter(|_| self.language_features);
         if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
             self.syntax = language.map(Syntax::new);
@@ -146,6 +155,11 @@ impl Document {
     /// Takes `other`'s language, for a text compared with it.
     pub fn set_language_of(&mut self, other: &Self) {
         self.syntax = other.syntax.as_ref().filter(|_| self.language_features).map(|syntax| Syntax::new(syntax.language()));
+    }
+
+    /// The file's name, if it has one.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     pub fn syntax(&self) -> Option<&Syntax> {

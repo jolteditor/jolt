@@ -864,6 +864,7 @@ impl Editor {
 
     pub fn set_kind(&mut self, kind: EditorKind, cx: &mut Context<Self>) {
         self.kind = kind;
+        self.wrap_by_name(cx);
         self.update_stripe_marks(cx);
         cx.notify();
     }
@@ -899,13 +900,24 @@ impl Editor {
 
     /// The largest vertical scroll offset (`getVerticalScrollBar().getMaximum()` less the
     /// visible height).
+    /// The lines and columns to scroll past the text, a page of lines if the settings say so.
+    fn additional(&self, cx: &App) -> (f32, f32) {
+        let (lines, columns) = self.kind.additional();
+        if self.kind != EditorKind::MainEditor || !cx.try_global::<crate::GeneralSettings>().is_some_and(|it| it.page_at_bottom) {
+            return (lines, columns);
+        }
+        // `EditorSizeManager.getPreferredHeight`.
+        let height = self.painted.get().0.size.height / self.metrics(cx).line_height_px();
+        ((height - 2.).max(1.), columns)
+    }
+
     pub fn max_scroll_y(&self, cx: &App) -> Pixels {
         let metrics = self.metrics(cx);
         let (bounds, widest) = self.painted.get();
         let gutter = self.gutter(cx);
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
-        scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter), self.scroll, self.kind.additional()).0.max_offset()
+        scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter), self.scroll, self.additional(cx)).0.max_offset()
     }
 
     /// The highlighters' gutter icons on the lines in view (`paintIconRow`): from the icons area's
@@ -988,6 +1000,12 @@ impl Editor {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<crate::GeneralSettings>(|this, cx| {
+            this.wrap_by_name(cx);
+            this.clamp_scroll(cx);
+            cx.notify();
+        })
+        .detach();
         let this = cx.weak_entity();
         let line_height = Self::editor_metrics(cx).line_height_px();
         let stripe = cx.new(|_| {
@@ -1023,7 +1041,7 @@ impl Editor {
                 .ok();
             })
         });
-        Self {
+        let mut editor = Self {
             document,
             whole_occurrence: false,
             wrap_occurrence: false,
@@ -1104,7 +1122,9 @@ impl Editor {
             center_pending: false,
             parsing: None,
             highlights: Default::default(),
-        }
+        };
+        editor.wrap_by_name(cx);
+        editor
     }
 
     pub fn viewport(&self) -> (usize, f32, f32) {
@@ -1127,7 +1147,9 @@ impl Editor {
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
         self.changed_lines = source.changed_lines.clone();
+        let (soft, soft_chosen) = (self.layout.soft, self.layout.soft_chosen);
         self.layout = Default::default();
+        (self.layout.soft, self.layout.soft_chosen) = (soft, soft_chosen);
         self.find_again();
         self.restore_viewport(view, cx);
     }
@@ -1423,7 +1445,7 @@ impl Editor {
             widest,
             self.beside_text(&gutter),
             self.scroll,
-            self.kind.additional(),
+            self.additional(cx),
         );
         self.scroll.y = self.scroll.y.clamp(px(0.), range.0.max_offset());
         self.scroll.x = self.scroll.x.clamp(px(0.), range.1.max_offset());
@@ -2573,6 +2595,7 @@ impl Editor {
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
+        self.layout.rewrap(&self.document, start, end, text.chars().count(), projection::wrap_indent(cx));
         let inserted_lines = text.matches('\n').count();
         self.changed_lines.changed(first_line, last_line, inserted_lines);
         let change = crate::DocumentChange {
@@ -3211,7 +3234,7 @@ impl Editor {
             marker_hover_y: self.marker_hover_y,
             mirrored: self.mirrored,
             diff: self.kind == EditorKind::Diff,
-            additional: self.kind.additional(),
+            additional: self.additional(cx),
             highlights: self.highlights.clone(),
             diagnostics: self.painted_diagnostics(&span, cx),
             brace_lines: self
@@ -3897,6 +3920,7 @@ impl Frame {
                 }
             }
             let mut styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last);
+            styles = self.with_wrap_signs(styles, first..last, cx);
             if let Some(color) = self.colors.search_result_text {
                 let matches = self
                     .matches

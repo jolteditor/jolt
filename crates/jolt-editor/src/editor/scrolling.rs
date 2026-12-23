@@ -7,11 +7,8 @@
 //! Scrolling to the caret, and while a selection is dragged past the text's edge.
 
 use super::*;
+use crate::settings::ScrollSettings;
 
-/// `EditorSettingsExternalizable.VERTICAL_SCROLL_OFFSET`: lines kept visible around the caret.
-const VERTICAL_SCROLL_OFFSET: usize = 1;
-/// `HORIZONTAL_SCROLL_OFFSET`: columns kept visible on the caret's sides.
-const HORIZONTAL_SCROLL_OFFSET: i32 = 3;
 /// `editor.scrolling.animation.interval.ms`.
 const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(100);
 /// `ScrollingTimer.CYCLE_SIZE`.
@@ -25,6 +22,7 @@ struct Vertical {
     /// The top of the first line to keep visible with it, and the bottom of the last.
     bounds: (i32, i32),
     height: i32,
+    settings: ScrollSettings,
 }
 
 impl Vertical {
@@ -35,35 +33,58 @@ impl Vertical {
         if one_third < self.bounds.0 { one_third } else { self.y - (self.height - self.line_height).max(0) / 2 }
     }
 
-    /// `ScrollType.RELATIVE`, with no scroll jump: just far enough.
+    /// `calcOffsetsToScroll`: with `isRefrainFromScrolling`, what is in view isn't scrolled to the center.
+    fn stays(self, top: i32) -> bool {
+        self.settings.refrain && (top..top + self.height).contains(&self.y)
+    }
+
+    /// `ScrollType.RELATIVE`: just far enough, or by the scroll jump where the caret stays in view.
     fn relative(self, top: i32) -> i32 {
         let (first, last) = self.bounds;
         if last - first > self.height {
             self.center()
         } else if top + self.height < last {
-            last - self.height
+            let bottom = top + self.height;
+            // `addVerticalOffsetToPosition`: whole lines from the view's edge.
+            let jumped = match self.settings.vertical_jump as i32 {
+                0 => bottom,
+                jump => (bottom / self.line_height + jump) * self.line_height,
+            };
+            last.max(jumped.min(first + self.height)) - self.height
+        } else if top > first {
+            let jumped = match self.settings.vertical_jump as i32 {
+                0 => top,
+                jump => (top / self.line_height - jump).max(0) * self.line_height,
+            };
+            first.min(jumped.max(last - self.height))
         } else {
-            top.min(first)
+            top
         }
     }
 
     /// `ScrollType.CENTER_DOWN`, or `CENTER_UP`: centered unless it is in view past the center.
     fn toward(self, top: i32, down: bool) -> i32 {
+        if self.stays(top) {
+            return self.relative(top);
+        }
         let center = self.center();
         let hidden = top > self.bounds.0 || top + self.height < self.bounds.1;
         if hidden || if down { top < center } else { top > center } { center } else { top }
     }
 }
 
-/// `getHorizontalOffset`, with no scroll jump: a view's left, for the caret at `x`.
-fn horizontal_offset(x: i32, left: i32, width: i32, space: i32) -> i32 {
-    let margin = HORIZONTAL_SCROLL_OFFSET * space;
+/// `getHorizontalOffset`: a view's left, for the caret at `x`.
+fn horizontal_offset(x: i32, left: i32, width: i32, space: i32, settings: ScrollSettings) -> i32 {
+    let margin = settings.horizontal_offset as i32 * space;
+    let jump = settings.horizontal_jump as i32 * space;
     if 2 * margin > width {
         x - width / 2
     } else if x + margin > left + width {
-        x + margin - width
+        (x + margin).max((x + width - margin).min(left + width + jump)) - width
+    } else if x - margin < left {
+        (x - margin).min((x - width + margin).max(left - jump))
     } else {
-        left.min(x - margin)
+        left
     }
 }
 
@@ -106,23 +127,26 @@ impl Editor {
     fn vertical(&self, position: Position, cx: &App) -> Vertical {
         let line_height = self.metrics(cx).line_height;
         let projection = self.projection(cx);
+        let settings = cx.try_global::<crate::GeneralSettings>().map(|settings| settings.scrolling).unwrap_or_default();
+        let around = settings.vertical_offset as usize;
         let visual = |p: Position| projection.as_ref().map_or(p, |view| view.visual(p)).line;
         let line = visual(position);
         // `addVerticalOffsetToPosition`: counted from the whole line's ends when it is wrapped.
         let (first, last) = match projection.as_ref().filter(|_| self.soft_wraps()) {
             Some(view) => {
                 let end = self.document.line_len(position.line);
-                let above = visual(Position { column: 0, ..position }).saturating_sub(VERTICAL_SCROLL_OFFSET);
+                let above = visual(Position { column: 0, ..position }).saturating_sub(around);
                 let above = view.logical(Position { line: above, column: 0 });
-                (visual(Position { column: 0, ..above }), visual(Position { column: end, ..position }) + VERTICAL_SCROLL_OFFSET)
+                (visual(Position { column: 0, ..above }), visual(Position { column: end, ..position }) + around)
             }
-            None => (line.saturating_sub(VERTICAL_SCROLL_OFFSET), line + VERTICAL_SCROLL_OFFSET),
+            None => (line.saturating_sub(around), line + around),
         };
         Vertical {
             y: line as i32 * line_height,
             line_height,
             bounds: (first as i32 * line_height, (last as i32 + 1) * line_height),
             height: f32::from(self.painted.get().0.size.height) as i32,
+            settings,
         }
     }
 
@@ -147,7 +171,8 @@ impl Editor {
     /// `ScrollType.CENTER`.
     pub(super) fn scroll_to_center(&mut self, position: Position, cx: &App) {
         self.reveal_column |= position == self.caret;
-        self.scroll.y = px(self.vertical(position, cx).center() as f32);
+        let (vertical, top) = (self.vertical(position, cx), f32::from(self.scroll.y) as i32);
+        self.scroll.y = px(if vertical.stays(top) { vertical.relative(top) } else { vertical.center() } as f32);
         self.clamp_scroll(cx);
     }
 
@@ -190,7 +215,8 @@ impl Editor {
         self.painted.set((bounds, widest.max(x(end))));
         let space = crate::gutter::string_width(self.metrics(cx).space_width) as i32;
         let left = f32::from(self.scroll.x);
-        let offset = horizontal_offset(f32::from(x(caret.column)) as i32, left as i32, f32::from(width) as i32, space);
+        let settings = cx.try_global::<crate::GeneralSettings>().map(|settings| settings.scrolling).unwrap_or_default();
+        let offset = horizontal_offset(f32::from(x(caret.column)) as i32, left as i32, f32::from(width) as i32, space, settings);
         if offset != left as i32 {
             self.scroll.x = px(offset as f32);
             self.clamp_scroll(cx);
@@ -273,7 +299,13 @@ mod tests {
     #[test]
     fn scrolls_just_enough_down_and_up() {
         // Ten lines of 20 in view, with one line kept around the caret's.
-        let line = |line: i32| Vertical { y: line * 20, line_height: 20, bounds: ((line - 1).max(0) * 20, (line + 2) * 20), height: 200 };
+        let line = |line: i32| Vertical {
+            y: line * 20,
+            line_height: 20,
+            bounds: ((line - 1).max(0) * 20, (line + 2) * 20),
+            height: 200,
+            settings: Default::default(),
+        };
         assert_eq!(line(8).relative(0), 0);
         assert_eq!(line(9).relative(0), 20);
         assert_eq!(line(5).relative(100), 80);
@@ -285,19 +317,40 @@ mod tests {
 
     #[test]
     fn scrolls_toward_the_center_only_when_hidden_or_before_it() {
-        let line = Vertical { y: 600, line_height: 20, bounds: (580, 640), height: 200 };
+        let line = Vertical { y: 600, line_height: 20, bounds: (580, 640), height: 200, settings: Default::default() };
         assert_eq!(line.toward(0, true), 534);
         assert_eq!(line.toward(560, true), 560);
         assert_eq!(line.toward(560, false), 534);
+        // What is in view stays there with "minimize editor scrolling".
+        let line = Vertical { settings: ScrollSettings { refrain: true, ..Default::default() }, ..line };
+        assert_eq!(line.toward(560, false), 560);
+        assert_eq!(line.toward(590, true), 580);
+        assert_eq!(line.toward(0, true), 534);
+    }
+
+    #[test]
+    fn scroll_jumps_go_farther_but_keep_the_caret_in_view() {
+        let settings = ScrollSettings { vertical_jump: 4, horizontal_jump: 5, ..Default::default() };
+        let line =
+            |line: i32| Vertical { y: line * 20, line_height: 20, bounds: ((line - 1) * 20, (line + 2) * 20), height: 200, settings };
+        assert_eq!(line(9).relative(0), 80);
+        assert_eq!(line(5).relative(100), 20);
+        // The line above the caret's stays in view.
+        assert_eq!(line(9).relative(200), 120);
+        let far = |line: Vertical| Vertical { settings: ScrollSettings { vertical_jump: 50, ..settings }, ..line };
+        assert_eq!(far(line(9)).relative(0), 160);
+        assert_eq!(far(line(9)).relative(200), 20);
+        assert_eq!(horizontal_offset(377, 0, 400, 8, settings), 40);
+        assert_eq!(horizontal_offset(100, 80, 400, 8, settings), 40);
     }
 
     #[test]
     fn scrolls_sideways_with_three_columns_around_the_caret() {
-        assert_eq!(horizontal_offset(100, 0, 400, 8), 0);
-        assert_eq!(horizontal_offset(376, 0, 400, 8), 0);
-        assert_eq!(horizontal_offset(377, 0, 400, 8), 1);
-        assert_eq!(horizontal_offset(100, 200, 400, 8), 76);
-        assert_eq!(horizontal_offset(100, 0, 40, 8), 80);
+        assert_eq!(horizontal_offset(100, 0, 400, 8, Default::default()), 0);
+        assert_eq!(horizontal_offset(376, 0, 400, 8, Default::default()), 0);
+        assert_eq!(horizontal_offset(377, 0, 400, 8, Default::default()), 1);
+        assert_eq!(horizontal_offset(100, 200, 400, 8, Default::default()), 76);
+        assert_eq!(horizontal_offset(100, 0, 40, 8, Default::default()), 80);
     }
 
     #[test]

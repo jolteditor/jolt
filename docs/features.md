@@ -537,14 +537,16 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Tab, Indent and Unindent use the file's own style: its width, and tabs or spaces; at every caret and selection.
   - Saving strips trailing spaces from the lines changed since the last save. Those before the caret stay until it
     has left the line. Undo takes the typing and the stripping back in one step.
+  - Options on Settings > Editor > General: every line, or none; removing blank lines at the end; ending with a line
+    break. Also there: scroll offsets and jumps, minimizing scrolling, and a page of space below the text.
   - Markdown keeps its trailing spaces, as they can be line breaks.
 - **Checked:** Tab, Indent and Unindent against the reference in Java with 4 spaces, one caret (94 cases); the 10 that
   differ are Indent Selection with nothing selected, which can't be invoked there. Other styles, several carets and
   saving only in Jolt.
+- **Checked:** the settings page against the reference, light: only text smoothing differs, and the scheme list's width.
+- **Not checked:** the page in dark; scroll jumps against the reference.
 - **Differs:** trailing spaces inside a string that goes on over several lines stay, in every language.
 - **Missing:**
-  - The other options (every line, blank lines and a line break at the end) work but have no settings page yet, and
-    aren't kept.
   - Smart tabs, continuation indents and `.editorconfig`.
 
 #### Smart keys
@@ -686,9 +688,16 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Soft wraps
 
-- **Works:** a per-editor toggle.
-- **Missing:** saving it, Markdown and text files opening wrapped, wrap indent and settings.
-  Turning it on copies the whole document.
+- **Works:**
+  - Lines wrap at spaces; toggled for one editor from its gutter menu.
+  - Markdown, `.txt`, `.rst` and `.adoc` files open wrapped; the names are an option.
+  - Wrapped rows start at their line's indentation, and more if set. The signs show on the caret's line only, or on all.
+  - An edit wraps only the lines it changed.
+- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists. Signs only in Jolt.
+- **Differs:** the sign before a row is a column wide, a pixel more than IntelliJ's; files over 2.5 MB don't wrap by
+  themselves.
+- **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit with folded text, or in a split
+  editor, wraps the whole text again.
 
 #### Indent guides, whitespace and sticky lines
 
@@ -767,7 +776,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, highlight selection
     occurrences, end highlighting at text end, letter spacing.
-  - No Editor > General page (soft wrap masks, trailing spaces, virtual space).
+  - Editor > General: zooming with the wheel, dragging text, placing the caret past a line's end or in tabs, where word
+    moves stop, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
+    A number field with something else in it doesn't show an error.
   - View > Active Editor items are disabled; no font zoom.
 
 ### Navigation and search

@@ -139,12 +139,85 @@ impl Default for OnSaveSettings {
     }
 }
 
-impl Global for OnSaveSettings {}
+/// How the text scrolls to the caret (`EditorSettingsExternalizable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollSettings {
+    /// Lines kept visible above and below the caret (`VERTICAL_SCROLL_OFFSET`).
+    pub vertical_offset: u32,
+    /// How many lines are scrolled at least (`VERTICAL_SCROLL_JUMP`).
+    pub vertical_jump: u32,
+    /// Columns kept visible on the caret's sides (`HORIZONTAL_SCROLL_OFFSET`).
+    pub horizontal_offset: u32,
+    pub horizontal_jump: u32,
+    /// What is in view already isn't scrolled to the center (`REFRAIN_FROM_SCROLLING`).
+    pub refrain: bool,
+}
 
-impl OnSaveSettings {
-    pub fn get(cx: &App) -> Self {
-        cx.try_global::<Self>().copied().unwrap_or_default()
+impl Default for ScrollSettings {
+    fn default() -> Self {
+        Self { vertical_offset: 1, vertical_jump: 0, horizontal_offset: 3, horizontal_jump: 0, refrain: false }
     }
+}
+
+/// The options of Editor | General that work (`EditorSettingsExternalizable`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneralSettings {
+    pub on_save: OnSaveSettings,
+    pub scrolling: ScrollSettings,
+    /// Whether lines are wrapped in the files that `soft_wrap_masks` names.
+    pub soft_wraps: bool,
+    /// `SOFT_WRAP_FILE_MASKS`, separated by semicolons.
+    pub soft_wrap_masks: String,
+    /// Wrapped rows start at their line's indentation (`USE_CUSTOM_SOFT_WRAP_INDENT`), and this many columns further.
+    pub wrap_at_indent: bool,
+    pub wrap_extra_indent: u32,
+    /// Wraps have their signs on every line, not only the caret's (`IS_ALL_SOFTWRAPS_SHOWN`).
+    pub all_wrap_signs: bool,
+    /// `ADDITIONAL_PAGE_AT_BOTTOM`.
+    pub page_at_bottom: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            on_save: OnSaveSettings::default(),
+            scrolling: ScrollSettings::default(),
+            soft_wraps: true,
+            soft_wrap_masks: "*.md; *.txt; *.rst; *.adoc".into(),
+            wrap_at_indent: true,
+            wrap_extra_indent: 0,
+            all_wrap_signs: false,
+            page_at_bottom: false,
+        }
+    }
+}
+
+impl Global for GeneralSettings {}
+
+impl GeneralSettings {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+
+    /// `EditorSettingsState.computeUseSoftWraps`.
+    pub(crate) fn wraps(&self, name: Option<&str>) -> bool {
+        let takes = |mask: &str| {
+            let pattern = regex::escape(mask).replace(r"\*", ".*").replace(r"\?", ".");
+            let mask = regex::Regex::new(&format!("(?i)^{pattern}$"));
+            mask.is_ok_and(|mask| name.is_some_and(|name| mask.is_match(name)))
+        };
+        let mut masks = self.soft_wrap_masks.split(';').map(str::trim).filter(|mask| !mask.is_empty());
+        self.soft_wraps && (self.soft_wrap_masks.trim() == "*" || masks.any(takes))
+    }
+}
+
+#[test]
+fn files_are_wrapped_by_their_names() {
+    let settings = |masks: &str| GeneralSettings { soft_wrap_masks: masks.into(), ..Default::default() };
+    assert!(GeneralSettings::default().wraps(Some("README.md")) && !GeneralSettings::default().wraps(Some("a.rs")));
+    assert!(settings(" ; a?.r+ ").wraps(Some("ab.r+")) && !settings("").wraps(Some("a.md")));
+    assert!(settings("*").wraps(None) && !settings("*.md").wraps(None));
+    assert!(!GeneralSettings { soft_wraps: false, ..settings("*") }.wraps(Some("a.md")));
 }
 
 /// The options of Editor | General | Smart Keys that work (`CodeInsightSettings`).

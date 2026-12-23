@@ -13,7 +13,7 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
-use jolt_editor::{CompletionSettings, EditorSettings, SmartBackspace, SmartKeysSettings};
+use jolt_editor::{CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings, StripSpaces};
 use jolt_ui::name_matcher::MatchingMode;
 
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
@@ -209,6 +209,9 @@ pub fn load(cx: &mut App) {
         };
         cx.set_global(settings);
     }
+    if let Some(Value::Object(general)) = options.get("editorGeneral") {
+        cx.set_global(editor_general(general));
+    }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
     }
@@ -216,6 +219,73 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Array(ids)) = options.get("doNotAsk") {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
+}
+
+/// Editor | General's options from the file.
+fn editor_general(saved: &serde_json::Map<String, Value>) -> GeneralSettings {
+    let mut settings = GeneralSettings::default();
+    for (key, option) in general_flags(&mut settings) {
+        *option = saved.get(key).and_then(Value::as_bool).unwrap_or(*option);
+    }
+    for (key, option) in general_numbers(&mut settings) {
+        *option = saved.get(key).and_then(Value::as_u64).and_then(|value| value.try_into().ok()).unwrap_or(*option);
+    }
+    settings.on_save.strip = match saved.get("stripTrailingSpaces").and_then(Value::as_str) {
+        Some("none") => StripSpaces::None,
+        Some("whole") => StripSpaces::Whole,
+        _ => StripSpaces::Changed,
+    };
+    if let Some(masks) = saved.get("softWrapMasks").and_then(Value::as_str) {
+        settings.soft_wrap_masks = masks.to_owned();
+    }
+    settings
+}
+
+fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String, Value> {
+    let mut saved: serde_json::Map<_, _> =
+        general_flags(&mut settings).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
+    saved.extend(general_numbers(&mut settings).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))));
+    let strip = match settings.on_save.strip {
+        StripSpaces::None => "none",
+        StripSpaces::Changed => "changed",
+        StripSpaces::Whole => "whole",
+    };
+    saved.insert("stripTrailingSpaces".into(), json!(strip));
+    saved.insert("softWrapMasks".into(), json!(settings.soft_wrap_masks));
+    saved
+}
+
+fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 8] {
+    [
+        ("softWraps", &mut settings.soft_wraps),
+        ("wrapAtIndent", &mut settings.wrap_at_indent),
+        ("allWrapSigns", &mut settings.all_wrap_signs),
+        ("pageAtBottom", &mut settings.page_at_bottom),
+        ("refrainFromScrolling", &mut settings.scrolling.refrain),
+        ("keepSpacesOnCaretLine", &mut settings.on_save.keep_spaces_on_caret_line),
+        ("removeBlankLines", &mut settings.on_save.remove_blank_lines),
+        ("ensureLineBreak", &mut settings.on_save.ensure_line_break),
+    ]
+}
+
+fn general_numbers(settings: &mut GeneralSettings) -> [(&'static str, &mut u32); 5] {
+    let scrolling = &mut settings.scrolling;
+    [
+        ("wrapExtraIndent", &mut settings.wrap_extra_indent),
+        ("verticalScrollOffset", &mut scrolling.vertical_offset),
+        ("verticalScrollJump", &mut scrolling.vertical_jump),
+        ("horizontalScrollOffset", &mut scrolling.horizontal_offset),
+        ("horizontalScrollJump", &mut scrolling.horizontal_jump),
+    ]
+}
+
+#[test]
+fn editor_general_options_are_kept() {
+    let mut settings = GeneralSettings { soft_wrap_masks: "*.log".into(), page_at_bottom: true, ..Default::default() };
+    settings.on_save.strip = StripSpaces::Whole;
+    settings.scrolling.vertical_jump = 7;
+    assert_eq!(editor_general(&editor_general_json(settings.clone())), settings);
+    assert_eq!(editor_general(&Default::default()), GeneralSettings::default());
 }
 
 /// The Smart Keys options that are on or off, by their names in the file.
@@ -402,6 +472,10 @@ pub fn save(cx: &App) {
             smart_keys(&mut keys).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
         saved.insert("backspace".into(), json!(backspace));
         options.insert("smartKeys".into(), Value::Object(saved));
+    }
+    let general = GeneralSettings::get(cx);
+    if general != GeneralSettings::default() {
+        options.insert("editorGeneral".into(), Value::Object(editor_general_json(general)));
     }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));

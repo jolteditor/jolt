@@ -10,15 +10,32 @@ use super::*;
 use std::ops::Range;
 
 const PLACEHOLDER: &str = "...";
-// CompositeSoftWrapPainter.SYMBOLS, first pair. Each sign occupies one editor cell.
-const BREAK: &str = "⤦\n⤥";
+/// The columns that wrapped rows are indented by, after the one with their sign: a line's own indentation and more, or
+/// none (`SoftWrapEngine.myRelativeIndent`).
+pub(super) type Indent = Option<usize>;
+
+// CompositeSoftWrapPainter.SYMBOLS, first pair. Each sign occupies one editor cell, the second beside the text.
+fn wrap_text(indent: usize) -> String {
+    format!("⤦\n{}⤥", " ".repeat(indent))
+}
+
+/// The settings' indentation of wrapped rows.
+pub(super) fn wrap_indent(cx: &App) -> Indent {
+    let settings = cx.try_global::<crate::GeneralSettings>();
+    settings.map_or(Some(0), |settings| settings.wrap_at_indent.then_some(settings.wrap_extra_indent as usize))
+}
+
 const BASIC_LOOK_BACK_LENGTH: usize = 10;
 
 #[derive(Default)]
 pub(super) struct Layout {
     pub soft: bool,
+    /// Whether `soft` was chosen for this editor, whatever the settings say.
+    pub soft_chosen: bool,
     folds: Vec<(Range<usize>, bool)>,
     cache: std::cell::RefCell<Option<Rc<Projection>>>,
+    /// What the last edit made out of date, for `rewrap`.
+    before_edit: Option<Rc<Projection>>,
 }
 
 impl Layout {
@@ -39,7 +56,7 @@ impl Layout {
         })
     }
     pub fn edit(&mut self, start: usize, end: usize, inserted: &str) {
-        self.cache.get_mut().take();
+        self.before_edit = self.cache.get_mut().take();
         if self.folds.is_empty() {
             return;
         }
@@ -56,6 +73,15 @@ impl Layout {
             }
             true
         });
+    }
+}
+
+impl Layout {
+    /// After an edit that replaced `start..end` by `inserted` characters: wraps the lines it changed only, unless
+    /// something is folded.
+    pub fn rewrap(&mut self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent) {
+        let Some(before) = self.before_edit.take().filter(|before| before.width > 0 && before.folds.0.is_empty()) else { return };
+        *self.cache.get_mut() = Some(Rc::new(before.rewrapped(source, start, end, inserted, indent)));
     }
 }
 
@@ -94,13 +120,13 @@ impl Map {
         let (s, d) = &self.0[n - 1];
         if i < d.end { if i - d.start < d.end - i { s.start } else { s.end } } else { s.end + (i - d.end) }
     }
-    fn replace(&mut self, doc: &Document, ranges: impl Iterator<Item = Range<usize>>, text: &str) -> Option<Document> {
+    fn replace(&mut self, doc: &Document, ranges: impl Iterator<Item = (Range<usize>, String)>) -> Option<Document> {
         let mut out = String::new();
         let (mut src, mut dst) = (0, 0);
-        for r in ranges {
+        for (r, text) in ranges {
             out.push_str(&doc.text(src, r.start));
             dst += r.start - src;
-            out.push_str(text);
+            out.push_str(&text);
             let start = dst;
             dst += text.chars().count();
             src = r.end;
@@ -122,17 +148,23 @@ pub(super) struct Projection {
     wraps: Map,
 }
 
-fn wrap_offsets(doc: &Document, width: usize, folds: &Map) -> Vec<Range<usize>> {
+/// Where lines are wrapped, and how many columns the rows after are indented by.
+fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, indent: Indent) -> Vec<(usize, usize)> {
     let mut breaks = Vec::new();
     if width == 0 {
         return breaks;
     }
-    for line in 0..doc.line_count() {
+    for line in lines {
+        // `skipFittingLines`: even one of tabs only fits.
+        if doc.line_len(line) * TAB_SIZE <= width {
+            continue;
+        }
         let row: Vec<_> = doc.line(line).chars().collect();
         let base = doc.char_index(line, 0);
         let mut first = 0;
+        let mut row_indent = None;
         while first < row.len() {
-            let mut x = usize::from(first != 0);
+            let mut x = row_indent.map_or(0, |indent| indent + 1);
             let mut limit = first;
             for (i, &c) in row.iter().enumerate().skip(first) {
                 x += if c == '\t' { TAB_SIZE - x % TAB_SIZE } else { 1 };
@@ -174,7 +206,12 @@ fn wrap_offsets(doc: &Document, width: usize, folds: &Map) -> Vec<Range<usize>> 
                 at = if d.start > base + first { d.start - base } else { d.end - base };
             }
             if at < row.len() {
-                breaks.push(base + at..base + at)
+                let indent = *row_indent.get_or_insert_with(|| {
+                    let own = row.iter().position(|c| !matches!(c, ' ' | '\t')).filter(|start| *start < at).unwrap_or(0);
+                    let own = row[..own].iter().fold(0, |x, &c| x + if c == '\t' { TAB_SIZE - x % TAB_SIZE } else { 1 });
+                    indent.map_or(0, |more| own + more)
+                });
+                breaks.push((base + at, indent))
             }
             first = at;
         }
@@ -183,19 +220,53 @@ fn wrap_offsets(doc: &Document, width: usize, folds: &Map) -> Vec<Range<usize>> 
 }
 
 /// How many lines `doc` has when wrapped at `width` columns.
-pub(super) fn wrapped_lines(doc: &Document, width: usize) -> usize {
-    doc.line_count() + wrap_offsets(doc, width, &Map::default()).len()
+pub(super) fn wrapped_lines(doc: &Document, width: usize, indent: Indent) -> usize {
+    doc.line_count() + wrap_offsets(doc, 0..doc.line_count(), width, &Map::default(), indent).len()
 }
 
 impl Projection {
-    fn build(source: Arc<Document>, width: usize, regions: &[(Range<usize>, bool)]) -> Self {
+    fn build(source: Arc<Document>, width: usize, regions: &[(Range<usize>, bool)], indent: Indent) -> Self {
         let mut folds = Map::default();
         let mut wraps = Map::default();
-        let folded = folds.replace(&source, regions.iter().filter(|r| r.1).map(|r| r.0.clone()), PLACEHOLDER);
+        let folded = folds.replace(&source, regions.iter().filter(|r| r.1).map(|r| (r.0.clone(), PLACEHOLDER.to_owned())));
         let doc = folded.as_ref().unwrap_or(&source);
-        let breaks = wrap_offsets(doc, width, &folds);
-        let doc = wraps.replace(doc, breaks.into_iter(), BREAK).or(folded).map(Arc::new).unwrap_or_else(|| source.clone());
+        let breaks = wrap_offsets(doc, 0..doc.line_count(), width, &folds, indent);
+        let doc = wraps
+            .replace(doc, breaks.into_iter().map(|(at, indent)| (at..at, wrap_text(indent))))
+            .or(folded)
+            .map(Arc::new)
+            .unwrap_or_else(|| source.clone());
         Self { doc, source, width, folds, wraps }
+    }
+    fn rewrapped(&self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent) -> Self {
+        let (first, _) = source.position_of(start);
+        let (last, _) = source.position_of(start + inserted);
+        let (from, to) = (source.char_index(first, 0), source.char_index(last, source.line_len(last)));
+        let before_to = to + (end - start) - inserted;
+        let (shown_from, shown_to) = (self.wraps.forward(from), self.wraps.forward(before_to));
+
+        let mut wraps = Map(self.wraps.0[..self.wraps.0.partition_point(|(at, _)| at.start < from)].to_vec());
+        let mut text = String::new();
+        let (mut done, mut length) = (from, shown_from);
+        for (at, indent) in wrap_offsets(source, first..last + 1, self.width, &Map::default(), indent) {
+            let sign = wrap_text(indent);
+            text.push_str(&source.text(done, at));
+            text.push_str(&sign);
+            let shown = length + at - done;
+            length = shown + sign.chars().count();
+            done = at;
+            wraps.0.push((at..at, shown..length));
+        }
+        text.push_str(&source.text(done, to));
+        length += to - done;
+        let after = &self.wraps.0[self.wraps.0.partition_point(|(at, _)| at.start <= before_to)..];
+        wraps.0.extend(after.iter().map(|(at, shown)| {
+            let (at, start) = (at.start - before_to + to, shown.start - shown_to + length);
+            (at..at, start..start + shown.len())
+        }));
+        let mut doc = (*self.doc).clone();
+        doc.replace(shown_from, shown_to, &text);
+        Self { doc: Arc::new(doc), source: source.clone(), width: self.width, folds: Map::default(), wraps }
     }
     pub fn visual(&self, p: Position) -> Position {
         let i = self.source.char_index(p.line, p.column);
@@ -219,6 +290,11 @@ impl Projection {
         folded.into_iter().for_each(|r| self.wraps.pieces(r, &mut out));
         out
     }
+    /// The signs of the wraps in the characters `r`, in order.
+    pub fn wrap_signs(&self, r: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+        let first = self.wraps.0.partition_point(|(_, shown)| shown.end <= r.start);
+        self.wraps.0[first..].iter().map(|(_, shown)| shown.clone()).take_while(move |shown| shown.start < r.end)
+    }
     pub fn number(&self, line: usize) -> Option<usize> {
         let p = self.logical(Position { line, column: 0 });
         (p.column == 0).then_some(p.line)
@@ -231,6 +307,23 @@ impl Editor {
     }
     /// Wraps lines at the view's width, or not (`SoftWrapsEditorCustomization`).
     pub fn set_soft_wraps(&mut self, soft: bool, cx: &mut Context<Self>) {
+        self.layout.soft_chosen = true;
+        self.wrap(soft, cx);
+    }
+
+    /// Wraps the lines of a file whose name the settings have, unless that was chosen for this editor. One too large
+    /// for language features isn't wrapped by itself.
+    /// The settings changed, or the file's name.
+    pub(super) fn wrap_by_name(&mut self, cx: &mut Context<Self>) {
+        self.layout.cache.get_mut().take();
+        if !self.layout.soft_chosen && self.embedded.is_none() && !self.one_line {
+            // An editor without a file isn't one of the main editors.
+            let is_file = self.document.name().is_some() && self.kind == EditorKind::MainEditor && self.document.language_features;
+            self.wrap(is_file && crate::GeneralSettings::get(cx).wraps(self.document.name()), cx);
+        }
+    }
+
+    fn wrap(&mut self, soft: bool, cx: &mut Context<Self>) {
         if self.layout.soft != soft {
             self.layout.soft = soft;
             self.scroll.x = px(0.);
@@ -254,15 +347,14 @@ impl Editor {
         };
         let mut cache = self.layout.cache.borrow_mut();
         if cache.as_ref().is_none_or(|p| p.width != width) {
-            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &self.layout.folds)));
+            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &self.layout.folds, wrap_indent(cx))));
         }
         cache.clone()
     }
     pub(super) fn view_action(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         match id {
             "EditorToggleUseSoftWraps" => {
-                self.layout.soft = !self.layout.soft;
-                self.scroll.x = px(0.);
+                self.set_soft_wraps(!self.layout.soft, cx);
             }
             "CollapseSelection" => {
                 let (a, mut b) = self.selected_chars();
@@ -313,7 +405,7 @@ mod tests {
     #[test]
     fn source_ranges_as_shown() {
         let source = Arc::new(Document::from_text("abcdefghij"));
-        let p = Projection::build(source, 7, &[(2..7, true)]);
+        let p = Projection::build(source, 7, &[(2..7, true)], None);
         let shown = |r| p.shown_ranges(r).into_iter().map(|r| p.doc.text(r.start, r.end)).collect::<Vec<_>>();
         assert_eq!(p.doc.contents(), "ab⤦\n⤥...hij");
         assert_eq!(shown(0..10), ["ab", "hij"]);
@@ -323,9 +415,40 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_rows_start_at_the_text() {
+        let wrapped = |text: &str, indent| Projection::build(Arc::new(Document::from_text(text)), 12, &[], indent).doc.contents();
+        assert_eq!(wrapped("  one two three four", Some(0)), "  one two ⤦\n  ⤥three ⤦\n  ⤥four");
+        assert_eq!(wrapped("  one two three", Some(2)), "  one two ⤦\n    ⤥three");
+        assert_eq!(wrapped("  one two three", None), "  one two ⤦\n⤥three");
+        assert_eq!(wrapped("\tone three\n", Some(0)), "\tone ⤦\n    ⤥three\n");
+        // A line wrapped in its indentation has none to keep.
+        assert_eq!(wrapped("            ab", Some(0)), "           ⤦\n⤥ ab");
+        // An indentation wider than the view still leaves room for a character.
+        assert_eq!(wrapped("        ab cdef", Some(10)).matches('\n').count(), 4);
+    }
+
+    #[test]
+    fn edits_wrap_their_lines_as_the_whole_text_would_be() {
+        let text = "one two three four five\r\n  six seven eight nine\n\n\tten eleven twelve\nlast one of these lines";
+        let length = text.chars().count();
+        for (start, end) in (0..length).flat_map(|start| [0, 1, 9, 40].map(|n| (start, (start + n).min(length)))) {
+            for new in ["", "x", " a longer piece of text", "\n", "b c\n  d e f g h i j k l m n\n"] {
+                let mut source = Document::from_text(text);
+                let before = Projection::build(Arc::new(source.clone()), 12, &[], Some(0));
+                source.replace(start, end, new);
+                let source = Arc::new(source);
+                let whole = Projection::build(source.clone(), 12, &[], Some(0));
+                let part = before.rewrapped(&source, start, end, new.chars().count(), Some(0));
+                assert_eq!(part.doc.contents(), whole.doc.contents(), "{start}..{end} {new:?}");
+                assert_eq!(part.wraps.0, whole.wraps.0, "{start}..{end} {new:?}");
+            }
+        }
+    }
+
+    #[test]
     fn wraps_keep_source_offsets() {
         let doc = Arc::new(Document::from_text("😀abc def ghi\r\nx"));
-        let p = Projection::build(doc.clone(), 7, &[]);
+        let p = Projection::build(doc.clone(), 7, &[], None);
         assert_eq!(p.doc.line(0), "😀abc ⤦");
         assert_eq!(p.number(1), None);
         for i in 0..doc.len_chars() {
@@ -341,7 +464,7 @@ mod tests {
         let mut layout = Layout::default();
         layout.folds.push((1..5, true));
         layout.edit(0, 0, "😀");
-        let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &layout.folds);
+        let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &layout.folds, None);
         assert_eq!(p.doc.line(0), "😀a...!");
         assert_eq!(p.number(1), Some(2));
         assert_eq!(p.logical(Position { line: 0, column: 5 }), Position { line: 1, column: 2 });

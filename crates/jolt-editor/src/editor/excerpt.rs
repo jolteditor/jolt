@@ -51,7 +51,7 @@ impl Excerpt {
         let metrics = Editor::editor_metrics(cx);
         let area = width - self.gutter(cx).width - f32::from(scrollbar::THICKNESS);
         let columns = (area / metrics.space_width).floor().max(1.) as usize;
-        (projection::wrapped_lines(document, columns) as i32 * metrics.line_height) as f32
+        (projection::wrapped_lines(document, columns, projection::wrap_indent(cx)) as i32 * metrics.line_height) as f32
     }
 
     /// An editor for it.

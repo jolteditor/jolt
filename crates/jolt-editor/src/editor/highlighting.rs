@@ -133,6 +133,7 @@ impl Editor {
     pub fn set_language(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.document).set_language(path);
         self.parsing = None;
+        self.wrap_by_name(cx);
         cx.notify();
     }
 
@@ -201,6 +202,25 @@ impl Frame {
             styles.extend(shown.into_iter().map(|range| Styled { range, color, font_style: attributes.font_style, underline }));
         }
         styles
+    }
+
+    /// `styles` with the wraps' signs in their color, and unseen away from the caret's line unless the settings show all
+    /// (`SoftWrapModelImpl.paint`).
+    pub(super) fn with_wrap_signs(&self, styles: Vec<Styled>, lines: Range<usize>, cx: &App) -> Vec<Styled> {
+        let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return styles };
+        let last = lines.end - 1;
+        let shown = self.document.char_index(lines.start, 0)..self.document.char_index(last, self.document.line_len(last));
+        let caret = |at: usize| projection.logical(self.document_position(at)).line == projection.logical(self.caret).line;
+        let all = cx.try_global::<crate::GeneralSettings>().is_some_and(|settings| settings.all_wrap_signs);
+        let color = cx.theme().scheme_color("SOFT_WRAP_SIGN_COLOR").unwrap_or(self.colors.text);
+        let (seen, unseen): (Vec<_>, Vec<_>) = projection.wrap_signs(shown).partition(|sign| all || caret(sign.start));
+        let styles = recolored(styles, seen.into_iter(), color);
+        recolored(styles, unseen.into_iter(), gpui::transparent_black())
+    }
+
+    fn document_position(&self, at: usize) -> Position {
+        let (line, column) = self.document.position_of(at);
+        Position { line, column }
     }
 
     pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> ShapedLine {
