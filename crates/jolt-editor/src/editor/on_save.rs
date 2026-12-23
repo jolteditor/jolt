@@ -1,0 +1,211 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/TrailingSpacesStripper.java
+// - platform/core-impl/src/com/intellij/openapi/editor/impl/StripTrailingSpacesUtil.java
+// - platform/core-impl/src/com/intellij/openapi/editor/impl/LineSet.java (the flags of modified lines)
+
+//! What saving a file does to its text first: trailing spaces, blank lines and a line break at its end.
+
+use std::ops::Range;
+
+use super::*;
+use crate::settings::{OnSaveSettings, StripSpaces};
+
+/// The lines changed since the last save, as ranges in order that don't touch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ChangedLines(Vec<Range<usize>>);
+
+impl ChangedLines {
+    /// The lines `first..=last` became `inserted` line breaks' worth of lines.
+    pub fn changed(&mut self, first: usize, last: usize, inserted: usize) {
+        let end = first + inserted + 1;
+        let moved = |line: usize| line - (last + 1) + end;
+        let mut lines = Vec::with_capacity(self.0.len() + 1);
+        for range in &self.0 {
+            if range.start < first {
+                lines.push(range.start..range.end.min(first));
+            }
+            if range.end > last + 1 {
+                lines.push(moved(range.start.max(last + 1))..moved(range.end));
+            }
+        }
+        lines.push(first..end);
+        lines.sort_unstable_by_key(|range| range.start);
+        self.0.clear();
+        for range in lines {
+            match self.0.last_mut().filter(|before| before.end >= range.start) {
+                Some(before) => before.end = before.end.max(range.end),
+                None => self.0.push(range),
+            }
+        }
+    }
+
+    pub fn contains(&self, line: usize) -> bool {
+        let at = self.0.partition_point(|range| range.end <= line);
+        self.0.get(at).is_some_and(|range| range.contains(&line))
+    }
+
+    /// `clearLineModificationFlagsExcept`.
+    fn keep(&mut self, lines: &[usize]) {
+        let mut kept: Vec<_> = lines.iter().copied().filter(|line| self.contains(*line)).map(|line| line..line + 1).collect();
+        kept.sort_unstable_by_key(|range| range.start);
+        kept.dedup();
+        self.0 = kept;
+    }
+}
+
+/// The trailing spaces of the lines that `strips`, but not those before a caret on the line, nor those in a string or
+/// comment that goes on.
+fn trailing_spaces(document: &Document, strips: impl Fn(usize) -> bool, carets: &[Position]) -> Vec<(Range<usize>, String)> {
+    let mut found = Vec::new();
+    for line in (0..document.line_count()).filter(|line| strips(*line)) {
+        let text = document.line(line);
+        let start = text.trim_end_matches([' ', '\t']).chars().count();
+        let end = document.line_len(line);
+        if start == end || carets.iter().any(|caret| caret.line == line && caret.column > start) {
+            continue;
+        }
+        let range = document.char_index(line, start)..document.char_index(line, end);
+        let in_string = document
+            .literals(range.end..(range.end + 1).min(document.len_chars()))
+            .iter()
+            .any(|(literal, kind)| *kind == jolt_syntax::Literal::String && literal.start < range.end && range.end < literal.end);
+        if !in_string {
+            found.push((range, String::new()));
+        }
+    }
+    found
+}
+
+/// `removeTrailngBlankLines`: all but the first line break, or that and the last one, after the text.
+fn blank_lines(document: &Document, keep_last: bool) -> Option<Range<usize>> {
+    let (text, length) = (document.rope(), document.len_chars());
+    let mut after = length;
+    while after > 0 && matches!(text.char(after - 1), ' ' | '\t' | '\r' | '\n') {
+        after -= 1;
+    }
+    let first = (after..length).find(|at| text.char(*at) == '\n').filter(|at| *at > 0)?;
+    let last = (first..length).rev().find(|at| text.char(*at) == '\n').filter(|_| keep_last).unwrap_or(length);
+    Some(first..last)
+}
+
+impl Editor {
+    /// Whether a save has something to do to a text that isn't changed otherwise: spaces kept because of the caret.
+    pub fn has_spaces_to_strip(&self) -> bool {
+        self.strip_later
+    }
+
+    /// Changes the text as the options say before it is saved. `active`: a caret keeps the spaces before it.
+    pub fn prepare_to_save(&mut self, active: bool, cx: &mut Context<Self>) {
+        let settings = OnSaveSettings::get(cx);
+        self.strip_later = false;
+        let carets: Vec<_> = if active && settings.keep_spaces_on_caret_line { self.all_carets().collect() } else { Vec::new() };
+        // Two spaces are a line break in Markdown (`MarkdownSettings.isStripTrailingSpacesOnSave`, off).
+        let markdown = self.document.syntax().is_some_and(|syntax| syntax.language().name == "markdown");
+        let strips = settings.strip != StripSpaces::None && !markdown;
+        if strips {
+            self.document.parse(None);
+            let all = settings.strip == StripSpaces::Whole;
+            let spaces = trailing_spaces(&self.document, |line| all || self.changed_lines.contains(line), &carets);
+            self.edit_transparently(spaces, cx);
+        }
+        if settings.remove_blank_lines
+            && let Some(range) = blank_lines(&self.document, settings.ensure_line_break)
+        {
+            self.edit_transparently(vec![(range, String::new())], cx);
+        }
+        let line = self.document.line_count() - 1;
+        let length = self.document.line_len(line);
+        if settings.ensure_line_break && length > 0 {
+            let (start, end) = (self.document.char_index(line, 0), self.document.char_index(line, length));
+            let blank = self.document.line(line).trim().is_empty() && strips && !carets.iter().any(|caret| caret.line == line);
+            self.edit_transparently(vec![if blank { (start..end, String::new()) } else { (end..end, "\n".into()) }], cx);
+        }
+    }
+
+    /// The text is what the file has now.
+    pub fn saved(&mut self, active: bool, cx: &App) {
+        // The lines whose spaces a caret kept are stripped the next time.
+        let kept = active && OnSaveSettings::get(cx).strip == StripSpaces::Changed;
+        let lines: Vec<_> = if kept { self.all_carets().map(|caret| caret.line).collect() } else { Vec::new() };
+        let trailing = |line: &usize| self.document.line(*line).ends_with([' ', '\t']);
+        let lines: Vec<_> = lines.into_iter().filter(trailing).collect();
+        self.changed_lines.keep(&lines);
+        self.strip_later = !lines.is_empty();
+    }
+
+    fn all_carets(&self) -> impl Iterator<Item = Position> + '_ {
+        self.secondary.iter().map(|span| span.1).chain([self.caret])
+    }
+
+    /// `runUndoTransparentAction`: a change that is undone together with the one before it. Neither the carets nor the
+    /// view move.
+    fn edit_transparently(&mut self, edits: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) {
+        let Some((range, text)) = crate::line_actions::merged(&self.document, &edits) else { return };
+        let mut after = (*self.document).clone();
+        after.replace(range.start, range.end, &text);
+        let stay = |at: Position| {
+            let line = at.line.min(after.line_count() - 1);
+            Position { line, column: if line < at.line { after.line_len(line) } else { at.column.min(after.line_len(line)) } }
+        };
+        let others: Vec<_> = self.secondary.iter().map(|&(a, b)| (stay(a), stay(b))).collect();
+        let (caret, anchor) = (stay(self.caret), self.anchor.map(stay));
+        let (scroll, preferred, reveal) = (self.scroll, self.preferred_column, self.reveal_column);
+        let (steps, programmatic) = (self.undo.len(), std::mem::replace(&mut self.programmatic, true));
+        let before = self.undo.last().and_then(|edit| edit.command);
+        self.edit_with_caret(range.start, range.end, text, false, Some((caret, anchor)), cx);
+        self.programmatic = programmatic;
+        self.secondary = others;
+        if let Some(edit) = self.undo.get_mut(steps..).and_then(|edits| edits.last_mut()) {
+            edit.extra_after = self.secondary.clone();
+            edit.transparent = steps > 0;
+            edit.command = before;
+        }
+        (self.scroll, self.preferred_column, self.reveal_column) = (scroll, preferred, reveal);
+        self.clamp_scroll(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_lines_follow_the_text() {
+        let mut lines = ChangedLines::default();
+        lines.changed(2, 2, 0);
+        lines.changed(5, 5, 1);
+        assert_eq!(lines.0, [2..3, 5..7]);
+        // A line break above moves them, and joins what touches.
+        lines.changed(0, 0, 1);
+        assert_eq!(lines.0, [0..2, 3..4, 6..8]);
+        lines.changed(3, 6, 0);
+        assert_eq!(lines.0, [0..2, 3..5]);
+        assert!(lines.contains(4) && !lines.contains(2) && !lines.contains(5));
+        lines.keep(&[4, 2]);
+        assert_eq!(lines.0, [4..5]);
+    }
+
+    #[test]
+    fn only_blanks_at_the_end_of_lines_are_stripped() {
+        let mut document = Document::from_text("a  \nlet b = \"  \n\"; \t\n    \n c ");
+        document.set_language(std::path::Path::new("a.rs"));
+        document.parse(None);
+        let at = |line, column| Position { line, column };
+        let ranges = |carets: &[Position]| {
+            let spaces = trailing_spaces(&document, |line| line != 0, carets);
+            spaces.into_iter().map(|(range, _)| range).collect::<Vec<_>>()
+        };
+        assert_eq!(ranges(&[]), [18..20, 21..25, 28..29]);
+        // Spaces only after the caret go.
+        assert_eq!(ranges(&[at(3, 2), at(2, 2), at(4, 2)]), [18..20, 28..29]);
+    }
+
+    #[test]
+    fn blank_lines_at_the_end_go() {
+        let range = |text, keep| blank_lines(&Document::from_text(text), keep);
+        assert_eq!(range("a\n\n \n", false), Some(1..5));
+        assert_eq!(range("a\n\n \n", true), Some(1..4));
+        assert_eq!(range("a", true), None);
+    }
+}

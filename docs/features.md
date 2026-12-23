@@ -528,10 +528,24 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   long lines. Dragging only in Jolt.
 - **Missing:**
   - End on a wrapped line goes to the whole line's end, not the row's first.
-  - The Tab key always inserts spaces, up to a multiple of 4, whatever the file uses.
-  - Trailing spaces are never stripped on save.
   - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
     Center.
+
+#### Indentation and saving
+
+- **Works:**
+  - Tab, Indent and Unindent use the file's own style: its width, and tabs or spaces; at every caret and selection.
+  - Saving strips trailing spaces from the lines changed since the last save. Those before the caret stay until it
+    has left the line. Undo takes the typing and the stripping back in one step.
+  - Markdown keeps its trailing spaces, as they can be line breaks.
+- **Checked:** Tab, Indent and Unindent against the reference in Java with 4 spaces, one caret (94 cases); the 10 that
+  differ are Indent Selection with nothing selected, which can't be invoked there. Other styles, several carets and
+  saving only in Jolt.
+- **Differs:** trailing spaces inside a string that goes on over several lines stay, in every language.
+- **Missing:**
+  - The other options (every line, blank lines and a line break at the end) work but have no settings page yet, and
+    aren't kept.
+  - Smart tabs, continuation indents and `.editorconfig`.
 
 #### Smart keys
 

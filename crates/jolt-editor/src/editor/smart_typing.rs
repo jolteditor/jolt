@@ -34,6 +34,9 @@ impl Editor {
                 '\u{8}' => "EditorBackSpace",
                 '\t' => "EditorTab",
                 '\u{5}' => "EditorLineEnd",
+                '\u{19}' => "EditorUnindentSelection",
+                '\u{1a}' => "EditorIndentSelection",
+                '\u{18}' => "EditorIndentLineOrSelection",
                 '\u{1d}' => "EditorMatchBrace",
                 '\u{1c}' => "EditorCodeBlockStart",
                 '\u{1b}' => "EditorCodeBlockEnd",
@@ -173,15 +176,7 @@ impl Editor {
         };
         let Some(comments::Commented { mut edits, places, warning }) = commented else { return };
         edits.sort_by_key(|(range, _)| range.start);
-        if let (Some((first, _)), Some((last, _))) = (edits.first(), edits.last()) {
-            let whole = first.start..last.end;
-            let mut value = String::new();
-            let mut at = whole.start;
-            for (range, text) in &edits {
-                value.push_str(&self.document.text(at, range.start));
-                value.push_str(text);
-                at = range.end;
-            }
+        if let Some((whole, value)) = crate::line_actions::merged(&self.document, &edits) {
             let mut after = (*self.document).clone();
             after.replace(whole.start, whole.end, &value);
             let position = |offset: usize| {

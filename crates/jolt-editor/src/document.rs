@@ -187,6 +187,17 @@ impl Document {
         literals
     }
 
+    /// The columns of an indentation level, and whether it is a tab, as the text has it.
+    pub fn indent_style(&self) -> (usize, bool) {
+        crate::smart_keys::indent_style(self, self.syntax.as_ref().map(|syntax| syntax.language().typing()))
+    }
+
+    /// What the Tab key inserts at a column.
+    pub fn tab_text(&self, column: usize) -> String {
+        let (level, tabs) = self.indent_style();
+        if tabs { "\t".into() } else { " ".repeat(level - column % level) }
+    }
+
     /// Whether the `<` or `>` at a character is a bracket around types.
     pub fn is_type_bracket(&self, offset: usize) -> bool {
         self.syntax.as_ref().is_some_and(|syntax| syntax.is_type_bracket(self.rope.char_to_byte(offset)))

@@ -113,6 +113,40 @@ pub enum SmartBackspace {
     AutoIndent,
 }
 
+/// Which lines lose their trailing spaces (`STRIP_TRAILING_SPACES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripSpaces {
+    None,
+    Changed,
+    Whole,
+}
+
+/// The "On Save" options of Editor | General (`EditorSettingsExternalizable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnSaveSettings {
+    pub strip: StripSpaces,
+    /// `KEEP_TRAILING_SPACE_ON_CARET_LINE`.
+    pub keep_spaces_on_caret_line: bool,
+    /// `REMOVE_TRAILING_BLANK_LINES`.
+    pub remove_blank_lines: bool,
+    /// `IS_ENSURE_NEWLINE_AT_EOF`.
+    pub ensure_line_break: bool,
+}
+
+impl Default for OnSaveSettings {
+    fn default() -> Self {
+        Self { strip: StripSpaces::Changed, keep_spaces_on_caret_line: true, remove_blank_lines: false, ensure_line_break: false }
+    }
+}
+
+impl Global for OnSaveSettings {}
+
+impl OnSaveSettings {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
 /// The options of Editor | General | Smart Keys that work (`CodeInsightSettings`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartKeysSettings {

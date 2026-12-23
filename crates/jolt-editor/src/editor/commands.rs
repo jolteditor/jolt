@@ -42,6 +42,7 @@ impl Editor {
             after: None,
             typing: false,
             command: Some(id),
+            transparent: false,
         }
     }
 

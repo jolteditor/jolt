@@ -42,5 +42,5 @@ pub use search_bar::{
     ACTIONS as SEARCH_BAR_ACTIONS, FIELD_KEY_CONTEXT as SEARCH_BAR_FIELD_KEY_CONTEXT, FindHistory, FindSettings,
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
-pub use settings::{CompletionSettings, EditorSettings, SmartBackspace, SmartKeysSettings};
+pub use settings::{CompletionSettings, EditorSettings, OnSaveSettings, SmartBackspace, SmartKeysSettings, StripSpaces};
 pub use text_field::{EditorTextField, Outline};

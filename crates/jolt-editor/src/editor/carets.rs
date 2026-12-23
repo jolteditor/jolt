@@ -148,7 +148,7 @@ impl Editor {
                 }
             }
             if id == "EditorTab" {
-                insert = " ".repeat(TAB_SIZE - crate::column::logical(&self.document, a) % TAB_SIZE)
+                insert = self.document.tab_text(crate::column::logical(&self.document, a))
             }
             if matches!(id, "EditorEnter" | "EditorStartNewLine") {
                 let row = self.document.line(a.line);

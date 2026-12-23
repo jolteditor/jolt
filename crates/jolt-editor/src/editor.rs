@@ -43,6 +43,7 @@ pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
 pub(crate) mod navigation;
+mod on_save;
 pub(crate) mod parameter_info;
 mod projection;
 mod scrolling;
@@ -329,6 +330,9 @@ pub struct Editor {
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
     commented_lines: bool,
+    changed_lines: on_save::ChangedLines,
+    /// A caret kept trailing spaces that the next save strips.
+    strip_later: bool,
     braces: braces::Cache,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
@@ -499,6 +503,8 @@ struct Edit {
     typing: bool,
     /// The change of several files that this is a part of.
     command: Option<u64>,
+    /// It is undone and redone together with the one before it.
+    transparent: bool,
 }
 
 impl Edit {
@@ -1036,6 +1042,8 @@ impl Editor {
             tab_outs: Vec::new(),
             other_humps: false,
             commented_lines: false,
+            changed_lines: Default::default(),
+            strip_later: false,
             braces: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
@@ -1118,6 +1126,7 @@ impl Editor {
         self.diagnostics = source.diagnostics.clone();
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
+        self.changed_lines = source.changed_lines.clone();
         self.layout = Default::default();
         self.find_again();
         self.restore_viewport(view, cx);
@@ -2497,6 +2506,7 @@ impl Editor {
             after,
             typing,
             command: None,
+            transparent: false,
         };
         self.apply(start, end, &edit.inserted, after, cx);
         let now = (self.caret, self.anchor);
@@ -2564,6 +2574,7 @@ impl Editor {
         self.tab_outs_changed(start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let inserted_lines = text.matches('\n').count();
+        self.changed_lines.changed(first_line, last_line, inserted_lines);
         let change = crate::DocumentChange {
             start: edit_start,
             end: edit_end,
@@ -2625,7 +2636,11 @@ impl Editor {
         let end = edit.start + edit.inserted.chars().count();
         self.apply(edit.start, end, &edit.removed, Some((edit.caret_before, edit.anchor_before)), cx);
         self.secondary = edit.extra_before.clone();
+        let more = edit.transparent;
         self.redo.push(edit);
+        if more {
+            self.undo_edit(cx);
+        }
     }
 
     fn redo_edit(&mut self, cx: &mut Context<Self>) {
@@ -2637,6 +2652,9 @@ impl Editor {
         self.apply(edit.start, end, &edit.inserted, edit.after, cx);
         self.secondary = edit.extra_after.clone();
         self.undo.push(edit);
+        if self.redo.last().is_some_and(|edit| edit.transparent) {
+            self.redo_edit(cx);
+        }
     }
 
     /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
@@ -2791,21 +2809,30 @@ impl Editor {
             }
             return;
         }
+        // Tab with something but blanks selected indents its lines (`IndentSelectionAction.hasSuitableSelection`).
+        let has_text = |&(a, b): &Span| !self.document.text(self.char_index(a), self.char_index(b)).trim().is_empty();
+        let indents = match base {
+            "EditorIndentLineOrSelection" | "EditorUnindentSelection" => true,
+            "EditorTab" | "EditorIndentSelection" => self.block().is_none() && self.ranges().iter().any(has_text),
+            _ => false,
+        };
+        if indents {
+            if !self.one_line && !self.viewer {
+                let mut spans = self.secondary.clone();
+                spans.push((self.anchor.unwrap_or(self.caret), self.caret));
+                let (range, text, after) = crate::line_actions::indent(&self.document, &spans, base == "EditorUnindentSelection");
+                self.replace_and_place(range, text, after, false, cx);
+            }
+            return;
+        }
+        if base == "EditorIndentSelection" {
+            return;
+        }
         if self.embedded.is_none() && self.multi_action(base, extend, cx) {
             return;
         }
         let selection = self.selection();
-        if matches!(
-            base,
-            "MoveLineUp"
-                | "MoveLineDown"
-                | "EditorJoinLines"
-                | "EditorSplitLine"
-                | "EditorIndentSelection"
-                | "EditorUnindentSelection"
-                | "EditorIndentLineOrSelection"
-        ) || base == "EditorTab" && selection.is_some_and(|(a, b)| a.line != b.line) && self.block().is_none()
-        {
+        if matches!(base, "MoveLineUp" | "MoveLineDown" | "EditorJoinLines" | "EditorSplitLine") {
             if !self.one_line
                 && let Some(change) = crate::line_actions::transform(&self.document, self.caret, selection, base)
             {
@@ -2849,8 +2876,7 @@ impl Editor {
                     return self.replace_lines(block.replace(&self.document, "", false, false), cx);
                 }
                 "EditorTab" => {
-                    return self
-                        .replace_lines(block.replace(&self.document, &" ".repeat(TAB_SIZE - block.left % TAB_SIZE), false, false), cx);
+                    return self.replace_lines(block.replace(&self.document, &self.document.tab_text(block.left), false, false), cx);
                 }
                 "EditorToggleCase" if block.left != block.right => {
                     let original = block.copy(&self.document);
@@ -3055,10 +3081,9 @@ impl Editor {
                 return;
             }
             "EditorTab" => {
-                // Code style: 4 spaces, to the next tab stop.
-                let spaces = TAB_SIZE - column % TAB_SIZE;
                 let (start, end) = self.selected_chars();
-                self.edit(start, end, &" ".repeat(spaces), true, cx);
+                let text = self.document.tab_text(crate::column::logical(&self.document, self.position_of(start)));
+                self.edit(start, end, &text, true, cx);
                 return;
             }
             "Find" | "Replace" => {

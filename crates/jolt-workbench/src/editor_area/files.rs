@@ -210,7 +210,9 @@ impl EditorArea {
     /// there is a conflict too.
     pub(super) fn save_document(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
         let Some(tab) = self.entry(path) else { return SaveOutcome::Saved };
-        if !tab.dirty() {
+        // Spaces that the caret kept go when it has left them, though nothing else changed.
+        let TabContent::Editor(editor) = &tab.content else { return SaveOutcome::Saved };
+        if !tab.dirty() && !editor.read(cx).has_spaces_to_strip() {
             return SaveOutcome::Saved;
         }
         let path = tab.path.clone();
@@ -222,7 +224,19 @@ impl EditorArea {
         }
         let Some(tab) = self.entry_mut(&path) else { return SaveOutcome::Vetoed };
         let (Some(state), TabContent::Editor(ed)) = (&mut tab.file, &tab.content) else { return SaveOutcome::Vetoed };
-        let doc = ed.read(cx).document().clone();
+        // The carets of the editor that has the focus keep the spaces before them.
+        let ed = ed.clone();
+        let active = std::iter::once(&tab.content).chain(tab.mirrors.values()).find_map(|content| match content {
+            TabContent::Editor(editor) if editor.focus_handle(cx).contains_focused(window, cx) => Some(editor.clone()),
+            _ => None,
+        });
+        active.as_ref().unwrap_or(&ed).update(cx, |editor, cx| editor.prepare_to_save(active.is_some(), cx));
+        let doc = active.as_ref().unwrap_or(&ed).read(cx).document().clone();
+        state.changed(&doc);
+        if !state.dirty {
+            active.as_ref().unwrap_or(&ed).update(cx, |editor, cx| editor.saved(active.is_some(), cx));
+            return SaveOutcome::Saved;
+        }
         let bytes = state.format.encode(&doc);
         let expected = state.kept_over.clone().unwrap_or_else(|| Some(state.original.encode(&state.saved)));
         match storage::write(&tab.path, expected.as_deref(), &bytes) {
@@ -244,6 +258,7 @@ impl EditorArea {
         state.kept_over = None;
         state.dirty = false;
         state.clear();
+        active.as_ref().unwrap_or(&ed).update(cx, |editor, cx| editor.saved(active.is_some(), cx));
         tab.stamp = stamp(&tab.path);
         cx.emit(EditorAreaEvent::Saved(path));
         cx.notify();

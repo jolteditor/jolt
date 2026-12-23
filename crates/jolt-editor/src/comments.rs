@@ -12,6 +12,7 @@ use jolt_syntax::{Literal, Typing};
 
 use crate::Document;
 use crate::editor::TAB_SIZE;
+use crate::line_actions::blanks;
 
 /// Replacements of the text, in order, at offsets in the text before them.
 type Edits = Vec<(Range<usize>, String)>;
@@ -157,9 +158,7 @@ impl Comments<'_> {
             while self.width(start..offset) < indent {
                 if !matches!(self.at(offset), Some(' ' | '\t')) {
                     // `generateNewWhiteSpace`.
-                    let blanks =
-                        if self.typing.tabs { "\t".repeat(indent / TAB_SIZE) + &" ".repeat(indent % TAB_SIZE) } else { " ".repeat(indent) };
-                    edits.push((start..offset, blanks));
+                    edits.push((start..offset, blanks(indent, self.document.indent_style().1)));
                     break;
                 }
                 offset += 1;

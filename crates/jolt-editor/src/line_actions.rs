@@ -16,6 +16,8 @@
 //! Single-caret editing commands. Each returns one replacement and the selection after it,
 //! so undo and redo can use the same history as typing.
 
+use std::ops::Range;
+
 use crate::{Document, Position};
 
 pub(crate) struct Replacement {
@@ -64,6 +66,66 @@ pub(crate) fn duplicate(doc: &Document, caret: Position, selection: Selection) -
         (doc.len_chars(), text)
     };
     Replacement { start: end, end, text, caret: Position { line: line + 1, ..caret }, anchor: None }
+}
+
+/// Replacements in order as a single one.
+pub(crate) fn merged(doc: &Document, edits: &[(Range<usize>, String)]) -> Option<(Range<usize>, String)> {
+    let ((first, _), (last, _)) = (edits.first()?, edits.last()?);
+    let (mut text, mut at) = (String::new(), first.start);
+    for (range, inserted) in edits {
+        text.push_str(&doc.text(at, range.start));
+        text.push_str(inserted);
+        at = range.end;
+    }
+    Some((first.start..last.end, text))
+}
+
+/// An indentation of `width` columns.
+pub(crate) fn blanks(width: usize, tabs: bool) -> String {
+    let tab = crate::editor::TAB_SIZE;
+    if tabs { "\t".repeat(width / tab) + &" ".repeat(width % tab) } else { " ".repeat(width) }
+}
+
+/// Moves the lines of the carets and selections by a level (`IndentSelectionAction.doIndent`,
+/// `UnindentSelectionAction`): what replaces what, and the selections after it.
+#[allow(clippy::type_complexity)]
+pub(crate) fn indent(doc: &Document, spans: &[(Position, Position)], back: bool) -> (Range<usize>, String, Vec<(Position, Position)>) {
+    let (level, tabs) = doc.indent_style();
+    let own: Vec<_> = spans.iter().map(|&(a, b)| lines((a.min(b), a.max(b)))).collect();
+    let mut after = spans.to_vec();
+    let mut edits = Vec::new();
+    let mut done = std::collections::BTreeSet::new();
+    for line in own.iter().flat_map(|&(first, last)| first..=last) {
+        if !done.insert(line) {
+            continue;
+        }
+        let text = doc.line(line);
+        let mut end = text.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+        let caret = spans.iter().map(|span| span.1).find(|caret| caret.line == line);
+        // On a blank line only what is before the caret counts.
+        if let Some(caret) = caret.filter(|caret| end == doc.line_len(line) && caret.column < end) {
+            end = caret.column;
+        }
+        let width = visual_column(&doc.line_slice(line, 0, end));
+        let new = blanks(if back { width.saturating_sub(level) } else { width + level }, tabs);
+        let length = new.chars().count();
+        for (index, span) in after.iter_mut().enumerate() {
+            let (start, stop) = (span.0.min(span.1), span.0.max(span.1));
+            // Whole lines stay selected from the first one's start.
+            let whole = start != stop && start.column == 0 && (stop.column == 0 || offset(doc, stop) == doc.len_chars());
+            let first = own[index].0 == line;
+            for at in [&mut span.0, &mut span.1].into_iter().filter(|at| at.line == line) {
+                if !(whole && first && at.column == 0) {
+                    at.column = if at.column >= end { at.column - end + length } else { at.column.min(length) };
+                }
+            }
+        }
+        let start = doc.char_index(line, 0);
+        edits.push((start..start + end, new));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    let (range, text) = merged(doc, &edits).unwrap_or_default();
+    (range, text, after)
 }
 
 /// The line starting exactly at the end of a selection is outside it.
@@ -211,25 +273,14 @@ pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, i
             }
         }
     }
+    if !moving {
+        return None;
+    }
     let mut rows: Vec<_> = (first..=last).map(|i| doc.line(i)).collect();
-    if moving {
-        if down { rows.rotate_right(1) } else { rows.rotate_left(1) }
+    if down {
+        rows.rotate_right(1)
     } else {
-        // IndentSelectionAction.doIndent extends a whole-line selection to the new start.
-        let whole = selection.is_some_and(|(a, b)| a.column == 0 && (b.column == 0 || offset(doc, b) == doc.len_chars()));
-        for (i, row) in rows.iter_mut().enumerate() {
-            let content = row.trim_start_matches([' ', '\t']);
-            let indent = &row[..row.len() - content.len()];
-            let width = visual_column(indent);
-            let step = crate::editor::TAB_SIZE;
-            let new = if id == "EditorUnindentSelection" { width.saturating_sub(step) } else { width + step };
-            for p in std::iter::once(&mut after).chain(anchor.iter_mut()) {
-                if p.line == first + i && !(whole && i == 0 && p.column == 0) {
-                    p.column = (p.column + new).saturating_sub(indent.chars().count());
-                }
-            }
-            *row = format!("{}{content}", " ".repeat(new));
-        }
+        rows.rotate_left(1)
     }
     let mut text = String::new();
     for (i, row) in rows.iter().enumerate() {
@@ -250,7 +301,6 @@ fn transformations_keep_boundaries() {
         ("MoveLineDown", "a\r\nc\r\n  b"),
         ("EditorSplitLine", "a\r\n  \r\n  b\r\nc"),
         ("EditorJoinLines", "a\r\n  b c"),
-        ("EditorUnindentSelection", "a\r\nb\r\nc"),
     ] {
         let mut out = doc.clone();
         let change = transform(&doc, p, None, id).unwrap();
@@ -271,6 +321,25 @@ mod tests {
     fn result(mut doc: Document, change: Replacement) -> (String, Position, Option<Position>) {
         doc.replace(change.start, change.end, &change.text);
         (doc.contents(), change.caret, change.anchor)
+    }
+
+    #[test]
+    fn lines_are_indented_in_the_texts_own_style() {
+        let indented = |text: &str, spans: &[(Position, Position)], back| {
+            let mut doc = Document::from_text(text);
+            let (range, new, after) = indent(&doc, spans, back);
+            doc.replace(range.start, range.end, &new);
+            (doc.contents(), after)
+        };
+        let spaces = "a\n  b\n    c\n  d\n";
+        let (text, after) = indented(spaces, &[(pos(1, 0), pos(3, 0))], false);
+        assert_eq!((text.as_str(), &after[..]), ("a\n    b\n      c\n  d\n", &[(pos(1, 0), pos(3, 0))][..]));
+        let (text, after) = indented(spaces, &[(pos(1, 1), pos(1, 1)), (pos(3, 3), pos(3, 3))], true);
+        assert_eq!((text.as_str(), &after[..]), ("a\nb\n    c\nd\n", &[(pos(1, 0), pos(1, 0)), (pos(3, 1), pos(3, 1))][..]));
+        let (text, after) = indented("a\n\tb\n\t\tc\n", &[(pos(1, 1), pos(1, 2))], false);
+        assert_eq!((text.as_str(), &after[..]), ("a\n\t\tb\n\t\tc\n", &[(pos(1, 2), pos(1, 3))][..]));
+        // What is behind the caret on a blank line stays.
+        assert_eq!(indented("    \n", &[(pos(0, 2), pos(0, 2))], false).0, "        \n");
     }
 
     #[test]
