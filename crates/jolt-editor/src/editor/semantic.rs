@@ -66,7 +66,7 @@ fn follow(names: &mut Vec<Span>, change: &crate::DocumentChange) {
 }
 
 /// `spans` with `names` in their place, both in the text's order, in `range`. Names in comments keep the
-/// comment's color.
+/// comment's color, and those that the syntax tells more about its.
 pub(super) fn merged(spans: Vec<Span>, names: &[Span], range: Range<usize>) -> Vec<Span> {
     let first = names.partition_point(|name| name.range.end <= range.start);
     let names = names[first..].iter().take_while(|name| name.range.start < range.end);
@@ -74,7 +74,10 @@ pub(super) fn merged(spans: Vec<Span>, names: &[Span], range: Range<usize>) -> V
     let mut spans = std::collections::VecDeque::from(spans);
     for name in names {
         let under = spans.iter().find(|span| span.range.end > name.range.start);
-        if under.is_some_and(|span| span.range.start <= name.range.start && jolt_syntax::is_comment(span.keys)) {
+        if under.is_some_and(|span| {
+            span.range.start <= name.range.start
+                && (jolt_syntax::is_comment(span.keys) || jolt_syntax::is_more_telling(span.keys, name.keys))
+        }) {
             continue;
         }
         while let Some(span) = spans.pop_front_if(|span| span.range.start < name.range.end) {
@@ -185,6 +188,12 @@ mod tests {
         assert_eq!(found, expected.map(|(range, keys)| Span { range, keys }));
         let comment = spans(&[0..9], &["DEFAULT_LINE_COMMENT"]);
         assert_eq!(merged(comment.clone(), &spans(&[2..4, 6..8], B), 0..20), comment);
+        let field = spans(&[0..9], &["DEFAULT_INSTANCE_FIELD"]);
+        assert_eq!(merged(field.clone(), &spans(&[0..9], &["DEFAULT_LOCAL_VARIABLE"]), 0..20), field);
+        let builtin = spans(&[0..3], &["PY.BUILTIN_NAME"]);
+        assert_eq!(merged(builtin.clone(), &spans(&[0..3], &["DEFAULT_CLASS_REFERENCE"]), 0..20), builtin);
+        let own = spans(&[0..3], &["DEFAULT_PARAMETER"]);
+        assert_eq!(merged(builtin, &own, 0..20), own);
     }
 
     #[test]

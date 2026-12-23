@@ -191,6 +191,19 @@ fn read_attributes(value: Node, os: Os) -> TextAttributes {
     }
 }
 
+/// Adds what a language's plugin says for its own keys to the scheme it is for, unless the scheme has them
+/// (`additionalTextAttributes`, `AbstractColorsScheme.readAttributes`).
+fn add_attributes(scheme: &mut EditorColorsScheme, xml: &str, os: Os) -> Result<(), ThemeError> {
+    let document = roxmltree::Document::parse(xml).map_err(|error| ThemeError::Xml(error.to_string()))?;
+    for option in document.root_element().children().filter(|node| node.has_tag_name("option")) {
+        let value = option.children().find(|node| node.has_tag_name("value"));
+        if let (Some(key), Some(value)) = (option.attribute("name"), value) {
+            scheme.attributes.entry(key.to_owned()).or_insert_with(|| Attributes::Defined(read_attributes(value, os)));
+        }
+    }
+    Ok(())
+}
+
 /// `ValueElementReader.read`: the OS-specific attribute (`mac`, `windows`, `linux`) if present,
 /// else `value`; empty values count as missing.
 fn read_value<'a>(option: Node<'a, 'a>, os: Os) -> Option<&'a str> {
@@ -254,6 +267,10 @@ const BUNDLED: &[&str] = &[
     include_str!("../schemes/expUI_darculaContrastScheme.xml"),
 ];
 
+/// What languages add, by the scheme it is for.
+const ADDITIONAL: &[(&str, &str)] =
+    &[("Default", include_str!("../schemes/PythonDefault.xml")), ("Darcula", include_str!("../schemes/PythonDarcula.xml"))];
+
 /// The bundled schemes that lists show, by name and as shown, in their order there (`EditorColorsManager.getAllSchemes`).
 pub const EDITOR_SCHEMES: [(&str, &str); 7] = [
     ("Light", "Light"),
@@ -271,6 +288,11 @@ pub fn load_editor_scheme(name: &str, os: Os) -> Result<EditorColorsScheme, Them
     for xml in BUNDLED {
         for data in read_schemes(xml, os)? {
             all.insert(data.scheme.name.clone(), data);
+        }
+    }
+    for (name, xml) in ADDITIONAL {
+        if let Some(data) = all.get_mut(*name) {
+            add_attributes(&mut data.scheme, xml, os)?;
         }
     }
     resolve(name, &mut all, 0)
@@ -316,6 +338,8 @@ mod tests {
         // Darcula defines keys Islands Dark leaves out.
         assert!(scheme.color("CARET_COLOR").is_some());
         assert!(scheme.attributes("DEFAULT_KEYWORD").is_some());
+        let builtin = scheme.attributes("PY.BUILTIN_NAME").unwrap();
+        assert_eq!(builtin.foreground, Some(Color::from_rgb(0x8888C6)));
     }
 
     #[test]

@@ -29,7 +29,7 @@ which a plugin in `plugins/` names.
 |---|---|---|---|---|---|---|---|
 | Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered |
-| Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
+| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
 | HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No |
 | Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No |
@@ -43,7 +43,10 @@ which a plugin in `plugins/` names.
     trial with `cargo check` alone; it isn't built.
 - **Go:** gopls checks unsaved text itself, so it doesn't have Rust's limit. Jolt finds it on the `PATH` or where
   `go install` puts it, and otherwise offers to install it.
-- **Python:** the type checker isn't chosen. Ruff and Pyright check unsaved text too. Not tried in Jolt.
+- **Python:** ty knows the types and names, Ruff checks style, reformats and organizes imports; both check unsaved
+  text. Jolt takes them from the project's `.venv`, the `PATH`, or where uv and pipx put programs, and otherwise
+  offers to install them with uv, pipx or Homebrew. Not supported yet: Pyright, basedpyright and Pyrefly in ty's
+  place, notebooks, and environments in other places than `.venv` (ty looks for those itself).
 
 More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
 [Completion](#completion), [Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
@@ -1342,8 +1345,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | [Parameter info](#parameter-info) | What the call at the caret takes, by ⌘P and after `(` | Partial | From language servers |
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
-| [Refactorings](#rename-and-reformat-code) | Rename, extract and others | Partial | Rename by language servers; what else they offer is in ⌥⏎ |
-| [Reformat Code](#rename-and-reformat-code) | Formatting a file or selection | Partial | By language servers |
+| [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename by language servers; what else they offer is in ⌥⏎ |
+| [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
@@ -1827,7 +1830,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 ## Language server client
 
 `jolt-lsp`, ported from `platform/lsp-impl`, and `language_servers.rs` in `jolt-workbench`, which
-runs the servers that the plugins name. So far those are rust-analyzer and gopls.
+runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty and Ruff.
 
 - **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
   follow edits, requests with cancellation, progress, messages for the user. In the app:
@@ -1854,7 +1857,7 @@ runs the servers that the plugins name. So far those are rust-analyzer and gopls
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
   - Sockets instead of standard streams, the server log view.
 - **Differs:** Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
-- **Checked:** gopls 0.25.0, on a small project: errors, fixes, completion with imports, parameters, documentation,
+- **Checked:** gopls 0.25.0, and ty 1.5.0 with Ruff 0.17.8, on small projects: errors, fixes, completion with imports, parameters, documentation,
   usages, symbols, colors, renaming and reformatting. rust-analyzer 1.100.1, on a small project and on Jolt itself
   (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`). In the app: starting, edits, undo,
   saves, a crash, quitting, an untrusted project, a failed installation.
@@ -2135,7 +2138,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 
 | Plugin | What it is | Status | Notes |
 |---|---|---|---|
-| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it. Each language's own logic comes from a WebAssembly plugin (`plugins/`); the Rust and Go ones find rust-analyzer and gopls |
+| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it. Each language's own logic comes from a WebAssembly plugin (`plugins/`); those for Rust, Go and Python find their servers |
 | `peek-definition` | Shows a definition in a popup | Todo | Through LSP |
 | `IntelliLang` | Language injection, such as SQL inside strings | Unsupported | Needs PSI; some language servers handle embedded languages |
 | `completion-ml-ranking`, `turboComplete` | Machine-learned completion ranking and speedups | Unsupported | Work on IntelliJ's own completion; language servers rank theirs |

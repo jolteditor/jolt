@@ -54,7 +54,9 @@ for path in \
   platform/platform-resources/src/themes/expUI/expUI_lightScheme.xml \
   platform/platform-resources/src/themes/expUI/expUI_darculaContrastScheme.xml \
   platform/platform-resources/src/themes/islands/IslandSchemeDark.xml \
-  platform/platform-resources/src/themes/islands/highContrastScheme.xml
+  platform/platform-resources/src/themes/islands/highContrastScheme.xml \
+  python/python-syntax/resources/colorSchemes/PythonDefault.xml \
+  python/python-syntax/resources/colorSchemes/PythonDarcula.xml
 do
   copy "$path" "$schemes_dst/$(basename "$path")"
 done

@@ -136,6 +136,25 @@ mod tests {
         assert!(matches!(go.locate("other", &project).unwrap(), ServerSource::Unavailable(_)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn python_servers_of_the_project_come_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let python = bundled().iter().find(|plugin| plugin.name() == "python").unwrap();
+        assert_eq!(python.servers().iter().map(|server| server.id.as_str()).collect::<Vec<_>>(), ["ty", "ruff"]);
+        let root = std::env::temp_dir().join(format!("jolt-python-plugin-{}", std::process::id()));
+        let programs = root.join(".venv/bin");
+        std::fs::create_dir_all(&programs).unwrap();
+        let program = programs.join("ruff");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let project = Project { root: root.clone(), find_files: Arc::new(|_| Vec::new()) };
+        let found = python.locate("ruff", &project);
+        std::fs::remove_dir_all(&root).unwrap();
+        let ServerSource::Installed(command) = found.unwrap() else { panic!("not found") };
+        assert_eq!((command.program.as_str(), &command.args[..]), (program.to_str().unwrap(), &["server".to_owned()][..]));
+    }
+
     /// The workspaces that the Rust plugin gives rust-analyzer for a project with these files.
     fn workspaces(files: &[(&str, &str)]) -> Option<String> {
         static LAST: AtomicUsize = AtomicUsize::new(0);

@@ -1,0 +1,13 @@
+[package]
+name = "jolt-plugin-python"
+description = "Python support for Jolt, through ty and Ruff."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true

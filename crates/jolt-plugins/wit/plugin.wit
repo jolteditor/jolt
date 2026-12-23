@@ -31,6 +31,8 @@ interface host {
   use types.{command, platform};
 
   current-platform: func() -> platform;
+  // The full path of the project's folder.
+  project-folder: func() -> option<string>;
   // The full path of a program found on the user's `PATH`.
   which: func(name: string) -> option<string>;
   // Whether the command runs in the project and exits with 0 in a few seconds.

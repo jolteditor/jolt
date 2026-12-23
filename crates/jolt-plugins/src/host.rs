@@ -49,6 +49,10 @@ impl host::Host for Host {
         Platform { os, arch }
     }
 
+    fn project_folder(&mut self) -> Option<String> {
+        self.project.as_ref()?.root.to_str().map(String::from)
+    }
+
     fn which(&mut self, name: String) -> Option<String> {
         find_program(&name, env::split_paths(jolt_env::variables().get(OsStr::new("PATH"))?))?.into_os_string().into_string().ok()
     }

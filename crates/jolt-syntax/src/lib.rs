@@ -17,7 +17,7 @@ use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
 pub use elements::{Element, ElementKind};
-pub use keys::{Keys, is_comment, is_string};
+pub use keys::{Keys, is_comment, is_more_telling, is_string};
 pub use language::Language;
 pub use typing::{Literal, Typing};
 

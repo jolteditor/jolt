@@ -74,6 +74,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-plugin-python"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "jolt-plugin-rust"
 version = "0.1.0"
 dependencies = [

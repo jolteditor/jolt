@@ -6,6 +6,7 @@
 // - json/src/com/intellij/json/highlighting/JsonSyntaxHighlighterFactory.java
 // - plugins/yaml/src/YAMLHighlighter.java
 // - plugins/markdown/core/src/org/intellij/plugins/markdown/highlighting/MarkdownHighlighterColors.java
+// - python/python-syntax-core/src/com/jetbrains/python/highlighting/PyHighlighter.java
 // - xml/xml-psi-impl/src/com/intellij/openapi/editor/XmlHighlighterColors.java
 
 //! The color scheme keys of the grammars' captures. Which capture takes which key is Jolt's
@@ -54,6 +55,10 @@ const CAPTURES: &[(&str, Keys)] = &[
     ("property", &["DEFAULT_INSTANCE_FIELD", IDENTIFIER]),
     ("punctuation.bracket", &["DEFAULT_BRACES"]),
     ("punctuation.delimiter", &["DEFAULT_DOT"]),
+    ("python.builtin", &["PY.BUILTIN_NAME", "DEFAULT_PREDEFINED_SYMBOL", IDENTIFIER]),
+    ("python.keyword_argument", &["PY.KEYWORD_ARGUMENT", "DEFAULT_PARAMETER", IDENTIFIER]),
+    ("python.predefined", &["PY.PREDEFINED_USAGE", "DEFAULT_PREDEFINED_SYMBOL", IDENTIFIER]),
+    ("python.self", &["PY.SELF_PARAMETER", "DEFAULT_PARAMETER", IDENTIFIER]),
     ("string", &["DEFAULT_STRING"]),
     ("string.escape", &["DEFAULT_VALID_STRING_ESCAPE"]),
     ("tag", &["HTML_TAG_NAME", "DEFAULT_KEYWORD"]),
@@ -70,6 +75,20 @@ const CAPTURES: &[(&str, Keys)] = &[
 /// fallbacks too).
 pub fn is_comment(keys: Keys) -> bool {
     keys.iter().any(|key| matches!(*key, "DEFAULT_DOC_COMMENT" | "DEFAULT_LINE_COMMENT" | "DEFAULT_BLOCK_COMMENT"))
+}
+
+/// Whether the syntax tells more about a name than a language server that says it is a `name`: that it is a
+/// field where the server says variable, or that it is one of Python's own, which its servers don't tell.
+pub fn is_more_telling(syntax: Keys, name: Keys) -> bool {
+    let (Some(syntax), Some(name)) = (syntax.first(), name.first()) else { return false };
+    match *syntax {
+        "DEFAULT_INSTANCE_FIELD" => *name == "DEFAULT_LOCAL_VARIABLE",
+        // A property's function.
+        "DEFAULT_FUNCTION_DECLARATION" => *name == "DEFAULT_INSTANCE_FIELD",
+        // One's own thing may have such a name.
+        "PY.BUILTIN_NAME" => matches!(*name, "DEFAULT_CLASS_REFERENCE" | "DEFAULT_FUNCTION_CALL"),
+        syntax => syntax.starts_with("PY."),
+    }
 }
 
 /// Whether `keys` are a string's or an escape's in one (`ChunkExtractor.isHighlightedAsString`).
