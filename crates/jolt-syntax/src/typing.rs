@@ -121,6 +121,14 @@ impl Syntax {
         found.retain(|(literal, _)| literal.end <= rope.len_bytes());
         found
     }
+
+    /// Whether the `<` or `>` at a byte is a bracket around types, not a comparison, an arrow or part of a tag.
+    pub fn is_type_bracket(&self, byte: usize) -> bool {
+        let node = self.tree().and_then(|tree| tree.root_node().descendant_for_byte_range(byte, byte + 1));
+        let Some(parent) = node.filter(|node| matches!(node.kind(), "<" | ">")).and_then(|node| node.parent()) else { return false };
+        let kinds = ["type_argument", "type_parameter", "template_argument", "template_parameter", "bracketed_type"];
+        kinds.iter().any(|kind| parent.kind().contains(kind))
+    }
 }
 
 fn collect(node: Node, range: &Range<usize>, found: &mut Vec<(Range<usize>, Literal)>) {
@@ -157,6 +165,21 @@ mod tests {
         assert!(syntax.parse(&rope, None));
         let kind = |kind| if kind == Literal::Comment { "comment " } else { "" };
         syntax.literals(&rope, 0..text.len()).into_iter().map(|(range, literal)| format!("{}{}", kind(literal), &text[range])).collect()
+    }
+
+    #[test]
+    fn brackets_around_types_are_told_from_comparisons() {
+        let brackets = |name: &str, text: &str| {
+            let rope = Rope::from_str(text);
+            let syntax = Syntax::new(Language::for_path(Path::new(name)).unwrap());
+            assert!(syntax.parse(&rope, None));
+            let signs = text.match_indices(['<', '>']);
+            signs.map(|(at, sign)| if syntax.is_type_bracket(at) { sign } else { "." }).collect::<String>()
+        };
+        assert_eq!(brackets("a.rs", "fn f<T>(a: Vec<Vec<T>>) -> bool { a < b && b > c }"), "<><<>>...");
+        assert_eq!(brackets("a.java", "class A<T> { List<Map<T, T>> a; boolean b = 1 < 2; }"), "<><<>>.");
+        assert_eq!(brackets("a.ts", "let a: Map<string, B<C>> = (b) => b < 1;"), "<<>>..");
+        assert_eq!(brackets("a.html", "<a></a>"), "....");
     }
 
     #[test]

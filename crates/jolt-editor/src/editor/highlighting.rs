@@ -31,6 +31,7 @@ pub(super) struct Styled {
     underline: Option<UnderlineStyle>,
 }
 
+#[cfg(test)]
 impl Styled {
     fn plain(range: Range<usize>, color: Hsla) -> Self {
         Self { range, color: Some(color), font_style: SchemeFontStyle::Plain, underline: None }
@@ -86,6 +87,17 @@ pub(super) fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<Co
 /// syntax's, whose font style stays (`IterationState.reinit` merges their attributes). Both are in
 /// the text's order.
 pub(super) fn recolored(styles: Vec<Styled>, ranges: impl Iterator<Item = Range<usize>>, color: Hsla) -> Vec<Styled> {
+    restyled(styles, ranges, Some(color), SchemeFontStyle::Plain)
+}
+
+/// The same with a font style, which goes over the syntax's unless it is plain, and maybe without a color.
+pub(super) fn restyled(
+    styles: Vec<Styled>,
+    ranges: impl Iterator<Item = Range<usize>>,
+    color: Option<Hsla>,
+    font_style: SchemeFontStyle,
+) -> Vec<Styled> {
+    let plain = |range| Styled { range, color, font_style, underline: None };
     let mut styles = std::collections::VecDeque::from(styles);
     let mut result = Vec::with_capacity(styles.len());
     for range in ranges.filter(|range| !range.is_empty()) {
@@ -97,9 +109,10 @@ pub(super) fn recolored(styles: Vec<Styled>, ranges: impl Iterator<Item = Range<
             }
             if start < end {
                 if done < start {
-                    result.push(Styled::plain(done..start, color));
+                    result.push(plain(done..start));
                 }
-                result.push(Styled { range: start..end, color: Some(color), ..style.clone() });
+                let font_style = if font_style == SchemeFontStyle::Plain { style.font_style } else { font_style };
+                result.push(Styled { range: start..end, color: color.or(style.color), font_style, ..style.clone() });
                 done = end;
             }
             if style.range.end > range.end {
@@ -108,7 +121,7 @@ pub(super) fn recolored(styles: Vec<Styled>, ranges: impl Iterator<Item = Range<
             }
         }
         if done < range.end {
-            result.push(Styled::plain(done..range.end, color));
+            result.push(plain(done..range.end));
         }
     }
     result.extend(styles);

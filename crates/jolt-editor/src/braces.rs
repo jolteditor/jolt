@@ -1,0 +1,271 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/BraceMatchingUtil.java
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/BraceHighlightingHandler.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/MatchBraceAction.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/CodeBlockUtil.java
+
+//! The brackets around the caret and those that match them. Brackets in strings and comments don't count.
+
+use std::ops::Range;
+
+use jolt_syntax::Literal;
+
+use crate::Document;
+
+/// Characters looked at together at first; each next part is twice as long.
+const CHUNK: usize = 4096;
+/// Brackets farther from the caret than this aren't matched, so that moving it stays quick in huge files.
+const REACH: usize = 512 * 1024;
+
+/// What is highlighted for a caret.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Highlighted {
+    /// The brackets, and whether they have a match.
+    pub braces: Vec<(usize, bool)>,
+    /// A pair's brackets.
+    pub pair: Option<(usize, usize)>,
+}
+
+/// `BraceHighlightingAndNavigationContext`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Context {
+    brace: usize,
+    target: usize,
+    after: bool,
+}
+
+fn is_opening(bracket: char) -> bool {
+    matches!(bracket, '(' | '[' | '{' | '<')
+}
+
+fn opposite(bracket: char) -> char {
+    match bracket {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        ')' => '(',
+        ']' => '[',
+        '<' => '>',
+        '>' => '<',
+        _ => '{',
+    }
+}
+
+struct Braces<'a> {
+    document: &'a Document,
+    caret: usize,
+}
+
+impl Braces<'_> {
+    /// The brackets in a range, in order.
+    fn in_range(&self, range: Range<usize>) -> Vec<(usize, char)> {
+        let mut found: Vec<_> = self.document.rope().chars_at(range.start).take(range.len()).enumerate().collect();
+        found.retain(|(_, c)| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'));
+        if found.is_empty() {
+            return found;
+        }
+        let literals: Vec<(Range<usize>, Literal)> = self.document.literals(range.clone());
+        let mut literals = literals.iter().peekable();
+        found.retain_mut(|(at, bracket)| {
+            *at += range.start;
+            while literals.next_if(|(literal, _)| literal.end <= *at).is_some() {}
+            literals.peek().is_none_or(|(literal, _)| *at < literal.start)
+                && (!matches!(bracket, '<' | '>') || self.document.is_type_bracket(*at))
+        });
+        found
+    }
+
+    fn at(&self, offset: usize) -> Option<char> {
+        (offset < self.document.len_chars()).then(|| self.in_range(offset..offset + 1).first().map(|(_, c)| *c)).flatten()
+    }
+
+    /// The brackets from `offset` on, or those before it backwards.
+    fn from(&self, offset: usize, forward: bool) -> impl Iterator<Item = (usize, char)> + '_ {
+        let bounds = self.caret.saturating_sub(REACH)..(self.caret + REACH).min(self.document.len_chars());
+        let (mut next, mut length) = (offset, CHUNK);
+        std::iter::from_fn(move || {
+            let chunk = if forward { next..(next + length).min(bounds.end) } else { next.saturating_sub(length).max(bounds.start)..next };
+            if chunk.is_empty() {
+                return None;
+            }
+            next = if forward { chunk.end } else { chunk.start };
+            length *= 2;
+            let mut found = self.in_range(chunk);
+            if !forward {
+                found.reverse();
+            }
+            Some(found)
+        })
+        .flatten()
+    }
+
+    /// `matchBrace`: a closing bracket of another kind is passed over, unless its opening one waits too.
+    fn matching(&self, offset: usize, bracket: char) -> Option<usize> {
+        let forward = is_opening(bracket);
+        let mut open = vec![bracket];
+        for (at, bracket) in self.from(if forward { offset + 1 } else { offset }, forward) {
+            if is_opening(bracket) == forward {
+                open.push(bracket);
+            } else if let Some(index) = open.iter().rposition(|open| *open == opposite(bracket)) {
+                open.truncate(index);
+                if open.is_empty() {
+                    return Some(at);
+                }
+            }
+        }
+        None
+    }
+
+    /// `computeHighlightingAndNavigationContext`.
+    fn context(&self, offset: usize, block_caret: bool) -> Option<Context> {
+        let here = self.at(offset).map(|c| (offset, c));
+        let before = offset.checked_sub(1).and_then(|at| Some((at, self.at(at)?)));
+        let context = |brace: Option<(usize, char)>, opening: bool, after: bool| {
+            let (at, bracket) = brace.filter(|(_, c)| is_opening(*c) == opening)?;
+            let target = self.matching(at, bracket)?;
+            Some(Context { brace: at, target: if opening && !block_caret { target + 1 } else { target }, after })
+        };
+        if block_caret {
+            context(here, true, false)
+                .or_else(|| context(here, false, false))
+                .or_else(|| context(before, false, true))
+                .or_else(|| context(before, true, true))
+        } else {
+            context(before, false, true)
+                .or_else(|| context(here, true, false))
+                .or_else(|| context(before, true, true))
+                .or_else(|| context(here, false, false))
+        }
+    }
+}
+
+/// `BraceHighlightingHandler.updateBraces`: the pair of the bracket at the caret, or of one with only blanks between.
+pub(crate) fn highlighted(document: &Document, caret: usize, block_caret: bool) -> Highlighted {
+    let braces = Braces { document, caret };
+    let blank = |at: usize| matches!(document.rope().get_char(at), Some(' ' | '\t'));
+    let (mut context, mut adjusted) = (braces.context(caret, block_caret), false);
+    if context.is_none() && caret > 0 && caret < document.len_chars() {
+        adjusted = true;
+        let start = (0..caret).rev().find(|at| !blank(*at)).map_or(0, |at| at + 1);
+        if start > 0 && start < caret {
+            context = braces.context(start, block_caret);
+        }
+        let end = (caret..document.len_chars()).find(|at| !blank(*at)).unwrap_or(document.len_chars());
+        if context.is_none() && end > caret && document.rope().get_char(caret) != Some('\n') {
+            context = braces.context(end, block_caret);
+        }
+    }
+    let mut result = Highlighted::default();
+    let Some(Context { brace, after, .. }) = context else { return result };
+    let Some(bracket) = braces.at(brace) else { return result };
+    let Some(other) = braces.matching(brace, bracket) else { return result };
+    result.braces.extend([(brace, true), (other, true)]);
+    result.pair = Some((brace.min(other), brace.max(other)));
+    // The one before an opening bracket too, here always one without a match, or it would have been taken.
+    if is_opening(bracket)
+        && !(after || adjusted || block_caret)
+        && let Some(before) = brace.checked_sub(1)
+        && braces.at(before).is_some_and(|bracket| !is_opening(bracket))
+        && document.syntax().is_some()
+    {
+        result.braces.push((before, false));
+    }
+    result
+}
+
+/// Match Brace: past the bracket that matches the one at the caret, or to the one that opens what the caret is in.
+pub(crate) fn match_target(document: &Document, caret: usize, block_caret: bool) -> Option<usize> {
+    let braces = Braces { document, caret };
+    if let Some(context) = braces.context(caret, block_caret) {
+        return Some(context.target);
+    }
+    if caret >= document.len_chars() {
+        return None;
+    }
+    let mut closed = 0;
+    for (at, bracket) in braces.from(caret + 1, false) {
+        if !is_opening(bracket) {
+            closed += 1;
+        } else if closed == 0 {
+            return Some(at);
+        } else {
+            closed -= 1;
+        }
+    }
+    None
+}
+
+/// `calcBlockEndOffset` and `calcBlockStartOffset`: before the bracket that ends the block the caret is in, or past the
+/// end of the one that starts at it; and the same the other way.
+pub(crate) fn block_edge(document: &Document, caret: usize, end: bool) -> Option<usize> {
+    let braces = Braces { document, caret };
+    let start = if end { caret } else { caret.checked_sub(1)? };
+    if start >= document.len_chars() {
+        return None;
+    }
+    let (inner, outer) = if end { ('{', '}') } else { ('}', '{') };
+    let whole = braces.at(start) == Some(inner);
+    let mut depth = if whole { -1 } else { 0 };
+    for (at, bracket) in braces.from(if end { start } else { start + 1 }, end) {
+        if bracket == inner {
+            depth += 1;
+        } else if bracket == outer && at != start {
+            if depth == 0 {
+                return Some(at + usize::from(whole == end));
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(text: &str) -> (Document, usize) {
+        let caret = text[..text.find('|').unwrap()].chars().count();
+        let mut document = Document::from_text(&text.replace('|', ""));
+        document.set_language(std::path::Path::new("a.rs"));
+        document.parse(None);
+        (document, caret)
+    }
+
+    #[test]
+    fn brackets_at_the_caret_and_their_match_are_highlighted() {
+        let braces = |text| {
+            let (document, caret) = document(text);
+            highlighted(&document, caret, false).braces
+        };
+        assert_eq!(braces("f|(a)"), [(1, true), (3, true)]);
+        assert_eq!(braces("f(|a)"), [(1, true), (3, true)]);
+        assert_eq!(braces("f((a)|)"), [(4, true), (2, true)]);
+        assert_eq!(braces("f(\")\" |  )"), [(8, true), (1, true)]);
+        assert_eq!(braces("f(]a)|"), [(4, true), (1, true)]);
+        assert_eq!(braces("a)|(b)"), [(2, true), (4, true), (1, false)]);
+        assert_eq!(braces("fn f<|T>() -> A<B> {}"), [(4, true), (6, true)]);
+        assert_eq!(braces("f(|a"), []);
+        assert_eq!(braces("// (|)"), []);
+    }
+
+    #[test]
+    fn the_caret_goes_to_the_match_and_out_of_blocks() {
+        let to = |text, find: fn(&Document, usize) -> Option<usize>| {
+            let (document, caret) = document(text);
+            find(&document, caret)
+        };
+        let matching = |document: &Document, caret| match_target(document, caret, false);
+        assert_eq!(to("f|(a) b", matching), Some(4));
+        assert_eq!(to("f(a)| b", matching), Some(1));
+        assert_eq!(to("f(a, (b), c|c)", matching), Some(1));
+        assert_eq!(to("a|b", matching), None);
+        let end = |document: &Document, caret| block_edge(document, caret, true);
+        let start = |document: &Document, caret| block_edge(document, caret, false);
+        assert_eq!(to("{ a|; {} }", end), Some(8));
+        assert_eq!(to("|{ a; {} } ", end), Some(9));
+        assert_eq!(to("{ {} a|; }", start), Some(1));
+        assert_eq!(to("{ {} a; }| ", start), Some(0));
+        assert_eq!(to("a|b", end), None);
+    }
+}

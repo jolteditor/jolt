@@ -29,6 +29,7 @@
 //! A text editor: the gutter with line numbers, then the text, painted for the visible lines only
 //! so the cost does not grow with the file.
 
+mod braces;
 mod carets;
 mod commands;
 pub(crate) mod completion;
@@ -129,6 +130,11 @@ pub const ACTIONS: &[&str] = &[
     "Forward",
     "MoveLineUp",
     "MoveLineDown",
+    "EditorMatchBrace",
+    "EditorCodeBlockStart",
+    "EditorCodeBlockEnd",
+    "EditorCodeBlockStartWithSelection",
+    "EditorCodeBlockEndWithSelection",
     "EditorJoinLines",
     "CommentByLineComment",
     "CommentByBlockComment",
@@ -323,6 +329,7 @@ pub struct Editor {
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
     commented_lines: bool,
+    braces: braces::Cache,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
@@ -677,6 +684,8 @@ struct Frame {
     marker_hover_y: Option<Pixels>,
     /// The range highlighters, their exact ranges as visual positions.
     highlighters: Vec<PaintedHighlighter>,
+    /// The lines of the pair of brackets at the caret, if they differ.
+    brace_lines: Option<(usize, usize)>,
     diagnostics: Vec<diagnostics::PaintedDiagnostic>,
     /// The gutter at the right, painted mirrored.
     mirrored: bool,
@@ -1027,6 +1036,7 @@ impl Editor {
             tab_outs: Vec::new(),
             other_humps: false,
             commented_lines: false,
+            braces: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
             action_provider: None,
@@ -2765,6 +2775,14 @@ impl Editor {
         if self.embedded.is_none() && self.view_action(base, cx) {
             return;
         }
+        match base {
+            "EditorMatchBrace" => return self.match_brace(cx),
+            "EditorCodeBlockStart" | "EditorCodeBlockEnd" => {
+                self.secondary.clear();
+                return self.move_to_block_edge(base == "EditorCodeBlockEnd", extend, cx);
+            }
+            _ => {}
+        }
         let again = std::mem::take(&mut self.commented_lines);
         if matches!(base, "CommentByLineComment" | "CommentByBlockComment") {
             if !self.one_line && !self.viewer && self.block().is_none() {
@@ -3171,6 +3189,11 @@ impl Editor {
             additional: self.kind.additional(),
             highlights: self.highlights.clone(),
             diagnostics: self.painted_diagnostics(&span, cx),
+            brace_lines: self
+                .highlighted_braces(cx)
+                .pair
+                .map(|(left, right)| (pos(self.position_of(left)).line, pos(self.position_of(right)).line))
+                .filter(|(left, right)| left < right),
             highlighters: self
                 .highlighters
                 .iter()
@@ -3818,10 +3841,32 @@ impl Frame {
             let mut caret_x = Vec::new();
             if !embedded
                 && settings.indent_guides
-                && let Some(color) = cx.theme().scheme_color("INDENT_GUIDE")
+                && let Some(plain) = cx.theme().scheme_color("INDENT_GUIDE")
             {
-                for (level, start, end) in indent_guides(&self.document, first, last) {
-                    let left = text_x + px(self.metrics.space_width * level as f32);
+                let caret_line = self.document.line_slice(self.caret.line, 0, self.caret.column);
+                let caret_level = crate::line_actions::visual_column(&caret_line);
+                for IndentGuide { level, opening, start, end } in indent_guides(&self.document, first, last) {
+                    // `guideColor`: the pair of brackets' at the caret, the one the caret is at, or another.
+                    let indent = || self.document.line(opening).chars().take_while(|c| c.is_whitespace()).count();
+                    let at_caret = level == caret_level
+                        && (opening..end).contains(&self.caret.line)
+                        && (self.caret.line > opening || self.caret.column >= indent());
+                    let color = if self.brace_lines.is_some_and(|(line, _)| line == opening) {
+                        // Else the line marker's own color (`DefaultLineMarkerRenderer`).
+                        let marker = || {
+                            let attributes = cx.theme().scheme_attributes("MATCHED_BRACE_ATTRIBUTES")?;
+                            let color = attributes.background.or(attributes.foreground).map(hsla)?;
+                            Some(jolt_ui::color_util::shift(color, if cx.theme().is_dark() { 1.5 } else { 0.7 }))
+                        };
+                        cx.theme().scheme_color("MATCHED_BRACES_INDENT_GUIDE_COLOR").or_else(marker).unwrap_or(plain)
+                    } else if at_caret {
+                        cx.theme().scheme_color("SELECTED_INDENT_GUIDE").unwrap_or(plain)
+                    } else {
+                        plain
+                    };
+                    // `getIndentGuideShift`: half a tab arrow's gap, which is 5 pixels at the default font size.
+                    let gap = (5. * f32::from(self.font_size) / DEFAULT_FONT_SIZE).round().max(1.);
+                    let left = text_x + px((self.metrics.space_width * level as f32).trunc() - (gap / 2.).trunc());
                     window
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
@@ -4711,15 +4756,29 @@ fn plain_text_sticky_scopes_skip_blank_lines() {
     assert!(sticky_parents(&doc, 4).is_empty());
 }
 
+/// `FontPreferences.DEFAULT_FONT_SIZE`, with JetBrains Mono.
+const DEFAULT_FONT_SIZE: f32 = 13.;
+
+/// `IndentGuideDescriptor`, its lines those asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndentGuide {
+    level: usize,
+    /// The line above it, which it belongs to.
+    opening: usize,
+    start: usize,
+    end: usize,
+}
+
 // IndentGuides.buildDescriptors pushes the previous indentation on a jump of
 // more than one column. Stop looking back at the nearest top-level statement.
-fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<(usize, usize, usize)> {
+fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<IndentGuide> {
     let indent = |line: usize| {
         let text = doc.line(line);
         let body = text.trim_start();
         (!body.is_empty()).then(|| crate::line_actions::visual_column(&text[..text.len() - body.len()]))
     };
     let start = (0..first.min(doc.line_count())).rev().find(|&i| indent(i) == Some(0)).unwrap_or(0);
+    let guide = |level, opening: usize, end| IndentGuide { level, opening, start: (opening + 1).max(first), end };
     let mut result = vec![];
     let mut stack: Vec<(usize, usize)> = vec![];
     let mut prev = None;
@@ -4730,25 +4789,25 @@ fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<(usize, usize
         {
             stack.pop();
             if first < i {
-                result.push((level, begin.max(first), i));
+                result.push(guide(level, begin, i));
             }
         }
         if let Some((level, line)) = prev
             && level > 0
             && current > level + 1
         {
-            stack.push((level, line + 1));
+            stack.push((level, line));
         }
         prev = Some((current, i));
     }
-    result.extend(stack.into_iter().map(|(level, begin)| (level, begin.max(first), last)));
+    result.extend(stack.into_iter().map(|(level, begin)| guide(level, begin, last)));
     result
 }
 #[test]
 fn guides_follow_scopes_and_ignore_flat_alignment() {
     let doc = Document::from_text("a\n    b\n        c\n        d\n    e");
-    assert_eq!(indent_guides(&doc, 0, 5), [(4, 2, 4)]);
-    assert_eq!(indent_guides(&doc, 3, 5), [(4, 3, 4)]);
+    assert_eq!(indent_guides(&doc, 0, 5), [IndentGuide { level: 4, opening: 1, start: 2, end: 4 }]);
+    assert_eq!(indent_guides(&doc, 3, 5), [IndentGuide { level: 4, opening: 1, start: 3, end: 4 }]);
     let aligned = Document::from_text("            title\n            text");
     assert!(indent_guides(&aligned, 0, 2).is_empty());
 }

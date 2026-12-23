@@ -187,6 +187,11 @@ impl Document {
         literals
     }
 
+    /// Whether the `<` or `>` at a character is a bracket around types.
+    pub fn is_type_bracket(&self, offset: usize) -> bool {
+        self.syntax.as_ref().is_some_and(|syntax| syntax.is_type_bracket(self.rope.char_to_byte(offset)))
+    }
+
     /// The byte ranges of the text's comments, parsing it if need be.
     pub fn comments(&self) -> Vec<std::ops::Range<usize>> {
         self.tokens(jolt_syntax::is_comment)

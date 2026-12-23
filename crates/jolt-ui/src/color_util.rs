@@ -22,6 +22,13 @@ fn bytes(color: Hsla) -> [i32; 4] {
     [rgba.r, rgba.g, rgba.b, rgba.a].map(|v| (v * 255.).round().clamp(0., 255.) as i32)
 }
 
+/// `ColorUtil.shift`, and with a factor of 0.7 `Color.darker`: each channel times a factor, cut to a byte.
+pub fn shift(color: Hsla, factor: f64) -> Hsla {
+    let [r, g, b, a] = bytes(color);
+    let channel = |value: i32| (f64::from(value) * factor).min(255.) as i32;
+    from_bytes([channel(r), channel(g), channel(b), a])
+}
+
 fn from_bytes([r, g, b, a]: [i32; 4]) -> Hsla {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: a as f32 / 255. }.into()
 }

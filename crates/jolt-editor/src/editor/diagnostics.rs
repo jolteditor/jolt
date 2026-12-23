@@ -134,9 +134,9 @@ impl Diagnostic {
 /// A problem as a frame paints it, at visual positions.
 #[derive(Clone)]
 pub(super) struct PaintedDiagnostic {
-    span: Span,
-    after_end_of_line: bool,
-    attributes: TextAttributes,
+    pub(super) span: Span,
+    pub(super) after_end_of_line: bool,
+    pub(super) attributes: TextAttributes,
 }
 
 /// Part of a line with an effect, in columns.
@@ -242,7 +242,8 @@ impl Editor {
                 attributes: diagnostic.attributes(cx.theme())?.clone(),
             })
         });
-        link.into_iter().chain(problems).collect()
+        // The brackets are above both (`HighlighterLayer.LAST + 1`).
+        self.painted_braces(&span, cx).into_iter().chain(link).chain(problems).collect()
     }
 
     /// The problems that have marks: their characters, colors, layers and tooltips.
@@ -525,12 +526,11 @@ impl Frame {
     pub(super) fn with_diagnostic_colors(&self, mut styles: Vec<highlighting::Styled>, lines: Range<usize>) -> Vec<highlighting::Styled> {
         for painted in self.diagnostics.iter().rev() {
             let (start, end) = painted.span;
-            if let Some(color) = painted.attributes.foreground
-                && start.line < lines.end
-                && end.line >= lines.start
-            {
+            let color = painted.attributes.foreground.map(hsla);
+            let font_style = painted.attributes.font_style;
+            if (color.is_some() || font_style != jolt_theme::FontStyle::Plain) && start.line < lines.end && end.line >= lines.start {
                 let index = |at: Position| self.document.char_index(at.line, at.column);
-                styles = highlighting::recolored(styles, std::iter::once(index(start)..index(end)), hsla(color));
+                styles = highlighting::restyled(styles, std::iter::once(index(start)..index(end)), color, font_style);
             }
         }
         styles

@@ -493,6 +493,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 |---|---|---|
 | [Text editing](#text-editing) | Typing, selection, undo, clipboard | Partial |
 | [Smart keys](#smart-keys) | Paired brackets and quotes, indenting on Enter, unindenting on Backspace | Partial |
+| [Matching brackets](#matching-brackets) | Highlighting the pair at the caret and moving between brackets | Partial |
 | [Comments](#comments) | Comment with Line Comment and with Block Comment | Partial |
 | [Multiple carets and column selection](#multiple-carets-and-column-selection) | Editing several places at once | Partial |
 | [Find and replace](#find-and-replace) | Search bar in the editor | Partial |
@@ -530,7 +531,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The Tab key always inserts spaces, up to a multiple of 4, whatever the file uses.
   - Trailing spaces are never stripped on save.
   - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
-    Center, Match Brace.
+    Center.
 
 #### Smart keys
 
@@ -563,6 +564,26 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   above), 246 word moves (none differ), and deletions by words. The settings page, light: only text and
   check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
   keys as the system sends them, three carets, undo.
+
+#### Matching brackets
+
+- **Works:** in every language with colors; brackets in strings and comments don't count:
+  - The bracket at the caret and its match are highlighted, also with only blanks between it and the caret, and
+    the `<>` around types.
+  - The indent guide of a highlighted pair, and the one the caret is at, change color.
+  - Match Brace goes to the other bracket, or to the one the caret is inside, for every caret.
+  - Move Caret to Code Block Start and End, with and without selection, by `{}` or the indent guide at the caret.
+- **Differs:** a match more than 512K characters from the caret isn't looked for.
+- **Missing:**
+  - The hint with the opening line when it is scrolled out of view.
+  - The start and end tags of HTML and XML, and languages whose blocks are words.
+  - The options Matched brace (always on) and Current scope (always off).
+  - In split editors each one shows its pair, not only the active one.
+  - Moving to a block's edge isn't a step for Back.
+- **Checked:** against the reference, in Java: the three moves from each of 158 places and 7 odd texts (485 of 495
+  match; in one invalid text `<>` isn't known to surround types; the others were at indent guides, which the
+  reference hadn't made yet). Colors, light: only text smoothing differs, in Java and Python. Dark in Jolt only.
+- **Not checked:** block moves along an indent guide against the reference, folded and wrapped lines.
 
 #### Comments
 
