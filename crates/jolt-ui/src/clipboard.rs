@@ -78,9 +78,46 @@ fn what_was_copied_survives_the_clipboard() {
     assert_eq!(Copied::from_metadata("{}"), None);
 }
 
-pub fn write_copied(text: String, copied: Copied, cx: &mut App) {
-    put(ClipboardItem::new_string_with_metadata(text, copied.to_metadata()), cx);
+/// Copied text with its colors, for other applications.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rich {
+    pub html: String,
+    pub rtf: String,
 }
+
+/// The rich text that went with the last copy to a test's private clipboard.
+#[derive(Default)]
+struct PrivateRich(Option<Rich>);
+impl Global for PrivateRich {}
+
+pub fn private_rich(cx: &App) -> Option<Rich> {
+    cx.try_global::<PrivateRich>()?.0.clone()
+}
+
+pub fn write_copied(text: String, copied: Copied, rich: Option<Rich>, cx: &mut App) {
+    put(ClipboardItem::new_string_with_metadata(text, copied.to_metadata()), cx);
+    if cx.has_global::<Private>() {
+        cx.set_global(PrivateRich(rich));
+    } else if let Some(rich) = rich {
+        add_rich(&rich);
+    }
+}
+
+/// Adds the forms gpui has no way to write to what it just put on the clipboard.
+#[cfg(target_os = "macos")]
+fn add_rich(rich: &Rich) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeRTF};
+    let pasteboard = NSPasteboard::generalPasteboard();
+    // SAFETY: the types are AppKit's own constants, and there is no owner.
+    let types = unsafe { [NSPasteboardTypeHTML, NSPasteboardTypeRTF] };
+    unsafe { pasteboard.addTypes_owner(&objc2_foundation::NSArray::from_slice(&types), None) };
+    for (kind, text) in types.into_iter().zip([&rich.html, &rich.rtf]) {
+        pasteboard.setData_forType(Some(&objc2_foundation::NSData::with_bytes(text.as_bytes())), kind);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn add_rich(_: &Rich) {}
 
 /// The clipboard of a test, which leaves the system's alone.
 struct Private(Option<ClipboardItem>);

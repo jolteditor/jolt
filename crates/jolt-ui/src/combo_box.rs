@@ -4,6 +4,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxRenderer.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
 // - platform/platform-impl/src/com/intellij/ui/popup/list/LcrRowImpl.kt (the popup's rows)
+// - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxWithWidePopup.java (what is measured)
 // - plugins/git4idea/backend/src/merge/dialog/FlatComboBoxUI.kt (the flat style)
 
 //! A combo box (`DarculaComboBoxUI`): 34 pixels with 3 of focus room around a 28 pixel body, the
@@ -163,6 +164,8 @@ pub struct ComboBox {
     flat: Option<Flat>,
     /// `JComponent.outline = error`.
     error: bool,
+    /// A text the box has room for although no item shows it (`set_measured`).
+    measured: Option<SharedString>,
     /// The body's height inside the insets, where the box's preferred height isn't the default.
     body_height: f32,
     /// Whether the items show in a list popup (`setSwingPopup(false)`), its separators, the popup
@@ -172,6 +175,9 @@ pub struct ComboBox {
     list: Option<OpenList>,
     bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
+
+/// `ComboBoxWithWidePopup.myMinLength`.
+const MIN_LENGTH: usize = 20;
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
 
@@ -212,6 +218,7 @@ impl ComboBox {
             renderer: Renderer::ListCellRenderer,
             flat: None,
             error: false,
+            measured: None,
             body_height: BODY_HEIGHT,
             list_popup: false,
             separators: Vec::new(),
@@ -426,6 +433,13 @@ impl ComboBox {
         cx.notify();
     }
 
+    /// Makes room for a text that no item shows. IntelliJ measures items while the box has no size yet with only the
+    /// first [`MIN_LENGTH`] characters of values that are strings, which their renderer then may not know
+    /// (`ComboBoxWithWidePopup.AdjustingListCellRenderer`).
+    pub fn set_measured(&mut self, value: &str) {
+        self.measured = Some(value.chars().take(MIN_LENGTH).collect::<String>().into());
+    }
+
     pub fn set_items(&mut self, items: Vec<SharedString>, selected: usize, cx: &mut Context<Self>) {
         self.items = items;
         self.selected = selected.min(self.items.len().saturating_sub(1));
@@ -491,6 +505,7 @@ impl ComboBox {
                     None => text(item),
                 }
             })
+            .chain(self.measured.iter().map(|value| text(value)))
             .fold(0., f32::max);
         let arrow_button = theme.int("Component.arrowAreaWidth", 23) as f32 + INSETS;
         (display + 9. + 6. + 2. * INSETS + arrow_button).max(49. + INSETS + arrow_button)

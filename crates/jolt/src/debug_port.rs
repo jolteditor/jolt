@@ -424,8 +424,14 @@ impl State {
                     jolt_ui::clipboard::keep_private(text.clone(), cx);
                     if command == "cliplines" {
                         let copied = jolt_ui::clipboard::Copied { lines: true, ..Default::default() };
-                        jolt_ui::clipboard::write_copied(text.unwrap_or_default(), copied, cx);
+                        jolt_ui::clipboard::write_copied(text.unwrap_or_default(), copied, None, cx);
                     }
+                }
+                // richcopy html|rtf: the rich text of the last copy to the private clipboard, as a JSON string.
+                "richcopy" => {
+                    let rich = jolt_ui::clipboard::private_rich(cx).ok_or("no rich text")?;
+                    let text = if args.first() == Some(&"rtf") { rich.rtf } else { rich.html };
+                    return serde_json::to_string(&text).map_err(|error| error.to_string());
                 }
                 // caretstops WORD LINE: where word moves stop, by the names in the settings file. Not saved.
                 "caretstops" => {

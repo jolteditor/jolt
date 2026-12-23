@@ -247,6 +247,7 @@ fn editor_general(saved: &serde_json::Map<String, Value>) -> GeneralSettings {
         let name = saved.get(key).and_then(Value::as_str);
         *option = CaretStopBoundary::ALL.iter().find(|(_, saved)| Some(*saved) == name).map_or(*option, |(stops, _)| *stops);
     }
+    settings.rich_copy_scheme = saved.get("richCopyScheme").and_then(Value::as_str).map(str::to_owned);
     if let Some(masks) = saved.get("softWrapMasks").and_then(Value::as_str) {
         settings.soft_wrap_masks = masks.to_owned();
     }
@@ -267,11 +268,12 @@ fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String,
         let name = CaretStopBoundary::ALL.iter().find(|(stops, _)| *stops == option).map(|(_, name)| *name);
         saved.insert(key.into(), json!(name));
     }
+    saved.insert("richCopyScheme".into(), json!(settings.rich_copy_scheme));
     saved.insert("softWrapMasks".into(), json!(settings.soft_wrap_masks));
     saved
 }
 
-fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 12] {
+fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 13] {
     [
         ("softWraps", &mut settings.soft_wraps),
         ("wrapAtIndent", &mut settings.wrap_at_indent),
@@ -280,6 +282,7 @@ fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 
         ("wheelZoomsAll", &mut settings.wheel_zooms_all),
         ("dragText", &mut settings.drag_text),
         ("smoothScrolling", &mut settings.smooth_scrolling),
+        ("richCopy", &mut settings.rich_copy),
         ("pageAtBottom", &mut settings.page_at_bottom),
         ("refrainFromScrolling", &mut settings.scrolling.refrain),
         ("keepSpacesOnCaretLine", &mut settings.on_save.keep_spaces_on_caret_line),

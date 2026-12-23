@@ -4,6 +4,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/DuplicateAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractPermuteLinesHandler.java
 // - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsPlainTextAction.java
+// - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsRichTextAction.java
 
 //! The main menu's presentation of the workbench's actions (`AnAction.update` with the main
 //! menu's data context): what the active project's repository allows, read when a project window
@@ -165,6 +166,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
+        "CopyAsRichText" => item.visible = editor.selection && !editor.rich_copy,
         "EditorDuplicate" => {
             // EditorBundle action.duplicate.selection / action.duplicate.line
             item.text = if editor.selection { "Duplicate Selection" } else { "Duplicate Line" }.into();
@@ -232,6 +234,7 @@ mod tests {
             can_fold: false,
             column_mode: false,
             selection: false,
+            rich_copy: true,
             undo: false,
             redo: true,
             multiple_lines: true,
@@ -255,6 +258,9 @@ mod tests {
         state.multiple_lines = false;
         assert_eq!(item("EditorDuplicate", state).text, "Duplicate Selection");
         assert!(item("CopyAsPlainText", state).visible);
+        assert!(!item("CopyAsRichText", state).visible);
+        state.rich_copy = false;
+        assert!(item("CopyAsRichText", state).visible);
         assert!(!item("EditorReverseLines", state).enabled);
         state.in_search_field = true;
         assert!(item("FindNext", state).enabled);

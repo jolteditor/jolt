@@ -7,6 +7,7 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/CutAction.java
 // - platform/lang-impl/src/com/intellij/find/actions/FindSelectionInPathAction.kt
 // - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsPlainTextAction.java
+// - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsRichTextAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/FileNameState.kt (checkFileNameInput)
 // - platform/lang-impl/src/com/intellij/ide/actions/CreateDirectoryOrPackageHandler.java (checkInput)
 // - platform/platform-impl/src/com/intellij/ide/actions/RevealFileAction.java
@@ -318,6 +319,10 @@ pub(crate) fn editor_menu(
             // `SelectedBlockHistoryAction`: the editor's selected lines, or its caret's.
             "Vcs.ShowHistoryForBlock" => file.is_some_and(|file| file.vcs.as_ref().is_some_and(|vcs| vcs.tracked)),
             id if file_actions.contains(id) => file.is_some_and(|file| present_git(item, file)),
+            "CopyAsRichText" => {
+                item.set_enabled(true);
+                selection && !jolt_editor::GeneralSettings::get(cx).rich_copy
+            }
             _ => present_editor(item, selection, column_mode),
         }
     });

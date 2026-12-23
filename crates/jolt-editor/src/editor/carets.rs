@@ -252,7 +252,7 @@ impl Editor {
                 self.preferred_column = None;
                 self.set_caret(oldest, false, cx);
             }
-            "$Copy" | "CopyAsPlainText" | "$Cut" => self.copy(id == "$Cut", cx),
+            "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" => self.copy(id, cx),
             "$Paste" | "EditorPasteSimple" => self.paste(id == "EditorPasteSimple", cx),
             "$Delete"
             | "EditorDelete"

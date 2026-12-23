@@ -54,7 +54,38 @@ impl Editor {
         true
     }
 
-    pub(super) fn copy(&mut self, cuts: bool, cx: &mut Context<Self>) {
+    /// The characters `ranges` with their colors, if the action copies those (`TextWithMarkupProcessor`).
+    pub(super) fn rich(&self, ranges: &[Range<usize>], id: &str, cx: &App) -> Option<clipboard::Rich> {
+        let settings = crate::GeneralSettings::get(cx);
+        let wanted = id == "CopyAsRichText" || settings.rich_copy && id != "CopyAsPlainText";
+        // It needs a file (`CopyHandler` with no `PsiFile` copies the text only).
+        if !wanted || self.field_font.is_some() || self.one_line {
+            return None;
+        }
+        self.document.parse(None);
+        let theme = cx.theme();
+        let named = settings.rich_copy_scheme.and_then(|name| jolt_theme::load_editor_scheme(&name, jolt_theme::Os::current()).ok());
+        // An editor's own font size goes with its own color scheme.
+        let size = if named.is_some() { theme.editor_font_size } else { self.font(cx).1 };
+        let scheme = named.as_ref().unwrap_or_else(|| theme.editor_scheme());
+        let font = theme.editor_font();
+        let id = cx.text_system().resolve_font(&font);
+        let advance = |c| cx.text_system().advance(id, size, c).map(|advance| advance.width).ok();
+        let defaults = crate::rich_copy::Defaults {
+            foreground: scheme.default_foreground(),
+            background: scheme.default_background(),
+            monospaced: advance('l') == advance('W'),
+            font: font.family.to_string(),
+            font_size: size.into(),
+            tab_size: TAB_SIZE,
+        };
+        Some(crate::rich_copy::rich(&self.document, ranges, &defaults, |range| {
+            highlighting::looks(self.document.highlights(range), scheme)
+        }))
+    }
+
+    pub(super) fn copy(&mut self, id: &str, cx: &mut Context<Self>) {
+        let cuts = id == "$Cut";
         let lines = self.select_lines_to_copy(cx);
         // `getSelectedTextForClipboard`.
         let (mut text, mut carets, mut length, mut raw) = (String::new(), Vec::new(), 0, None);
@@ -86,7 +117,9 @@ impl Editor {
         if text.is_empty() {
             return;
         }
-        clipboard::write_copied(text, clipboard::Copied { lines, carets, raw }, cx);
+        let ranges: Vec<_> = self.ranges().iter().map(|(start, end)| self.char_index(*start)..self.char_index(*end)).collect();
+        let rich = self.rich(&ranges, id, cx);
+        clipboard::write_copied(text, clipboard::Copied { lines, carets, raw }, rich, cx);
         if !cuts {
             return;
         }

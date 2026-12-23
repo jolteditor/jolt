@@ -20,6 +20,7 @@ pub mod metrics;
 mod pasting;
 mod range_marker;
 pub mod replacement;
+mod rich_copy;
 pub mod search;
 mod search_bar;
 mod selection_outline;

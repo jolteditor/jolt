@@ -50,6 +50,16 @@ impl Block {
         (self.first..=self.last).contains(&p.line) && (self.left..=self.right).contains(&logical(doc, p))
     }
 
+    /// The characters of each line that `copy` takes, without the spaces it fills short lines with.
+    pub fn ranges(self, doc: &Document) -> Vec<std::ops::Range<usize>> {
+        let range = |line| {
+            let (text, len) = (doc.line(line), doc.line_len(line));
+            let at = |column| doc.char_index(line, index(&text, column).min(len));
+            at(self.left)..at(self.right)
+        };
+        (self.first..=self.last).map(range).collect()
+    }
+
     pub fn copy(self, doc: &Document) -> String {
         let mut result = String::new();
         for line in self.first..=self.last {

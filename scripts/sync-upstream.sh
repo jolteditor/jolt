@@ -52,6 +52,7 @@ for path in \
   platform/platform-resources/src/DefaultColorSchemesManager.xml \
   platform/platform-resources/src/themes/expUI/expUI_darkScheme.xml \
   platform/platform-resources/src/themes/expUI/expUI_lightScheme.xml \
+  platform/platform-resources/src/themes/expUI/expUI_darculaContrastScheme.xml \
   platform/platform-resources/src/themes/islands/IslandSchemeDark.xml \
   platform/platform-resources/src/themes/islands/highContrastScheme.xml
 do

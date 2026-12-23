@@ -1347,6 +1347,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `alarm` in `crates/jolt-workbench/src/editor_area/zoom_indicator.rs`.
 - **Fork:** give each balloon its own timer, started again by each change.
 
+### A list box is wider than its texts
+
+- **IntelliJ:** a combo box with no size yet measures only the first 20 characters of values that are strings
+  (`ComboBoxWithWidePopup.AdjustingListCellRenderer`). The rich copy's list of schemes has a marker as a value, which
+  cut like that is no longer known and measured as it is, so the box is 53 pixels wider than its texts need.
+- **Jolt:** `set_measured` in `crates/jolt-ui/src/combo_box.rs`, used by the Editor > General page.
+- **Fork:** measure the texts that show.
+
 ### Copying a line selects it
 
 - **IntelliJ:** Copy with nothing selected leaves the line selected, so that Paste right after it replaces the line by

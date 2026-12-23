@@ -33,6 +33,36 @@ fn from_bytes([r, g, b, a]: [i32; 4]) -> Hsla {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: a as f32 / 255. }.into()
 }
 
+/// A color's channels in Apple's "Generic RGB", as macOS has them in RTF (`RtfTransferableData.getAdjustedColorComponents`);
+/// elsewhere just its own.
+#[cfg(target_os = "macos")]
+pub fn generic_rgb(color: jolt_theme::Color) -> [u8; 3] {
+    use objc2_core_graphics::{CGColor, CGColorRenderingIntent, CGColorSpace, kCGColorSpaceGenericRGB, kCGColorSpaceSRGB};
+    let own = [color.r, color.g, color.b];
+    let [r, g, b] = own.map(|channel| f64::from(channel) / 255.);
+    let components = [r, g, b, 1.];
+    // SAFETY: both spaces have three channels and the alpha, which are read from the live color.
+    unsafe {
+        let from = CGColorSpace::with_name(Some(kCGColorSpaceSRGB));
+        let to = CGColorSpace::with_name(Some(kCGColorSpaceGenericRGB));
+        let color = CGColor::new(from.as_deref(), components.as_ptr());
+        let color = CGColor::new_copy_by_matching_to_color_space(
+            to.as_deref(),
+            CGColorRenderingIntent::RenderingIntentDefault,
+            color.as_deref(),
+            None,
+        );
+        let Some(color) = color.filter(|color| CGColor::number_of_components(Some(color)) == 4) else { return own };
+        let channels = std::slice::from_raw_parts(CGColor::components(Some(&color)), 3);
+        [0, 1, 2].map(|index| (channels[index] * 255. + 0.5) as u8)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn generic_rgb(color: jolt_theme::Color) -> [u8; 3] {
+    [color.r, color.g, color.b]
+}
+
 /// `ColorUtil.mix` (`MixedColorProducer.produce`): each channel `balance` of the way from
 /// `first` to `second`, rounded.
 pub fn mix(first: Hsla, second: Hsla, balance: f64) -> Hsla {

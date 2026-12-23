@@ -17,7 +17,7 @@ use std::fmt;
 pub use bean::{ThemeBean, import_from_parent_theme, read_theme};
 pub use color::Color;
 pub use color_map::ColorValue;
-pub use editor_scheme::{EditorColorsScheme, EffectType, FontStyle, TextAttributes, load_editor_scheme, read_schemes};
+pub use editor_scheme::{EDITOR_SCHEMES, EditorColorsScheme, EffectType, FontStyle, TextAttributes, load_editor_scheme, read_schemes};
 pub use registry::*;
 pub use theme::{UiDefaults, UiTheme};
 pub use value::{Border, Insets, Size, Value, parse_string_value, parse_ui_theme_value};

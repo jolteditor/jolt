@@ -229,6 +229,9 @@ pub struct GeneralSettings {
     /// Where word moves stop at words and at lines (`CARET_STOP_OPTIONS`).
     pub word_stops: CaretStopBoundary,
     pub line_stops: CaretStopBoundary,
+    /// Copied text has its colors (`RichCopySettings.isEnabled`), those of the named color scheme or else the active one.
+    pub rich_copy: bool,
+    pub rich_copy_scheme: Option<String>,
     /// `ADDITIONAL_PAGE_AT_BOTTOM`.
     pub page_at_bottom: bool,
 }
@@ -250,6 +253,8 @@ impl Default for GeneralSettings {
             // `CaretStopOptionsTransposed.DEFAULT`.
             word_stops: CaretStopBoundary::Current,
             line_stops: CaretStopBoundary::Neighbor,
+            rich_copy: true,
+            rich_copy_scheme: None,
             page_at_bottom: false,
         }
     }

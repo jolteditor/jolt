@@ -294,6 +294,8 @@ pub struct EditMenuState {
     pub can_fold: bool,
     pub column_mode: bool,
     pub selection: bool,
+    /// Whether copies have their colors anyway.
+    pub rich_copy: bool,
     pub undo: bool,
     pub redo: bool,
     pub multiple_lines: bool,
@@ -2237,6 +2239,7 @@ impl Editor {
             column_mode: self.column_mode,
             in_search_field,
             selection: self.has_selection(),
+            rich_copy: crate::GeneralSettings::get(cx).rich_copy,
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
             can_fill: self.document.syntax().is_none(),
@@ -3061,17 +3064,21 @@ impl Editor {
         }
         if let Some(block) = self.block() {
             match base {
-                "$Copy" | "CopyAsPlainText" | "$Cut" if block.left == block.right => {
+                "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" if block.left == block.right => {
                     let from = self.document.char_index(block.first, 0);
                     let to = self.char_index(self.line_range(block.last).1);
-                    jolt_ui::clipboard::write(self.document.text(from, to), cx);
+                    let lines = (block.first..=block.last)
+                        .map(|line| self.document.char_index(line, 0)..self.document.char_index(line, usize::MAX));
+                    let rich = self.rich(&lines.collect::<Vec<_>>(), base, cx);
+                    jolt_ui::clipboard::write_copied(self.document.text(from, to), Default::default(), rich, cx);
                     if base == "$Cut" {
                         self.edit(from, to, "", false, cx);
                     }
                     return;
                 }
-                "$Copy" | "CopyAsPlainText" | "$Cut" => {
-                    jolt_ui::clipboard::write(block.copy(&self.document), cx);
+                "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" => {
+                    let rich = self.rich(&block.ranges(&self.document), base, cx);
+                    jolt_ui::clipboard::write_copied(block.copy(&self.document), Default::default(), rich, cx);
                     if base == "$Cut" {
                         self.replace_lines(block.replace(&self.document, "", false, false), cx);
                     }
@@ -3252,8 +3259,7 @@ impl Editor {
                 self.without_scrolling(|this| this.move_caret(end, cx));
                 return;
             }
-            "$Copy" | "CopyAsPlainText" => return self.copy(false, cx),
-            "$Cut" => return self.copy(true, cx),
+            "$Copy" | "CopyAsPlainText" | "CopyAsRichText" | "$Cut" => return self.copy(id, cx),
             "$Paste" | "EditorPasteSimple" => return self.paste(id == "EditorPasteSimple", cx),
             "$Undo" => {
                 self.undo(cx);

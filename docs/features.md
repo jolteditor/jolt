@@ -149,7 +149,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu: no Recent Projects, Tool Windows or Status Bar Widgets groups, and no File > New.
   - Main menu shows actions IntelliJ hides there (Quick Documentation, Switcher fallbacks, Copy
-    Paths, Copy as Plain or Rich Text, Extract/Introduce) and keeps texts `update` would change
+    Paths, Copy as Plain or Rich Text without an editor, Extract/Introduce) and keeps texts `update` would change
     (Enter Presentation Mode, Zoom IDE's scale).
   - About 116 of 494 main menu items can be enabled (none in Help, Run, Refactor, Tools).
   - Some actions that work by shortcut show disabled in the menu (Rename, Annotate).
@@ -546,6 +546,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   replacing a selection by whole lines). Undo gives the text back in all of them.
 - **Checked:** dropping against the reference, 112 drops and their undo: the same but for the caret after a drop on the
   dragged text itself. The press, outline, Escape and splits only in Jolt, as its drags can't be driven.
+- **Works:** copied text has its colors for other apps (HTML and RTF, `rich_copy.rs`), those of the active color scheme
+  or another; Copy as Plain Text; Copy as Rich Text while copies are plain otherwise.
+- **Checked:** the copied HTML and RTF against the reference, 72 selections in plain text and 48 in Java (HTML only, also in
+  another scheme): the same but
+  for two with Chinese characters, and identifiers, which Jolt colors. Read back from the clipboard by another program.
+- **Differs:** characters the editor font lacks are copied in that font; IntelliJ names its own substitute.
 - **Checked:** moves by words against the reference in Java: all 30 choices of stops, 1976 moves, none differ.
 - **Checked:** the text actions against the reference: 38 places in Java each, Fill Paragraph in plain text.
 - **Checked:** the scrolling actions against the reference: 25 in a row, with the same scroll and caret after each.
@@ -561,7 +567,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Fill Paragraph in Markdown, Python and other code.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
-  - Rich text on the clipboard; Java's text blocks and JSON, YAML, Markdown and Python's own paste rules.
+  - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
+  - Java's text blocks and JSON, YAML, Markdown and Python's own paste rules.
   - Overwrite mode (Insert), Sticky Selection, Toggle Center View, focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
@@ -880,7 +887,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
-  - Editor > General: placing the caret past a line's end or in tabs and copying as rich text (marked on the page). The list of color schemes is empty.
+  - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
   - View > Active Editor items are disabled.

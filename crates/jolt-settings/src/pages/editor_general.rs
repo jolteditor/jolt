@@ -113,7 +113,15 @@ impl EditorGeneralPage {
         let offsets = offsets(&mut settings.clone()).map(|value| field(&value.to_string(), cx));
         let wrap_indent = field(&settings.wrap_extra_indent.to_string(), cx);
         let strip = combo(STRIP.map(|(_, key)| key), usize::from(settings.on_save.strip == StripSpaces::Whole), cx);
-        let copy_scheme = combo(["combobox.richcopy.color.scheme.active"], 0, cx);
+        let schemes = jolt_theme::EDITOR_SCHEMES.map(|(_, shown)| shown.into());
+        let active = message(BUNDLE, "combobox.richcopy.color.scheme.active", cx);
+        let copied = jolt_theme::EDITOR_SCHEMES.iter().position(|(name, _)| settings.rich_copy_scheme.as_deref() == Some(*name));
+        let copy_scheme = std::iter::once(active).chain(schemes).collect();
+        let copy_scheme = cx.new(|cx| {
+            let mut combo = ComboBox::new(copy_scheme, copied.map_or(0, |index| index + 1), cx);
+            combo.set_measured(ACTIVE_SCHEME);
+            combo
+        });
         let (word_stops, line_stops) = (stops(&WORD_STOPS, settings.word_stops, cx), stops(&LINE_STOPS, settings.line_stops, cx));
         let mut subscriptions: Vec<_> = offsets
             .iter()
@@ -130,6 +138,10 @@ impl EditorGeneralPage {
         }));
         subscriptions.push(cx.subscribe(&line_stops, |page, _, ComboBoxEvent::Changed(index), cx| {
             page.settings.line_stops = LINE_STOPS[*index].0;
+            cx.notify();
+        }));
+        subscriptions.push(cx.subscribe(&copy_scheme, |page, _, ComboBoxEvent::Changed(index), cx| {
+            page.settings.rich_copy_scheme = index.checked_sub(1).map(|index| jolt_theme::EDITOR_SCHEMES[index].0.to_owned());
             cx.notify();
         }));
         Self {
@@ -192,7 +204,7 @@ impl EditorGeneralPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Cell {
-        let text = message(BUNDLE, key, cx);
+        let text = if key == RICH_COPY { rich_copy(cx) } else { message(BUNDLE, key, cx) };
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         let make = if radio { CheckBox::radio } else { CheckBox::new };
@@ -210,12 +222,13 @@ impl EditorGeneralPage {
 /// A check box, or a radio button, of an option that Jolt doesn't have yet, as IntelliJ has it by default.
 pub(super) fn unported(key: &'static str, radio: bool, checked: bool, enabled: bool, window: &Window, cx: &mut App) -> Cell {
     let text = message(BUNDLE, key, cx);
-    let text = if key == RICH_COPY { rich_copy(cx) } else { text };
     let width = CheckBox::width(&text, window, cx);
     let make = if radio { CheckBox::radio } else { CheckBox::new };
     Cell::checkbox(make(key, text.clone(), checked).enabled(enabled).unported(), width).searchable(text)
 }
 
+/// `RichCopySettings.ACTIVE_GLOBAL_SCHEME_MARKER`.
+const ACTIVE_SCHEME: &str = "__ACTIVE_GLOBAL_SCHEME__";
 const RICH_COPY: &str = "checkbox.enable.richcopy.label";
 
 fn rich_copy(cx: &mut App) -> SharedString {
@@ -412,13 +425,12 @@ impl Render for EditorGeneralPage {
             .indent(2),
             Row::group(label("group.richcopy", cx)),
             Row::new(vec![
-                unported(RICH_COPY, false, true, true, window, cx).gap(COMMENT_GAP),
+                self.toggle(RICH_COPY, false, (settings.rich_copy, true), |page, on, _| page.settings.rich_copy = on, window, cx)
+                    .gap(COMMENT_GAP),
                 Cell::comment_right(&rich_comment, window, cx),
             ])
             .indent(1),
-            Row::labeled(label("combobox.richcopy.color.scheme", cx), vec![combo(&self.copy_scheme, cx).unported()])
-                .independent()
-                .indent(1),
+            Row::labeled(label("combobox.richcopy.color.scheme", cx), vec![combo(&self.copy_scheme, cx)]).independent().indent(1),
             Row::group(label("editor.options.save.files.group", cx)),
             Row::new(vec![
                 self.toggle(

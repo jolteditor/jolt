@@ -74,6 +74,16 @@ impl EditorColorsScheme {
         }
     }
 
+    /// The color of plain text (`AbstractColorsScheme.getDefaultForeground`).
+    pub fn default_foreground(&self) -> Color {
+        self.attributes("TEXT").and_then(|text| text.foreground).unwrap_or(Color::BLACK)
+    }
+
+    /// The color behind it (`getDefaultBackground`).
+    pub fn default_background(&self) -> Color {
+        self.attributes("TEXT").and_then(|text| text.background).unwrap_or(Color::WHITE)
+    }
+
     /// The attributes for `key`, from this scheme or its parents. `None` also when the scheme says
     /// the key inherits its fallback key's attributes.
     pub fn attributes(&self, key: &str) -> Option<&TextAttributes> {
@@ -241,6 +251,18 @@ const BUNDLED: &[&str] = &[
     include_str!("../schemes/expUI_lightScheme.xml"),
     include_str!("../schemes/IslandSchemeDark.xml"),
     include_str!("../schemes/highContrastScheme.xml"),
+    include_str!("../schemes/expUI_darculaContrastScheme.xml"),
+];
+
+/// The bundled schemes that lists show, by name and as shown, in their order there (`EditorColorsManager.getAllSchemes`).
+pub const EDITOR_SCHEMES: [(&str, &str); 7] = [
+    ("Light", "Light"),
+    ("Dark", "Dark"),
+    ("High contrast", "High contrast"),
+    ("Default", "Classic Light"),
+    ("Darcula", "Darcula"),
+    ("Darcula Contrast", "Darcula Contrast"),
+    ("Islands Dark", "Islands Dark"),
 ];
 
 /// Loads the bundled scheme called `name` with its parents.
@@ -271,6 +293,16 @@ fn resolve(name: &str, all: &mut HashMap<String, SchemeData>, depth: usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_schemes_load() {
+        for (name, _) in EDITOR_SCHEMES {
+            let scheme = load_editor_scheme(name, Os::Mac).unwrap();
+            let dark = !matches!(name, "Light" | "Default");
+            assert_eq!(scheme.default_background().r < 0x80, dark, "{name}");
+            assert_eq!(scheme.default_foreground().r > 0x80, dark, "{name}");
+        }
+    }
 
     #[test]
     fn islands_dark_inherits_from_darcula() {

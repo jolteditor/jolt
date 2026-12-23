@@ -60,6 +60,21 @@ fn default_attributes(key: &str) -> Option<&'static TextAttributes> {
     }
 }
 
+/// How text looks when copied with the colors of `scheme`.
+pub(super) fn looks(spans: Vec<jolt_syntax::Span>, scheme: &jolt_theme::EditorColorsScheme) -> Vec<(Range<usize>, crate::rich_copy::Look)> {
+    let look = |span: jolt_syntax::Span| {
+        let attributes = span.keys.iter().find_map(|key| scheme.attributes(key).or_else(|| default_attributes(key)))?;
+        let look = crate::rich_copy::Look {
+            foreground: attributes.foreground,
+            background: attributes.background,
+            bold: matches!(attributes.font_style, SchemeFontStyle::Bold | SchemeFontStyle::BoldItalic),
+            italic: matches!(attributes.font_style, SchemeFontStyle::Italic | SchemeFontStyle::BoldItalic),
+        };
+        Some((span.range, look))
+    };
+    spans.into_iter().filter_map(look).collect()
+}
+
 /// The colors of some code shown outside an editor, in a language that a text names.
 pub(super) fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan> {
     let Some(language) = language.and_then(jolt_syntax::Language::named) else { return Vec::new() };
