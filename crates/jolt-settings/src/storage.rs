@@ -7,6 +7,7 @@
 //! `editor-font.xml`, `ui.lnf.xml`, `other.xml`): one JSON file in the configuration directory,
 //! written when settings are applied and read at startup.
 
+use jolt_ui::words::CaretStopBoundary;
 use std::path::PathBuf;
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
@@ -242,6 +243,10 @@ fn editor_general(saved: &serde_json::Map<String, Value>) -> GeneralSettings {
         Some("whole") => StripSpaces::Whole,
         _ => StripSpaces::Changed,
     };
+    for (key, option) in [("wordStops", &mut settings.word_stops), ("lineStops", &mut settings.line_stops)] {
+        let name = saved.get(key).and_then(Value::as_str);
+        *option = CaretStopBoundary::ALL.iter().find(|(_, saved)| Some(*saved) == name).map_or(*option, |(stops, _)| *stops);
+    }
     if let Some(masks) = saved.get("softWrapMasks").and_then(Value::as_str) {
         settings.soft_wrap_masks = masks.to_owned();
     }
@@ -258,6 +263,10 @@ fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String,
         StripSpaces::Whole => "whole",
     };
     saved.insert("stripTrailingSpaces".into(), json!(strip));
+    for (key, option) in [("wordStops", settings.word_stops), ("lineStops", settings.line_stops)] {
+        let name = CaretStopBoundary::ALL.iter().find(|(stops, _)| *stops == option).map(|(_, name)| *name);
+        saved.insert(key.into(), json!(name));
+    }
     saved.insert("softWrapMasks".into(), json!(settings.soft_wrap_masks));
     saved
 }
@@ -333,6 +342,8 @@ fn editor_general_options_are_kept() {
     let mut settings = GeneralSettings { soft_wrap_masks: "*.log".into(), page_at_bottom: true, ..Default::default() };
     settings.on_save.strip = StripSpaces::Whole;
     settings.scrolling.vertical_jump = 7;
+    settings.word_stops = CaretStopBoundary::Start;
+    settings.line_stops = CaretStopBoundary::None;
     assert_eq!(editor_general(&editor_general_json(settings.clone())), settings);
     assert_eq!(editor_general(&Default::default()), GeneralSettings::default());
 }

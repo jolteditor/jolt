@@ -427,6 +427,17 @@ impl State {
                         jolt_ui::clipboard::write_copied(text.unwrap_or_default(), copied, cx);
                     }
                 }
+                // caretstops WORD LINE: where word moves stop, by the names in the settings file. Not saved.
+                "caretstops" => {
+                    let stops = |name: &str| {
+                        jolt_ui::words::CaretStopBoundary::ALL.iter().find(|(_, stops)| *stops == name).map(|(stops, _)| *stops)
+                    };
+                    let mut settings = jolt_editor::GeneralSettings::get(cx);
+                    let [word, line] = args[..] else { return Err("expected two names".into()) };
+                    settings.word_stops = stops(word).ok_or("no such stops")?;
+                    settings.line_stops = stops(line).ok_or("no such stops")?;
+                    cx.set_global(settings);
+                }
                 "typing" => {
                     let request: serde_json::Value = line
                         .split_once(' ')

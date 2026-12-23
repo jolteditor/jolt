@@ -96,11 +96,12 @@ impl Editor {
             }
             "EditorCutLineBackward" => self.kill(self.document.char_index(self.caret.line.saturating_sub(1), 0)..caret, true, cx),
             "EditorKillToWordStart" if caret > 0 => {
-                let start = self.word_moves(self.caret.line, cx).previous_quoted(caret, 0, CaretStop::Start);
+                let start = self.word_moves(self.caret.line..self.caret.line + 1, cx).previous_quoted(caret, 0, CaretStop::Start);
                 self.kill(start..caret, true, cx);
             }
             "EditorKillToWordEnd" if caret < self.document.len_chars() => {
-                let end = self.word_moves(self.caret.line, cx).next_quoted(caret, self.document.len_chars(), CaretStop::End);
+                let end =
+                    self.word_moves(self.caret.line..self.caret.line + 1, cx).next_quoted(caret, self.document.len_chars(), CaretStop::End);
                 self.kill(caret..end, true, cx);
             }
             "EditorKillRegion" | "EditorKillRingSave" => self.kill(start..end, id == "EditorKillRegion", cx),

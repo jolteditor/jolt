@@ -14,6 +14,7 @@ use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::{BorderedField, field_width};
 use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
+use jolt_ui::words::CaretStopBoundary;
 
 use crate::form::{BUTTON_GROUP_HEADER_BOTTOM_GAP, COMMENT_GAP, Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
@@ -30,22 +31,23 @@ const WHEEL: &str = if cfg!(target_os = "macos") {
 } else {
     "checkbox.enable.ctrl.mousewheel.changes.font.size"
 };
+type Stops = (CaretStopBoundary, &'static str, Option<&'static str>);
 /// `WordBoundary` and `LineBoundary`: the IDE's default first (`isIdeDefault`), then the order they are declared in; with
 /// the system whose default each is, if any.
-const WORD_STOPS: [(&str, Option<&str>); 5] = [
-    ("combobox.item.stick.to.word.boundaries", Some("combobox.item.hint.ide.default")),
-    ("combobox.item.jump.to.word.start", Some("combobox.item.hint.os.default.windows")),
-    ("combobox.item.jump.to.word.end", None),
-    ("combobox.item.jump.to.neighboring.word", None),
-    ("combobox.item.stop.at.all.word.boundaries", None),
+const WORD_STOPS: [Stops; 5] = [
+    (CaretStopBoundary::Current, "combobox.item.stick.to.word.boundaries", Some("combobox.item.hint.ide.default")),
+    (CaretStopBoundary::Start, "combobox.item.jump.to.word.start", Some("combobox.item.hint.os.default.windows")),
+    (CaretStopBoundary::End, "combobox.item.jump.to.word.end", None),
+    (CaretStopBoundary::Neighbor, "combobox.item.jump.to.neighboring.word", None),
+    (CaretStopBoundary::Both, "combobox.item.stop.at.all.word.boundaries", None),
 ];
-const LINE_STOPS: [(&str, Option<&str>); 6] = [
-    ("combobox.item.jump.to.neighboring.line", Some("combobox.item.hint.ide.default")),
-    ("combobox.item.proceed.to.word.boundary", Some("combobox.item.hint.os.default.unix")),
-    ("combobox.item.stop.at.both.line.ends", Some("combobox.item.hint.os.default.windows")),
-    ("combobox.item.stay.on.current.line", None),
-    ("combobox.item.stop.at.line.start", None),
-    ("combobox.item.stop.at.line.end", None),
+const LINE_STOPS: [Stops; 6] = [
+    (CaretStopBoundary::Neighbor, "combobox.item.jump.to.neighboring.line", Some("combobox.item.hint.ide.default")),
+    (CaretStopBoundary::None, "combobox.item.proceed.to.word.boundary", Some("combobox.item.hint.os.default.unix")),
+    (CaretStopBoundary::Both, "combobox.item.stop.at.both.line.ends", Some("combobox.item.hint.os.default.windows")),
+    (CaretStopBoundary::Current, "combobox.item.stay.on.current.line", None),
+    (CaretStopBoundary::Start, "combobox.item.stop.at.line.start", None),
+    (CaretStopBoundary::End, "combobox.item.stop.at.line.end", None),
 ];
 const STRIP: [(StripSpaces, &str); 2] =
     [(StripSpaces::Changed, "combobox.strip.modified.lines"), (StripSpaces::Whole, "combobox.strip.all")];
@@ -76,9 +78,9 @@ pub(super) fn combo<'a>(keys: impl IntoIterator<Item = &'a str>, selected: usize
 }
 
 /// `Panel.caretStopRow`'s list, each default's system in grey beside it.
-fn stops(stops: &[(&'static str, Option<&str>)], cx: &mut App) -> Entity<ComboBox> {
-    let combo = combo(stops.iter().map(|(key, _)| *key), 0, cx);
-    let hints = stops.iter().map(|(_, key)| key.map(|key| message(BUNDLE, key, cx).replace("{0}", "IDE").into())).collect();
+fn stops(stops: &[Stops], selected: CaretStopBoundary, cx: &mut App) -> Entity<ComboBox> {
+    let combo = combo(stops.iter().map(|(_, key, _)| *key), stops.iter().position(|(stops, ..)| *stops == selected).unwrap_or(0), cx);
+    let hints = stops.iter().map(|(_, _, key)| key.map(|key| message(BUNDLE, key, cx).replace("{0}", "IDE").into())).collect();
     combo.update(cx, |combo, cx| combo.set_secondary(hints, cx));
     combo
 }
@@ -111,7 +113,7 @@ impl EditorGeneralPage {
         let wrap_indent = field(&settings.wrap_extra_indent.to_string(), cx);
         let strip = combo(STRIP.map(|(_, key)| key), usize::from(settings.on_save.strip == StripSpaces::Whole), cx);
         let copy_scheme = combo(["combobox.richcopy.color.scheme.active"], 0, cx);
-        let (word_stops, line_stops) = (stops(&WORD_STOPS, cx), stops(&LINE_STOPS, cx));
+        let (word_stops, line_stops) = (stops(&WORD_STOPS, settings.word_stops, cx), stops(&LINE_STOPS, settings.line_stops, cx));
         let mut subscriptions: Vec<_> = offsets
             .iter()
             .chain([&masks, &wrap_indent])
@@ -119,6 +121,14 @@ impl EditorGeneralPage {
             .collect();
         subscriptions.push(cx.subscribe(&strip, |page, _, ComboBoxEvent::Changed(index), cx| {
             page.settings.on_save.strip = STRIP[*index].0;
+            cx.notify();
+        }));
+        subscriptions.push(cx.subscribe(&word_stops, |page, _, ComboBoxEvent::Changed(index), cx| {
+            page.settings.word_stops = WORD_STOPS[*index].0;
+            cx.notify();
+        }));
+        subscriptions.push(cx.subscribe(&line_stops, |page, _, ComboBoxEvent::Changed(index), cx| {
+            page.settings.line_stops = LINE_STOPS[*index].0;
             cx.notify();
         }));
         Self {
@@ -360,7 +370,7 @@ impl Render for EditorGeneralPage {
         rows.extend(stops.map(|(key, stops)| {
             stops.update(cx, |stops, _| stops.set_width(width));
             let items = super::appearance::items(stops, cx);
-            let cell = Cell::combo(stops.clone(), width).searchable_items(items).unported();
+            let cell = Cell::combo(stops.clone(), width).searchable_items(items);
             Row::labeled(message(BUNDLE, key, cx), vec![cell]).indent(1)
         }));
         rows.extend([
@@ -488,7 +498,7 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
         "editor.options.remove.trailing.blank.lines",
         "editor.options.line.feed",
     ];
-    let stops = WORD_STOPS.iter().chain(&LINE_STOPS).map(|(key, _)| *key);
+    let stops = WORD_STOPS.iter().chain(&LINE_STOPS).map(|(_, key, _)| *key);
     let keys: Vec<_> = KEYS.iter().copied().chain(OFFSETS).chain(stops).chain(STRIP.map(|(_, key)| key)).collect();
     let mut hits: Vec<_> = keys.into_iter().map(|key| message(BUNDLE, key, cx)).collect();
     hits.push(rich_copy(cx));

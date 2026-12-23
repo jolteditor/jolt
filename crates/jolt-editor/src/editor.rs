@@ -2562,10 +2562,11 @@ impl Editor {
         (Position { line, column: 0 }, end)
     }
 
-    fn word_moves(&self, line: usize, cx: &App) -> jolt_ui::words::WordMoves<impl Fn(usize) -> Option<char>> {
+    /// The words of some lines and the ones beside them.
+    fn word_moves(&self, lines: std::ops::Range<usize>, cx: &App) -> jolt_ui::words::WordMoves<impl Fn(usize) -> Option<char>> {
         let rope = self.document.rope();
-        let end = (line + 2).min(self.document.line_count()) - 1;
-        let lines = self.document.char_index(line.saturating_sub(1), 0)..self.document.char_index(end, self.document.line_len(end));
+        let end = (lines.end + 1).min(self.document.line_count()) - 1;
+        let lines = self.document.char_index(lines.start.saturating_sub(1), 0)..self.document.char_index(end, self.document.line_len(end));
         jolt_ui::words::WordMoves {
             literals: self.document.literals(lines).into_iter().map(|(range, _)| range).collect(),
             at: |offset| rope.get_char(offset),
@@ -2574,18 +2575,46 @@ impl Editor {
         }
     }
 
-    /// `EditorActionUtil.moveCaretToNextWord` with the default caret stops (`CaretStopOptionsTransposed.DEFAULT`): words'
-    /// ends and the next line's start.
+    /// `EditorActionUtil.moveCaretToNextWord`, to where the settings have it stop.
     fn next_word(&self, from: Position, cx: &App) -> Position {
-        let last = from.line + 1 >= self.document.line_count();
-        let max = if last { self.document.len_chars() } else { self.document.char_index(from.line + 1, 0) };
-        self.position_of(self.word_moves(from.line, cx).next(self.char_index(from), max, CaretStop::End))
+        let settings = crate::GeneralSettings::get(cx);
+        let (doc, offset) = (&self.document, self.char_index(from));
+        let (word, line) = (settings.word_stops.forward(), settings.line_stops.forward());
+        // `getNextLineStopOffset`.
+        let end = |line: usize| doc.char_index(line, doc.line_len(line));
+        let next = from.line + 1;
+        let max = match line {
+            _ if next >= doc.line_count() => doc.len_chars(),
+            CaretStop::End | CaretStop::Both if offset < end(from.line) => end(from.line),
+            CaretStop::Start | CaretStop::Both => doc.char_index(next, 0),
+            CaretStop::End => end(next),
+            CaretStop::None => doc.len_chars(),
+        };
+        if offset == max {
+            return from;
+        }
+        let text_line = (next..doc.line_count()).find(|line| !doc.line(*line).trim().is_empty()).unwrap_or(from.line);
+        self.position_of(self.word_moves(from.line..text_line + 1, cx).next(offset, max, word))
     }
 
-    /// `EditorActionUtil.moveCaretToPreviousWord`: words' starts and the end of the line before.
+    /// `EditorActionUtil.moveCaretToPreviousWord`.
     fn previous_word(&self, from: Position, cx: &App) -> Position {
-        let min = from.line.checked_sub(1).map_or(0, |line| self.document.char_index(line, self.document.line_len(line)));
-        self.position_of(self.word_moves(from.line, cx).previous(self.char_index(from), min, CaretStop::Start))
+        let settings = crate::GeneralSettings::get(cx);
+        let (doc, offset) = (&self.document, self.char_index(from));
+        let (word, line) = (settings.word_stops.backward(), settings.line_stops.backward());
+        // `getPreviousLineStopOffset`.
+        let min = match (line, from.line.checked_sub(1)) {
+            (_, None) => 0,
+            (CaretStop::Start | CaretStop::Both, _) if from.column > 0 => doc.char_index(from.line, 0),
+            (CaretStop::End | CaretStop::Both, Some(before)) => doc.char_index(before, doc.line_len(before)),
+            (CaretStop::Start, Some(before)) => doc.char_index(before, 0),
+            (CaretStop::None, _) => 0,
+        };
+        if offset == min {
+            return from;
+        }
+        let text_line = (0..from.line).rev().find(|line| !doc.line(*line).trim().is_empty()).unwrap_or(0);
+        self.position_of(self.word_moves(text_line..from.line + 1, cx).previous(offset, min, word))
     }
 
     /// Where a deletion to the word's end goes (`getRangeToWordEnd`): to any stop, and the line's ends.
@@ -2594,7 +2623,7 @@ impl Editor {
         let end = self.document.char_index(from.line, self.document.line_len(from.line));
         let next = || self.document.char_index(from.line + 1, 0);
         let max = if offset < end || from.line + 1 >= self.document.line_count() { end } else { next() };
-        self.word_moves(from.line, cx).next_quoted(offset, max, CaretStop::Both)
+        self.word_moves(from.line..from.line + 1, cx).next_quoted(offset, max, CaretStop::Both)
     }
 
     /// Where a deletion to the word's start goes (`getRangeToWordStart`).
@@ -2602,7 +2631,7 @@ impl Editor {
         let offset = self.char_index(from);
         let before = || from.line.checked_sub(1).map_or(0, |line| self.document.char_index(line, self.document.line_len(line)));
         let min = if from.column > 0 { self.document.char_index(from.line, 0) } else { before() };
-        self.word_moves(from.line, cx).previous_quoted(offset, min, CaretStop::Start)
+        self.word_moves(from.line..from.line + 1, cx).previous_quoted(offset, min, CaretStop::Start)
     }
 
     fn char_index(&self, position: Position) -> usize {

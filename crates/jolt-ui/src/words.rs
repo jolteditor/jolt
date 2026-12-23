@@ -32,9 +32,52 @@ pub fn char_class(ch: char) -> CharClass {
 /// Where word moves stop: at the starts of words, their ends or both (`CaretStop`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaretStop {
+    None,
     Start,
     End,
     Both,
+}
+
+/// `CaretStopBoundary`: where moves in each direction stop at words, or at lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretStopBoundary {
+    None,
+    /// The end that is reached last.
+    Current,
+    /// The end that is reached first.
+    Neighbor,
+    Start,
+    End,
+    Both,
+}
+
+impl CaretStopBoundary {
+    pub const ALL: [(Self, &'static str); 6] = [
+        (Self::None, "none"),
+        (Self::Current, "current"),
+        (Self::Neighbor, "neighbor"),
+        (Self::Start, "start"),
+        (Self::End, "end"),
+        (Self::Both, "both"),
+    ];
+
+    pub fn backward(self) -> CaretStop {
+        match self {
+            Self::None => CaretStop::None,
+            Self::Current | Self::Start => CaretStop::Start,
+            Self::Neighbor | Self::End => CaretStop::End,
+            Self::Both => CaretStop::Both,
+        }
+    }
+
+    pub fn forward(self) -> CaretStop {
+        match self {
+            Self::None => CaretStop::None,
+            Self::Current | Self::End => CaretStop::End,
+            Self::Neighbor | Self::Start => CaretStop::Start,
+            Self::Both => CaretStop::Both,
+        }
+    }
 }
 
 /// Which characters are tokens, where words end too.
@@ -141,6 +184,7 @@ impl<F: Fn(usize) -> Option<char>> WordMoves<F> {
     fn stops(&self, offset: usize, stop: CaretStop) -> bool {
         let (start, end) = (self.is_word_bound(offset, true), self.is_word_bound(offset, false));
         match stop {
+            CaretStop::None => false,
             CaretStop::Both => start || end || self.is_lexeme_bound(offset),
             CaretStop::Start => start || !end && self.is_lexeme_bound(offset),
             CaretStop::End => end || !start && self.is_lexeme_bound(offset),

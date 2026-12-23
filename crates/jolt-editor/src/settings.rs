@@ -7,6 +7,7 @@
 
 use gpui::{App, Global};
 use jolt_ui::name_matcher::MatchingMode;
+use jolt_ui::words::CaretStopBoundary;
 
 /// `EditorSettingsExternalizable.BLINKING_RANGE`.
 pub const BLINK_PERIOD_RANGE: (u64, u64) = (100, 2000);
@@ -223,6 +224,9 @@ pub struct GeneralSettings {
     pub wheel_zooms_all: bool,
     /// The mouse drags the selected text (`IS_DND_ENABLED`).
     pub drag_text: bool,
+    /// Where word moves stop at words and at lines (`CARET_STOP_OPTIONS`).
+    pub word_stops: CaretStopBoundary,
+    pub line_stops: CaretStopBoundary,
     /// `ADDITIONAL_PAGE_AT_BOTTOM`.
     pub page_at_bottom: bool,
 }
@@ -240,6 +244,9 @@ impl Default for GeneralSettings {
             wheel_zooms: false,
             wheel_zooms_all: false,
             drag_text: true,
+            // `CaretStopOptionsTransposed.DEFAULT`.
+            word_stops: CaretStopBoundary::Current,
+            line_stops: CaretStopBoundary::Neighbor,
             page_at_bottom: false,
         }
     }

@@ -533,6 +533,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Dragging the selected text moves it, or copies it with ⌘ (Ctrl elsewhere): within an editor, to another one of the
     window, and between the halves of a split. An outline follows the pointer and the caret shows the place; Escape cancels.
     Can be turned off.
+  - Moves by words stop where Settings > Editor > General > Caret Movement has it: at words' starts, ends or both, and at
+    line breaks or not.
   - Cut to Line End (⌃K) and the other kill ring actions; cuts in a row join in the clipboard.
   - Delete to Line Start and End, Transpose, Start New Line Before, Hungry Backspace, paragraph moves, Select
     Line, Swap Selection Boundaries, Convert Indents, Fill Paragraph, Unique Lines, Duplicate Entire Lines.
@@ -544,6 +546,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   replacing a selection by whole lines). Undo gives the text back in all of them.
 - **Checked:** dropping against the reference, 112 drops and their undo: the same but for the caret after a drop on the
   dragged text itself. The press, outline, Escape and splits only in Jolt, as its drags can't be driven.
+- **Checked:** moves by words against the reference in Java: all 30 choices of stops, 1976 moves, none differ.
 - **Checked:** the text actions against the reference: 38 places in Java each, Fill Paragraph in plain text.
 - **Checked:** the scrolling actions against the reference: 25 in a row, with the same scroll and caret after each.
 - **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
@@ -877,8 +880,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
-  - Editor > General: placing the caret past a line's end or in tabs, where word
-    moves stop, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
+  - Editor > General: placing the caret past a line's end or in tabs, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
     A number field with something else in it doesn't show an error, here and in Code Editing.
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
