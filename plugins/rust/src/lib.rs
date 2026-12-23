@@ -71,6 +71,8 @@ impl Guest for Rust {
             // `cargo check` and `cargo clippy`.
             saved_text_sources: vec!["rustc".into(), "clippy".into()],
             check_progress: Some("rust-analyzer/flycheck/".into()),
+            // The `;` after `let a = 1`, and the indent of a line that starts with `.`.
+            formats_on_typing: true,
         }]
     }
 

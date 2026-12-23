@@ -75,6 +75,8 @@ pub struct ServerConfig {
     pub saved_text_sources: Vec<String>,
     /// What the token of the progress of such a check starts with, if the server reports it.
     pub check_progress: Option<String>,
+    /// See `Client::formats_after`.
+    pub formats_on_typing: bool,
 }
 
 /// `TextRangeAndMarkupContent`: what a server says about a part of a file.
@@ -979,6 +981,7 @@ fn client_capabilities() -> ClientCapabilities {
             folding_range: Some(crate::folding_ranges::capabilities()),
             formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
+            on_type_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             rename: Some(RenameClientCapabilities {
                 dynamic_registration: Some(false),
                 prepare_support: Some(true),
@@ -1052,6 +1055,7 @@ mod tests {
             documentation_has_path: false,
             saved_text_sources: vec!["rustc".into()],
             check_progress: Some("check/".into()),
+            formats_on_typing: true,
         };
         let connection =
             Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
@@ -1360,6 +1364,7 @@ mod tests {
             documentation_has_path: false,
             saved_text_sources: Vec::new(),
             check_progress: None,
+            formats_on_typing: false,
         };
         let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
         assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));

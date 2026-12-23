@@ -712,6 +712,7 @@ impl LanguageServers {
             documentation_has_path: server.server.documentation_has_path,
             saved_text_sources: server.server.saved_text_sources.clone(),
             check_progress: server.server.check_progress.clone(),
+            formats_on_typing: server.server.formats_on_typing,
         };
         self.terminated.retain(|(_, terminated, _)| terminated.key() != server.key());
         self.last_run += 1;

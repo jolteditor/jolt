@@ -28,6 +28,10 @@ pub trait RefactoringProvider {
     /// Does an action of [`REFACTORINGS`]. To rename, it calls [`Editor::start_renaming`].
     fn refactor(&self, action: &'static str, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
 
+    /// Puts right what surrounds a character that was just typed before the caret, or Enter (`performOnTypeFormatting`),
+    /// if that is still wanted by then ([`Editor::can_format_typed`]).
+    fn format_typed(&self, character: char, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
+
     /// Gives the thing at `offset`, which is called `name`, a new name.
     fn rename(&self, offset: usize, name: String, new_name: String, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
 }
@@ -83,6 +87,23 @@ impl Editor {
         if let Some(provider) = self.refactoring.clone() {
             let editor = cx.entity();
             window.defer(cx, move |window, cx| provider.refactor(action, editor, window, cx));
+        }
+    }
+
+    /// Not with several carets, a selection, suggestions or places to fill in (`shouldPerformOnTypeFormatting`).
+    pub fn can_format_typed(&self) -> bool {
+        !self.viewer
+            && !self.one_line
+            && self.secondary.is_empty()
+            && self.selection().is_none()
+            && !self.fills_in()
+            && self.completion_state().is_none()
+    }
+
+    pub(super) fn format_typed(&self, character: char, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(provider) = self.refactoring.clone() {
+            let editor = cx.entity();
+            window.defer(cx, move |window, cx| provider.format_typed(character, editor, window, cx));
         }
     }
 

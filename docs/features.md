@@ -1617,7 +1617,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 #### Rename, Reformat Code and Optimize Imports
 
 `refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
-`LspRenameHandler`, `InplaceRefactoring`, `TemplateState` and `LspFormattingService`.
+`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspFormattingService` and `LspOnTypeFormatting`.
 
 - **Works:**
   - Rename (⇧F6, the Refactor menu and the editor's menu): the new name is typed over the old one, in a box.
@@ -1627,6 +1627,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - An edit elsewhere ends it and leaves what was typed, as one step to undo.
   - What the server says against a name or place shows in a hint above the caret.
   - Reformat Code (⌥⌘L, the Code menu): the whole file, with the file's own indent size, as one step to undo.
+  - Formatting while typing (`LspOnTypeFormatting.kt`), where a language's plugin asks for it. For Rust: `=` in
+    `let a = 1` adds the missing `;`, and a line that starts with `.` is indented. Undo takes back only that.
   - Optimize Imports (⌃⌥O, the Code menu), where the server organizes imports (gopls does): unused ones go,
     missing ones come, the rest is sorted. A hint says whether anything changed.
   - They are disabled where no server can do them, and with several carets. A slow answer shows as a process
@@ -1977,7 +1979,7 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for call and type hierarchies, and formatting while typing.
+  - Asking a server for call and type hierarchies.
   - Downloading a server: Download opens its page in the browser.
   - Settings for servers, servers of one's own. Without them a server's row in the widget's popup does
     nothing, and has no settings button.

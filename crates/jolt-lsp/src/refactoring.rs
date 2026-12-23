@@ -1,9 +1,11 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/features/formatter/LspFormattingService.kt
+// - platform/lsp-impl/src/impl/features/formatter/LspOnTypeFormatting.kt
 // - platform/lsp-impl/src/impl/features/rename/LspRenameHandler.kt
 
-//! Reformatting a file (`textDocument/formatting`) and renaming what is at a place
+//! Reformatting a file (`textDocument/formatting`), also around what is typed
+//! (`textDocument/onTypeFormatting`), and renaming what is at a place
 //! (`textDocument/prepareRename` and `textDocument/rename`).
 
 use std::ops::Range;
@@ -28,6 +30,11 @@ impl request::Request for Rename {
 
 fn is_offered<T>(provider: &Option<OneOf<bool, T>>) -> bool {
     !matches!(provider, None | Some(OneOf::Left(false)))
+}
+
+fn file_edits(edits: Option<Vec<TextEdit>>) -> Vec<FileEdit> {
+    let edit = |edit: TextEdit| FileEdit { range: edit.range, new_text: edit.new_text, is_snippet: false };
+    edits.unwrap_or_default().into_iter().map(edit).collect()
 }
 
 /// What a server says an answer failed for, in words for the user (`ResponseError.message`).
@@ -81,9 +88,34 @@ impl Client {
                 (_, Some(asked)) => asked.await?,
                 _ => None,
             };
-            let edit = |edit: TextEdit| FileEdit { range: edit.range, new_text: edit.new_text, is_snippet: false };
-            Ok(edits.unwrap_or_default().into_iter().map(edit).collect())
+            Ok(file_edits(edits))
         })
+    }
+
+    /// Whether the server has something to put right after `character` is typed (`isClientApplicable`), and is asked to.
+    pub fn formats_after(&self, character: char) -> bool {
+        let triggers = self.capabilities().document_on_type_formatting_provider.filter(|_| self.config().formats_on_typing);
+        triggers.is_some_and(|triggers| {
+            let more = triggers.more_trigger_character.unwrap_or_default();
+            std::iter::once(triggers.first_trigger_character).chain(more).any(|trigger| trigger.chars().eq([character]))
+        })
+    }
+
+    /// Asks what to change after `character` was typed before `offset` of an open file, with indents as in [`Self::format`].
+    pub fn format_after(
+        &self,
+        path: &Path,
+        offset: usize,
+        character: char,
+        (indent, tabs): (usize, bool),
+    ) -> Option<impl Future<Output = Result<Vec<FileEdit>, Failure>> + Send + use<>> {
+        let text = self.text(path)?;
+        let asked = self.request::<request::OnTypeFormatting>(DocumentOnTypeFormattingParams {
+            text_document_position: self.place(path, &text, offset)?,
+            ch: character.to_string(),
+            options: FormattingOptions { tab_size: indent as u32, insert_spaces: !tabs, ..FormattingOptions::default() },
+        });
+        Some(async move { Ok(file_edits(asked.await?)) })
     }
 
     /// Whether the server renames things.

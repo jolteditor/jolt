@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/features/formatter/LspFormattingService.kt
 // - platform/lsp-impl/src/impl/features/formatter/LspImportOptimizer.kt
+// - platform/lsp-impl/src/impl/features/formatter/LspOnTypeFormatting.kt
 // - platform/lsp-impl/src/impl/features/rename/LspRenameHandler.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/actions/OptimizeImportsAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/actions/ReformatCodeAction.java
@@ -178,6 +179,38 @@ impl RefactoringProvider for Refactorer {
             "OptimizeImports" => self.optimize_imports(editor, window, cx),
             _ => self.reformat(editor, window, cx),
         }
+    }
+
+    fn format_typed(&self, character: char, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let Some((run, client)) = self.client(|client| client.formats_after(character), cx) else { return };
+        let before = editor.read(cx).document().clone();
+        let (servers, path, offset) = (self.servers.clone(), self.path.clone(), editor.read(cx).caret_offset());
+        // The server gets the text with the character only after this.
+        window
+            .spawn(cx, async move |cx| {
+                let asked = client.format_after(&path, offset, character, before.indent_style());
+                let version = client.version(&path);
+                let Some(asked) = asked else { return };
+                let edits = match asked.await {
+                    Ok(edits) if !edits.is_empty() => edits,
+                    Ok(_) => return,
+                    Err(error) => return log::debug!("{client}: formatting while typing failed: {error}"),
+                };
+                cx.update(|window, cx| {
+                    if !editor.read(cx).can_format_typed() || !editor.read(cx).document().same_text(&before) {
+                        return;
+                    }
+                    let completes = editor.read(cx).awaits_suggestions();
+                    // LspBundle `command.name.lsp.on.type.formatting`.
+                    let changes = vec![FileChange::Edit { path, version, edits }];
+                    apply(&servers, run, "On-Type Formatting", false, Ok(changes), &editor, window, cx);
+                    if completes {
+                        editor.update(cx, |editor, cx| editor.suggest_again(window, cx));
+                    }
+                })
+                .ok();
+            })
+            .detach();
     }
 
     fn rename(&self, offset: usize, name: String, new_name: String, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {

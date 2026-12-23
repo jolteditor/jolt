@@ -805,6 +805,7 @@ impl Editor {
             self.close_completion(cx);
             return self.replace_typed(None, text, cx);
         };
+        let formats = self.can_format_typed();
         let shown = self.completion.session.as_ref();
         let typed = match shown {
             Some(session) if session.lookup.is_some() => self.typed_in_completion(session, character, cx),
@@ -822,6 +823,9 @@ impl Editor {
             Typed::Hide => self.close_completion(cx),
         }
         self.replace_typed(None, text, cx);
+        if formats {
+            self.format_typed(character, window, cx);
+        }
         self.show_parameters_automatically(window, cx);
         // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
         if self.viewer || self.one_line || self.renaming.is_some() {
@@ -838,6 +842,16 @@ impl Editor {
         if asks && CompletionSettings::get(cx).auto_popup {
             self.complete(false, window, cx);
         }
+    }
+
+    /// Whether suggestions were asked for while typing and don't show yet.
+    pub fn awaits_suggestions(&self) -> bool {
+        self.completion.session.as_ref().is_some_and(|session| !session.explicit && session.lookup.is_none())
+    }
+
+    /// Asks for suggestions again, where the caret is after the text has changed.
+    pub fn suggest_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete(false, window, cx);
     }
 
     /// Inserts the selected item (`finishLookup`); with `replace` the rest of the identifier goes.

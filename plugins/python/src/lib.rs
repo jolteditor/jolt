@@ -52,6 +52,7 @@ impl Guest for Python {
             documentation_has_path: false,
             saved_text_sources: Vec::new(),
             check_progress: None,
+            formats_on_typing: false,
         };
         SERVERS.map(server).to_vec()
     }

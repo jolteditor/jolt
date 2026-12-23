@@ -32,6 +32,7 @@ fn errors_come_and_go() {
         documentation_has_path: true,
         saved_text_sources: vec!["rustc".into()],
         check_progress: Some("rust-analyzer/flycheck/".into()),
+        formats_on_typing: true,
     };
     let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
     let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {
@@ -78,6 +79,16 @@ fn errors_come_and_go() {
     println!("{formatted:?}");
     assert!(!formatted.is_empty());
     assert!(client.format(&path, Some(0..5), (4, false)).is_none());
+
+    // `count: u32 = name` without its `;`, as if the `=` was typed last.
+    let semicolon = range.end;
+    client.change(&path, semicolon..semicolon + 1, "");
+    assert!(client.formats_after('=') && !client.formats_after('a'));
+    let equals = range.start - 1;
+    let typed = futures::executor::block_on(client.format_after(&path, equals, '=', (4, false)).unwrap()).unwrap();
+    println!("{typed:?}");
+    assert_eq!(typed.iter().map(|edit| edit.new_text.as_str()).collect::<Vec<_>>(), [";"]);
+    client.change(&path, semicolon..semicolon, ";");
 
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");

@@ -3075,7 +3075,11 @@ impl Editor {
         if self.embedded.is_none() && self.move_each_caret(base, action, window, cx) {
             return;
         }
+        let formats = base == "EditorEnter" && !self.for_each_caret && self.can_format_typed();
         if id == base && !self.for_each_caret && self.smart_action(base, cx) {
+            if formats {
+                self.format_typed('\n', window, cx);
+            }
             return;
         }
         // `calcVisualLineIncrement`: the line a page's height away.

@@ -64,6 +64,8 @@ world language-plugin {
     saved-text-sources: list<string>,
     // What the token of the progress of such a check starts with, if the server reports it.
     check-progress: option<string>,
+    // Whether to ask it to put right what surrounds a character just typed, if it offers to.
+    formats-on-typing: bool,
   }
 
   // Where a language server comes from. Jolt asks the user before it installs or downloads one.
