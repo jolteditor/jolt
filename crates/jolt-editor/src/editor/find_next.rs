@@ -5,6 +5,8 @@
 // - platform/lang-impl/src/com/intellij/ide/actions/SearchAgainAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/SearchBackAction.java
 
+use std::ops::Range;
+
 use super::*;
 
 /// What Find Next and Find Previous search for, in any editor.
@@ -47,7 +49,12 @@ pub(super) struct Ended {
 impl Editor {
     /// `SearchAgainAction` and `SearchBackAction`.
     pub(super) fn find_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match cx.default_global::<FindNext>().clone() {
+        let find = cx.default_global::<FindNext>().clone();
+        let has_matches = self.search_position().is_some_and(|(_, count)| count > 0);
+        if !matches!(find, FindNext::Occurrence(_)) && !has_matches && self.find_next_kept(forward, cx) {
+            return;
+        }
+        match find {
             // `findNextUsageInEditor`: the find bar's matches.
             FindNext::Nothing | FindNext::Search(_) if self.search.is_some() => self.search_step(forward, cx),
             FindNext::Nothing => self.open_search(false, window, cx),
@@ -70,13 +77,7 @@ impl Editor {
     pub(super) fn find_word_at_caret(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (mut start, mut end) = self.selected_chars();
         if start == end {
-            // `Character.isJavaIdentifierPart`.
-            let part = |index: &usize| {
-                let position = self.position_of(*index);
-                self.document.char_at(position.line, position.column).is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
-            };
-            start = (0..start).rev().take_while(part).last().unwrap_or(start);
-            end = (end..self.document.len_chars()).take_while(part).last().map_or(end, |last| last + 1);
+            Range { start, end } = self.identifier_around(start);
         }
         if start == end {
             return;
@@ -90,6 +91,18 @@ impl Editor {
         let model = FindModel { query, options: SearchOptions { case_sensitive: true, ..Default::default() }, forward };
         cx.set_global(FindNext::Search(model.clone()));
         self.search_from(&model, forward, self.caret_offset(), cx);
+    }
+
+    /// The word at `offset`, or ending there.
+    pub(super) fn identifier_around(&self, offset: usize) -> Range<usize> {
+        // `Character.isJavaIdentifierPart`.
+        let part = |index: &usize| {
+            let position = self.position_of(*index);
+            self.document.char_at(position.line, position.column).is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        };
+        let start = (0..offset).rev().take_while(part).last().unwrap_or(offset);
+        let end = (offset..self.document.len_chars()).take_while(part).last().map_or(offset, |last| last + 1);
+        start..end
     }
 
     /// `doSearch`: selects the first match after the character `from`, or the last before it.

@@ -629,6 +629,13 @@ impl SearchBar {
         self.search.update(cx, |field, cx| field.set_text(text, cx));
     }
 
+    /// Looks for `text` too, as a regular expression or not (`HighlightUsagesHandler.doRangeHighlighting`).
+    pub(crate) fn set_query(&mut self, text: &str, regex: bool, cx: &mut Context<Self>) {
+        self.options.regex = regex;
+        self.set_text(text, cx);
+        cx.notify();
+    }
+
     pub(crate) fn remember(&self, cx: &mut App) {
         FindHistory::remember(self.project, 0, self.search.read(cx).text().to_owned(), cx);
         if self.replace_mode {

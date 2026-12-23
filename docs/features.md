@@ -674,15 +674,21 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The other places with the selected text, whatever their case, if there are at most 50. The option for it on the
     Editor Appearance page works.
   - Highlights that touch, from one line to the next, join into one shape. So do find matches.
+  - Next and Previous Highlighted Usage (⌃⌥↓, ⌃⌥↑) go through them, and round the file's ends.
+  - Highlight Usages in File (⇧⌘F7) keeps them highlighted while the caret moves on, for several things at once. Again on
+    one of them takes its highlights away, Escape all. Find Next and Previous then go through them; at the last a hint says so.
+  - Highlight Usages with text selected, or on a word in a file without a server, opens the find bar for it. If the bar
+    is open already, it looks for both.
 - **Missing:**
   - The places a function returns from at `return`, and the loop's ends at `break`, unless the server names them
     (rust-analyzer does).
   - Selected text is looked for with plain options, not those of the last search in a file.
-  - Going to the next and previous highlighted usage.
+  - Highlight Usages on a `throws`, `return` or `import` for what it stands for, as in Java.
 - **Checked:** against the reference, in Java, light and dark: the backgrounds and stripe marks are the same but for
   one edge a device pixel off (the text starts at another part of a pixel); the tooltip's place and size. In Jolt with
   rust-analyzer: moving, typing, selecting.
-- **Not checked:** folded and wrapped lines, split editors.
+  Highlight Usages: the colors, marks, hint and steps, in Java, light; in Jolt also with rust-analyzer.
+- **Not checked:** folded and wrapped lines, split editors, Highlight Usages in dark themes.
 
 #### Comments
 
@@ -777,8 +783,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Non-Project Files Protection before editing a file outside the project; the Replace buttons' mnemonics.
   - Undoing a Replace All forgets the exclusions between its matches.
-  - Find Next after a search in the selection searches the whole text, and never goes through the
-    places Highlight Usages marked (not ported).
+  - Find Next after a search in the selection searches the whole text.
 - **Differs:** regular expressions use Rust's `regex` (lookaround and backreferences differ).
 
 #### Folding
@@ -1167,7 +1172,6 @@ What the language servers tell about a declaration, in a row of its own above it
   - The declaration isn't among the usages, as for Java.
 - **Missing:**
   - The options dialog (⌥⇧⌘F7, the Settings button, the balloon's link).
-  - Highlight Usages in File.
   - The hint for a word that isn't a name (a keyword): it says there are no usages.
   - Kinds of usages (calls, reads, writes, imports): all are "Unclassified" but those in comments and
     strings. The filters for read and write access have no effect.

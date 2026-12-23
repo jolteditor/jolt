@@ -131,6 +131,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorResetFontSizeGlobal" => {}
         "FillParagraph" => item.enabled = editor.can_fill,
         "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" | "ShowErrorDescription" => {}
+        "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
         "CommentByBlockComment" => item.enabled = editor.comments.1,
         "Back" => item.enabled = editor.back,

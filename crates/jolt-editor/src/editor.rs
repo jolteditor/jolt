@@ -143,6 +143,9 @@ pub const ACTIONS: &[&str] = &[
     "PasteMultiple",
     "GotoLine",
     "GotoNextError",
+    "GotoNextElementUnderCaretUsage",
+    "GotoPrevElementUnderCaretUsage",
+    "HighlightUsagesInFile",
     "GotoPreviousError",
     "ShowErrorDescription",
     "Back",
@@ -1900,9 +1903,24 @@ impl Editor {
         self.search_selected = None;
         let (text, in_selection) = self.configure_search(replace, settings.options.regex, settings.text);
         self.set_search_in_selection(in_selection);
+        self.add_search_bar(replace, text, settings.options, window, cx);
+        if let Some(bar) = self.search_bar.clone() {
+            bar.update(cx, |bar, cx| bar.focus_search(window, cx));
+        }
+    }
+
+    /// Opens the find bar to look for `text`, the focus staying in the editor (`EditorSearchSession.start`).
+    fn open_search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let options = cx.try_global::<FindSettings>().cloned().unwrap_or_default().options;
+        self.search_selected = None;
+        self.set_search_in_selection(false);
+        self.add_search_bar(false, text.to_owned(), SearchOptions { regex: false, ..options }, window, cx);
+    }
+
+    fn add_search_bar(&mut self, replace: bool, text: String, options: SearchOptions, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.weak_entity();
         let project = window.window_handle().window_id();
-        let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, settings.options, project, cx));
+        let bar = cx.new(|cx| SearchBar::new(editor, replace, &text, options, project, cx));
         self._search_bar_events = Some(cx.subscribe_in(&bar, window, |this, _, event: &SearchBarEvent, window, cx| match event {
             SearchBarEvent::Close => this.close_search(window, cx),
             SearchBarEvent::FindAll(text, options) => cx.emit(EditorEvent::FindAll(text.clone(), *options)),
@@ -1910,10 +1928,9 @@ impl Editor {
         let above = self.header_above;
         bar.update(cx, |bar, cx| bar.set_header_above(above, cx));
         let height = bar.read(cx).shown_height();
-        bar.update(cx, |bar, cx| bar.focus_search(window, cx));
         // The first search leaves the selection alone (`initLivePreview`).
-        let error = self.set_search(&text, settings.options, false, cx).err();
-        cx.set_global(find_next::FindNext::Search(find_next::FindModel::new(text.clone(), settings.options)));
+        let error = self.set_search(&text, options, false, cx).err();
+        cx.set_global(find_next::FindNext::Search(find_next::FindModel::new(text.clone(), options)));
         bar.update(cx, |bar, cx| {
             bar.set_error(error);
             bar.replace_text_changed(cx);
@@ -3479,6 +3496,14 @@ impl Editor {
                 self.goto_diagnostic(base == "GotoNextError", window, cx);
                 return;
             }
+            "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" if !self.one_line => {
+                self.go_to_usage(base == "GotoNextElementUnderCaretUsage", cx);
+                return;
+            }
+            "HighlightUsagesInFile" if !self.one_line => {
+                self.highlight_usages(window, cx);
+                return;
+            }
             "ShowErrorDescription" if !self.one_line => {
                 self.show_error_description(window, cx);
                 return;
@@ -3490,8 +3515,10 @@ impl Editor {
             // `EscapeHandler`: Escape closes the find bar before it clears the selection.
             "EditorEscape" if self.search_bar.is_some() => {
                 self.close_search(window, cx);
+                self.hide_kept(cx);
                 return;
             }
+            "EditorEscape" if self.hide_kept(cx) => return,
             "EditorStartNewLine" => {
                 // A new line after the caret's line, keeping its indentation.
                 let indent: String = self.document.line(line).chars().take_while(|c| *c == ' ' || *c == '\t').collect();

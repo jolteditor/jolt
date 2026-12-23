@@ -3,8 +3,15 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/highlighting/BackgroundHighlighter.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/IdentifierHighlighterUpdater.kt
 // - platform/lsp-impl/src/impl/features/highlighting/LspDocumentHighlightCache.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/actions/GotoElementUnderCaretUsageBase.java
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/HighlightUsagesHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/HighlightUsagesHandlerBase.java
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/HighlightManagerImpl.java
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/EscapeHandler.java
+// - platform/lang-impl/src/com/intellij/find/impl/FindManagerImpl.java (highlightNextHighlighter)
 
-//! The usages of what the caret is at, and the other occurrences of the selected text, highlighted as the caret moves.
+//! The usages of what the caret is at, and the other occurrences of the selected text, highlighted as the caret moves, and
+//! those that Highlight Usages in File keeps highlighted.
 
 use std::ops::Range;
 
@@ -49,11 +56,19 @@ pub(super) struct Occurrences {
     selected: String,
     same: Vec<Range<usize>>,
     request: Option<gpui::Task<()>>,
+    /// What Highlight Usages in File highlighted, until Escape (`HighlightManagerImpl.getHighlighters`).
+    kept: Vec<Occurrence>,
+    /// Find Next and Previous found no more of `kept`: the next goes on from the other end (`HIGHLIGHTER_WAS_NOT_FOUND_KEY`).
+    no_more: bool,
 }
 
 impl Occurrences {
     fn all(&self) -> impl Iterator<Item = (&Range<usize>, bool)> {
         self.used.iter().map(|(range, written)| (range, *written)).chain(self.same.iter().map(|range| (range, false)))
+    }
+
+    fn kept(&self) -> impl Iterator<Item = (&Range<usize>, bool)> {
+        self.kept.iter().map(|(range, written)| (range, *written))
     }
 
     /// The highlighters follow the text.
@@ -64,6 +79,7 @@ impl Occurrences {
         };
         self.used.retain_mut(|(range, _)| moved(range));
         self.same.retain_mut(moved);
+        self.kept.retain_mut(|(range, _)| moved(range));
     }
 }
 
@@ -71,7 +87,7 @@ fn attributes_key(written: bool) -> &'static str {
     if written { "WRITE_IDENTIFIER_UNDER_CARET_ATTRIBUTES" } else { "IDENTIFIER_UNDER_CARET_ATTRIBUTES" }
 }
 
-/// `InplaceRefactoring.variableHighlights`.
+/// `InplaceRefactoring.variableHighlights`, and what `HighlightUsagesHandlerBase.performHighlighting` takes.
 fn renamed_key(typed_in: bool) -> &'static str {
     if typed_in { "WRITE_SEARCH_RESULT_ATTRIBUTES" } else { "SEARCH_RESULT_ATTRIBUTES" }
 }
@@ -195,6 +211,143 @@ impl Editor {
         }));
     }
 
+    /// `GotoElementUnderCaretUsageBase`: to the next or previous usage of what the caret is at, and round the text's end.
+    pub(super) fn go_to_usage(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let usages = self.occurrences.used.iter().map(|(range, _)| range);
+        let Some(start) = next_usage(usages, self.caret_offset(), forward) else { return };
+        self.anchor = None;
+        self.layout.reveal(start);
+        self.layout.reveal(start + 1);
+        self.move_caret(self.position_of(start), cx);
+    }
+
+    /// `HighlightUsagesHandler.invoke`: the usages in the file of what the caret is at stay highlighted; done again at one
+    /// of them, no longer. The selected text, or a word nobody knows the usages of, is looked for with the find bar.
+    pub(super) fn highlight_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+            return self.find_too(&text, window, cx);
+        }
+        let caret = self.caret_offset();
+        let provider = self.occurrences.provider.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // What is asked hears of the text's last change first.
+            let Ok((text, asked)) =
+                this.update(cx, |this, cx| (this.document.rope().clone(), provider.and_then(|provider| provider.occurrences(caret, cx))))
+            else {
+                return;
+            };
+            let Some(asked) = asked else {
+                this.update_in(cx, |this, window, cx| this.highlight_word(window, cx)).ok();
+                return;
+            };
+            let found = asked.await;
+            this.update(cx, |this, cx| {
+                if text.is_instance(this.document.rope()) {
+                    this.keep_highlighted(found, caret, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `performHighlighting`.
+    fn keep_highlighted(&mut self, found: Vec<Occurrence>, caret: usize, cx: &mut Context<Self>) {
+        let kept = &mut self.occurrences.kept;
+        // `isClearHighlights`.
+        if kept.iter().any(|(range, _)| (range.start..=range.end).contains(&caret)) {
+            kept.retain(|usage| !found.contains(usage));
+        } else {
+            kept.extend(found);
+        }
+        self.set_occurrences(|_| 1, cx);
+    }
+
+    /// `handleNoUsageTargets`.
+    fn highlight_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let word = self.identifier_around(self.caret_offset());
+        if !word.is_empty() {
+            self.find_too(&self.document.text(word.start, word.end), window, cx);
+        }
+    }
+
+    /// `doRangeHighlighting`: the find bar looks for `text`, along with what it has found already.
+    fn find_too(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.search_bar.clone().filter(|_| self.search_position().is_some_and(|(_, count)| count > 0)) {
+            return bar.update(cx, |bar, cx| {
+                let (old, options) = bar.query(cx);
+                let old = if options.regex { old } else { crate::search::escape_to_regexp(&old) };
+                bar.set_query(&format!("{old}|{}", crate::search::escape_to_regexp(text)), true, cx);
+            });
+        }
+        match self.search_bar.clone() {
+            Some(bar) => bar.update(cx, |bar, cx| bar.set_query(text, false, cx)),
+            None => self.open_search_for(text, window, cx),
+        }
+    }
+
+    /// `HighlightManagerImpl.hideHighlights`, by Escape: whether there were any.
+    pub(super) fn hide_kept(&mut self, cx: &mut Context<Self>) -> bool {
+        let hides = self.secondary.is_empty() && !self.occurrences.kept.is_empty();
+        if hides {
+            self.occurrences.no_more = false;
+            self.set_occurrences(|found| std::mem::take(&mut found.kept).len(), cx);
+        }
+        hides
+    }
+
+    /// `highlightNextHighlighter`: Find Next and Previous go to what Highlight Usages in File highlighted. False if there
+    /// is nothing.
+    pub(super) fn find_next_kept(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        if self.occurrences.kept.is_empty() {
+            return false;
+        }
+        self.secondary.clear();
+        let kept = &self.occurrences.kept;
+        let find = |offset: usize, again: bool| {
+            let ranges = kept.iter().map(|(range, _)| range);
+            if forward {
+                ranges.filter(|range| range.start > offset || again && range.start == offset).min_by_key(|range| range.start)
+            } else {
+                ranges.filter(|range| range.end < offset || again && range.end == offset).max_by_key(|range| range.end)
+            }
+            .cloned()
+        };
+        let (mut found, mut again) = (find(self.caret_offset(), false), false);
+        if found.is_none() && self.occurrences.no_more {
+            (found, again) = (find(if forward { 0 } else { self.document.len_chars() }, true), true);
+        }
+        let Some(range) = found else {
+            self.occurrences.no_more = true;
+            self.show_no_more(forward, cx);
+            return true;
+        };
+        self.occurrences.no_more = false;
+        self.hint = None;
+        for offset in [range.start, range.end, range.start + 1] {
+            self.layout.reveal(offset);
+        }
+        self.anchor = Some(self.position_of(range.end));
+        self.caret = self.position_of(range.start);
+        self.preferred_column = None;
+        self.scroll_toward(self.caret, forward != again, cx);
+        self.restart_blink(cx);
+        cx.notify();
+        true
+    }
+
+    fn show_no_more(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let message =
+            |key: &str, args: &[&str]| jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, args, cx).unwrap_or_default();
+        let text = message("find.highlight.no.more.highlights.found", &[]);
+        let (side, action) = if forward { ("top", "FindNext") } else { ("bottom", "FindPrevious") };
+        let text = match jolt_ui::popup_menu::ActionShortcuts::text(action, cx) {
+            Some(shortcut) => message(&format!("find.search.again.from.{side}.hotkey.message"), &[&text, &shortcut]),
+            None => message(&format!("find.search.again.from.{side}.action.message"), &[&text]),
+        };
+        self.show_hint(EditorHint::new(text, HintPosition::Below), self.caret_offset(), cx);
+    }
+
     /// Changes the occurrences by `change`, which tells how many changed.
     fn set_occurrences(&mut self, change: impl FnOnce(&mut Occurrences) -> usize, cx: &mut Context<Self>) {
         if change(&mut self.occurrences) > 0 {
@@ -213,7 +366,7 @@ impl Editor {
                 attributes: theme.scheme_attributes(attributes_key(written))?.clone(),
             })
         };
-        let renamed = self.renamed_places().filter_map(|(range, typed_in)| {
+        let renamed = self.renamed_places().chain(self.occurrences.kept()).filter_map(|(range, typed_in)| {
             Some(diagnostics::PaintedDiagnostic {
                 span: span((self.position_of(range.start), self.position_of(range.end))),
                 after_end_of_line: false,
@@ -253,7 +406,7 @@ impl Editor {
         };
         let shown = self.occurrences.all().filter(|_| self.renaming.is_none());
         let mut marks: Vec<_> = shown.enumerate().filter_map(mark).collect();
-        marks.extend(self.renamed_places().filter_map(|(range, typed_in)| {
+        marks.extend(self.renamed_places().chain(self.occurrences.kept()).filter_map(|(range, typed_in)| {
             let color = cx.theme().scheme_attributes(renamed_key(typed_in))?.error_stripe?;
             Some((range.clone(), hsla(color), OCCURRENCE_LAYER, Some(self.line_tooltip(range.start))))
         }));
@@ -264,11 +417,32 @@ impl Editor {
     pub fn highlighted_occurrences(&self) -> Vec<Occurrence> {
         self.occurrences.all().map(|(range, written)| (range.clone(), written)).collect()
     }
+
+    /// What Highlight Usages in File highlighted, for the debug port.
+    pub fn kept_occurrences(&self) -> &[Occurrence] {
+        &self.occurrences.kept
+    }
+}
+
+/// Where the usage after or before the caret starts, else the first or last one's.
+fn next_usage<'a>(usages: impl Iterator<Item = &'a Range<usize>> + Clone, caret: usize, forward: bool) -> Option<usize> {
+    let ahead = |range: &&Range<usize>| if forward { range.start > caret } else { range.end < caret };
+    let nearest = |found: &mut dyn Iterator<Item = usize>| if forward { found.min() } else { found.max() };
+    nearest(&mut usages.clone().filter(ahead).map(|range| range.start)).or_else(|| nearest(&mut usages.map(|range| range.start)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn going_through_the_usages() {
+        let usages = [10..13, 2..5, 20..23];
+        let next = |caret, forward| next_usage(usages.iter(), caret, forward);
+        assert_eq!((next(3, true), next(10, true), next(21, true)), (Some(10), Some(20), Some(2)));
+        assert_eq!((next(11, false), next(13, false), next(3, false)), (Some(2), Some(2), Some(20)));
+        assert_eq!(next_usage([].iter(), 3, true), None);
+    }
 
     #[test]
     fn occurrences_follow_the_text() {

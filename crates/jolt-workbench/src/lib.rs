@@ -462,7 +462,8 @@ pub fn debug_occurrences(window: &mut gpui::Window, made_up: &str, cx: &mut App)
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     if made_up.is_empty() {
-        return Ok(format!("{:?}", editor.read(cx).highlighted_occurrences()));
+        let editor = editor.read(cx);
+        return Ok(format!("{:?} kept {:?}", editor.highlighted_occurrences(), editor.kept_occurrences()));
     }
     let usage = |usage: &str| {
         let mut parts = usage.split(',').map(|part| part.trim().parse::<usize>().ok());
