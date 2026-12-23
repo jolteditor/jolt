@@ -124,7 +124,7 @@ impl EditorHint {
             Position::Above if above < 0. && under + content.1 <= pane.1 => under,
             Position::Above => above,
             Position::Below if under + content.1 > pane.1 && above >= 0. => above,
-            Position::Below => under,
+            Position::Below | Position::AtLeft => under,
         };
         let placement = balloon::place(&style, content, (line.0, y), self.position, pane);
         let watch = self.watch_mouse(placement, style, Rc::new(on_hide));

@@ -21,6 +21,7 @@ use crate::text::message;
 
 const APPLICATION: &str = "messages.ApplicationBundle";
 const IDE: &str = "messages.IdeBundle";
+const CODE_LENS: &str = "checkbox.show.editor.preview.popup";
 
 /// Editor appearance controls and their defaults.
 #[derive(Clone, PartialEq)]
@@ -40,6 +41,8 @@ pub struct EditorAppearanceOptions {
     pub inner_whitespaces: bool,
     pub trailing_whitespaces: bool,
     pub selection_whitespaces: bool,
+    pub intention_bulb: bool,
+    pub intention_preview: bool,
 }
 
 impl EditorAppearanceOptions {
@@ -70,6 +73,8 @@ impl Default for EditorAppearanceOptions {
             inner_whitespaces: true,
             trailing_whitespaces: true,
             selection_whitespaces: true,
+            intention_bulb: true,
+            intention_preview: true,
         }
     }
 }
@@ -117,7 +122,9 @@ json_fields!(
     leading_whitespaces,
     inner_whitespaces,
     trailing_whitespaces,
-    selection_whitespaces
+    selection_whitespaces,
+    intention_bulb,
+    intention_preview
 );
 
 pub struct EditorAppearancePage {
@@ -218,11 +225,12 @@ impl EditorAppearancePage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Cell {
-        let text = message(APPLICATION, key, cx);
+        let text = message(if key == CODE_LENS { IDE } else { APPLICATION }, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         // Saved but not applied yet, marked as unported.
-        let unapplied = ["smooth-blink", "smooth-caret", "method-separators", "occurrences"].contains(&id);
+        let unapplied =
+            ["smooth-blink", "smooth-caret", "method-separators", "occurrences", "intention-bulb", "intention-preview"].contains(&id);
         let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
@@ -417,6 +425,28 @@ impl Render for EditorAppearancePage {
                 cx,
             )])
             .indent(2),
+            Row::group(message(IDE, "title.code.assistance", cx)),
+            Row::new(vec![self.checkbox(
+                "intention-bulb",
+                "checkbox.show.intention.bulb",
+                o.intention_bulb,
+                true,
+                |p, v| p.options.intention_bulb = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "intention-preview",
+                "checkbox.show.intention.preview",
+                o.intention_preview,
+                true,
+                |p, v| p.options.intention_preview = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox("code-lens", CODE_LENS, s.code_lens, true, |p, v| p.settings.code_lens = v, window, cx)]).indent(1),
         ];
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
         if width != self.preferred_width {
@@ -447,6 +477,8 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
         "checkbox.show.inner.whitespaces",
         "checkbox.show.trailing.whitespaces",
         "checkbox.show.selection.whitespaces",
+        "checkbox.show.intention.bulb",
+        "checkbox.show.intention.preview",
         "settings.editor.animated.caret.snappy",
         "settings.editor.animated.caret.gliding",
         "line.numeration.type.absolute",
@@ -454,7 +486,7 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
         "line.numeration.type.hybrid",
     ];
     let mut hits: Vec<SharedString> = KEYS.iter().map(|key| message(APPLICATION, key, cx)).collect();
-    for key in ["title.caret", "title.code.structure", "title.presentation"] {
+    for key in ["title.caret", "title.code.structure", "title.presentation", "title.code.assistance", CODE_LENS] {
         hits.push(message(IDE, key, cx));
     }
     hits

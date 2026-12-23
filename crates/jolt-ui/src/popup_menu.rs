@@ -899,6 +899,10 @@ fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App)
         .iter()
         .filter_map(|entry| match entry {
             MenuEntry::Item(item) => Some(match look {
+                // `IdeaMenuUI.getPreferredMenuItemSize` asks the toolkit for the metrics.
+                ItemLook::Action if item.submenu.is_some() => item_width(item, gutter, &|text: &str| {
+                    f32::from(crate::text_metrics::integer_string_width(text, &font, theme.ui_font_size, window))
+                }),
                 ItemLook::Action => item_width(item, gutter, &text_width),
                 ItemLook::Swing => 2. * ITEM_INSET_X + SWING_CHECK_AREA + text_width(&item.text) + SWING_ARROW_AREA,
             }),

@@ -55,7 +55,14 @@ struct Pending {
     _keys: gpui::Subscription,
 }
 
-type Problem = (Range<usize>, SharedString);
+/// Its characters and its tooltip.
+pub(super) type Problem = (Range<usize>, SharedString);
+
+/// Where the error stripe's popup is on the screen, and whether moving the mouse leaves it.
+pub(super) struct StripePopup {
+    pub(super) bounds: Bounds<Pixels>,
+    pub(super) keep: bool,
+}
 
 /// The first quick fix of the problem shown.
 #[derive(Default)]
@@ -88,6 +95,8 @@ struct Hover {
     fix: FirstFix,
     /// Moving the mouse leaves it.
     keep: bool,
+    /// The error stripe's problems, and the place at its side.
+    stripe: Option<(Problem, Point<Pixels>)>,
 }
 
 /// `HoverPopupContext` with its popup.
@@ -103,6 +112,7 @@ struct Current {
     element: Range<usize>,
     /// Moving the mouse leaves it (`keepPopupOnMouseMove`).
     keep: bool,
+    stripe: Option<(Problem, Point<Pixels>)>,
     /// Where the view was: scrolling closes it (`MyVisibleAreaListener`).
     scroll: Point<Pixels>,
     _closing: Vec<gpui::Subscription>,
@@ -111,6 +121,10 @@ struct Current {
 impl Editor {
     /// `handleMouseMoved`.
     pub(super) fn on_hover_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The scroll bar is another component.
+        if self.kind.error_stripe_visible() && self.stripe.read(cx).bounds().contains(&event.position) {
+            return;
+        }
         if std::mem::take(&mut self.hover.skip_next_movement) || self.hover.current.as_ref().is_some_and(|current| current.keep) {
             self.hover.pending = None;
             return;
@@ -161,7 +175,7 @@ impl Editor {
                 None => None,
             };
             let fix = FirstFix::within(fix, DOCUMENTATION_WAIT.saturating_sub(waiting.elapsed()), &executor).await;
-            let hover = Hover { offset, documentation, fix, keep: false };
+            let hover = Hover { offset, documentation, fix, keep: false, stripe: None };
             this.update_in(cx, |this, window, cx| this.show_hover(hover, window, cx)).ok();
         });
         let this = cx.weak_entity();
@@ -236,8 +250,8 @@ impl Editor {
     /// `showInfoTooltip`: shows the problem at an offset, its quick fix and the documentation.
     fn show_hover(&mut self, hover: Hover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
-        let Hover { offset, documentation, fix, keep } = hover;
-        let problem = self.problem_at(offset);
+        let Hover { offset, documentation, fix, keep, stripe } = hover;
+        let problem = stripe.as_ref().map(|(problem, _)| problem.clone()).or_else(|| self.problem_at(offset));
         if problem.is_none() && documentation.is_none() {
             return;
         }
@@ -279,7 +293,11 @@ impl Editor {
                 .as_ref()
                 .map(|found| (&found.documentation, highlighting::code_spans as highlight_hover_popup::Highlight)),
         };
-        let popup = highlight_hover_popup::show(&contents, at, line_height, on_event, window, cx);
+        let place = match stripe {
+            Some((_, at)) => highlight_hover_popup::Place::LeftOf(at),
+            None => highlight_hover_popup::Place::Under { at, line_height },
+        };
+        let popup = highlight_hover_popup::show(&contents, place, on_event, window, cx);
         self.hover.tracker.reset();
         // Any key (`MyActionListener`, `beforeEditorTyping`, Escape) and another window taking the focus.
         let this = cx.weak_entity();
@@ -329,6 +347,7 @@ impl Editor {
             problem,
             element,
             keep,
+            stripe,
             scroll: self.scroll,
             _closing: vec![keys, activation, blur],
         });
@@ -337,8 +356,8 @@ impl Editor {
 
     /// `TooltipReloader.reload`: shows the popup anew with this fix.
     fn reload_hover(&mut self, fix: FirstFix, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Current { popup, offset, documentation, keep, .. }) = self.hover.current.take() {
-            self.show_hover(Hover { offset, documentation, fix, keep }, window, cx);
+        if let Some(Current { popup, offset, documentation, keep, stripe, .. }) = self.hover.current.take() {
+            self.show_hover(Hover { offset, documentation, fix, keep, stripe }, window, cx);
             popup.close(cx);
         }
     }
@@ -427,11 +446,45 @@ impl Editor {
     pub(super) fn show_error_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.pending = None;
         let offset = self.caret_offset();
-        let hover = move |fix| Hover { offset, documentation: None, fix, keep: true };
+        let hover = move |fix| Hover { offset, documentation: None, fix, keep: true, stripe: None };
         let Some(asked) = self.first_fix(offset, cx) else { return self.show_hover(hover(FirstFix::None), window, cx) };
         let task = cx.spawn_in(window, async move |this, cx| {
             let fix = FirstFix::within(Some(asked), DOCUMENTATION_WAIT, &cx.background_executor().clone()).await;
             this.update_in(cx, |this, window, cx| this.show_hover(hover(fix), window, cx)).ok();
+        });
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |_, _, cx| drop(this.update(cx, |this, _| this.hover.pending = None)));
+        self.hover.pending = Some(Pending { element: offset..offset, _task: task, _keys: keys });
+    }
+
+    /// The popup of the error stripe while it shows.
+    pub(super) fn stripe_popup(&self) -> Option<StripePopup> {
+        let current = self.hover.current.as_ref().filter(|current| current.stripe.is_some())?;
+        Some(StripePopup { bounds: current.popup.bounds, keep: current.keep })
+    }
+
+    /// Whether the mouse, at `location` on the screen, goes to a popup there.
+    pub(super) fn is_moving_to_popup(&mut self, location: Point<Pixels>, popup: Bounds<Pixels>) -> bool {
+        self.hover.tracker.is_moving_towards(location, Some(popup))
+    }
+
+    pub(super) fn awaits_popup(&self) -> bool {
+        self.hover.pending.is_some()
+    }
+
+    /// `showTooltipByMouseMove`: the problems of the error stripe's marks, left of a place in it.
+    pub(super) fn show_stripe_tooltip(&mut self, problem: Problem, left_of: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_hover(cx);
+        let offset = problem.0.start;
+        let hover = move |fix| Hover { offset, documentation: None, fix, keep: false, stripe: Some((problem, left_of)) };
+        let Some(asked) = self.first_fix(offset, cx) else { return self.show_hover(hover(FirstFix::None), window, cx) };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let fix = FirstFix::within(Some(asked), DOCUMENTATION_WAIT, &cx.background_executor().clone()).await;
+            this.update_in(cx, |this, window, cx| {
+                this.hover.pending = None;
+                this.show_hover(hover(fix), window, cx);
+            })
+            .ok();
         });
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| drop(this.update(cx, |this, _| this.hover.pending = None)));
@@ -457,9 +510,18 @@ impl Editor {
         }
         let this = cx.weak_entity();
         let shown = self.hover.current.is_some() || self.hover.pending.is_some();
+        // `closeHintOnMovingMouseAway`: from the stripe, the mouse may go into the popup only.
+        let leaves = self.stripe_popup().is_some_and(|popup| !popup.keep).then(|| (self.stripe.read(cx).bounds(), this.clone()));
         gpui::canvas(
             |_, _, _| {},
             move |_, _, window, _| {
+                if let Some((stripe, this)) = leaves {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Capture && !stripe.contains(&event.position) {
+                            this.update(cx, |this, cx| this.close_hover(cx)).ok();
+                        }
+                    });
+                }
                 if shown {
                     window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                         if phase == gpui::DispatchPhase::Capture {

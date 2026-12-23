@@ -238,14 +238,15 @@ impl Editor {
         link.into_iter().chain(problems).collect()
     }
 
-    /// The problems' marks: their first and last lines, colors and layers.
-    pub(super) fn diagnostic_marks(&self, cx: &App) -> Vec<(usize, usize, Hsla, i32)> {
+    /// The problems that have marks: their characters, colors, layers and tooltips.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn diagnostic_marks(&self, cx: &App) -> Vec<(Range<usize>, Hsla, i32, (Severity, SharedString))> {
         self.diagnostics
             .iter()
             .filter_map(|diagnostic| {
                 let range = diagnostic.highlighted(&self.document)?;
-                let line = |offset| self.document.position_of(offset).0;
-                Some((line(range.start), line(range.end), diagnostic.stripe_color(cx.theme())?, diagnostic.severity.layer()))
+                let problem = (diagnostic.severity, diagnostic.tooltip.clone());
+                Some((range, diagnostic.stripe_color(cx.theme())?, diagnostic.severity.layer(), problem))
             })
             .collect()
     }

@@ -736,6 +736,11 @@ impl EditorArea {
                     }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
+                    EditorEvent::ShowCodeLens(shown) => {
+                        let settings = jolt_editor::EditorSettings::get(cx);
+                        cx.set_global(jolt_editor::EditorSettings { code_lens: *shown, ..settings });
+                        jolt_settings::save(cx);
+                    }
                     EditorEvent::OpenSettings(page) => {
                         let name = this.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
                         jolt_settings::open_at(Some((name.into(), this.root.clone())), page, cx);

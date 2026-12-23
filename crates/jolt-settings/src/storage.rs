@@ -163,6 +163,9 @@ pub fn load(cx: &mut App) {
         if let Some(value) = editor.get("roundedHighlighting").and_then(Value::as_bool) {
             settings.rounded_highlighting = value;
         }
+        if let Some(value) = editor.get("codeLens").and_then(Value::as_bool) {
+            settings.code_lens = value;
+        }
         let options = EditorAppearanceOptions::from_json(editor);
         options.apply_to(&mut settings);
         settings.sticky_lines = editor.get("stickyLines").and_then(Value::as_bool).unwrap_or(false);
@@ -326,6 +329,7 @@ pub fn save(cx: &App) {
     editor.insert("lineNumbers".into(), json!(settings.line_numbers));
     editor.insert("rightMargin".into(), json!(settings.right_margin));
     editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
+    editor.insert("codeLens".into(), json!(settings.code_lens));
     options.insert("editor".into(), Value::Object(editor));
     let completion = CompletionSettings::get(cx);
     if completion != CompletionSettings::default() {

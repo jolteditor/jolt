@@ -42,6 +42,7 @@ pub(crate) mod navigation;
 mod projection;
 mod scrolling;
 mod snippet;
+mod stripe_hover;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -238,6 +239,8 @@ pub enum EditorEvent {
     FindAll(String, crate::search::SearchOptions),
     /// A page of the Settings dialog, by its id.
     OpenSettings(&'static str),
+    /// The choice of [`EditorSettings::code_lens`].
+    ShowCodeLens(bool),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -288,7 +291,8 @@ pub struct Editor {
     inspection: inspection_popup::InspectionPopup,
     /// Which problems the text shows, and who keeps that.
     level: inspection_popup::HighlightLevel,
-    level_handler: Option<inspection_popup::LevelHandler>,
+    level_handler: Option<(SharedString, inspection_popup::LevelHandler)>,
+    stripe_hover: stripe_hover::StripeHover,
     completion: completion::Completion,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
@@ -402,6 +406,8 @@ const MAX_CARET_COUNT: usize = 1000;
 
 /// `HighlightManagerImpl.OCCURRENCE_LAYER`: just under the selection's.
 const OCCURRENCE_LAYER: i32 = 5999;
+/// `DiffDrawUtil.LST_LINE_MARKER_LAYER`.
+const STATUS_LAYER: i32 = 5999;
 
 /// A search over the editor (`SearchResults`): its matches as character ranges and the current
 /// one, which is selected.
@@ -669,6 +675,7 @@ impl Editor {
     /// none.
     pub fn set_line_status(&mut self, ranges: Option<Vec<crate::line_status::LineStatusRange>>, cx: &mut Context<Self>) {
         self.line_status = ranges.map(Rc::new);
+        self.update_stripe_marks(cx);
         cx.notify();
     }
 
@@ -941,6 +948,10 @@ impl Editor {
                 },
             )
         });
+        cx.subscribe_in(&stripe, window, |this, _, event: &error_stripe::StripeClicked, window, cx| {
+            this.on_stripe_click(event.0, window, cx)
+        })
+        .detach();
         let horizontal = cx.new(|_| {
             let this = this.clone();
             Scrollbar::new(Axis::Horizontal, true, move |offset, _, cx| {
@@ -964,6 +975,7 @@ impl Editor {
             inspection: Default::default(),
             level: Default::default(),
             level_handler: None,
+            stripe_hover: Default::default(),
             completion: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
@@ -3047,29 +3059,44 @@ impl Editor {
     fn update_stripe_marks(&mut self, cx: &mut Context<Self>) {
         let scroll = self.scroll.y;
         let shown = self.kind.error_stripe_visible();
+        let line_start = |line| self.char_index(Position { line, column: 0 });
+        let highlighted = |range, (first, last), color, thin, layer, problem| {
+            let top = f32::from(self.line_y(first, true, cx) + scroll);
+            let bottom = if last == first { top } else { f32::from(self.line_y(last, true, cx) + scroll) };
+            stripe_hover::StripeHighlighter { range, mark: error_stripe::StripeMark { top, bottom, color, thin, layer }, problem }
+        };
         let mut marks: Vec<_> = self
             .highlighters
             .iter()
             .filter(|_| shown)
             .filter_map(|highlighter| {
                 let color = highlighter.stripe_color?;
-                let (first, last) = match highlighter.target {
-                    crate::markup::TargetArea::Lines { start_line, end_line } => (start_line, end_line.saturating_sub(1).max(start_line)),
+                let (range, first, last) = match highlighter.target {
+                    crate::markup::TargetArea::Lines { start_line, end_line } => {
+                        let last = end_line.saturating_sub(1).max(start_line);
+                        (line_start(start_line)..line_start(last), start_line, last)
+                    }
                     crate::markup::TargetArea::Exact { start, end } => {
-                        (self.document.position_of(start).0, self.document.position_of(end.min(self.document.len_chars())).0)
+                        let end = end.min(self.document.len_chars());
+                        (start..end, self.document.position_of(start).0, self.document.position_of(end).0)
                     }
                 };
-                let top = f32::from(self.line_y(first, true, cx) + scroll);
-                let bottom = f32::from(self.line_y(last, true, cx) + scroll);
-                Some(error_stripe::StripeMark { top, bottom, color, thin: false, layer: highlighter.layer })
+                Some(highlighted(range, (first, last), color, false, highlighter.layer, None))
             })
             .collect();
         if shown {
-            marks.extend(self.diagnostic_marks(cx).into_iter().map(|(first, last, color, layer)| {
-                let top = f32::from(self.line_y(first, true, cx) + scroll);
-                let bottom = f32::from(self.line_y(last, true, cx) + scroll);
-                error_stripe::StripeMark { top, bottom, color, thin: false, layer }
+            marks.extend(self.diagnostic_marks(cx).into_iter().map(|(range, color, layer, problem)| {
+                let line = |offset| self.document.position_of(offset).0;
+                let lines = (line(range.start), line(range.end));
+                highlighted(range, lines, color, false, layer, Some(problem))
             }));
+            // `LineStatusMarkerRenderer.createErrorStripeHighlighter`: the changes since the last commit.
+            for change in self.line_status.iter().flat_map(|ranges| ranges.iter()) {
+                let attributes = cx.theme().scheme_attributes(change.stripe_key());
+                let Some(color) = attributes.and_then(|attributes| attributes.error_stripe).map(hsla) else { continue };
+                let lines = (change.line1, change.line2.saturating_sub(1).max(change.line1));
+                marks.push(highlighted(line_start(lines.0)..line_start(lines.1), lines, color, true, STATUS_LAYER, None));
+            }
         }
         // The find bar's matches (`EditorLivePreviewPresentation.defaultAttributes`; the excluded ones have no
         // stripe color), one mark for those of the same lines.
@@ -3080,17 +3107,19 @@ impl Editor {
                 .matches
                 .iter()
                 .filter(|range| !self.excluded.contains(range))
-                .map(|&(start, end)| (self.document.position_of(start).0, self.document.position_of(end).0))
+                .map(|&(start, end)| (start, self.document.position_of(start).0, self.document.position_of(end).0))
                 .collect();
-            lines.dedup();
-            marks.extend(lines.into_iter().map(|(first, last)| {
-                let top = f32::from(self.line_y(first, true, cx) + scroll);
-                let bottom = if last == first { top } else { f32::from(self.line_y(last, true, cx) + scroll) };
-                error_stripe::StripeMark { top, bottom, color, thin: false, layer: OCCURRENCE_LAYER }
-            }));
+            lines.dedup_by_key(|(_, first, last)| (*first, *last));
+            marks.extend(
+                lines
+                    .into_iter()
+                    .map(|(start, first, last)| highlighted(start..start, (first, last), color, false, OCCURRENCE_LAYER, None)),
+            );
         }
         let mirrored = self.mirrored;
-        self.stripe.update(cx, |stripe, cx| stripe.set_marks(marks, mirrored, cx));
+        let painted = marks.iter().map(|highlighter| highlighter.mark).collect();
+        self.stripe_hover.highlighters = marks;
+        self.stripe.update(cx, |stripe, cx| stripe.set_marks(painted, mirrored, cx));
     }
 
     /// The search matches on the visible lines.
@@ -3185,6 +3214,8 @@ impl Render for Editor {
         let status_shown = self.kind.error_stripe_visible();
         let status_panel = (status_shown && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
+        let preview = self.render_preview(window, cx);
+        let stripe_cursor = if self.stripe_hover.hand { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow };
         let main = div()
             .id("editor")
             .track_focus(&self.focus_handle)
@@ -3258,6 +3289,14 @@ impl Render for Editor {
                     // the text, or to the edge below it when opaque.
                     .child(
                         div()
+                            .id("error-stripe")
+                            .cursor(stripe_cursor)
+                            .when(status_shown, |d| {
+                                d.on_mouse_move(cx.listener(Self::on_stripe_move))
+                                    .on_hover(cx.listener(Self::on_stripe_hover))
+                                    .on_scroll(cx.listener(Self::on_stripe_scroll))
+                                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_stripe_right_click))
+                            })
                             .absolute()
                             .when(mirrored, |d| d.left_0())
                             .when(!mirrored, |d| d.right_0())
@@ -3291,7 +3330,14 @@ impl Render for Editor {
             });
         // The find bar is the editor's header (`EditorImpl.setHeaderComponent`): above the
         // gutter and text, across the editor's width.
-        div().flex().flex_col().size_full().children(self.search_bar.clone()).child(main)
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(self.search_bar.clone())
+            .child(main)
+            .children(preview)
+            .children(self.stripe_hover.menu.render(window))
     }
 }
 

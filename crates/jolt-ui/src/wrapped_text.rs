@@ -171,8 +171,18 @@ pub fn layout_spaced(
         let new = parts.iter().filter(|part| last.replace(part.run) != Some(part.run));
         new.map(|part| 2. * runs[part.run].padding.0).sum::<f32>()
     };
+    // How far a unit goes on a line. The part that continues a run's text is measured together with
+    // it, as `place` does: widths rounded one by one can add up to more than the whole's.
+    let end = |unit: &Unit, x: f32, pieces: &[Piece]| {
+        let joined = pieces.last().zip(unit.parts.first()).filter(|(last, part)| last.run == part.run);
+        let more = joined.map_or(0., |(last, part)| {
+            let run = &runs[part.run];
+            measure(&format!("{}{}", last.text, part.text), run) - measure(&last.text, run) - measure(&part.text, run)
+        });
+        x + unit.width + more + padding(&unit.parts, pieces)
+    };
     for unit in units {
-        if x > 0. && x + unit.width + padding(&unit.parts, &pieces) > width {
+        if x > 0. && end(&unit, x, &pieces) > width {
             finish(&mut pieces, &mut x, &mut lines);
         }
         if x == 0. && unit.width + padding(&unit.parts, &pieces) > width && break_words {

@@ -316,23 +316,29 @@ fn side_width(menu: bool) -> f32 {
     if menu { MENU_BUTTON_LEFT + MENU_BUTTON + MENU_BUTTON_PADDING } else { 0. }
 }
 
-/// Shows `contents` under the line `line_height` high whose bottom is at `at` in `parent`, or
-/// over it where the popup would leave the screen (`getLocationAboveEditorLineIfPopupIsClippedAtTheBottom`).
+/// Where a popup goes in the window it is for.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// Under the line `line_height` high whose bottom is at `at`, or over it where the popup would
+    /// leave the screen (`getLocationAboveEditorLineIfPopupIsClippedAtTheBottom`).
+    Under { at: Point<Pixels>, line_height: Pixels },
+    /// Left of a place, down from it (`Balloon.Position.atLeft` of a hint that is a real popup).
+    LeftOf(Point<Pixels>),
+}
+
+/// Shows `contents` for a place in `parent`.
 /// `on_event` is told what the user does in it.
-pub fn show(
-    contents: &Contents,
-    at: Point<Pixels>,
-    line_height: Pixels,
-    on_event: OnEvent,
-    parent: &mut Window,
-    cx: &mut App,
-) -> ShownPopup {
+pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut Window, cx: &mut App) -> ShownPopup {
     let (message, pane, content) = combined(contents, parent, cx);
     let border = popup_window::default_content_border(cx);
     let inset = 2. * popup_window::border_inset(border);
     let window_size = size(content.width + inset, content.height + inset);
-    let mut origin = parent.bounds().origin + at;
-    if let Some(display) = parent.display(cx) {
+    let mut origin = parent.bounds().origin
+        + match place {
+            Place::Under { at, .. } => at,
+            Place::LeftOf(at) => at - gpui::point(px(content.width), px(0.)),
+        };
+    if let (Place::Under { line_height, .. }, Some(display)) = (place, parent.display(cx)) {
         let above = origin.y - line_height - px(window_size.height);
         if origin.y + px(window_size.height) > display.visible_bounds().bottom() && above >= px(0.) {
             origin.y = above;

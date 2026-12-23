@@ -12,15 +12,15 @@
 //!   about 450ms and stays bright while the pointer is over it.
 //!
 //! It marks the highlighters that have an error stripe color (`drawErrorStripeMarkers`), such as
-//! a comparison's changes; diagnostics' marks will come with them.
+//! a comparison's changes and problems.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px, quad, size,
+    App, BorderStyle, Bounds, Context, DispatchPhase, EventEmitter, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_ui::animator::Animator;
 use jolt_ui::scrollbar::{self, ScrollRange, Style};
@@ -40,7 +40,7 @@ const MIN_THUMB: f32 = 36.;
 const THUMB_OFFSET: f32 = MIN_MARK_HEIGHT + 2.;
 /// `errorStripeMarkMinHeight` (`DaemonCodeAnalyzerSettings`, 2): the least mark height, and the
 /// thin marks' width.
-const MIN_MARK_HEIGHT: f32 = 2.;
+pub(crate) const MIN_MARK_HEIGHT: f32 = 2.;
 /// `thinGap` and `SCROLLBAR_WIDTH`: the wide marks start past the thin column and its gap.
 const THIN_GAP: f32 = 2.;
 const SCROLLBAR_WIDTH: f32 = 14.;
@@ -100,11 +100,21 @@ pub struct ErrorStripe {
     drag: Option<f32>,
     paging: Option<(bool, Point<Pixels>)>,
     paging_scroll: Option<Pixels>,
+    /// Where the button went down, until it moves.
+    pressed: Option<Point<Pixels>>,
     last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
     /// The marks, by layer, lowest first, and whether the stripe is on the editor's left.
     marks: Rc<Vec<StripeMark>>,
     mirrored: bool,
 }
+
+/// A click in the stripe, this far from its top (`mouseClicked`).
+pub struct StripeClicked(pub f32);
+
+impl EventEmitter<StripeClicked> for ErrorStripe {}
+
+/// How far the mouse may move in a click.
+const CLICK_SLOP: f32 = 2.;
 
 impl ErrorStripe {
     pub fn new(block: impl Fn(ScrollRange, bool) -> Pixels + 'static, scroll_to: impl Fn(Pixels, &mut Window, &mut App) + 'static) -> Self {
@@ -121,6 +131,7 @@ impl ErrorStripe {
             drag: None,
             paging: None,
             paging_scroll: None,
+            pressed: None,
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
             marks: Rc::default(),
             mirrored: false,
@@ -139,6 +150,22 @@ impl ErrorStripe {
 
     pub fn range(&self) -> Rc<Cell<ScrollRange>> {
         self.range.clone()
+    }
+
+    /// Where it painted last.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.last.get().1
+    }
+
+    /// The place in the content of one in the stripe (`yPositionToOffset`).
+    pub fn content_y(&self, y: f32) -> f32 {
+        let (y, target, source) = (y.max(0.), f32::from(self.bounds().size.height), f32::from(self.range.get().content));
+        if source < target { y } else { ((y / target).min(1.) * source).trunc() }
+    }
+
+    /// `offsetsToYPositions`: where a mark is in the stripe, before it gets its least height.
+    pub fn mark_range(&self, mark: &StripeMark) -> (f32, f32) {
+        mark_range(mark, f32::from(self.bounds().size.height), f32::from(self.range.get().content))
     }
 
     /// `startMacScrollbarFadeout(false)`: bright at once, then fading after 700ms unless the
@@ -498,6 +525,8 @@ impl Render for ErrorStripe {
                         }
                         let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                         handler.update(cx, |this, cx| {
+                            let moved = |from: Point<Pixels>| (event.position - from).magnitude() > f64::from(CLICK_SLOP);
+                            this.pressed = this.pressed.filter(|from| !moved(*from));
                             if this.drag.is_some() && event.pressed_button == Some(MouseButton::Left) {
                                 this.drag_to(event.position, &geometry, window, cx);
                             } else {
@@ -517,15 +546,21 @@ impl Render for ErrorStripe {
                         }
                         // The strip always takes the press (`alwaysPaintThumb` makes `contains` true).
                         let geometry = Geometry::new(bounds, range, expand, style, mirrored);
-                        handler.update(cx, |this, cx| this.mouse_down(event.position, &geometry, window, cx));
+                        handler.update(cx, |this, cx| {
+                            this.pressed = Some(event.position);
+                            this.mouse_down(event.position, &geometry, window, cx);
+                        });
                         cx.stop_propagation();
                     });
                     let handler = entity.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
                         handler.update(cx, |this, cx| {
+                            if this.pressed.take().is_some() && event.button == MouseButton::Left {
+                                cx.emit(StripeClicked(f32::from(event.position.y - bounds.origin.y)));
+                            }
                             let was_dragging = this.drag.take().is_some();
                             this.paging = None;
                             if was_dragging && !this.mouse_over {
@@ -540,18 +575,22 @@ impl Render for ErrorStripe {
     }
 }
 
-/// `MixedColorProducer.produce`.
-/// `offsetsToYPositions` and `drawSpot`: each mark at its content's height, one to one while the
-/// content is shorter than the track and scaled to it otherwise, at least `MIN_MARK_HEIGHT` high;
+/// Each mark at its content's height, one to one while the content is shorter than the track and
+/// scaled to it otherwise.
+fn mark_range(mark: &StripeMark, target: f32, source: f32) -> (f32, f32) {
+    let to_y = |y: f32| if source < target || source <= 0. { y.trunc() } else { (y / source * target).trunc() };
+    let start = to_y(mark.top);
+    (start, to_y(mark.bottom).max(start))
+}
+
+/// `drawSpot`: each mark at least `MIN_MARK_HEIGHT` high;
 /// wide marks past the thin column (at the left when mirrored), thin ones in it, stretched when
 /// short.
 fn paint_marks(marks: &[StripeMark], mirrored: bool, bounds: Bounds<Pixels>, range: ScrollRange, window: &mut Window) {
     let target = f32::from(bounds.size.height).max(0.);
     let source = f32::from(range.content);
-    let to_y = |y: f32| if source < target || source <= 0. { y.trunc() } else { (y / source * target).trunc() };
     for mark in marks {
-        let mut start = to_y(mark.top);
-        let mut end = to_y(mark.bottom).max(start);
+        let (mut start, mut end) = mark_range(mark, target, source);
         if end - start < MIN_MARK_HEIGHT {
             end = start + MIN_MARK_HEIGHT;
         }
@@ -571,6 +610,7 @@ fn paint_marks(marks: &[StripeMark], mirrored: bool, bounds: Bounds<Pixels>, ran
     }
 }
 
+/// `MixedColorProducer.produce`.
 fn mix(first: Hsla, second: Hsla, mixer: f32) -> Hsla {
     if mixer <= 0. {
         return first;

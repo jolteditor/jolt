@@ -30,6 +30,8 @@ pub struct EditorSettings {
     /// Rounded corners for selection and highlighting (`roundedHighlightingOption`, on with
     /// Islands).
     pub rounded_highlighting: bool,
+    /// Show code lens on scrollbar hover (`UISettings.showEditorToolTip`).
+    pub code_lens: bool,
 }
 
 impl Default for EditorSettings {
@@ -47,6 +49,7 @@ impl Default for EditorSettings {
             full_height: false,
             right_margin: true,
             rounded_highlighting: true,
+            code_lens: true,
         }
     }
 }

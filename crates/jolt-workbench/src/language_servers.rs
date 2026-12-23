@@ -218,10 +218,11 @@ impl LanguageServers {
             let level_handler: jolt_editor::LevelHandler =
                 Rc::new(move |level, cx| drop(this.update(cx, |this, cx| this.set_highlight_level(&leveled, level, cx))));
             let level = self.highlight_level(&file);
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
             let completion = Rc::new(Suggestions { servers: cx.weak_entity(), path: file });
             editor.update(cx, |editor, cx| {
                 editor.set_highlight_level(level, cx);
-                editor.set_level_handler(Some(level_handler));
+                editor.set_level_handler(Some((name, level_handler)));
                 editor.set_completion_provider(Some(completion));
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));

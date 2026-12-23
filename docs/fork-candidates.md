@@ -1258,3 +1258,24 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** the text's width has 21 pixels added, whatever the font.
 - **Jolt:** `TEXT_PADDING` in `crates/jolt-workbench/src/usage_view/popup.rs`.
 - **Fork:** the row's own insets.
+
+### A mark's tooltip stays when the mouse goes down to the next mark
+
+- **IntelliJ:** a move towards the tooltip keeps it, and one straight down the stripe can count as such
+  (`MouseMovementTracker`), so the next mark's tooltip only shows after another move.
+- **Jolt:** `show_for_stripe` in `crates/jolt-editor/src/editor/stripe_hover.rs`.
+- **Fork:** in the stripe, show the mark's under the mouse.
+
+### A preview's messages don't move with its text
+
+- **IntelliJ:** the text is drawn 3 pixels to the left, the problems' messages aren't
+  (`EditorFragmentRenderer`).
+- **Jolt:** `render_preview` in `crates/jolt-editor/src/editor/stripe_hover.rs`.
+- **Fork:** draw both at the same place.
+
+### A menu item with a submenu is measured by other rules
+
+- **IntelliJ:** `IdeaMenuUI` measures with whole-pixel glyph advances, other items with fractional ones, so
+  a menu whose widest item has a submenu is some pixels too wide.
+- **Jolt:** `item_widths` in `crates/jolt-ui/src/popup_menu.rs`.
+- **Fork:** measure all items alike.

@@ -1188,7 +1188,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Errors in the editor
 
-`editor/diagnostics.rs`, `editor/inspection_popup.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
+`editor/diagnostics.rs`, `editor/inspection_popup.rs`, `editor/stripe_hover.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
 `jolt-workbench`, `text_effect.rs`, `highlight_hover_popup.rs` and `documentation_pane.rs` in `jolt-ui`.
 
 - **Works:**
@@ -1198,6 +1198,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The widget's counts and its Previous and Next buttons; its icon alone while the caret is under it.
   - The widget's popup when hovering it: the counts, which problems the file shows (None, Syntax, All
     Problems, kept per file), and its menu: what F2 goes through, Compact View.
+  - The stripe under the mouse: the marks' problems in a popup, a preview of lines out of view with
+    their problems (300 ms, at once with ⌥), which the wheel moves; a click goes to the mark or the
+    preview's lines. Its menu: what F2 goes through, the file's level, "Show code lens on scrollbar
+    hover" (also in Settings > Editor > General > Appearance).
   - Next Highlighted Error (F2) and Previous Highlighted Error (⇧F2): errors first, round the end.
   - Problems follow edits at once, until the server answers; all of a file's editors show them.
   - The message in a popup: when hovering a problem, going to one, and by Error Description (⌃F1).
@@ -1227,7 +1231,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The setting "Show quick documentation on hover".
   - The widget's click (Problems view), Configure Inspections in its menu; its popup has no
     progress bars.
-  - The stripe's tooltips, preview, clicks on a mark and context menu.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).
 - **Checked:** against the reference with the same made-up problems, dark and light: waves,
@@ -1235,9 +1238,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   errors, scrolling to a far one. The wave was also compared on the screen, as the inspection port's
   `vcapture` repeats its last row. With rust-analyzer: errors appear, move and go. The popup's place,
   size and pixels, dark and light; most ways it closes or stays; over the line near the screen's
-  bottom. The widget's popup, its menu and levels, dark and light, and "OFF". Documentation: the same Markdown in both, dark and light, alone and under a message, long,
+  bottom. The widget's popup, its menu and levels, dark and light, and "OFF".
+  The stripe's preview (top, middle and bottom of the file, with a message), its tooltip, menu and
+  level list, and clicks on a mark and a preview. Documentation: the same Markdown in both, dark and light, alone and under a message, long,
   scrolled, on the screen; then rust-analyzer's own.
-- **Not checked:** the widget popup's shadow on the screen, and its submenu at the screen's edge; other
+- **Not checked:** the stripe with folded or soft-wrapped lines, and dragging its thumb over marks;
+  the widget popup's shadow on the screen, and its submenu at the screen's edge; other
   color schemes (High contrast's bold lines, dotted lines), 1x screens, the
   small icon's place against the reference, split editors; following a popup's link, closing it as
   another window takes the focus, its place at the screen's right edge.
@@ -1336,13 +1342,14 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - "Commit this change" commits the range alone, with Amend and ⌘⏎; keeps its message between
     popups; the result shows in IntelliJ's balloon.
   - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
+  - Thin marks in the error stripe.
 - **Checked:** the popup and its tooltips, pixel for pixel.
 - **Missing:**
   - The changelists group does nothing (no changelists); the message isn't kept across restarts;
     the balloon's Edit Commit Message link.
   - The old lines have no syntax or word highlighting and no right-click menu.
   - Show Diff opens the file's diff at its first change, not this one.
-  - Separate staged and unstaged markers; marks in the error stripe.
+  - Separate staged and unstaged markers.
   - The Commit view's own commits don't show the commit balloon.
 
 ### Environments and remote
@@ -1377,6 +1384,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
+  - Editor Appearance: the intention checkboxes do nothing yet; rendered documentation, focus on the
+    current declaration and the inlays' settings are left out.
   - System Settings: only the idle time, saving when switching applications and syncing when switching
     back work. "How it works" does nothing; a number out of range shows no error.
   - The divider between the settings tree and the page can't be dragged.

@@ -5,8 +5,8 @@
 // - platform/platform-impl/src/com/intellij/openapi/ui/impl/ShadowBorderPainter.java
 // - platform/util/ui/src/com/intellij/ui/ScreenUtil.java
 
-//! `BalloonImpl`'s geometry for balloons whose pointer is on their top or bottom edge
-//! (`Position.below` and `above`): where a balloon goes for its target point, its shape with the
+//! `BalloonImpl`'s geometry for balloons under, over or left of their target (`Position.below`,
+//! `above` and `atLeft`), whose pointer is on the edge towards it: where a balloon goes for its target point, its shape with the
 //! pointer, its shadow, and how it paints in the frame (a lightweight balloon of the layered pane).
 
 use std::sync::Arc;
@@ -21,6 +21,18 @@ use crate::{ActiveTheme, Theme};
 pub enum Position {
     Below,
     Above,
+    AtLeft,
+}
+
+impl Position {
+    /// `getOtherPositions`, without those at the right of the target.
+    fn others(self) -> &'static [Self] {
+        match self {
+            Self::Below => &[Self::Above],
+            Self::Above => &[Self::Below],
+            Self::AtLeft => &[Self::Below, Self::Above],
+        }
+    }
 }
 
 /// A balloon's look (`BalloonPopupBuilderImpl`'s settings as `BalloonImpl` takes them).
@@ -81,9 +93,13 @@ impl BalloonStyle {
 
     /// The balloon's size around content of `content` size (`getContentSizeFor`: the pointless
     /// border's insets with the pointer's length on the target's side), without the shadow.
-    pub fn size(&self, content: (f32, f32)) -> (f32, f32) {
+    pub fn size(&self, content: (f32, f32), position: Position) -> (f32, f32) {
         let (top, left, bottom, right) = self.insets;
-        (content.0 + left + right, content.1 + top + bottom + self.pointer_length)
+        let (width, height) = (content.0 + left + right, content.1 + top + bottom);
+        match position {
+            Position::AtLeft => (width + self.pointer_length, height),
+            Position::Below | Position::Above => (width, height + self.pointer_length),
+        }
     }
 }
 
@@ -120,6 +136,7 @@ fn shifted(position: Position, (x, y): (f32, f32), shift: f32) -> (f32, f32) {
     match position {
         Position::Below => (x, y + shift),
         Position::Above => (x, y - shift),
+        Position::AtLeft => (x - shift, y),
     }
 }
 
@@ -171,6 +188,11 @@ fn updated_bounds(
         match position {
             Position::Below => (x, target.1),
             Position::Above => (x, target.1 - h),
+            Position::AtLeft => {
+                let to_start = style.pointer_to_start && (h as i32) / 2 > START_OFFSET;
+                let center_y = target.1 + ((-(h as i32)) / 2) as f32;
+                (target.0 - w, if to_start { target.1 - START_OFFSET as f32 } else { center_y })
+            }
         }
     } else {
         (target.0 - ((w as i32) / 2) as f32, target.1 - ((h as i32) / 2) as f32)
@@ -192,13 +214,15 @@ fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f3
     let distance = match position {
         Position::Below => (y + length) - target.1,
         Position::Above => target.1 - (y + h - length),
+        Position::AtLeft => target.0 - (x + w - length),
     };
     if distance < length - 1. || distance > 2. * length {
         return false;
     }
     let half = ((style.pointer_width as i32) / 2) as f32;
-    let (from, to) = (x + style.arc - 1., x + w - style.arc + 1.);
-    from <= target.0 - half && target.0 + half <= to
+    let (start, length, at) = if position == Position::AtLeft { (y, h, target.1) } else { (x, w, target.0) };
+    let (from, to) = (start + style.arc - 1., start + length - style.arc + 1.);
+    from <= at - half && at + half <= to
 }
 
 /// `BalloonImpl.show`'s placement for a balloon of content `content` size pointing at `point`
@@ -206,17 +230,19 @@ fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f3
 /// and that doesn't fit the pane moves to the other position that shows most of it, and one
 /// whose pointer still can't reach it shows without a pointer.
 pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), preferred: Position, pane: (f32, f32)) -> Placement {
-    let size = style.size(content);
     let mut position = preferred;
+    let mut size = style.size(content, position);
     let mut target = shifted(position, point, style.callout_shift);
     let adjusted = updated_bounds(style, position, target, size, true, pane);
     if !ok_to_have_pointer(style, position, target, adjusted) {
         // `getRecForPosition(position, false)`: the balloon where it would be, with its shadow.
         let relative = |position: Position, target: (f32, f32)| {
-            let x = target.0 - ((size.0 as i32) / 2) as f32;
-            let y = match position {
-                Position::Below => target.1,
-                Position::Above => target.1 - size.1,
+            let size = style.size(content, position);
+            let center_x = target.0 - ((size.0 as i32) / 2) as f32;
+            let (x, y) = match position {
+                Position::Below => (center_x, target.1),
+                Position::Above => (center_x, target.1 - size.1),
+                Position::AtLeft => (target.0 - size.0, target.1 - ((size.1 as i32) / 2) as f32),
             };
             (x - style.shadow, y - style.shadow, size.0 + 2. * style.shadow, size.1 + 2. * style.shadow)
         };
@@ -233,12 +259,22 @@ pub fn place(style: &BalloonStyle, content: (f32, f32), point: (f32, f32), prefe
             && rect.0 + rect.2 <= pane_rect.0 + pane_rect.2
             && rect.1 + rect.3 <= pane_rect.1 + pane_rect.3;
         if !fits {
-            let other = if position == Position::Below { Position::Above } else { Position::Below };
-            if area(relative(other, target)) > area(rect) {
-                position = other;
+            let mut most = area(rect);
+            for &other in preferred.others() {
+                if area(relative(other, target)) > most {
+                    most = area(relative(other, target));
+                    position = other;
+                }
+            }
+            if position != preferred {
                 // `getChangeShift`.
-                let change = if other == Position::Below { style.position_change_shift } else { -style.position_change_shift };
-                target = shifted(other, point, style.callout_shift.max(0.) + change);
+                let change = match position {
+                    _ if preferred == Position::AtLeft => 0.,
+                    Position::Below => style.position_change_shift,
+                    _ => -style.position_change_shift,
+                };
+                target = shifted(position, point, style.callout_shift.max(0.) + change);
+                size = style.size(content, position);
             }
         }
     }
@@ -323,6 +359,26 @@ pub fn shape(style: &BalloonStyle, placement: &Placement) -> Vec<Segment> {
             path.push(quad(current, (current.0, current.1 + arc), next));
             current = next;
             path.push(Segment::Line(tip.0 + half, current.1));
+            path.push(Segment::Line(tip.0, tip.1));
+            path.push(Segment::Close);
+        }
+        Position::AtLeft => {
+            // From the tip: down the right side, round the bottom, left and top sides, and back
+            // down the right side to the pointer.
+            let tip = (target.0.max(max_x), target.1);
+            let right = max_x - length - 1.;
+            let (left, top, bottom) = (x, y, max_y - 1.);
+            path.push(Segment::Move(tip.0, tip.1));
+            path.push(Segment::Line(right, tip.1 + half));
+            path.push(Segment::Line(right, bottom - arc));
+            path.push(quad((right, bottom - arc), (right, bottom), (right - arc, bottom)));
+            path.push(Segment::Line(left + arc, bottom));
+            path.push(quad((left + arc, bottom), (left, bottom), (left, bottom - arc)));
+            path.push(Segment::Line(left, top + arc));
+            path.push(quad((left, top + arc), (left, top), (left + arc, top)));
+            path.push(Segment::Line(right - arc, top));
+            path.push(quad((right - arc, top), (right, top), (right, top + arc)));
+            path.push(Segment::Line(right, tip.1 - half));
             path.push(Segment::Line(tip.0, tip.1));
             path.push(Segment::Close);
         }
@@ -447,4 +503,30 @@ pub fn render(
     )
     .with_priority(1)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The preview of the lines at a place in a scroll bar, as IntelliJ shows it.
+    #[test]
+    fn a_balloon_left_of_its_target_starts_over_it() {
+        let style = BalloonStyle {
+            fill: gpui::black(),
+            border: gpui::black(),
+            arc: 8.,
+            insets: (12., 12., 14., 12.),
+            pointer_width: 16.,
+            pointer_length: 8.,
+            shadow: 0.,
+            container_insets: 2.,
+            callout_shift: 0.,
+            pointer_to_start: true,
+            position_change_shift: 0.,
+        };
+        let placed = place(&style, (869., 220.), (1342., 701.), Position::AtLeft, (1400., 1000.));
+        assert!(placed.position == Position::AtLeft && placed.pointer);
+        assert_eq!((placed.x, placed.y, placed.width, placed.height), (441., 681., 901., 246.));
+    }
 }

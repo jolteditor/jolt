@@ -45,6 +45,15 @@ impl LineStatusRange {
             RangeType::Modified => "MODIFIED_LINES_COLOR",
         }
     }
+
+    /// `LineStatusMarkerColorScheme.getErrorStripeColor`'s attributes.
+    pub fn stripe_key(&self) -> &'static str {
+        match self.kind() {
+            RangeType::Inserted => "DIFF_INSERTED",
+            RangeType::Deleted => "DIFF_DELETED",
+            RangeType::Modified => "DIFF_MODIFIED",
+        }
+    }
 }
 
 /// `RangesBuilder.createRanges`: the changed line ranges between the base and the document's

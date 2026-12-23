@@ -45,10 +45,10 @@ const LIST_GAP: f32 = 4.;
 
 const CHEVRON: &str = "expui/general/chevronDown.svg";
 /// The menu's entries.
-const CONFIGURE: &str = "ConfigureInspectionsAction";
-const GOES_THROUGH: &str = "goes-through";
-const ERRORS_FIRST: &str = "errors-first";
-const ALL_PROBLEMS: &str = "all-problems";
+pub(super) const CONFIGURE: &str = "ConfigureInspectionsAction";
+pub(super) const GOES_THROUGH: &str = "goes-through";
+pub(super) const ERRORS_FIRST: &str = "errors-first";
+pub(super) const ALL_PROBLEMS: &str = "all-problems";
 const IMPORT_TOOLTIP: &str = "import-tooltip";
 const COMPACT_VIEW: &str = "compact-view";
 
@@ -63,10 +63,10 @@ pub enum HighlightLevel {
 }
 
 impl HighlightLevel {
-    const LEVELS: [Self; 3] = [Self::None, Self::Syntax, Self::All];
+    pub(super) const LEVELS: [Self; 3] = [Self::None, Self::Syntax, Self::All];
 
     /// `EditorBundle`'s `iw.level.*.name`.
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::None => "None",
             Self::Syntax => "Syntax",
@@ -115,13 +115,23 @@ impl InspectionWidget {
         cx.try_global::<Self>().copied().unwrap_or(Self { compact: false, errors_first: true, save: |_| {} })
     }
 
-    fn change(cx: &mut App, change: impl FnOnce(&mut Self)) {
+    pub(super) fn change(cx: &mut App, change: impl FnOnce(&mut Self)) {
         let mut setting = Self::get(cx);
         change(&mut setting);
         (setting.save)(&setting);
         cx.set_global(setting);
         cx.refresh_windows();
     }
+}
+
+/// `createGotoGroup`: its text, and its choices with whether they are on.
+pub(super) fn goes_through_text(cx: &App) -> String {
+    let shortcut = ActionShortcuts::text("GotoNextError", cx).map(|text| format!(" ({text})")).unwrap_or_default();
+    format!("'Next Error' Action{shortcut} Goes Through")
+}
+
+pub(super) fn goes_through(errors_first: bool) -> [(&'static str, &'static str, bool); 2] {
+    [(ERRORS_FIRST, "Problems with Highest Priority", errors_first), (ALL_PROBLEMS, "All Problems", !errors_first)]
 }
 
 /// Keeps a file's level and shows its problems anew.
@@ -177,8 +187,8 @@ impl Editor {
         cx.notify();
     }
 
-    /// Tells `handler` when the user chooses which problems to show.
-    pub fn set_level_handler(&mut self, handler: Option<LevelHandler>) {
+    /// Tells `handler` when the user chooses which problems the file of this name shows.
+    pub fn set_level_handler(&mut self, handler: Option<(SharedString, LevelHandler)>) {
         self.level_handler = handler;
     }
 
@@ -362,11 +372,10 @@ impl Editor {
     fn show_inspection_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let setting = InspectionWidget::get(cx);
         let toggle = |id, text, on| ListEntry::Item(ListItem::new(id, text).toggle(on));
-        let shortcut = ActionShortcuts::text("GotoNextError", cx).map(|text| format!(" ({text})")).unwrap_or_default();
         let entries = vec![
             // What a server looks for is its own settings.
             ListEntry::Item(ListItem::new(CONFIGURE, "Configure Inspections\u{2026}").unported()),
-            ListEntry::Item(ListItem::new(GOES_THROUGH, format!("'Next Error' Action{shortcut} Goes Through")).submenu(true)),
+            ListEntry::Item(ListItem::new(GOES_THROUGH, goes_through_text(cx)).submenu(true)),
             ListEntry::Separator,
             // There are no import hints (`isAutohintsAvailable`).
             ListEntry::Item(ListItem::new(IMPORT_TOOLTIP, "Show Auto-Import Tooltip").toggle(false).enabled(false)),
@@ -375,10 +384,8 @@ impl Editor {
         let list = cx.new(|cx| ListPopup::new(None, entries, cx));
         let on_event = move |this: &mut Self, chain: &PopupChain, level: usize, id: &str, cx: &mut Context<Self>| match id {
             GOES_THROUGH => {
-                let first = InspectionWidget::get(cx).errors_first;
-                let entries =
-                    vec![toggle(ERRORS_FIRST, "Problems with Highest Priority", first), toggle(ALL_PROBLEMS, "All Problems", !first)];
-                let step = cx.new(|cx| ListPopup::new(None, entries, cx));
+                let entries = goes_through(InspectionWidget::get(cx).errors_first).map(|(id, text, on)| toggle(id, text, on));
+                let step = cx.new(|cx| ListPopup::new(None, entries.into(), cx));
                 chain.open_step(level, step, cx);
             }
             _ => {
@@ -394,6 +401,17 @@ impl Editor {
         self.show_inspection_list(list, at, on_event, window, cx);
     }
 
+    pub(super) fn choose_level(&mut self, level: HighlightLevel, cx: &mut Context<Self>) {
+        if level == self.level {
+            return;
+        }
+        self.set_highlight_level(level, cx);
+        if let Some((_, handler)) = self.level_handler.clone() {
+            // It changes this editor.
+            cx.defer(move |cx| handler(level, cx));
+        }
+    }
+
     /// The link's list of levels, its texts under the link's.
     fn show_levels(&mut self, link: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let theme = cx.theme();
@@ -404,12 +422,8 @@ impl Editor {
         let list = cx.new(|cx| ListPopup::new(None, entries.into(), cx).with_style(style));
         let on_event = |this: &mut Self, chain: &PopupChain, _: usize, id: &str, cx: &mut Context<Self>| {
             chain.close(cx);
-            if let Some(level) = HighlightLevel::of_id(id).filter(|level| *level != this.level) {
-                this.set_highlight_level(level, cx);
-                if let Some(handler) = this.level_handler.clone() {
-                    // It changes this editor.
-                    cx.defer(move |cx| handler(level, cx));
-                }
+            if let Some(level) = HighlightLevel::of_id(id) {
+                this.choose_level(level, cx);
             }
         };
         let at = point(link.origin.x - shift, link.bottom() + px(LIST_GAP));
