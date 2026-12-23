@@ -6,7 +6,7 @@
 use super::*;
 
 /// `findFirstNonSpaceColumnOnTheLine`.
-fn first_non_space(document: &Document, line: usize) -> Option<usize> {
+pub(super) fn first_non_space(document: &Document, line: usize) -> Option<usize> {
     document.line(line).chars().position(|ch| !matches!(ch, ' ' | '\t' | '\n' | '\r'))
 }
 

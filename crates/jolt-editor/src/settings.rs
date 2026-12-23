@@ -32,6 +32,8 @@ pub struct EditorSettings {
     pub rounded_highlighting: bool,
     /// Show code lens on scrollbar hover (`UISettings.showEditorToolTip`).
     pub code_lens: bool,
+    /// `isShowIntentionBulb`.
+    pub intention_bulb: bool,
 }
 
 impl Default for EditorSettings {
@@ -50,6 +52,7 @@ impl Default for EditorSettings {
             right_margin: true,
             rounded_highlighting: true,
             code_lens: true,
+            intention_bulb: true,
         }
     }
 }

@@ -37,6 +37,7 @@ pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
 pub(crate) mod inspection_popup;
+mod light_bulb;
 mod line_ends;
 pub(crate) mod navigation;
 mod projection;
@@ -293,6 +294,7 @@ pub struct Editor {
     level: inspection_popup::HighlightLevel,
     level_handler: Option<(SharedString, inspection_popup::LevelHandler)>,
     stripe_hover: stripe_hover::StripeHover,
+    light_bulb: light_bulb::LightBulb,
     completion: completion::Completion,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
@@ -976,6 +978,7 @@ impl Editor {
             level: Default::default(),
             level_handler: None,
             stripe_hover: Default::default(),
+            light_bulb: Default::default(),
             completion: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
@@ -3214,6 +3217,8 @@ impl Render for Editor {
         let status_shown = self.kind.error_stripe_visible();
         let status_panel = (status_shown && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
+        self.update_light_bulb(window, cx);
+        let light_bulb = self.render_light_bulb(window, cx);
         let preview = self.render_preview(window, cx);
         let stripe_cursor = if self.stripe_hover.hand { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow };
         let main = div()
@@ -3281,6 +3286,7 @@ impl Render for Editor {
                         )
                     }),
             )
+            .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
             .when(embedded.is_none(), |main| {
                 main

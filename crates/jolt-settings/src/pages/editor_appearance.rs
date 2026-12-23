@@ -41,7 +41,6 @@ pub struct EditorAppearanceOptions {
     pub inner_whitespaces: bool,
     pub trailing_whitespaces: bool,
     pub selection_whitespaces: bool,
-    pub intention_bulb: bool,
     pub intention_preview: bool,
 }
 
@@ -73,7 +72,6 @@ impl Default for EditorAppearanceOptions {
             inner_whitespaces: true,
             trailing_whitespaces: true,
             selection_whitespaces: true,
-            intention_bulb: true,
             intention_preview: true,
         }
     }
@@ -123,7 +121,6 @@ json_fields!(
     inner_whitespaces,
     trailing_whitespaces,
     selection_whitespaces,
-    intention_bulb,
     intention_preview
 );
 
@@ -229,8 +226,7 @@ impl EditorAppearancePage {
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         // Saved but not applied yet, marked as unported.
-        let unapplied =
-            ["smooth-blink", "smooth-caret", "method-separators", "occurrences", "intention-bulb", "intention-preview"].contains(&id);
+        let unapplied = ["smooth-blink", "smooth-caret", "method-separators", "occurrences", "intention-preview"].contains(&id);
         let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);
@@ -429,9 +425,9 @@ impl Render for EditorAppearancePage {
             Row::new(vec![self.checkbox(
                 "intention-bulb",
                 "checkbox.show.intention.bulb",
-                o.intention_bulb,
+                s.intention_bulb,
                 true,
-                |p, v| p.options.intention_bulb = v,
+                |p, v| p.settings.intention_bulb = v,
                 window,
                 cx,
             )])

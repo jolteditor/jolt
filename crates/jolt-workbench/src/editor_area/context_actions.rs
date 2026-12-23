@@ -20,6 +20,10 @@ impl EditorArea {
     /// `ShowIntentionActionsHandler.invoke`: once the servers have answered, unless the caret or the
     /// text has changed by then.
     pub(super) fn show_context_actions(&mut self, editor: Entity<Editor>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // The light bulb's.
+        if let Some(actions) = editor.read(cx).known_actions() {
+            return self.list_context_actions(editor, path, actions, window, cx);
+        }
         let Some(asked) = editor.update(cx, |editor, cx| editor.context_actions(cx)) else {
             return self.list_context_actions(editor, path, Vec::new(), window, cx);
         };
@@ -64,18 +68,20 @@ impl EditorArea {
             actions.push(ContextAction { text: SCRATCH.into(), fixes: None, run: Rc::new(run) });
         }
         if actions.is_empty() {
-            return editor.update(cx, |editor, cx| editor.information_hint("No context actions available at this location", cx));
+            return editor.update(cx, |editor, cx| {
+                editor.actions_closed(cx);
+                editor.information_hint("No context actions available at this location", cx);
+            });
         }
-        let (position, line_top) = {
-            let editor = editor.read(cx);
-            (editor.popup_position(cx), editor.popup_line_top(cx))
+        let at_bulb = editor.update(cx, |editor, cx| editor.list_actions(&actions, cx));
+        let (position, above) = match at_bulb {
+            Some(place) => (place, None),
+            None => {
+                let editor = editor.read(cx);
+                (editor.popup_position(cx), Some(editor.popup_line_top(cx).into()))
+            }
         };
-        let style = ListStyle {
-            speed_search: true,
-            choosing_action: Some("ShowIntentionActions"),
-            above: Some(line_top.into()),
-            ..ListStyle::default()
-        };
+        let style = ListStyle { speed_search: true, choosing_action: Some("ShowIntentionActions"), above, ..ListStyle::default() };
         let entries = entries(&actions);
         let choose = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(action) = id.parse::<usize>().ok().and_then(|index| actions.get(index)) {
@@ -85,6 +91,8 @@ impl EditorArea {
             }
         };
         ContextMenu::show_list_styled(self, |this| &mut this.context_menu, entries, position, style, choose, window, cx);
+        let editor = editor.downgrade();
+        self.context_menu.on_close(move |cx| _ = editor.update(cx, |editor, cx| editor.actions_closed(cx)));
     }
 }
 

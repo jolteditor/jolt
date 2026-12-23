@@ -1017,6 +1017,8 @@ struct OpenPopup {
     dismiss: PopupCallback,
     mouse_out: Option<PopupCallback>,
     previous: Option<FocusHandle>,
+    /// Runs once it has closed, before what was chosen.
+    closed: Option<PopupCallback>,
     _subscription: gpui::Subscription,
     /// A menu's keys and closing as its owner is left.
     _menu: Option<[gpui::Subscription; 2]>,
@@ -1088,6 +1090,7 @@ impl ContextMenu {
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(PopupMenuEvent::Dismissed))),
             mouse_out: Some(std::rc::Rc::new(move |cx| out.update(cx, |menu, cx| menu.mouse_out(cx)))),
             previous: None,
+            closed: None,
             _subscription: subscription,
         };
         menu(view).open = Some(open);
@@ -1174,6 +1177,7 @@ impl ContextMenu {
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed))),
             mouse_out: None,
             previous: window.focused(cx),
+            closed: None,
             _subscription: subscription,
         };
         menu(view).open = Some(open);
@@ -1223,6 +1227,7 @@ impl ContextMenu {
             dismiss: std::rc::Rc::new(move |cx| dismiss.update(cx, |_, cx| cx.emit(InputPopupEvent::Dismissed))),
             mouse_out: None,
             previous: None,
+            closed: None,
             _subscription: subscription,
         };
         menu(view).open = Some(open);
@@ -1242,10 +1247,20 @@ impl ContextMenu {
         if let Some(previous) = open.previous {
             window.focus(&previous, cx);
         }
+        if let Some(closed) = open.closed {
+            cx.defer(move |cx| closed(cx));
+        }
         if let Some(id) = chosen {
             on_choose(view, id, window, cx);
         }
         cx.notify();
+    }
+
+    /// Runs `closed` when the open popup closes, whether something is chosen or not.
+    pub fn on_close(&mut self, closed: impl Fn(&mut App) + 'static) {
+        if let Some(open) = &mut self.open {
+            open.closed = Some(std::rc::Rc::new(closed));
+        }
     }
 
     pub fn is_open(&self) -> bool {
