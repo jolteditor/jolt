@@ -430,6 +430,8 @@ impl State {
                 }
                 // eoffset: the selected editor's scroll offsets and caret.
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
+                // visual: the rows and columns of its carets, and how many rows there are.
+                "visual" => return jolt_workbench::debug_shown_carets(window, cx),
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.

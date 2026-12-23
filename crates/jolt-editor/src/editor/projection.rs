@@ -273,6 +273,30 @@ impl Projection {
         let (line, column) = self.doc.position_of(self.wraps.forward(self.folds.forward(i)));
         Position { line, column }
     }
+    /// Whether a row starts at `p` in the middle of a line.
+    pub fn wraps_at(&self, p: Position) -> bool {
+        let at = self.folds.forward(self.source.char_index(p.line, p.column));
+        self.wraps.0.binary_search_by_key(&at, |(wrap, _)| wrap.start).is_ok()
+    }
+    /// The last place in a row: before the sign, if it is wrapped, and whether it is.
+    pub fn row_end(&self, row: usize) -> (Position, bool) {
+        let end = self.doc.line_len(row);
+        let sign = self.doc.char_index(row, end).wrapping_sub(1);
+        let wrapped = end > 0 && self.wraps.0.binary_search_by_key(&sign, |(_, shown)| shown.start).is_ok();
+        (Position { line: row, column: end - usize::from(wrapped) }, wrapped)
+    }
+    /// The place in the text at `p`, and whether `p` is at or past a wrapped row's end, or before the text of the row after,
+    /// where a caret may be too.
+    pub fn place(&self, p: Position) -> (Position, bool) {
+        let (end, wrapped) = self.row_end(p.line);
+        if wrapped && p.column >= end.column {
+            return (self.logical(end), true);
+        }
+        let start = self.doc.char_index(p.line, 0);
+        let sign = self.wraps.0.partition_point(|(_, shown)| shown.end <= start);
+        let indent = self.wraps.0.get(sign).filter(|(_, shown)| shown.start < start).map_or(0, |(_, shown)| shown.end - start);
+        (self.logical(p), p.column < indent)
+    }
     pub fn logical(&self, p: Position) -> Position {
         let i = self.doc.char_index(p.line, p.column);
         let (line, column) = self.source.position_of(self.folds.backward(self.wraps.backward(i)));

@@ -204,18 +204,18 @@ impl Frame {
         styles
     }
 
-    /// `styles` with the wraps' signs in their color, and unseen away from the caret's line unless the settings show all
-    /// (`SoftWrapModelImpl.paint`).
-    pub(super) fn with_wrap_signs(&self, styles: Vec<Styled>, lines: Range<usize>, cx: &App) -> Vec<Styled> {
-        let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return styles };
+    /// Leaves the signs of wraps out of the text. Gives where those that show are, and their color.
+    pub(super) fn wrap_signs(&self, styles: Vec<Styled>, lines: Range<usize>, cx: &App) -> (Vec<Styled>, Vec<Position>, Hsla) {
+        let color = cx.theme().scheme_color("SOFT_WRAP_SIGN_COLOR").unwrap_or(self.colors.text);
+        let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return (styles, Vec::new(), color) };
         let last = lines.end - 1;
         let shown = self.document.char_index(lines.start, 0)..self.document.char_index(last, self.document.line_len(last));
         let caret = |at: usize| projection.logical(self.document_position(at)).line == projection.logical(self.caret).line;
         let all = cx.try_global::<crate::GeneralSettings>().is_some_and(|settings| settings.all_wrap_signs);
-        let color = cx.theme().scheme_color("SOFT_WRAP_SIGN_COLOR").unwrap_or(self.colors.text);
-        let (seen, unseen): (Vec<_>, Vec<_>) = projection.wrap_signs(shown).partition(|sign| all || caret(sign.start));
-        let styles = recolored(styles, seen.into_iter(), color);
-        recolored(styles, unseen.into_iter(), gpui::transparent_black())
+        let signs: Vec<_> = projection.wrap_signs(shown).collect();
+        let seen = signs.iter().filter(|sign| all || caret(sign.start));
+        let places = seen.flat_map(|sign| [sign.start, sign.end - 1]).map(|at| self.document_position(at)).collect();
+        (recolored(styles, signs.into_iter(), gpui::transparent_black()), places, color)
     }
 
     fn document_position(&self, at: usize) -> Position {

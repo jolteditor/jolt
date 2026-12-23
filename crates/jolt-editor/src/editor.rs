@@ -402,6 +402,9 @@ pub struct Editor {
     anchor: Option<Position>,
     /// The column up and down moves keep through shorter lines.
     preferred_column: Option<usize>,
+    /// Where the caret is, and where in the rows shown, while it is in the space beside a wrap: a wrapped row's end, past it, or in
+    /// the next one's indentation.
+    beside_wrap: Option<(Position, Position)>,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
     for_each_caret: bool,
@@ -1135,6 +1138,7 @@ impl Editor {
             secondary: Vec::new(),
             anchor: None,
             preferred_column: None,
+            beside_wrap: None,
             caret_memory: Vec::new(),
             for_each_caret: false,
             drag: None,
@@ -1490,6 +1494,7 @@ impl Editor {
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
         self.caret = Position { line, column };
+        self.beside_wrap = None;
         self.layout.reveal(self.caret_offset());
         self.scroll_to_caret(cx);
         self.restart_blink(cx);
@@ -2215,7 +2220,7 @@ impl Editor {
         let metrics = self.metrics(cx);
         let width = px(self.gutter(cx).width);
         let view = self.projection(cx);
-        let caret = view.as_ref().map_or(self.caret, |p| p.visual(self.caret));
+        let caret = self.shown_caret(view.as_deref());
         let visual =
             crate::line_actions::visual_column(&view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(caret.line, 0, caret.column));
         // `visualPositionToXY`, in whole pixels.
@@ -2407,6 +2412,7 @@ impl Editor {
                 let gpui::Modifiers { shift, control, alt, platform, .. } = event.modifiers;
                 let extend = shift && !control && !alt && !platform;
                 self.without_scrolling(|this| this.set_caret(position, extend, cx));
+                self.beside_wrap = self.wrapped_end_at(event.position, cx).map(|end| (self.caret, end));
                 self.drag = Some(Granularity::Character);
             }
         }
@@ -2503,7 +2509,7 @@ impl Editor {
             literals: self.document.literals(lines).into_iter().map(|(range, _)| range).collect(),
             at: |offset| rope.get_char(offset),
             camel: crate::SmartKeysSettings::get(cx).camel_words != self.other_humps,
-            code: self.document.syntax().is_some(),
+            tokens: if self.document.syntax().is_some() { jolt_ui::words::Tokens::Code } else { jolt_ui::words::Tokens::Brackets },
         }
     }
 
@@ -2777,7 +2783,9 @@ impl Editor {
         let own = grown(self.selection().unwrap_or((self.caret, self.caret)));
         self.secondary = secondary.iter().map(|(range, _)| (self.position_of(range.start), self.position_of(range.end))).collect();
         self.anchor = (!own.0.is_empty()).then(|| self.position_of(own.0.start));
+        let beside_wrap = self.beside_wrap;
         self.without_scrolling(|this| this.move_caret(this.position_of(own.0.end), cx));
+        self.beside_wrap = beside_wrap.filter(|(caret, _)| *caret == self.caret);
         self.expansion = secondary;
         self.expansion.push(own);
         self.merge_carets();
@@ -3038,7 +3046,7 @@ impl Editor {
             if paged {
                 self.scroll_page(base.ends_with("Down"), cx);
             }
-            let mut p = view.visual(self.caret);
+            let mut p = self.shown_caret(Some(&view));
             let distance = if paged { page } else { 1 };
             p.column = self.preferred_column.unwrap_or(p.column);
             let last = view.doc.line_count() - 1;
@@ -3049,7 +3057,7 @@ impl Editor {
             } else {
                 Position { line: p.line + distance, ..p }
             };
-            self.set_caret_keeping_column(view.logical(to), extend, cx);
+            self.set_shown_caret(&view, to, extend, cx);
             self.preferred_column = Some(p.column);
             return;
         }
@@ -3059,6 +3067,13 @@ impl Editor {
             && let Some(i) = self.layout.across(self.caret_offset(), base == "EditorRight")
         {
             return self.set_caret(self.position_of(i), extend, cx);
+        }
+        if !self.column_mode
+            && (extend || selection.is_none())
+            && matches!(base, "EditorLeft" | "EditorRight")
+            && self.cross_wrap(base == "EditorRight", extend, cx)
+        {
+            return;
         }
         let target = match base {
             "EditorToggleColumnMode" => {
@@ -3103,8 +3118,16 @@ impl Editor {
                 let target = vertical(self, line + page);
                 return self.set_caret_keeping_column(target, extend, cx);
             }
-            "EditorLineStart" => self.line_start(self.caret, cx),
-            "EditorLineEnd" => self.line_end(self.caret),
+            "EditorLineStart" => {
+                self.preferred_column = None;
+                return self.move_to_line_start(extend, cx);
+            }
+            "EditorLineEnd" => {
+                let (target, shown) = self.line_end(cx);
+                self.preferred_column = None;
+                self.set_caret(target, extend, cx);
+                return self.put_beside_wrap(shown, cx);
+            }
             "EditorTextStart" => Position::default(),
             // `moveCaretToTextEnd`: `ScrollType.CENTER`.
             "EditorTextEnd" => {
@@ -3243,6 +3266,36 @@ impl Editor {
         self.set_caret(target, extend, cx);
     }
 
+    /// Where the caret is shown.
+    fn shown_caret(&self, view: Option<&projection::Projection>) -> Position {
+        self.shown_at(self.caret, self.beside_wrap.filter(|(caret, _)| *caret == self.caret).map(|(_, shown)| shown), view)
+    }
+
+    /// Where another caret is shown.
+    fn shown_place(&self, caret: Span, view: Option<&projection::Projection>) -> Position {
+        self.shown_at(caret.1, self.shown_beside_wrap(caret), view)
+    }
+
+    /// Where a caret is shown, given where it was put beside a wrap.
+    fn shown_at(&self, caret: Position, beside_wrap: Option<Position>, view: Option<&projection::Projection>) -> Position {
+        let Some(view) = view else { return caret };
+        beside_wrap.filter(|shown| shown.line < view.doc.line_count() && view.place(*shown) == (caret, true)).unwrap_or(view.visual(caret))
+    }
+
+    /// Moves the caret to a place in the rows shown, which may be in the space beside a wrap.
+    fn set_shown_caret(&mut self, view: &projection::Projection, shown: Position, extend: bool, cx: &mut Context<Self>) {
+        let (place, beside) = view.place(shown);
+        self.set_caret(place, extend, cx);
+        self.put_beside_wrap(beside.then_some(shown), cx);
+    }
+
+    fn put_beside_wrap(&mut self, shown: Option<Position>, cx: &mut Context<Self>) {
+        self.beside_wrap = shown.map(|shown| (self.caret, shown));
+        if shown.is_some() {
+            self.scroll_to_caret(cx);
+        }
+    }
+
     fn set_caret_keeping_column(&mut self, target: Position, extend: bool, cx: &mut Context<Self>) {
         let preferred = self.preferred_column;
         self.set_caret(target, extend, cx);
@@ -3286,7 +3339,7 @@ impl Editor {
             embedded: self.embedded.clone(),
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
-            caret: pos(self.caret),
+            caret: self.shown_caret(projection.as_deref()),
             caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
@@ -3301,7 +3354,7 @@ impl Editor {
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
-            secondary: self.secondary.iter().copied().map(span).collect(),
+            secondary: self.secondary.iter().map(|caret| (pos(caret.0), self.shown_place(*caret, projection.as_deref()))).collect(),
             block: self.block(),
             selection: self.selection().map(span),
             // `EditorImpl.isEditorOwningFocus`: anything in the editor's panel, the find bar over it included.
@@ -4026,7 +4079,8 @@ impl Frame {
                 }
             }
             let mut styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last);
-            styles = self.with_wrap_signs(styles, first..last, cx);
+            let (unsigned, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
+            styles = unsigned;
             if let Some(color) = self.colors.search_result_text {
                 let matches = self
                     .matches
@@ -4085,6 +4139,15 @@ impl Frame {
                 let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
                 let origin = point(x, text_metrics.top_for_baseline(baseline));
                 shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                for sign in wrap_signs.iter().filter(|sign| sign.line == line) {
+                    let Some(symbol) = self.document.char_at(line, sign.column) else { continue };
+                    let symbol = self.shape(symbol.to_string().into(), self.font_size, sign_color, window);
+                    // `TextBasedSoftWrapPainter`: above the font's own descent, without the half of the line spacing under the text.
+                    let baseline = f32::from(line_top(line)) as i32 + self.metrics.line_height - self.metrics.font.descent;
+                    let left = (x + display.x_for_column(sign.column, &shaped, &self.metrics)).floor();
+                    let origin = point(left, text_metrics.top_for_baseline(baseline));
+                    symbol.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                }
                 if self.caret_visible {
                     for (_, p) in self.secondary.iter().filter(|s| s.1.line == line) {
                         caret_x.push((line, x + display.x_for_column(p.column, &shaped, &self.metrics)));

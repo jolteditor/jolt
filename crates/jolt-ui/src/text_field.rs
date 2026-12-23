@@ -687,7 +687,7 @@ impl TextField {
         let has_selection = start != end;
         let (line_start, line_end) = self.line_at(self.caret);
         use crate::words::{CaretStop, WordMoves};
-        let words = WordMoves { at, camel: false, code: false, literals: Vec::new() };
+        let words = WordMoves { at, camel: false, tokens: crate::words::Tokens::None, literals: Vec::new() };
         let next_word = |from: usize| words.next(from, len, CaretStop::End);
         let previous_word = |from: usize| words.previous(from, 0, CaretStop::Start);
         match action.id.as_ref() {

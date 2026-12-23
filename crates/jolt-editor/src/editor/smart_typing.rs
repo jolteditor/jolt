@@ -110,6 +110,17 @@ impl Editor {
         carets
     }
 
+    /// For the debug port: each caret's row and column, by offset, and how many rows there are.
+    pub fn shown_carets(&self, cx: &App) -> String {
+        let view = self.projection(cx);
+        let own = [(self.caret, self.shown_caret(view.as_deref()))];
+        let mut carets: Vec<_> =
+            self.secondary.iter().map(|caret| (caret.1, self.shown_place(*caret, view.as_deref()))).chain(own).collect();
+        carets.sort();
+        let carets: Vec<_> = carets.iter().map(|(_, shown)| format!("{}:{}", shown.line, shown.column)).collect();
+        format!("{} of {}", carets.join(" "), view.map_or(self.document.line_count(), |view| view.doc.line_count()))
+    }
+
     /// For the debug port: how far the view is scrolled, where the caret is and where the text starts.
     pub fn view_state(&self, cx: &App) -> String {
         let (scroll, caret) = (self.scroll, self.caret);

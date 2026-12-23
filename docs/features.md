@@ -533,13 +533,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   long lines. Dragging only in Jolt.
 - **Checked:** the text actions against the reference: 38 places in Java each, Fill Paragraph in plain text.
 - **Checked:** the scrolling actions against the reference: 25 in a row, with the same scroll and caret after each.
-- **Not checked:** these with several carets, in wrapped lines.
+- **Not checked:** these with several carets.
 - **Differs:**
   - Start New Line Before leaves a blank line as it is; IntelliJ fills it with the indentation.
   - Unique Lines keeps the right lines selected, and the caret in its line.
   - Cut to Line End at the text's end leaves the clipboard alone.
 - **Missing:**
-  - End on a wrapped line goes to the whole line's end, not the row's first.
   - Fill Paragraph in Markdown, Python and other code.
   - Overwrite mode (Insert), Sticky Selection, Toggle Center View, focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
@@ -760,7 +759,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Markdown, `.txt`, `.rst` and `.adoc` files open wrapped; the names are an option.
   - Wrapped rows start at their line's indentation, and more if set. The signs show on the caret's line only, or on all.
   - An edit wraps only the lines it changed.
-- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists. Signs only in Jolt.
+  - End goes to the row's end, then the line's; Home to the row's text, the start of its indentation, then the line's text.
+    The caret can stand at a row's end, or in the space around a wrap, as when moving up and down.
+- **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; 754 moves in wrapped lines (3 differ,
+    by Extend Selection's caret), clicks and drags; the signs' places.
 - **Differs:** the sign before a row is a column wide, a pixel more than IntelliJ's; files over 2.5 MB don't wrap by
   themselves.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit with folded text, or in a split

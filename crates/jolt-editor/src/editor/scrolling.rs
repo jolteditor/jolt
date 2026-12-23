@@ -130,7 +130,7 @@ impl Editor {
         let settings = cx.try_global::<crate::GeneralSettings>().map(|settings| settings.scrolling).unwrap_or_default();
         let around = settings.vertical_offset as usize;
         let visual = |p: Position| projection.as_ref().map_or(p, |view| view.visual(p)).line;
-        let line = visual(position);
+        let line = if position == self.caret { self.shown_caret(projection.as_deref()).line } else { visual(position) };
         // `addVerticalOffsetToPosition`: counted from the whole line's ends when it is wrapped.
         let (first, last) = match projection.as_ref().filter(|_| self.soft_wraps()) {
             Some(view) => {
@@ -213,7 +213,7 @@ impl Editor {
             return;
         }
         let projection = self.projection(cx);
-        let caret = projection.as_ref().map_or(self.caret, |view| view.visual(self.caret));
+        let caret = self.shown_caret(projection.as_deref());
         let end = projection.as_ref().map_or(&self.document, |view| &view.doc).line_len(caret.line);
         let start = self.text_left(bounds, &gutter, cx) - self.scroll.x;
         let x = |column| self.x_of(Position { column, ..caret }, window, cx) - start;
@@ -267,6 +267,8 @@ impl Editor {
             }
             let position = self.position_at(self.dragged_to(mouse, cx), window, cx);
             self.without_scrolling(|this| this.select_to(position, cx));
+            let end = self.wrapped_end_at(self.dragged_to(mouse, cx), cx).filter(|_| self.caret == position);
+            self.beside_wrap = end.map(|end| (position, end));
             return;
         }
         self.drag_scroll.across.set(across);
@@ -290,7 +292,7 @@ impl Editor {
         }
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |view| &view.doc);
-        let caret = projection.as_ref().map_or(self.caret, |view| view.visual(self.caret));
+        let caret = self.shown_caret(projection.as_deref());
         let moved = |from: usize, by: i32| from.saturating_add_signed(by as isize);
         let line = moved(caret.line, down).min(document.line_count().saturating_sub(1));
         let position = Position { line, column: moved(caret.column, across).min(document.line_len(line)) };

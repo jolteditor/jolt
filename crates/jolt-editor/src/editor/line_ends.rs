@@ -22,34 +22,96 @@ fn smart_start(document: &Document, caret: Position) -> Position {
     Position { column: column.min(document.line_len(caret.line)), ..caret }
 }
 
-/// `moveCaretToLineEnd`: the end of the text, and from there the end of the white space after it.
-fn line_end(document: &Document, caret: Position) -> Position {
-    let line = document.line(caret.line);
-    let text = line.trim_end_matches(['\n', '\r']).trim_end_matches([' ', '\t']).chars().count();
-    Position { column: if text == caret.column { document.line_len(caret.line) } else { text }, ..caret }
+/// `moveCaretToLineEnd` in the rows shown: the row's end, from there the line's end, and before white space there first, unless it
+/// goes on to a wrap. `shown` is where the caret is in the rows. With a wrapped row's end, where that is shown.
+fn line_end(document: &Document, view: Option<&projection::Projection>, caret: Position, shown: Position) -> (Position, Option<Position>) {
+    let whole = |line| (Position { line, column: document.line_len(line) }, None);
+    let row = view.map(|view| view.row_end(shown.line));
+    let (end, beside) = match (view, row) {
+        (Some(view), Some((end, _))) if end == shown => whole(view.logical(end).line),
+        (Some(view), Some((end, wrapped))) => (view.logical(end), wrapped.then_some(end)),
+        _ => whole(caret.line),
+    };
+    let line = document.line(end.line);
+    let before: Vec<_> = line.chars().take(end.column).collect();
+    let blank = before.iter().rev().take_while(|ch| matches!(ch, ' ' | '\t')).count();
+    let text = Position { column: end.column - blank, ..end };
+    let wraps = |column: usize| view.is_some_and(|view| view.wraps_at(Position { column, ..end }));
+    if text == end || text == caret || (text.column..end.column).any(wraps) { (end, beside) } else { (text, None) }
 }
 
 impl Editor {
-    pub(super) fn line_start(&self, caret: Position, cx: &App) -> Position {
+    /// `moveCaretToLineStart`.
+    pub(super) fn move_to_line_start(&mut self, extend: bool, cx: &mut Context<Self>) {
         let smart = crate::SmartKeysSettings::get(cx).smart_home;
-        // `moveCaretToStartOfSoftWrappedLine`: a wrapped row's start first.
-        if self.soft_wraps()
-            && let Some(view) = self.projection(cx)
-        {
-            let row = view.visual(caret).line;
-            let start = view.logical(Position { line: row, column: 0 });
-            if row > view.visual(Position { column: 0, ..caret }).line && start.line == caret.line {
-                if start != caret || !smart {
-                    return start;
+        let caret = self.caret;
+        if let Some(view) = self.projection(cx) {
+            let shown = self.shown_caret(Some(&view));
+            let first = view.visual(Position { column: 0, ..caret }).line;
+            let start = view.logical(Position { column: 0, ..shown });
+            if shown.line > first && start.line == caret.line && view.wraps_at(start) {
+                // `moveCaretToStartOfSoftWrappedLine`: the row's text, its indentation's start, then the line's text.
+                if !smart || (1..=view.visual(start).column).contains(&shown.column) {
+                    return self.set_shown_caret(&view, Position { column: 0, ..shown }, extend, cx);
                 }
-                return Position { column: first_non_space(&self.document, caret.line).unwrap_or(0), ..caret };
+                let text = Position { column: first_non_space(&self.document, caret.line).unwrap_or(0), ..caret };
+                return match shown.column {
+                    0 => self.set_caret(text, extend, cx),
+                    _ => self.set_caret(start, extend, cx),
+                };
             }
         }
-        if smart { smart_start(&self.document, caret) } else { Position { column: 0, ..caret } }
+        self.set_caret(if smart { smart_start(&self.document, caret) } else { Position { column: 0, ..caret } }, extend, cx);
     }
 
-    pub(super) fn line_end(&self, caret: Position) -> Position {
-        line_end(&self.document, caret)
+    /// `moveCaretToLineEnd`.
+    pub(super) fn line_end(&self, cx: &App) -> (Position, Option<Position>) {
+        let view = self.projection(cx);
+        line_end(&self.document, view.as_deref(), self.caret, self.shown_caret(view.as_deref()))
+    }
+
+    /// `moveCaretRelatively` at a wrap: Right to a wrapped row's end stays there, and from there and from the space beside the wrap
+    /// it goes to the next row's text. Left goes back to the row's end. Whether the caret moved so.
+    pub(super) fn cross_wrap(&mut self, right: bool, extend: bool, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.projection(cx) else { return false };
+        let caret = self.caret;
+        let shown = self.shown_caret(Some(&view));
+        let before = || view.row_end(view.visual(caret).line.saturating_sub(1)).0;
+        let next = Position { column: caret.column + 1, ..caret };
+        let to = if view.wraps_at(caret) {
+            match (right, shown == view.visual(caret)) {
+                // From the row's text, or its end, on in the text.
+                (true, true) => return false,
+                (false, false) if shown == before() => return false,
+                (true, false) => None,
+                (false, _) => Some(before()),
+            }
+        } else if right && caret.column < self.document.line_len(caret.line) && view.wraps_at(next) {
+            Some(view.row_end(shown.line).0)
+        } else {
+            return false;
+        };
+        self.preferred_column = None;
+        match to {
+            Some(end) => self.set_shown_caret(&view, end, extend, cx),
+            None => self.set_caret(caret, extend, cx),
+        }
+        true
+    }
+
+    /// The end of the wrapped row that `point` is past (`getTargetPosition`).
+    pub(super) fn wrapped_end_at(&self, point: Point<Pixels>, cx: &App) -> Option<Position> {
+        let view = self.projection(cx)?;
+        let metrics = self.metrics(cx);
+        let (bounds, _) = self.painted.get();
+        let row = ((point.y - bounds.origin.y + self.scroll.y) / metrics.line_height_px()).floor().max(0.) as usize;
+        if row >= view.doc.line_count() {
+            return None;
+        }
+        let (end, wrapped) = view.row_end(row);
+        let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
+        let column = crate::line_actions::visual_column(&view.doc.line_slice(row, 0, end.column));
+        (wrapped && f32::from(x) >= (column as f32 - 0.5) * metrics.space_width).then_some(end)
     }
 }
 
@@ -75,9 +137,9 @@ mod tests {
     #[test]
     fn end_goes_to_the_text_then_past_its_white_space() {
         let document = Document::from_text("one  \n   \n");
-        assert_eq!(line_end(&document, at(0, 1)), at(0, 3));
-        assert_eq!(line_end(&document, at(0, 3)), at(0, 5));
-        assert_eq!(line_end(&document, at(0, 5)), at(0, 3));
-        assert_eq!(line_end(&document, at(1, 0)), at(1, 3));
+        assert_eq!(line_end(&document, None, at(0, 1), at(0, 1)), (at(0, 3), None));
+        assert_eq!(line_end(&document, None, at(0, 3), at(0, 3)), (at(0, 5), None));
+        assert_eq!(line_end(&document, None, at(0, 5), at(0, 5)), (at(0, 3), None));
+        assert_eq!(line_end(&document, None, at(1, 0), at(1, 0)), (at(1, 3), None));
     }
 }

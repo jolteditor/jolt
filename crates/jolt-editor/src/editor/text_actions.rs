@@ -484,7 +484,7 @@ impl Editor {
     /// The caret's column on another row of the view.
     fn caret_on_row(&self, row: usize, cx: &App) -> Position {
         let view = self.projection(cx);
-        let (document, caret) = view.as_ref().map_or((&self.document, self.caret), |view| (&view.doc, view.visual(self.caret)));
+        let (document, caret) = (view.as_ref().map_or(&self.document, |view| &view.doc), self.shown_caret(view.as_deref()));
         let line = row.min(document.line_count() - 1);
         let to = Position { line, column: caret.column.min(document.line_len(line)) };
         view.as_ref().map_or(to, |view| view.logical(to))
@@ -504,7 +504,7 @@ impl Editor {
             "EditorScrollRight" => self.scroll.x += px(self.metrics(cx).space_width),
             // `moveCaretRelativelyAndScroll`: the caret stays where it is in the view.
             "EditorMoveUpAndScroll" | "EditorMoveDownAndScroll" => {
-                let row = |this: &Self, cx: &App| this.projection(cx).map_or(this.caret, |view| view.visual(this.caret)).line as f32;
+                let row = |this: &Self, cx: &App| this.shown_caret(this.projection(cx).as_deref()).line as f32;
                 let (from, scroll) = (row(self, cx), self.scroll.y);
                 let step = format!(
                     "Editor{}{}",

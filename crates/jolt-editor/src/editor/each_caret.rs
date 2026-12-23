@@ -81,6 +81,8 @@ pub(super) struct CaretMemory {
     column: Option<usize>,
     /// How often it was cloned, less than 0 upwards (`CloneCaretActionHandler.LEVEL`).
     level: i32,
+    /// Where it is shown in the space beside a wrap.
+    beside_wrap: Option<Position>,
     /// The columns of the first caret, and of its selection's ends, for lines that are shorter.
     cloned: Option<(usize, Option<(usize, usize)>)>,
 }
@@ -106,7 +108,15 @@ fn cloned(doc: &Document, (anchor, caret): Caret, memory: CaretMemory, down: boo
     let selected = selected.or((anchor != caret).then_some((anchor.column, caret.column)));
     let to = place(caret.line, column);
     let to = selected.map_or((to, to), |(first, last)| (place(anchor.line, first), place(caret.line, last)));
-    Some((to, CaretMemory { column: memory.column.or(Some(caret.column)), level: memory.level, cloned: Some((column, selected)) }))
+    Some((
+        to,
+        CaretMemory {
+            column: memory.column.or(Some(caret.column)),
+            level: memory.level,
+            beside_wrap: None,
+            cloned: Some((column, selected)),
+        },
+    ))
 }
 
 impl Editor {
@@ -143,6 +153,7 @@ impl Editor {
             let mut step = |this: &mut Self| {
                 this.anchor = (anchor != caret).then_some(anchor);
                 this.caret = caret;
+                this.beside_wrap = memory.beside_wrap.map(|shown| (caret, shown));
                 this.preferred_column = memory.column;
                 this.perform_action(action, window, cx);
             };
@@ -152,13 +163,16 @@ impl Editor {
                 self.without_scrolling(step)
             }
             moved.push((self.anchor.unwrap_or(self.caret), self.caret));
-            *memory = CaretMemory { column: self.preferred_column, level: memory.level, cloned: None };
+            *memory = CaretMemory { column: self.preferred_column, level: memory.level, beside_wrap: self.own_beside_wrap(), cloned: None };
         }
         self.for_each_caret = false;
+        self.beside_wrap = None;
         self.caret_memory = moved.iter().copied().zip(memories).collect();
         let primary = moved.len() - 1;
         let (moved, primary) = merge(moved, primary);
         self.put_carets(moved, primary);
+        let shown = self.shown_beside_wrap((self.anchor.unwrap_or(self.caret), self.caret));
+        self.beside_wrap = shown.map(|shown| (self.caret, shown));
         cx.notify();
         true
     }
@@ -166,7 +180,20 @@ impl Editor {
     fn memory_of(&self, caret: Caret) -> CaretMemory {
         let known = self.caret_memory.iter().find(|(known, _)| *known == caret).map(|(_, memory)| *memory).unwrap_or_default();
         // The primary one's column is always known.
-        if caret.1 == self.caret { CaretMemory { column: self.preferred_column, ..known } } else { known }
+        if caret.1 == self.caret {
+            CaretMemory { column: self.preferred_column, beside_wrap: self.own_beside_wrap(), ..known }
+        } else {
+            known
+        }
+    }
+
+    fn own_beside_wrap(&self) -> Option<Position> {
+        self.beside_wrap.filter(|(caret, _)| *caret == self.caret).map(|(_, shown)| shown)
+    }
+
+    /// Where another caret was put beside a wrap.
+    pub(super) fn shown_beside_wrap(&self, caret: Caret) -> Option<Position> {
+        self.caret_memory.iter().find(|(known, _)| *known == caret).and_then(|(_, memory)| memory.beside_wrap)
     }
 
     /// An action starts, or the text changes: after some, Clone Caret begins anew.
@@ -189,7 +216,8 @@ impl Editor {
     /// `CloneCaretActionHandler`: clones the carets cloned last, or in the other direction takes them back.
     pub(super) fn clone_carets(&mut self, down: bool, cx: &mut Context<Self>) {
         self.column_mode = false;
-        let mut carets: Vec<_> = self.carets().into_iter().map(|caret| (caret, self.memory_of(caret))).collect();
+        let known = |caret| (caret, CaretMemory { beside_wrap: None, ..self.memory_of(caret) });
+        let mut carets: Vec<_> = self.carets().into_iter().map(known).collect();
         let level = carets.iter().map(|(_, memory)| memory.level).max_by_key(|level| level.abs()).unwrap_or(0);
         if level > 0 && !down || level < 0 && down {
             carets.retain(|(_, memory)| memory.level != level);

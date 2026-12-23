@@ -37,14 +37,24 @@ pub enum CaretStop {
     Both,
 }
 
+/// Which characters are tokens, where words end too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tokens {
+    /// None: a run of punctuation is one word (`PlainSyntaxHighlighter`, a text field's).
+    None,
+    /// Brackets (`PlainTextSyntaxHighlighterFactory`, a text file's).
+    Brackets,
+    /// Those of code.
+    Code,
+}
+
 /// Text to move in by words.
 pub struct WordMoves<F> {
     /// The character at an offset.
     pub at: F,
     /// "CamelHumps" words.
     pub camel: bool,
-    /// Code, whose brackets and other tokens are words of their own; in plain text a run of punctuation is one.
-    pub code: bool,
+    pub tokens: Tokens,
     /// The strings and comments of the code, which are a token each.
     pub literals: Vec<std::ops::Range<usize>>,
 }
@@ -78,7 +88,11 @@ impl<F: Fn(usize) -> Option<char>> WordMoves<F> {
         }
         let operator = |c: char| "=+-*/<>!&|:.%^~?@#".contains(c);
         let (left, right) = (char_class(previous), char_class(current));
-        self.code && (left != right || left == CharClass::Other && previous != current && !(operator(previous) && operator(current)))
+        match self.tokens {
+            Tokens::None => false,
+            Tokens::Brackets => previous != current && [previous, current].iter().any(|c| "{}()[]<>".contains(*c)),
+            Tokens::Code => left != right || left == CharClass::Other && previous != current && !(operator(previous) && operator(current)),
+        }
     }
 
     /// `isQuotedToken`.
@@ -362,29 +376,30 @@ mod tests {
     fn editor_words_stop_at_runs() {
         let chars: Vec<char> = "alpha beta.gamma; f() -> x".chars().collect();
         let len = chars.len();
-        let moves = |code| WordMoves { at: |i: usize| chars.get(i).copied(), camel: false, code, literals: Vec::new() };
-        let ends = |code| {
-            std::iter::successors(Some(0), |from| (*from < len).then(|| moves(code).next(*from, len, CaretStop::End))).collect::<Vec<_>>()
+        let moves = |tokens| WordMoves { at: |i: usize| chars.get(i).copied(), camel: false, tokens, literals: Vec::new() };
+        let ends = |tokens| {
+            std::iter::successors(Some(0), |from| (*from < len).then(|| moves(tokens).next(*from, len, CaretStop::End))).collect::<Vec<_>>()
         };
-        assert_eq!(ends(true), [0, 5, 10, 11, 16, 17, 19, 20, 21, 24, 26]);
-        assert_eq!(ends(false), [0, 5, 10, 11, 16, 17, 19, 21, 24, 26]);
-        assert_eq!(moves(true).previous(26, 0, CaretStop::Start), 25);
-        assert_eq!(moves(true).previous(25, 0, CaretStop::Start), 22);
-        assert_eq!(moves(true).previous(3, 0, CaretStop::Start), 0);
-        assert_eq!(moves(true).next(5, len, CaretStop::Both), 6);
+        assert_eq!(ends(Tokens::Code), [0, 5, 10, 11, 16, 17, 19, 20, 21, 24, 26]);
+        assert_eq!(ends(Tokens::Brackets), [0, 5, 10, 11, 16, 17, 19, 20, 21, 23, 24, 26]);
+        assert_eq!(ends(Tokens::None), [0, 5, 10, 11, 16, 17, 19, 21, 24, 26]);
+        assert_eq!(moves(Tokens::Code).previous(26, 0, CaretStop::Start), 25);
+        assert_eq!(moves(Tokens::Code).previous(25, 0, CaretStop::Start), 22);
+        assert_eq!(moves(Tokens::Code).previous(3, 0, CaretStop::Start), 0);
+        assert_eq!(moves(Tokens::Code).next(5, len, CaretStop::Both), 6);
     }
 
     #[test]
     fn literals_are_tokens() {
         let chars: Vec<char> = "f(\"ab\", \"c (d).\");".chars().collect();
         let len = chars.len();
-        let moves = WordMoves { at: |i: usize| chars.get(i).copied(), camel: false, code: true, literals: vec![2..6, 8..16] };
+        let moves = WordMoves { at: |i: usize| chars.get(i).copied(), camel: false, tokens: Tokens::Code, literals: vec![2..6, 8..16] };
         assert_eq!(moves.next(11, len, CaretStop::End), 12);
         assert_eq!(moves.next(13, len, CaretStop::End), 15);
         assert_eq!(moves.next_quoted(2, len, CaretStop::Both), 6);
         assert_eq!(moves.previous_quoted(6, 0, CaretStop::Start), 2);
         assert_eq!(moves.next_quoted(8, len, CaretStop::Both), 9);
-        let empty = WordMoves { at: |i: usize| "\"\",".chars().nth(i), camel: false, code: true, literals: vec![0..2] };
+        let empty = WordMoves { at: |i: usize| "\"\",".chars().nth(i), camel: false, tokens: Tokens::Code, literals: vec![0..2] };
         assert_eq!((empty.next_quoted(0, 3, CaretStop::Both), empty.previous_quoted(2, 0, CaretStop::Start)), (2, 0));
     }
 
@@ -393,7 +408,7 @@ mod tests {
         let chars: Vec<char> = "aFooBar HTMLPage my_name __x a$b".chars().collect();
         let len = chars.len();
         let at = |i: usize| chars.get(i).copied();
-        let moves = WordMoves { at, camel: true, code: true, literals: Vec::new() };
+        let moves = WordMoves { at, camel: true, tokens: Tokens::Code, literals: Vec::new() };
         let ends: Vec<_> = std::iter::successors(Some(0), |from| (*from < len).then(|| moves.next(*from, len, CaretStop::End))).collect();
         assert_eq!(ends, [0, 1, 4, 7, 12, 16, 19, 24, 28, 30, 32]);
         assert_eq!(moves.previous(24, 0, CaretStop::Start), 20);
