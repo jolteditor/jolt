@@ -156,6 +156,11 @@ impl Workbench {
         if !self.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx)) {
             return;
         }
+        if cut && !dest.starts_with(&src) && src.starts_with(&self.root) && dest.starts_with(&self.root) {
+            self.file_clipboard = None;
+            // RefactoringBundle `move.title`.
+            return self.relocate(src, dest, false, "Move".into(), window, cx);
+        }
         let task = cx.background_spawn(async move {
             let result = transfer(&src, &dest, cut);
             (src, dest, result)

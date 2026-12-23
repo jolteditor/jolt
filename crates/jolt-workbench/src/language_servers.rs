@@ -421,6 +421,41 @@ impl LanguageServers {
     }
 
     /// The servers a file is open in, each with its run.
+    /// What else the servers would change if a file or folder were renamed or moved from `old` to `new`
+    /// (`sendWillRenameFilesRequests`); none if they don't want to know of it.
+    pub(crate) fn will_rename(&self, old: &Path, new: &Path, cx: &App) -> Option<impl Future<Output = Vec<FileChange>> + Send + use<>> {
+        /// `WILL_RENAME_FILES_TIMEOUT`.
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+        let is_folder = old.is_dir();
+        let asked =
+            self.running.iter().filter_map(|running| Some((running.client.clone(), running.client.will_rename(old, new, is_folder)?)));
+        let asked: Vec<_> = asked.map(|(client, answer)| (client, answer, cx.background_executor().timer(PATIENCE))).collect();
+        (!asked.is_empty()).then(|| async move {
+            let one = |(client, answer, patience): (Client, _, _)| async move {
+                let answer = futures::future::select(Box::pin(answer), Box::pin(patience)).await;
+                let changes: Vec<FileChange> = match answer {
+                    futures::future::Either::Left((Ok(changes), _)) => changes,
+                    futures::future::Either::Left((Err(error), _)) => {
+                        log::warn!("{client}: cannot tell what refers to a renamed file: {error}");
+                        return Vec::new();
+                    }
+                    futures::future::Either::Right(_) => {
+                        log::warn!("{client}: takes too long to tell what refers to a renamed file");
+                        return Vec::new();
+                    }
+                };
+                let is_old = |change: &FileChange| match change {
+                    FileChange::Edit { path, version: Some(version), .. } => {
+                        client.version(path).is_some_and(|current| current != *version)
+                    }
+                    _ => false,
+                };
+                if changes.iter().any(is_old) { Vec::new() } else { changes }
+            };
+            futures::future::join_all(asked.into_iter().map(one)).await.into_iter().flatten().collect()
+        })
+    }
+
     pub(crate) fn runs_of(&self, path: &Path) -> impl Iterator<Item = (usize, &Client)> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| (running.run, &running.client))
     }

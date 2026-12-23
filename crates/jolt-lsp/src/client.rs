@@ -905,6 +905,11 @@ fn client_capabilities() -> ClientCapabilities {
             configuration: Some(true),
             workspace_folders: Some(true),
             apply_edit: Some(true),
+            file_operations: Some(WorkspaceFileOperationsClientCapabilities {
+                dynamic_registration: Some(false),
+                will_rename: Some(true),
+                ..WorkspaceFileOperationsClientCapabilities::default()
+            }),
             did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),

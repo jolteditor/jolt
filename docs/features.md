@@ -1637,11 +1637,17 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - What was extracted can be given its name at once, as in Rename, also when chosen with ⌥⏎ (rust-analyzer).
   - Refactor This (⌃T): what can be done, in a list numbered from 1. The Refactor menus hide what no server offers.
   - Copy File (F5) and Move File (F6) from the editor.
+  - Renaming or moving a file or folder (Project view, editor) also changes what refers to it, as the server
+    knows it (`workspace/willRenameFiles`), as one step to undo with the rename. rust-analyzer does it for
+    renames (`mod`, `use`, paths), not for moves to another folder; gopls doesn't. After 1 s without an answer,
+    only the file is renamed.
   - They are disabled where no server can do them, and with several carets. A slow answer shows as a process
     that can be cancelled.
 - **Missing:**
   - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
-  - Renaming files along with what is in them, and telling servers of files renamed in the Project view.
+  - Renaming a file from the name of what is in it.
+  - Copy and Move ask for a path in a small box of Jolt's own, not in IntelliJ's Copy and Move dialogs.
+  - Servers that ask to be told of renames only after they have started (dynamic registration).
   - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on save, on paste, and folders.
   - Optimize Imports in Rust: rust-analyzer doesn't offer it. On save, on paste, and on folders for any language.
   - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.

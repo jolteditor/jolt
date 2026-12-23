@@ -2971,7 +2971,7 @@ impl Workbench {
     fn rename(&mut self, old: PathBuf, name: String, dialog: gpui::AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let new = old.with_file_name(&name);
         if !new.exists() || is_same_file(&old, &new) {
-            self.rename_now(&old, &new, cx);
+            self.rename_now(old, new, false, window, cx);
             return true;
         }
         if old.is_dir() {
@@ -2988,19 +2988,17 @@ impl Workbench {
             default: 0,
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
         };
-        let workbench = cx.weak_entity();
+        let (workbench, owner) = (cx.weak_entity(), window.window_handle());
         jolt_ui::alert_dialog::AlertDialog::show(
             options,
             window,
             move |choice, cx| {
                 // Cancelled is skipped (`SkipOverwriteChoice.askUser`).
                 if choice == Some(0) {
-                    match std::fs::remove_file(&new) {
-                        Ok(()) => {
-                            workbench.update(cx, |this, cx| this.rename_now(&old, &new, cx)).ok();
-                        }
-                        Err(error) => log::error!("cannot delete {}: {error}", new.display()),
-                    }
+                    cx.update_window(owner, |_, window, cx| {
+                        workbench.update(cx, |this, cx| this.rename_now(old, new, true, window, cx)).ok();
+                    })
+                    .ok();
                 }
                 cx.update_window(dialog, |_, window, _| window.remove_window()).ok();
             },
@@ -3011,13 +3009,66 @@ impl Workbench {
 
     /// `RenameProcessor` for a file or folder: renamed on disk, the move recorded in Git
     /// (`GitVFSListener`), and the views following it.
-    fn rename_now(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
-        if let Err(error) = self.editors.update(cx, |editors, cx| editors.rename_file(old, new, cx)) {
-            log::error!("cannot rename {} to {}: {error}", old.display(), new.display());
-            return;
-        }
-        self.project_view.update(cx, |view, cx| view.select(new, cx));
-        self.commit_view.update(cx, |view, cx| view.refresh(cx));
+    fn rename_now(&mut self, old: PathBuf, new: PathBuf, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // `UsageViewUtil.getType`.
+        let kind = if old.is_dir() { "directory" } else { "file" };
+        // RefactoringBundle `renaming.0.1.to.2`.
+        let command = format!("Renaming {kind} {} to {}", name(&old), name(&new));
+        self.relocate(old, new, overwrite, command, window, cx);
+    }
+
+    /// Renames or moves a file or folder, and with it what refers to it as the language servers know it
+    /// (`LspWillRenameFilesHandler`), all as one step to undo.
+    pub(super) fn relocate(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        overwrite: bool,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (old_path, new_path) = (old.clone(), new.clone());
+        let finish = move |this: &mut Self, references: Vec<jolt_lsp::FileChange>, window: &mut Window, cx: &mut Context<Self>| {
+            let rename = || jolt_lsp::FileChange::Rename { old: old.clone(), new: new.clone(), overwrite, ignore_if_exists: false };
+            let is_inside = old.starts_with(&this.root) && new.starts_with(&this.root);
+            let made = this.editors.update(cx, |editors, cx| {
+                if !is_inside {
+                    return editors.rename_file(&old, &new, cx).map_err(|error| error.to_string());
+                }
+                let with_references = references.iter().cloned().chain([rename()]).collect();
+                match editors.make_changes(&command, true, with_references, window, cx) {
+                    // The file is to be renamed all the same.
+                    Err(error) if !references.is_empty() => {
+                        log::error!("cannot change what refers to {}: {error}", old.display());
+                        editors.make_changes(&command, true, vec![rename()], window, cx)
+                    }
+                    made => made,
+                }
+            });
+            if let Err(error) = made {
+                log::error!("cannot move {} to {}: {error}", old.display(), new.display());
+                return notify_error(window, "file.operation", "File operation failed", &error, cx);
+            }
+            this.project_view.update(cx, |view, cx| {
+                view.refresh(cx);
+                view.select(&new, cx);
+            });
+            this.commit_view.update(cx, |view, cx| view.refresh(cx));
+        };
+        let asked = self.language_servers.update(cx, |servers, cx| {
+            let answer = servers.will_rename(&old_path, &new_path, cx)?;
+            // LspBundle `lsp.will.rename.files.progress.title`.
+            Some(servers.wait_for("Collecting references\u{2026}", answer, cx))
+        });
+        let Some(asked) = asked else { return finish(self, Vec::new(), window, cx) };
+        cx.spawn_in(window, async move |this, cx| {
+            // Without them if that is cancelled (`lsp.will.rename.files.skip`).
+            let references = asked.await.unwrap_or_default();
+            this.update_in(cx, |this, window, cx| finish(this, references, window, cx)).ok();
+        })
+        .detach();
     }
 
     /// `RollbackChangesDialog.rollbackChanges`: the repository's changes, `include` (paths from its

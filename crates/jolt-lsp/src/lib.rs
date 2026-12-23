@@ -13,6 +13,7 @@ mod completion;
 mod document_symbols;
 mod documentation;
 mod documents;
+mod file_operations;
 mod folding_ranges;
 mod inlay_hints;
 mod navigation;
