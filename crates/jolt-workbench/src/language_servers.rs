@@ -578,10 +578,18 @@ impl LanguageServers {
 
     /// Makes the changes of an action offered for `version` of the text of `path`, then runs its
     /// command (`LspIntentionAction.invoke`).
-    fn run_action(&mut self, run: usize, action: Action, path: &Path, version: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_action(
+        &mut self,
+        run: usize,
+        action: Action,
+        path: &Path,
+        version: Option<i32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(running) = self.running.iter().find(|running| running.run == run) else { return };
         let (client, title, path) = (running.client.clone(), action.title.clone(), path.to_owned());
-        let solves = action.solves.clone();
+        let (solves, extracts) = (action.solves.clone(), action.is_extraction());
         let resolved = client.resolve_action(action);
         let (fixing, name) = (client.clone(), title.clone());
         cx.spawn_in(window, async move |this, cx| {
@@ -593,7 +601,17 @@ impl LanguageServers {
                 }
                 let before = fixing.text(&path);
                 let changes_text = !changes.is_empty();
+                // What was taken out is ready to be named where the server puts the caret.
+                let has_place = |change: &FileChange| matches!(change, FileChange::Edit { path: changed, edits, .. } if *changed == path && edits.iter().any(|edit| edit.is_snippet));
+                let names = extracts && changes.iter().any(has_place);
                 this.make_changes(run, &name, true, changes, window, cx)?;
+                if let Some(editor) = this.editors.read(cx).cached_editor(&path).filter(|_| names) {
+                    // The servers get the text only after this.
+                    cx.spawn_in(window, async move |_, cx| {
+                        editor.update_in(cx, |editor, window, cx| editor.rename_at_caret(window, cx)).ok();
+                    })
+                    .detach();
+                }
                 if let (true, Some(problem), Some(before)) = (changes_text, solves, before) {
                     fixing.problem_solved(&path, problem, before);
                 }
@@ -713,6 +731,7 @@ impl LanguageServers {
             saved_text_sources: server.server.saved_text_sources.clone(),
             check_progress: server.server.check_progress.clone(),
             formats_on_typing: server.server.formats_on_typing,
+            action_kinds: server.server.action_kinds.clone(),
         };
         self.terminated.retain(|(_, terminated, _)| terminated.key() != server.key());
         self.last_run += 1;

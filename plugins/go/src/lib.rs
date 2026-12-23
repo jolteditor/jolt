@@ -38,6 +38,7 @@ impl Guest for Go {
             saved_text_sources: Vec::new(),
             check_progress: None,
             formats_on_typing: false,
+            action_kinds: Vec::new(),
         }]
     }
 

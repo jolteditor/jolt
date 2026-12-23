@@ -326,7 +326,7 @@ pub(crate) fn editor_menu(
     can_fold: bool,
     selection: bool,
     column_mode: bool,
-    renames: bool,
+    refactorings: jolt_editor::Refactorings,
     file: Option<&FileContext>,
     cx: &App,
 ) -> (Vec<MenuEntry>, std::collections::HashSet<gpui::SharedString>) {
@@ -356,14 +356,36 @@ pub(crate) fn editor_menu(
                 item.set_enabled(true);
                 selection && !jolt_editor::GeneralSettings::get(cx).rich_copy
             }
-            "RenameElement" => {
-                item.set_enabled(renames);
+            // `RefactoringQuickListPopupAction.update`.
+            "Refactorings.QuickListPopupAction" => false,
+            "IntroduceActionsGroup" => {
+                item.set_enabled(true);
                 true
+            }
+            id if crate::refactor_this::HIDDEN.contains(&id) || id == "SafeDelete" => false,
+            id if let Some(text) = crate::refactor_this::file_action_text(id) => {
+                item.text = text.into();
+                item.set_enabled(true);
+                true
+            }
+            id if refactorings.enabled(id).is_some() => {
+                let enabled = refactorings.enabled(id) == Some(true);
+                // `BaseRefactoringAction.hideOrDisableAction`.
+                let shown = enabled || matches!(id, "RenameElement" | "ReformatCode" | "OptimizeImports");
+                item.set_enabled(enabled);
+                shown
             }
             _ => present_editor(item, selection, column_mode),
         }
     });
-    (entries, file_actions)
+    let entries = entries.into_iter().map(|entry| match entry {
+        MenuEntry::Item(mut item) if item.id == "RefactoringMenu" => {
+            item.submenu = item.submenu.map(crate::refactor_this::in_editor_menu);
+            MenuEntry::Item(item)
+        }
+        entry => entry,
+    });
+    (entries.collect(), file_actions)
 }
 
 fn collect_ids(entries: &[MenuEntry], ids: &mut std::collections::HashSet<gpui::SharedString>) {
@@ -404,8 +426,6 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         crate::file_structure_popup::ACTION => item.set_enabled(true),
         "GotoSuperMethod"
         | "GotoRelated"
-        | "Refactorings.QuickListPopupAction"
-        | "SafeDelete"
         | "CollapseBlock"
         | "LocalHistory.ShowHistory"
         | "LocalHistory.ShowProjectHistory"
@@ -414,9 +434,6 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         id if jolt_editor::FOLDING_ACTIONS.contains(&id) => item.set_enabled(true),
         id if id.starts_with("Expand") || id.starts_with("Collapse") => item.set_enabled(item.submenu.is_some()),
         "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, false),
-        // `MoveAction` and `CopyElementAction` on the editor's file (`CopyFilesOrDirectoriesHandler.getActionName`).
-        "Move" => item.text = "Move File\u{2026}".into(),
-        "CopyElement" => item.text = "Copy File\u{2026}".into(),
         _ => return false,
     }
     true

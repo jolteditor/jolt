@@ -14,7 +14,27 @@ use super::context_actions::offset_after;
 use super::*;
 
 /// The actions that change code by what it means.
-pub const REFACTORINGS: [&str; 3] = ["ReformatCode", "RenameElement", "OptimizeImports"];
+pub const REFACTORINGS: [&str; 8] = [
+    "ReformatCode",
+    "RenameElement",
+    "OptimizeImports",
+    "IntroduceVariable",
+    "IntroduceConstant",
+    "IntroduceField",
+    "ExtractMethod",
+    "Inline",
+];
+
+/// Which of [`REFACTORINGS`] can be done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refactorings([bool; REFACTORINGS.len()]);
+
+impl Refactorings {
+    /// None if `action` isn't one of them.
+    pub fn enabled(&self, action: &str) -> Option<bool> {
+        REFACTORINGS.iter().position(|known| *known == action).map(|index| self.0[index])
+    }
+}
 
 /// With more places to change at once they change as one: each change takes its time, but one over
 /// all of them loses the problems shown between them until the server's next answer.
@@ -80,6 +100,10 @@ impl Editor {
         !self.viewer && self.secondary.is_empty() && self.refactoring.as_ref().is_some_and(|provider| provider.can_do(action, cx))
     }
 
+    pub fn refactorings(&self, cx: &App) -> Refactorings {
+        Refactorings(REFACTORINGS.map(|action| self.can_refactor(action, cx)))
+    }
+
     pub(super) fn refactor(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if self.renaming.is_some() || !self.can_refactor(action, cx) {
             return;
@@ -88,6 +112,11 @@ impl Editor {
             let editor = cx.entity();
             window.defer(cx, move |window, cx| provider.refactor(action, editor, window, cx));
         }
+    }
+
+    /// Asks for a new name for what is at the caret.
+    pub fn rename_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refactor("RenameElement", window, cx);
     }
 
     /// Not with several carets, a selection, suggestions or places to fill in (`shouldPerformOnTypeFormatting`).

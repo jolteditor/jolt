@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Code lenses | Folding |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Implementations | Yes |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Implementations | Yes |
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
@@ -150,10 +150,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
   - Main menu: no Recent Projects, Tool Windows or Status Bar Widgets groups, and no File > New.
-  - Main menu shows actions IntelliJ hides there (Quick Documentation, Switcher fallbacks, Copy
-    Paths, Copy as Plain or Rich Text without an editor, Extract/Introduce) and keeps texts `update` would change
+  - Main menu shows actions IntelliJ hides there (Switcher fallbacks, Copy
+    Paths, Copy as Plain or Rich Text without an editor) and keeps texts `update` would change
     (Enter Presentation Mode, Zoom IDE's scale).
-  - About 116 of 494 main menu items can be enabled (none in Help, Run, Refactor, Tools).
+  - About 116 of 494 main menu items can be enabled (none in Help, Run, Tools).
   - Some actions that work by shortcut show disabled in the menu (Rename of a file, Annotate).
   - No menu button on Linux and Windows.
   - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
@@ -971,7 +971,7 @@ What the language servers tell about a declaration, in a row of its own above it
 
 - **Works:** the Git submenu acts on the editor's file as the Project view's does.
 - **Missing:** Generate opens an empty popup; Show Context Actions offers only scratch from
-  selection; Go To, Refactor and Local History have every item disabled.
+  selection; Local History has every item disabled.
 
 #### Gutter menu
 
@@ -1467,7 +1467,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | [Parameter info](#parameter-info) | What the call at the caret takes, by ⌘P and after `(` | Partial | From language servers |
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
-| [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename by language servers; what else they offer is in ⌥⏎ |
+| [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename, extract and inline by language servers; what else they offer is in ⌥⏎ |
 | [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
@@ -1617,7 +1617,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 #### Rename, Reformat Code and Optimize Imports
 
 `refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
-`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspFormattingService` and `LspOnTypeFormatting`.
+`LspRenameHandler`, `InplaceRefactoring`, `TemplateState`, `LspFormattingService`, `LspOnTypeFormatting` and
+`LspRefactoringCodeActions`; `refactor_this.rs` in `jolt-workbench` from `RefactoringQuickListPopupAction`.
 
 - **Works:**
   - Rename (⇧F6, the Refactor menu and the editor's menu): the new name is typed over the old one, in a box.
@@ -1631,6 +1632,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     `let a = 1` adds the missing `;`, and a line that starts with `.` is indented. Undo takes back only that.
   - Optimize Imports (⌃⌥O, the Code menu), where the server organizes imports (gopls does): unused ones go,
     missing ones come, the rest is sorted. A hint says whether anything changed.
+  - Introduce Variable (⌥⌘V), Constant (⌥⌘C) and Field (⌥⌘F), Extract Method (⌥⌘M) and Inline (⌥⌘N), for the selection or
+    what is at the caret. If the server offers several, a list asks which; if none, a hint says so.
+  - What was extracted can be given its name at once, as in Rename, also when chosen with ⌥⏎ (rust-analyzer).
+  - Refactor This (⌃T): what can be done, in a list numbered from 1. The Refactor menus hide what no server offers.
+  - Copy File (F5) and Move File (F6) from the editor.
   - They are disabled where no server can do them, and with several carets. A slow answer shows as a process
     that can be cancelled.
 - **Missing:**
@@ -1638,19 +1644,26 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Renaming files along with what is in them, and telling servers of files renamed in the Project view.
   - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on save, on paste, and folders.
   - Optimize Imports in Rust: rust-analyzer doesn't offer it. On save, on paste, and on folders for any language.
-  - Extract, inline, move and Change Signature from the Refactor menu, and Refactor This.
+  - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.
+  - A name for what gopls extracts: it stays `newVar` or `newMethod` until renamed.
+  - "{server} is starting" when Extract or Inline is used too early: they are disabled until then.
+  - Undoing an extraction takes a step more if it was given a name.
 - **Differs:**
   - The name's other places follow the typing, as IntelliJ does for Java. For language servers it changes
     only the one typed in. If the server is slow to tell them (over .5 s), Jolt does that too.
   - Asking the server doesn't block the window as IntelliJ's modal progress does: typing before the box
     shows goes into the text, and no name is asked for.
   - With a selection that the server can't reformat, a hint says so. In IntelliJ nothing happens.
+  - For Go, Extract Method offers methods too, and Introduce Variable all places of the expression. IntelliJ asks only for
+    functions and for the one place.
 - **Checked:**
   - The box and the tints pixel by pixel against IntelliJ's rename of a Java variable, before and after
     typing: they differ only in text smoothing.
   - With rust-analyzer: in one file and across two, undo, Escape, an edit elsewhere, a bad name, an empty
     name, a keyword; 2,000 uses of a name; with gopls: each of the three, and undo; the file open in two editors side by side.
-- **Not checked:** dark themes, a name on a wrapped or folded line.
+  - Extract and Inline: with rust-analyzer each but Field, with the name typed, and undo; with gopls Extract Method on a method.
+    The list that asks which, and Refactor This, pixel by pixel against IntelliJ's (light).
+- **Not checked:** dark themes, a name on a wrapped or folded line, Extract and Inline with Python.
 
 #### Quick Documentation
 

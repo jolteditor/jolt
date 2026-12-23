@@ -66,6 +66,9 @@ world language-plugin {
     check-progress: option<string>,
     // Whether to ask it to put right what surrounds a character just typed, if it offers to.
     formats-on-typing: bool,
+    // The kinds of its code actions that it only gives a wider kind, such as `refactor.extract.variable`,
+    // each after what the `id` in the action's `data` starts with.
+    action-kinds: list<tuple<string, string>>,
   }
 
   // Where a language server comes from. Jolt asks the user before it installs or downloads one.

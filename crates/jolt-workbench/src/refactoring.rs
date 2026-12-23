@@ -4,11 +4,15 @@
 // - platform/lsp-impl/src/impl/features/formatter/LspImportOptimizer.kt
 // - platform/lsp-impl/src/impl/features/formatter/LspOnTypeFormatting.kt
 // - platform/lsp-impl/src/impl/features/rename/LspRenameHandler.kt
+// - platform/lsp-impl/src/impl/features/codeActions/LspRefactoringCodeActions.kt
+// - platform/lsp-impl/src/impl/features/extract/LspExtractRefactoringHandler.kt
+// - platform/lsp-impl/src/impl/features/extract/LspRefactoringSupportProvider.kt
+// - platform/lsp-impl/src/impl/features/inline/LspInlineActionHandler.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/actions/OptimizeImportsAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/actions/ReformatCodeAction.java
 
-//! Reformat Code, Optimize Imports and Rename in an editor, through the file's language servers. The first server
-//! that can do it does.
+//! Reformat Code, Optimize Imports and Rename in an editor, through the file's language servers, of which the first
+//! that can does it; and Extract and Inline, by the actions that all of them have.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,14 +21,50 @@ use std::time::Duration;
 use futures::future::Either;
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity, Window};
 use jolt_editor::{Editor, RefactoringProvider};
-use jolt_lsp::{Client, FileChange};
+use jolt_lsp::{Action, Client, FileChange};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::popup_menu::ContextMenu;
 
+use crate::editor_area::EditorArea;
 use crate::language_servers::LanguageServers;
 
 /// How long typing a name waits to hear where else the name is in the file.
 const OTHERS_DELAY: Duration = Duration::from_millis(500);
 
 const CHANGED: &str = "The text has changed meanwhile";
+
+/// What Extract and Inline do and say.
+struct ByActions {
+    /// The kinds of actions, the later ones only if there are none of those before.
+    kinds: &'static [&'static [&'static str]],
+    progress: &'static str,
+    none: &'static str,
+    title: &'static str,
+}
+
+/// `LspRefactoringSupportProvider` and `LspInlineActionHandler`, with LspBundle's `lsp.extract` and `lsp.inline`.
+fn by_actions(action: &str) -> Option<ByActions> {
+    let kinds: &[&[&str]] = match action {
+        // gopls has its own kinds for all of an expression's places and for methods, which IntelliJ doesn't ask for.
+        "IntroduceVariable" => &[
+            &["refactor.extract.variable", "refactor.extract.variable-all"],
+            &["refactor.extract.constant", "refactor.extract.constant-all"],
+        ],
+        "IntroduceConstant" => &[&["refactor.extract.constant", "refactor.extract.constant-all"]],
+        "IntroduceField" => &[&["refactor.extract.field"], &["refactor.extract.constant"]],
+        "ExtractMethod" => &[&["refactor.extract.function", "refactor.extract.method"]],
+        "Inline" => {
+            return Some(ByActions {
+                kinds: &[&["refactor.inline"]],
+                progress: "Inlining\u{2026}",
+                none: "No inline action is available here",
+                title: "Inline",
+            });
+        }
+        _ => return None,
+    };
+    Some(ByActions { kinds, progress: "Extracting\u{2026}", none: "No extract action is available here", title: "Extract" })
+}
 
 /// The refactorings of a file's editors.
 pub(crate) struct Refactorer {
@@ -118,6 +158,66 @@ impl Refactorer {
             .detach();
     }
 
+    /// Does what the servers offer of an action's kinds, asking which if it is several things (`requestAndApplyCodeActions`).
+    fn refactor_by_actions(&self, by: ByActions, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let state = |editor: &Editor| (editor.document().clone(), editor.selected_range(), editor.caret_offset());
+        let before = state(editor.read(cx));
+        let clients: Vec<(usize, Client)> = match self.servers.upgrade() {
+            Some(servers) => servers.read(cx).runs_of(&self.path).map(|(run, client)| (run, client.clone())).collect(),
+            None => return,
+        };
+        let version = clients.iter().find_map(|(_, client)| client.version(&self.path));
+        let (start, end) = before.1;
+        let path = self.path.clone();
+        let answer = async move {
+            let (mut disabled, mut failure) = (None, None);
+            for kinds in by.kinds {
+                let asked = clients.iter().filter_map(|(run, client)| Some((*run, client.actions_of(&path, start..end, kinds)?)));
+                let mut found: Vec<(usize, Action)> = Vec::new();
+                for (run, asked) in asked.collect::<Vec<_>>() {
+                    match asked.await {
+                        Ok(of_kind) => {
+                            disabled = disabled.or(of_kind.disabled);
+                            found.extend(of_kind.actions.into_iter().map(|action| (run, action)));
+                        }
+                        Err(error) => failure = failure.or(Some(jolt_lsp::message(error))),
+                    }
+                }
+                if !found.is_empty() {
+                    found.sort_by_key(|(_, action)| !action.is_preferred());
+                    return Ok(found);
+                }
+            }
+            Err(disabled.or(failure).unwrap_or_else(|| by.none.to_owned()))
+        };
+        let Some(asked) = self.wait_for(by.progress, answer, cx) else { return };
+        let (servers, path) = (self.servers.clone(), self.path.clone());
+        window
+            .spawn(cx, async move |cx| {
+                let Some(found) = asked.await else { return };
+                cx.update(|window, cx| {
+                    let now = state(editor.read(cx));
+                    // The user has gone on meanwhile, which IntelliJ's modal progress prevents.
+                    if !Arc::ptr_eq(&now.0, &before.0) || (now.1, now.2) != (before.1, before.2) {
+                        return;
+                    }
+                    let mut found = match found {
+                        Ok(found) => found,
+                        Err(error) => return editor.update(cx, |editor, cx| editor.error_hint(error, cx)),
+                    };
+                    let run = move |(run, action): (usize, Action), window: &mut Window, cx: &mut App| {
+                        servers.update(cx, |servers, cx| servers.run_action(run, action, &path, version, window, cx)).ok();
+                    };
+                    if found.len() == 1 {
+                        return run(found.remove(0), window, cx);
+                    }
+                    choose_action(by.title, found, &editor, run, window, cx);
+                })
+                .ok();
+            })
+            .detach();
+    }
+
     fn start_renaming(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
         let Some((_, client)) = self.client(Client::renames, cx) else { return };
         let state = |editor: &Editor| (editor.document().clone(), editor.caret_offset());
@@ -165,7 +265,9 @@ impl Refactorer {
 
 impl RefactoringProvider for Refactorer {
     fn can_do(&self, action: &str, cx: &App) -> bool {
+        let by = by_actions(action);
         let can = |client: &Client| match action {
+            _ if let Some(by) = &by => by.kinds.iter().copied().flatten().any(|kind| client.has_actions_of(kind)),
             "RenameElement" => client.renames(),
             "OptimizeImports" => client.organizes_imports(),
             _ => client.formats() || client.formats_ranges(),
@@ -174,6 +276,9 @@ impl RefactoringProvider for Refactorer {
     }
 
     fn refactor(&self, action: &'static str, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        if let Some(by) = by_actions(action) {
+            return self.refactor_by_actions(by, editor, window, cx);
+        }
         match action {
             "RenameElement" => self.start_renaming(editor, window, cx),
             "OptimizeImports" => self.optimize_imports(editor, window, cx),
@@ -230,6 +335,35 @@ impl RefactoringProvider for Refactorer {
             })
             .detach();
     }
+}
+
+/// Asks which of several actions to do, at the caret of `editor`.
+fn choose_action(
+    title: &'static str,
+    found: Vec<(usize, Action)>,
+    editor: &Entity<Editor>,
+    run: impl Clone + Fn((usize, Action), &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(area) = window.root::<crate::workbench::Workbench>().flatten().map(|workbench| workbench.read(cx).editors.clone()) else {
+        return;
+    };
+    let entries =
+        found.iter().enumerate().map(|(index, (_, action))| ListEntry::Item(ListItem::new(index.to_string(), action.title.clone())));
+    let entries = entries.collect();
+    let (position, line_top) = (editor.read(cx).popup_position(cx), editor.read(cx).popup_line_top(cx));
+    let style = ListStyle { chooser: true, own_icon_room: true, above: Some(line_top.into()), ..ListStyle::default() };
+    area.update(cx, |area, cx| {
+        let choose = move |_: &mut EditorArea, id: gpui::SharedString, window: &mut Window, cx: &mut Context<EditorArea>| {
+            if let Some(chosen) = id.parse::<usize>().ok().and_then(|index| found.get(index)).cloned() {
+                let run = run.clone();
+                // It changes the area.
+                window.defer(cx, move |window, cx| run(chosen, window, cx));
+            }
+        };
+        ContextMenu::show_list_with(area, |area| &mut area.context_menu, Some(title.into()), entries, position, style, choose, window, cx);
+    });
 }
 
 /// A message of CodeInsightBundle.

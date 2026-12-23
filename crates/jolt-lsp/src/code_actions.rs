@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/features/quickFix/LspQuickFixSet.kt
 // - platform/lsp-impl/src/impl/features/intention/LspIntentionActionService.kt
+// - platform/lsp-impl/src/impl/features/codeActions/LspRefactoringCodeActions.kt
+// - platform/lsp-impl/src/impl/LspServerCapabilities.kt
 // - platform/lsp-impl/src/impl/features/LspExecuteCommand.kt
 // - platform/lsp-impl/src/impl/features/formatter/LspImportOptimizer.kt
 // - platform/lsp/src/api/customization/LspIntentionAction.kt
@@ -35,6 +37,25 @@ pub struct Action {
     changes: Option<Result<Vec<FileChange>, String>>,
     /// What it fixes, if that is a problem that a check of the saved files found.
     pub solves: Option<Diagnostic>,
+}
+
+impl Action {
+    /// Whether it takes code out to a place of its own, which then wants a name.
+    pub fn is_extraction(&self) -> bool {
+        self.action.kind.as_ref().is_some_and(|kind| is_within(kind.as_str(), CodeActionKind::REFACTOR_EXTRACT.as_str()))
+    }
+
+    pub fn is_preferred(&self) -> bool {
+        self.action.is_preferred == Some(true)
+    }
+}
+
+/// What a server can do of some kinds.
+#[derive(Debug, Default)]
+pub struct ActionsOfKind {
+    pub actions: Vec<Action>,
+    /// Why it can't do one of them here.
+    pub disabled: Option<String>,
 }
 
 /// `textDocument/codeAction`, answered with the actions as they are.
@@ -79,6 +100,61 @@ impl Client {
             CodeActionProviderCapability::Simple(supported) => supported.then_some(None),
             CodeActionProviderCapability::Options(options) => Some(options.code_action_kinds),
         }
+    }
+
+    /// What to ask for to get actions of `kind`: it, or the wider kind that the server gives them; none if
+    /// it has none (`supportsCodeActionsOfKind`).
+    fn asked_kind(&self, kind: &str) -> Option<CodeActionKind> {
+        let Some(known) = self.action_kinds()? else { return Some(kind.to_owned().into()) };
+        let known = || known.iter().map(CodeActionKind::as_str);
+        if known().any(|known| is_within(known, kind)) {
+            return Some(kind.to_owned().into());
+        }
+        let wider = known().filter(|known| is_within(kind, known)).max_by_key(|known| known.len())?.to_owned();
+        let told_apart = &self.config().action_kinds;
+        // It has none of this kind if others of the wider kind are told apart.
+        if told_apart.iter().any(|(_, told)| is_within(told, &wider)) {
+            return told_apart.iter().any(|(_, told)| is_within(told, kind)).then(|| wider.into());
+        }
+        Some(kind.to_owned().into())
+    }
+
+    /// Whether the server may have actions of this kind.
+    pub fn has_actions_of(&self, kind: &str) -> bool {
+        self.asked_kind(kind).is_some()
+    }
+
+    /// Asks for what can be done of `kinds` with the characters `range` of an open file (`requestCodeActions`).
+    pub fn actions_of(
+        &self,
+        path: &Path,
+        range: Range<usize>,
+        kinds: &'static [&'static str],
+    ) -> Option<impl Future<Output = Result<ActionsOfKind, Failure>> + Send + use<>> {
+        let mut only: Vec<_> = kinds.iter().filter_map(|kind| self.asked_kind(kind)).collect();
+        only.dedup();
+        if only.is_empty() {
+            return None;
+        }
+        let context = CodeActionContext { diagnostics: Vec::new(), only: Some(only), trigger_kind: Some(CodeActionTriggerKind::INVOKED) };
+        let found = self.asked_actions(path, lsp_range(&self.text(path)?, &range), context)?;
+        let told_apart = self.config().action_kinds.clone();
+        Some(async move {
+            let found = found.await?;
+            // One without a kind is trusted to be what was asked for.
+            let is_wanted = |action: &CodeAction| {
+                let kind = kind_of(action, &told_apart);
+                kind.is_none_or(|kind| kinds.iter().any(|wanted| is_within(kind, wanted)))
+            };
+            let reason = |found: &Found| match &found.action {
+                CodeActionOrCommand::CodeAction(action) if is_wanted(action) => {
+                    action.disabled.as_ref().map(|disabled| disabled.reason.clone())
+                }
+                _ => None,
+            };
+            let disabled = found.iter().filter_map(reason).find(|reason| !reason.trim().is_empty());
+            Ok(ActionsOfKind { actions: offered(found, is_wanted, usize::MAX), disabled })
+        })
     }
 
     /// Asks for the fixes of a problem in an open file, if the server has any to give.
@@ -190,6 +266,16 @@ impl Client {
         range: lsp_types::Range,
         context: CodeActionContext,
     ) -> Option<impl Future<Output = Vec<Found>> + Send + use<>> {
+        let found = self.asked_actions(path, range, context)?;
+        Some(async move { found.await.inspect_err(|error| log::debug!("codeAction: {error}")).unwrap_or_default() })
+    }
+
+    fn asked_actions(
+        &self,
+        path: &Path,
+        range: lsp_types::Range,
+        context: CodeActionContext,
+    ) -> Option<impl Future<Output = Result<Vec<Found>, Failure>> + Send + use<>> {
         let response = self.request::<AskActions>(CodeActionParams {
             text_document: TextDocumentIdentifier::new(path_to_uri(path).ok()?),
             range,
@@ -198,8 +284,9 @@ impl Client {
             partial_result_params: PartialResultParams::default(),
         });
         Some(async move {
-            let found = response.await.inspect_err(|error| log::debug!("codeAction: {error}")).ok().flatten().unwrap_or_default();
-            found.into_iter().filter_map(|value| Found::read(value).inspect_err(|error| log::warn!("codeAction: {error}")).ok()).collect()
+            let found = response.await?.unwrap_or_default();
+            let read = |value| Found::read(value).inspect_err(|error| log::warn!("codeAction: {error}")).ok();
+            Ok(found.into_iter().filter_map(read).collect())
         })
     }
 
@@ -281,6 +368,18 @@ impl Client {
     }
 }
 
+/// Whether `kind` is `wider` or in its subtree, by the parts between dots.
+fn is_within(kind: &str, wider: &str) -> bool {
+    kind.strip_prefix(wider).is_some_and(|rest| wider.is_empty() || rest.is_empty() || rest.starts_with('.'))
+}
+
+/// An action's kind, or the narrower one that its `id` tells.
+fn kind_of<'a>(action: &'a CodeAction, told_apart: &'a [(String, String)]) -> Option<&'a str> {
+    let id = action.data.as_ref().and_then(|data| data.get("id")?.as_str());
+    let told = id.and_then(|id| told_apart.iter().find(|(start, _)| id.starts_with(start)));
+    told.map(|(_, kind)| kind.as_str()).or(action.kind.as_ref().map(CodeActionKind::as_str))
+}
+
 fn is_quick_fix(kind: &CodeActionKind) -> bool {
     kind.as_str().starts_with(CodeActionKind::QUICKFIX.as_str())
 }
@@ -324,5 +423,23 @@ mod tests {
         let read = || found.as_array().unwrap().iter().map(|found| Found::read(found.clone()).unwrap()).collect::<Vec<_>>();
         assert_eq!(titles(&offered(read(), |_| true, 8)), ["best", "a b", "run"]);
         assert_eq!(titles(&offered(read(), |action| !action.kind.as_ref().is_some_and(is_quick_fix), 1)), ["best"]);
+    }
+
+    #[test]
+    fn kinds_go_by_their_parts() {
+        assert!(is_within("refactor.extract.variable", "refactor.extract") && is_within("refactor.inline", "refactor.inline"));
+        assert!(
+            is_within("quickfix", "") && !is_within("refactor.inline2", "refactor.inline") && !is_within("refactor", "refactor.inline")
+        );
+    }
+
+    #[test]
+    fn an_id_tells_a_narrower_kind() {
+        let told_apart = [("extract_variable:".to_owned(), "refactor.extract.variable".to_owned())];
+        let action =
+            |id: &str| CodeAction { kind: Some(CodeActionKind::REFACTOR_EXTRACT), data: Some(json!({"id": id})), ..CodeAction::default() };
+        assert_eq!(kind_of(&action("extract_variable:RefactorExtract:0:"), &told_apart), Some("refactor.extract.variable"));
+        assert_eq!(kind_of(&action("extract_static:RefactorExtract:2:"), &told_apart), Some("refactor.extract"));
+        assert_eq!(kind_of(&CodeAction::default(), &told_apart), None);
     }
 }

@@ -238,6 +238,11 @@ pub const ACTIONS: &[&str] = &[
     "ReformatCode",
     "OptimizeImports",
     "RenameElement",
+    "IntroduceVariable",
+    "IntroduceConstant",
+    "IntroduceField",
+    "ExtractMethod",
+    "Inline",
     "FindUsages",
     "ShowUsages",
     "CodeCompletion",
@@ -326,8 +331,7 @@ pub struct EditMenuState {
     pub can_fill: bool,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
-    /// Whether something can reformat the file, and rename things in it.
-    pub refactorings: [bool; renaming::REFACTORINGS.len()],
+    pub refactorings: renaming::Refactorings,
     /// Whether it is known what the file declares.
     pub structure: bool,
     /// Whether there is anyone to ask for documentation.
@@ -2312,7 +2316,7 @@ impl Editor {
             can_fill: self.document.syntax().is_none(),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
-            refactorings: renaming::REFACTORINGS.map(|action| self.can_refactor(action, cx)),
+            refactorings: self.refactorings(cx),
             structure: self.navigation.has_structure(cx),
             documentation: self.documentation_provider().is_some(),
         })

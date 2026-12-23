@@ -166,9 +166,6 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
         crate::file_structure_popup::ACTION => item.enabled = editor.structure,
         crate::documentation_popup::ACTION => item.enabled = editor.documentation,
-        "ReformatCode" => item.enabled = editor.refactorings[0],
-        "RenameElement" => item.enabled = editor.refactorings[1],
-        "OptimizeImports" => item.enabled = editor.refactorings[2],
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
         "CopyAsRichText" => item.visible = editor.selection && !editor.rich_copy,
@@ -177,7 +174,17 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
             item.text = if editor.selection { "Duplicate Selection" } else { "Duplicate Line" }.into();
         }
         "EditorSortLines" | "EditorReverseLines" | "EditorUniqueLines" => item.enabled = editor.multiple_lines,
-        _ => return None,
+        crate::refactor_this::ACTION => {}
+        id if crate::refactor_this::HIDDEN.contains(&id) => item.visible = false,
+        id if let Some(text) = crate::refactor_this::file_action_text(id) => item.text = text.into(),
+        id => {
+            item.enabled = editor.refactorings.enabled(id)?;
+            item.visible = item.enabled || crate::refactor_this::is_shown_disabled(id);
+            // `ExtractSuperActionBase.removeFirstWordInMainMenu`.
+            if let Some(rest) = item.text.strip_prefix("Introduce ").or_else(|| item.text.strip_prefix("Extract ")) {
+                item.text = rest.to_owned();
+            }
+        }
     }
     Some(item)
 }
@@ -244,7 +251,7 @@ mod tests {
             redo: true,
             multiple_lines: true,
             can_fill: false,
-            refactorings: [false; 3],
+            refactorings: Default::default(),
             structure: false,
             documentation: false,
             comments: (true, false),

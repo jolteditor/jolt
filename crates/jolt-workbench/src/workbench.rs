@@ -2666,6 +2666,16 @@ impl Workbench {
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
+            crate::refactor_this::ACTION => {
+                let editors = self.editors.read(cx);
+                let editor = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path)));
+                let Some(editor) = editor else { return false };
+                self.editors.update(cx, |editors, cx| crate::refactor_this::show(editors, &editor, window, cx));
+            }
+            "CopyElement" | "Move" => {
+                let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return false };
+                return self.file_operation(id, &path, window, cx);
+            }
             // `TextSearchAction`: on its Text tab.
             "TextSearchAction" => self.show_search_everywhere("TextSearchContributor", window, cx),
             // `GotoActionAction`: Search Everywhere on its Actions tab.

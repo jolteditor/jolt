@@ -73,6 +73,10 @@ impl Guest for Rust {
             check_progress: Some("rust-analyzer/flycheck/".into()),
             // The `;` after `let a = 1`, and the indent of a line that starts with `.`.
             formats_on_typing: true,
+            // They are all `refactor.extract`.
+            action_kinds: ["variable", "constant", "function"]
+                .map(|kind| (format!("extract_{kind}:"), format!("refactor.extract.{kind}")))
+                .to_vec(),
         }]
     }
 

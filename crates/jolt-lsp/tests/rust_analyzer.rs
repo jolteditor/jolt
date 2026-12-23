@@ -33,6 +33,7 @@ fn errors_come_and_go() {
         saved_text_sources: vec!["rustc".into()],
         check_progress: Some("rust-analyzer/flycheck/".into()),
         formats_on_typing: true,
+        action_kinds: vec![("extract_variable:".into(), "refactor.extract.variable".into())],
     };
     let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
     let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {
@@ -89,6 +90,13 @@ fn errors_come_and_go() {
     println!("{typed:?}");
     assert_eq!(typed.iter().map(|edit| edit.new_text.as_str()).collect::<Vec<_>>(), [";"]);
     client.change(&path, semicolon..semicolon, ";");
+
+    // It gives all it takes out one kind, and they are told apart.
+    assert!(client.has_actions_of("refactor.extract.variable") && !client.has_actions_of("refactor.extract.constant"));
+    let place = source.chars().take_while(|ch| *ch != '"').count();
+    let asked = client.actions_of(&path, place..place, &["refactor.extract.variable"]).unwrap();
+    let found = futures::executor::block_on(asked).unwrap();
+    assert_eq!(found.actions.iter().map(|action| action.title.as_str()).collect::<Vec<_>>(), ["Extract into variable"], "{found:?}");
 
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");

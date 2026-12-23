@@ -28,7 +28,7 @@ mod workspace_edit;
 mod workspace_symbols;
 
 pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, State};
-pub use code_actions::Action;
+pub use code_actions::{Action, ActionsOfKind};
 pub use code_lens::{CodeLens, LensAction};
 pub use completion::{Suggestion, SuggestionDetails, Suggestions};
 pub use document_symbols::FileSymbol;

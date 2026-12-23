@@ -497,6 +497,14 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
             }
         }
     }
+    // `Utils.expandActionGroup`: one line between items, though what was between two is hidden.
+    items.dedup_by(|next, item| matches!((next, item), (MenuItem::Separator, MenuItem::Separator)));
+    if matches!(items.first(), Some(MenuItem::Separator)) {
+        items.remove(0);
+    }
+    if matches!(items.last(), Some(MenuItem::Separator)) {
+        items.pop();
+    }
     items
 }
 

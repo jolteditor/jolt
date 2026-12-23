@@ -77,6 +77,9 @@ pub struct ServerConfig {
     pub check_progress: Option<String>,
     /// See `Client::formats_after`.
     pub formats_on_typing: bool,
+    /// The kinds of the actions that the server only gives a wider kind, each after what the `id` in the
+    /// action's `data` starts with.
+    pub action_kinds: Vec<(String, String)>,
 }
 
 /// `TextRangeAndMarkupContent`: what a server says about a part of a file.
@@ -1056,6 +1059,7 @@ mod tests {
             saved_text_sources: vec!["rustc".into()],
             check_progress: Some("check/".into()),
             formats_on_typing: true,
+            action_kinds: vec![("extract_variable:".into(), "refactor.extract.variable".into())],
         };
         let connection =
             Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
@@ -1365,6 +1369,7 @@ mod tests {
             saved_text_sources: Vec::new(),
             check_progress: None,
             formats_on_typing: false,
+            action_kinds: Vec::new(),
         };
         let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
         assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
