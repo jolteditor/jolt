@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use gpui::{App, SharedString};
 
 use super::{Listing, files, ide_message_with};
-use crate::find_files::{Buffers, FindRequest};
+use crate::find_files::{Buffers, FindRequest, UsageScope, usages_at};
 use crate::usage_view::model::{Target, Usage};
 
 /// What the tab searches for and where (`openInFindToolWindow`'s `params`).
@@ -26,6 +26,8 @@ pub(crate) struct TabResults {
     pub(super) sources: Vec<SharedString>,
     pub(super) root: PathBuf,
     pub(super) files: Option<FileResults>,
+    /// The classes and symbols the popup has found, which are all the servers gave.
+    pub(super) symbols: Vec<jolt_lsp::Target>,
     pub(super) text: Option<FindRequest>,
 }
 
@@ -66,6 +68,10 @@ impl TabResults {
                 let rest = paths.iter().filter(|path| !read.contains(*path));
                 report(Vec::new(), rest.map(|path| target(path, false, &self.root)).collect());
             }
+        }
+        if !self.symbols.is_empty() {
+            let scope = UsageScope::everywhere();
+            usages_at(self.symbols, &self.root, &scope, buffers, cancel, |usages| report(usages, Vec::new()));
         }
         if let Some(text) = self.text {
             text.run(open, buffers, cancel, |usages| report(usages, Vec::new()));

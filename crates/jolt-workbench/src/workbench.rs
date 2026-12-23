@@ -814,7 +814,8 @@ impl Workbench {
         self.update_search_context(window, cx);
         let (source, model, initial) = self.editors.read(cx).search_everywhere(cx);
         let area = self.editors.downgrade();
-        crate::search_everywhere::show(tab, initial, source, model, area, on_choice, window, cx);
+        let servers = self.language_servers.downgrade();
+        crate::search_everywhere::show(tab, initial, source, servers, model, area, on_choice, window, cx);
     }
 
     /// Has Search Everywhere's actions see this window as it is now.
@@ -838,6 +839,9 @@ impl Workbench {
                         let line = line.min(document.line_count().saturating_sub(1));
                         document.char_index(line, column.min(document.line_len(line)))
                     }),
+                    Place::Position(position) => editors
+                        .document_editor(&path, None, window, cx)
+                        .and_then(|editor| jolt_lsp::to_offset(editor.read(cx).document().rope(), position)),
                 };
                 match offset {
                     _ if split => editors.open_in_right_split(path, offset, window, cx),
@@ -2540,6 +2544,9 @@ impl Workbench {
             "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
             // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
             "GotoFile" => self.show_search_everywhere("FileSearchEverywhereContributor", window, cx),
+            // `GotoClassAction` and `GotoSymbolAction`: on the Classes and Symbols tabs.
+            "GotoClass" => self.show_search_everywhere("ClassSearchEverywhereContributor", window, cx),
+            "GotoSymbol" => self.show_search_everywhere("SymbolSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             // `TextSearchAction`: on its Text tab.
             "TextSearchAction" => self.show_search_everywhere("TextSearchContributor", window, cx),

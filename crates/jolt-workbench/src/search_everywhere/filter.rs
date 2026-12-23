@@ -22,7 +22,7 @@ use jolt_ui::button::{self, Button};
 use jolt_ui::elements_chooser::{self, Element, ElementsChooser, MarksChanged};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 
-use super::{ACTIONS, ALL, FILES, SearchEverywhere, TEXT, ide_message};
+use super::{ACTIONS, ALL, CLASSES, FILES, SYMBOLS, SearchEverywhere, TEXT, ide_message};
 
 /// `ShowFilterAction.getDimensionServiceKey`.
 const DIMENSION_KEY: &str = "ShowFilterAction_Filter_Popup";
@@ -32,24 +32,35 @@ const MIN_SIZE: gpui::Size<f32> = gpui::Size { width: 200., height: 200. };
 const BUTTON_GAP: f32 = 5.;
 /// The configurations' `filteredOutFileTypeNames`.
 const HIDDEN_FILE_TYPES: &str = "GotoFileConfiguration";
+/// Classes and Symbols share it.
+const HIDDEN_LANGUAGES: &str = "GotoClassSymbolConfiguration";
 const HIDDEN_SOURCES: &str = "SearchEverywhereConfiguration";
 
-/// The names a tab leaves out: the file types of Files, saved for the project, or the sources of
-/// All, saved for all projects.
+/// The names a tab leaves out: the file types of Files and the languages of Classes and Symbols, saved for
+/// the project, or the sources of All, saved for all projects.
 #[derive(Clone, Default)]
 pub(super) struct Hidden {
     pub file_types: BTreeSet<String>,
+    pub languages: BTreeSet<String>,
     pub sources: BTreeSet<String>,
 }
 
 impl Hidden {
     pub fn load(root: &Path) -> Self {
         let names = |saved: Option<serde_json::Value>| saved.and_then(|names| serde_json::from_value(names).ok()).unwrap_or_default();
-        Self { file_types: names(ProjectProperties::get(root, HIDDEN_FILE_TYPES)), sources: names(AppProperties::get(HIDDEN_SOURCES)) }
+        Self {
+            file_types: names(ProjectProperties::get(root, HIDDEN_FILE_TYPES)),
+            languages: names(ProjectProperties::get(root, HIDDEN_LANGUAGES)),
+            sources: names(AppProperties::get(HIDDEN_SOURCES)),
+        }
     }
 
     fn of_tab(&self, tab: &str) -> &BTreeSet<String> {
-        if tab == ALL { &self.sources } else { &self.file_types }
+        match tab {
+            ALL => &self.sources,
+            CLASSES | SYMBOLS => &self.languages,
+            _ => &self.file_types,
+        }
     }
 
     /// `SearchEverywhereFiltersAction.isActive`: whether something there is to show is left out.
@@ -61,19 +72,26 @@ impl Hidden {
     /// Leaves out these names and shows the others.
     pub fn set(&mut self, tab: &str, names: BTreeSet<String>, root: &Path) {
         let value = serde_json::json!(names);
-        if tab == ALL {
-            AppProperties::set(HIDDEN_SOURCES, value);
-            self.sources = names;
-        } else {
-            ProjectProperties::set(root, HIDDEN_FILE_TYPES, value);
-            self.file_types = names;
+        match tab {
+            ALL => {
+                AppProperties::set(HIDDEN_SOURCES, value);
+                self.sources = names;
+            }
+            CLASSES | SYMBOLS => {
+                ProjectProperties::set(root, HIDDEN_LANGUAGES, value);
+                self.languages = names;
+            }
+            _ => {
+                ProjectProperties::set(root, HIDDEN_FILE_TYPES, value);
+                self.file_types = names;
+            }
         }
     }
 }
 
-/// The tabs with something to filter by: Classes and Symbols have it with languages.
+/// The tabs with something to filter by.
 pub(super) fn has_filter(tab: &str) -> bool {
-    matches!(tab, ALL | FILES)
+    matches!(tab, ALL | FILES | CLASSES | SYMBOLS)
 }
 
 /// What a tab can leave out: each name as saved, and how it shows.
@@ -83,17 +101,26 @@ fn choices(tab: &str, cx: &App) -> Vec<(&'static str, Element)> {
         let mut sources = [
             (ACTIONS, "search.everywhere.group.name.actions"),
             (FILES, "search.everywhere.group.name.files"),
+            (CLASSES, ""),
+            (SYMBOLS, "search.everywhere.group.name.symbols"),
             (TEXT, "search.everywhere.group.name"),
         ]
         .map(|(id, key)| {
-            let text = if id == TEXT { super::find_message(key, cx) } else { ide_message(key, cx) };
+            let text = match id {
+                TEXT => super::find_message(key, cx),
+                CLASSES => "Classes".to_owned(),
+                _ => ide_message(key, cx),
+            };
             (id, Element { text: text.into(), icon: None, marked: true })
         });
         sources.sort_by(|(_, a), (_, b)| a.text.cmp(&b.text));
         return sources.into();
     }
+    // `LanguageRef.forAllLanguages`, as files of Jolt's types can be in one.
+    let filters_languages = matches!(tab, CLASSES | SYMBOLS);
     crate::file_type::all()
         .into_iter()
+        .filter(|file_type| !filters_languages || file_type.is_language())
         .map(|file_type| (file_type.name, Element { text: file_type.display_name.into(), icon: Some(file_type.icon.into()), marked: true }))
         .collect()
 }

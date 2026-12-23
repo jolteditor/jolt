@@ -20,6 +20,7 @@ mod signature_help;
 mod transport;
 mod uri;
 mod workspace_edit;
+mod workspace_symbols;
 
 pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, State};
 pub use code_actions::Action;
@@ -34,3 +35,4 @@ pub use refactoring::message;
 pub use signature_help::{Signature, Signatures};
 pub use uri::{path_to_uri, uri_to_path};
 pub use workspace_edit::{FileChange, FileEdit, ServerEdit, file_changes, placed_edits};
+pub use workspace_symbols::Symbol;

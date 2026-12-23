@@ -80,6 +80,8 @@ icons! {
         TEMPLATE = "expui/nodes/template.svg",
         CONSTANT = "expui/nodes/constant.svg",
         TYPE = "expui/nodes/type.svg",
+        PACKAGE = "expui/nodes/package.svg",
+        PARAMETER = "expui/nodes/parameter.svg",
         MODULE_8X8 = "expui/nodes/module8x8.svg",
         SOURCE_ROOT = "expui/nodes/sourceRoot.svg",
         EXCLUDE_ROOT = "expui/nodes/excludeRoot.svg",

@@ -9,6 +9,8 @@ const RUST_ANALYZER: &str = "rust-analyzer";
 
 /// The most workspaces to load: each one costs rust-analyzer time and memory.
 const MAX_WORKSPACES: usize = 20;
+/// How many symbols a search finds, more than which nobody looks through.
+const MAX_SYMBOLS: usize = 1000;
 
 struct Rust;
 
@@ -102,7 +104,13 @@ impl Guest for Rust {
             host::log(&format!("only the first {MAX_WORKSPACES} of {} Cargo workspaces are loaded", roots.len()));
             roots.truncate(MAX_WORKSPACES);
         }
-        (!roots.is_empty()).then(|| serde_json::json!({ "linkedProjects": roots }).to_string())
+        // All that has a name is wanted at once, where it is declared and not where it is passed on.
+        let search = serde_json::json!({ "limit": MAX_SYMBOLS, "excludeImports": true });
+        let mut options = serde_json::json!({ "workspace": { "symbol": { "search": search } } });
+        if !roots.is_empty() {
+            options["linkedProjects"] = roots.into();
+        }
+        Some(options.to_string())
     }
 }
 

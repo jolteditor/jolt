@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
 | Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
 | Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
@@ -930,6 +930,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     All, None, Invert, several rows at once, resizing. "Reset filter" when it hides every result.
   - The project's configuration files (`.idea`, `*.iml`) are found by name in All Places only, and
     never by their text.
+  - Classes and Symbols (⌘O, ⌥⌘O; `search_everywhere/symbols.rs`), from language servers: by name or path
+    (`Shape::area`, `sha.ar`), in the scope or, in All Places, in libraries too. They are on All as well.
+    Servers that take over .1 s on All add theirs to the list later. The filter leaves out languages.
   - Actions: names, descriptions and menu paths, the shortcut, the disabled ones on request.
   - Resizing by its edges and moving by its header. The size and place are kept per project and
     screen; without a pattern the popup stays compact, at the kept width.
@@ -937,7 +940,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     their menu path before their name and a switch at the right. Choosing one flips it and keeps the
     popup open. They act on the window under the popup.
   - Text: Match Case, Words, Regex, the file mask, more results as the list is scrolled.
-  - Open in Find Window on All, Files and Text: every result in a tab "Matches for 'x' in [Files]".
+  - Open in Find Window on all tabs but Actions: every result in a tab "Matches for 'x' in [Files]".
   - The scope chooser (⌥P, ⌥C), Include non-project items, and turning to All Places by itself
     when the project has nothing.
   - Keys: Up, Down (round), Shift with them, Page Up and Down, Tab, Shift+Tab, Enter, Shift+Enter
@@ -952,9 +955,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - With the preview on, a click only selects and a double click opens.
   - The preview only shows the text (`setRendererMode`): no caret, no keys but the popup's; the
     mouse selects and scrolls.
+- **Differs, on purpose:** a class or symbol shows what it is in after its name, as IntelliJ's Java classes do;
+  what IntelliJ finds through language servers doesn't. `::` separates names too, not only dots.
+- **Not checked:** class and symbol rows against IntelliJ's, which has no server to ask in the reference build;
+  they are drawn as the file rows are, which were compared.
 - **Missing:**
-  - Classes and Symbols (through LSP) return nothing.
-  - Filter and Open in Find Window on Classes and Symbols (marked).
+  - Classes and Symbols find nothing until a file of the language is open, which starts its server, or
+    while that still loads the project. Nothing in the popup says so.
+  - Classes' `#member` after a name, and a line after the name of a class or symbol.
+  - Symbols whose range a server only gives on request (`workspaceSymbol/resolve`).
   - Folders without any file in them aren't found.
   - The Filter list has no "Auto-detected by content", and one type for each language Jolt highlights.
   - The preview's right-click menu (IntelliJ's has only a disabled Cut and Paste), and the
@@ -1828,7 +1837,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for symbols of the file and the project, call and type hierarchies,
+  - Asking a server for symbols of the file, call and type hierarchies,
     inlay hints, code lenses, folding, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.

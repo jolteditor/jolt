@@ -36,6 +36,11 @@ impl FileType {
         self.binary
     }
 
+    /// Whether it is a language's, which can have names.
+    pub fn is_language(&self) -> bool {
+        !self.binary && self.icon != file_types::IGNORED && ![&DIRECTORY, &PLAIN_TEXT].contains(&self) && self.name != "SVG"
+    }
+
     const fn shown_as(mut self, display_name: &'static str) -> Self {
         self.display_name = display_name;
         self

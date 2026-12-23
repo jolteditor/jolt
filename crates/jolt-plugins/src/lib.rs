@@ -148,7 +148,9 @@ mod tests {
     #[test]
     fn rust_analyzer_gets_every_workspace() {
         let package = "[package]\nname = \"a\"";
-        assert_eq!(workspaces(&[]), None);
+        let search = r#""workspace":{"symbol":{"search":{"excludeImports":true,"limit":1000}}}"#;
+        let linked = |projects: &str| Some(format!(r#"{{"linkedProjects":[{projects}],{search}}}"#));
+        assert_eq!(workspaces(&[]), Some(format!("{{{search}}}")));
         let nested = workspaces(&[
             ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"tools\"]"),
             ("crates/a/Cargo.toml", package),
@@ -158,9 +160,9 @@ mod tests {
             ("tools/Cargo.toml", package),
             ("tools-more/Cargo.toml", package),
         ]);
-        assert_eq!(nested.unwrap(), r#"{"linkedProjects":["Cargo.toml","plugins/Cargo.toml","tools/Cargo.toml"]}"#);
+        assert_eq!(nested, linked(r#""Cargo.toml","plugins/Cargo.toml","tools/Cargo.toml""#));
         let separate = workspaces(&[("b/c/Cargo.toml", package), ("a \"1\"/Cargo.toml", package)]);
-        assert_eq!(separate.unwrap(), r#"{"linkedProjects":["a \"1\"/Cargo.toml","b/c/Cargo.toml"]}"#);
+        assert_eq!(separate, linked(r#""a \"1\"/Cargo.toml","b/c/Cargo.toml""#));
     }
 
     #[test]

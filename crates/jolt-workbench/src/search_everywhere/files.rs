@@ -36,7 +36,7 @@ pub(super) struct FileItem {
 }
 
 /// `getTransformedPattern`: the pattern without the line and column after the name.
-fn transformed(pattern: &str) -> &str {
+pub(super) fn transformed(pattern: &str) -> &str {
     LINES_AND_COLUMNS.captures(pattern).and_then(|found| found.get(1)).map_or(pattern, |name| name.as_str())
 }
 

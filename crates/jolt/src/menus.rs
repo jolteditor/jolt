@@ -28,6 +28,8 @@ const IMPLEMENTED: &[&str] = &[
     "RecentFiles",
     "GotoAction",
     "GotoFile",
+    "GotoClass",
+    "GotoSymbol",
     "SearchEverywhere",
     "TextSearchAction",
     "RecentLocations",

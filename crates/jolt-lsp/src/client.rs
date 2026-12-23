@@ -845,6 +845,11 @@ fn client_capabilities() -> ClientCapabilities {
             configuration: Some(true),
             workspace_folders: Some(true),
             apply_edit: Some(true),
+            symbol: Some(WorkspaceSymbolClientCapabilities {
+                symbol_kind: Some(SymbolKindCapability { value_set: Some(crate::workspace_symbols::KINDS.to_vec()) }),
+                tag_support: Some(TagSupport { value_set: vec![SymbolTag::DEPRECATED] }),
+                ..WorkspaceSymbolClientCapabilities::default()
+            }),
             semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities { refresh_support: Some(true) }),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),

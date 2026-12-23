@@ -21,6 +21,7 @@ use jolt_ui::{ActiveTheme, FontMetrics};
 
 use super::actions::ActionItem;
 use super::files::FileItem;
+use super::symbols::{self, SymbolItem};
 use crate::find_files::Hit;
 
 /// `LcrRow`'s gap between its cells (`DEFAULT_GAP`).
@@ -34,6 +35,7 @@ const CUT_NAME_LENGTH: usize = 40;
 #[derive(Clone)]
 pub(super) enum Row {
     File(FileItem),
+    Symbol(SymbolItem),
     Action(ActionItem),
     Text(Hit),
 }
@@ -43,9 +45,23 @@ impl Row {
     pub fn weight(&self) -> i32 {
         match self {
             Self::File(file) => file.weight,
+            Self::Symbol(symbol) => symbol.weight,
             Self::Action(action) => action.weight,
             Self::Text(_) => 0,
         }
+    }
+
+    /// Its place among the rows, the first the least: by weight, then by provider
+    /// (`SePlatformProviderPriorities`), text after all others.
+    pub fn order(&self) -> (bool, std::cmp::Reverse<i32>, u8) {
+        let provider = match self {
+            Self::Symbol(symbol) if symbol.class => 0,
+            Self::File(_) => 1,
+            Self::Symbol(_) => 2,
+            Self::Action(_) => 3,
+            Self::Text(_) => 4,
+        };
+        (matches!(self, Self::Text(_)), std::cmp::Reverse(self.weight()), provider)
     }
 }
 
@@ -143,6 +159,7 @@ fn find_ignore_case(text: &str, pattern: &str) -> Option<std::ops::Range<usize>>
 pub(super) fn painter(row: &Row, selected: bool, query: &str, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
     match row {
         Row::File(file) => file_row(file, selected, root, width, window, cx),
+        Row::Symbol(symbol) => symbol_row(symbol, selected, width, window, cx),
         Row::Action(action) => action_row(action, selected, query, width, window, cx),
         Row::Text(hit) => text_row(hit, selected, window, cx),
     }
@@ -159,13 +176,64 @@ fn colors(selected: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla) {
     }
 }
 
-/// `SeTargetItemPresentationRenderer`: the file's icon, its name with the matches while selected,
-/// its folder in grey, and the project with its icon at the right.
-fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
+/// `SeTargetItemPresentation`.
+struct Target {
+    icon: &'static str,
+    name: Fragment,
+    matches: Vec<std::ops::Range<usize>>,
+    container: String,
+    location: Option<String>,
+    location_icon: Option<&'static str>,
+}
+
+/// `SeTargetItemPresentationRenderer`: the icon, the name with the matches while selected, what it is in
+/// in grey, and its location with an icon at the right.
+fn target_row(target: Target, selected: bool, width: f32, window: &Window, cx: &App) -> CellPainter {
     let theme = cx.theme();
     let (foreground, gray) = colors(selected, cx);
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     let text_width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+    let name_width = text_width(&target.name.text);
+    let location_width = target.location.as_deref().map_or(0., &text_width);
+    // `maxContainerTextWidth`.
+    let room = width - name_width - 16. - location_width - 20.;
+    let container = super::shortener::shorten_container_text(&target.container, room, &text_width);
+    let icons = if target.location_icon.is_some() { 2. } else { 1. };
+    let content = 2. * LCR_GAP + 2. * content_inset(cx) + icons * ICON_SIZE + name_width + text_width(&container);
+    let matches = if selected { target.matches } else { Vec::new() };
+    let mut left = vec![Part::Icon(target.icon.into(), false), Part::Text(target.name, matches)];
+    if !container.is_empty() {
+        left.push(Part::Text(Fragment::new(container, gray), Vec::new()));
+    }
+    let mut right = Vec::new();
+    if let Some(location) = target.location {
+        right.push(Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new()));
+        // Without room for it the icon would lie over the text.
+        if let Some(icon) = target.location_icon.filter(|_| content < width) {
+            right.push(Part::Icon(icon.into(), false));
+        }
+    }
+    lcr_row(left, right, window, cx)
+}
+
+/// A symbol with what it is in, as classes have it in IntelliJ, and its file at the right
+/// (`LspWorkspaceSymbolNavigationItem.getPresentation`, which leaves out what it is in).
+fn symbol_row(item: &SymbolItem, selected: bool, width: f32, window: &Window, cx: &App) -> CellPainter {
+    let symbol = &item.symbol;
+    let target = Target {
+        icon: symbols::icon(symbol.kind),
+        name: Fragment::new(symbol.name.clone(), colors(selected, cx).0).strikeout(symbol.deprecated),
+        matches: item.fragments.clone(),
+        container: symbol.container.clone().unwrap_or_default(),
+        location: symbol.path.file_name().map(|name| name.to_string_lossy().into_owned()),
+        location_icon: None,
+    };
+    target_row(target, selected, width, window, cx)
+}
+
+/// A file with its folder, and its project at the right.
+fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> CellPainter {
+    let theme = cx.theme();
     let project = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // `SymbolPresentationUtil.getFilePathPresentation`: a folder shows its own path.
     let shown = if file.folder { Some(file.path.as_path()) } else { file.path.parent() };
@@ -184,29 +252,17 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
     // `presentableTextFgColor`, the file status's; a selected row's text keeps the list's.
     let name_color = match crate::commit_view::FileStatuses::of(&file.path, cx) {
         Some(status) if !selected && !file.folder => crate::commit_view::status_color(status, theme),
-        _ => foreground,
+        _ => colors(selected, cx).0,
     };
-    let name_width = text_width(&file.name);
-    let location_width = location.as_deref().map_or(0., &text_width);
-    // `maxContainerTextWidth`.
-    let room = width - name_width - 16. - location_width - 20.;
-    let container = super::shortener::shorten_container_text(&container, room, &text_width);
-    let content = 2. * LCR_GAP + 2. * content_inset(cx) + 2. * ICON_SIZE + name_width + text_width(&container);
-    let matches = if selected { file.fragments.clone() } else { Vec::new() };
-    let left = vec![
-        Part::Icon(icon.into(), false),
-        Part::Text(Fragment::new(file.name.clone(), name_color), matches),
-        Part::Text(Fragment::new(container, gray), Vec::new()),
-    ];
-    let mut right = Vec::new();
-    if let Some(location) = location {
-        right.push(Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new()));
-        // Without room for it the icon would lie over the text.
-        if content < width {
-            right.push(Part::Icon("expui/nodes/module.svg".into(), false));
-        }
-    }
-    lcr_row(left, right, window, cx)
+    let target = Target {
+        icon,
+        name: Fragment::new(file.name.clone(), name_color),
+        matches: file.fragments.clone(),
+        container,
+        location_icon: location.as_ref().map(|_| "expui/nodes/module.svg"),
+        location,
+    };
+    target_row(target, selected, width, window, cx)
 }
 
 /// `SeActionItemPresentationRenderer`: the action's icon or its room, its name with the pattern

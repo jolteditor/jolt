@@ -30,6 +30,7 @@ mod find_window;
 mod history;
 mod rows;
 mod shortener;
+mod symbols;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -61,6 +62,7 @@ use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
 
 use crate::editor_area::EditorArea;
 use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
+use crate::language_servers::LanguageServers;
 use crate::usage_preview::{Previewed, UsagePreview, WHOLE_FILE};
 use actions::ActionItem;
 use files::Listed;
@@ -68,6 +70,7 @@ use filter::{Hidden, OpenFilter};
 pub(crate) use find_window::TabResults;
 use history::HistoryIterator;
 use rows::Row;
+use symbols::SymbolItem;
 
 /// `SearchEverywhereUI.SPLITTER_SERVICE_KEY`, and the proportion without one saved
 /// (`createSplitter`).
@@ -127,6 +130,11 @@ const ALL: &str = "AllTab";
 const FILES: &str = "FileSearchEverywhereContributor";
 const ACTIONS: &str = "ActionSearchEverywhereContributor";
 const TEXT: &str = "TextSearchContributor";
+const CLASSES: &str = "ClassSearchEverywhereContributor";
+const SYMBOLS: &str = "SymbolSearchEverywhereContributor";
+
+/// How long other results wait for the language servers', so that the list rarely changes after it shows.
+const SYMBOLS_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// A tab (`SeTab`): its id and name.
 #[derive(Clone)]
@@ -240,6 +248,8 @@ pub(crate) enum Place {
     AsItWas,
     Offset(usize),
     Line(usize, usize),
+    /// As a language server has it.
+    Position(jolt_lsp::types::Position),
 }
 
 /// The popup as it was last sized.
@@ -296,6 +306,7 @@ pub(crate) struct SearchEverywhere {
     field: Entity<TextField>,
     mask: Entity<ComboBox>,
     source: SearchSource,
+    servers: WeakEntity<LanguageServers>,
     model: FindModel,
     /// The scopes' files, once listed.
     lists: HashMap<usize, Listing>,
@@ -308,6 +319,14 @@ pub(crate) struct SearchEverywhere {
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     /// The search under way, and a flag that stops its background part.
     search: Option<Task<()>>,
+    /// The search for all but symbols goes on.
+    searching: bool,
+    /// Symbols still to come, after the other results.
+    symbols: Option<Task<()>>,
+    /// The rows are this search's, not those of the one before.
+    fresh: bool,
+    /// Loads the file a symbol to preview is in.
+    placing: Option<Task<()>>,
     cancel: Arc<AtomicBool>,
     /// The search has ended, though more text may be loaded (`isSearchCompleted`).
     completed: bool,
@@ -351,6 +370,7 @@ impl SearchEverywhere {
         tab: &str,
         initial: Option<String>,
         source: SearchSource,
+        servers: WeakEntity<LanguageServers>,
         model: FindModel,
         area: WeakEntity<EditorArea>,
         on_choice: OnChoice,
@@ -427,6 +447,7 @@ impl SearchEverywhere {
             field,
             mask,
             source,
+            servers,
             model,
             lists: HashMap::new(),
             results,
@@ -435,6 +456,10 @@ impl SearchEverywhere {
             in_progress: false,
             progress_icon: cx.new(|_| Default::default()),
             search: None,
+            searching: false,
+            symbols: None,
+            fresh: false,
+            placing: None,
             cancel: Arc::default(),
             completed: true,
             scan: None,
@@ -497,8 +522,8 @@ impl SearchEverywhere {
     fn search(&mut self, cx: &mut Context<Self>) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
-        self.search = None;
-        self.scan = None;
+        (self.search, self.symbols, self.scan) = (None, None, None);
+        (self.searching, self.fresh) = (false, false);
         let query = self.query(cx);
         self.in_progress = !query.is_empty();
         if query.is_empty() {
@@ -508,6 +533,7 @@ impl SearchEverywhere {
             return;
         }
         self.completed = false;
+        self.searching = true;
         let tab = self.tab_id();
         let (scope, everywhere) = (self.filters[self.selected].scope, self.filters[self.selected].everywhere());
         let (find_files, find_text) = (self.searches(FILES), self.searches(TEXT));
@@ -527,6 +553,7 @@ impl SearchEverywhere {
                 self.source.text_job(&model, scope)
             })
             .flatten();
+        let symbols = self.ask_for_symbols(&query, scope, cx);
         let (cancel, text_cancel) = (self.cancel.clone(), self.cancel.clone());
         let pattern = query.clone();
         let hidden = self.hidden.file_types.clone();
@@ -543,8 +570,31 @@ impl SearchEverywhere {
             let (files, listed) = found.await;
             let mut rows: Vec<Row> = files.into_iter().map(Row::File).collect();
             rows.extend(found_actions.into_iter().map(Row::Action));
-            // By weight; of one weight, the files first (`SePlatformProviderPriorities`).
-            rows.sort_by_key(|row| std::cmp::Reverse(row.weight()));
+            if let Some(symbols) = symbols {
+                // On All, what is there shows without them.
+                let wait = if tab == ALL { SYMBOLS_WAIT } else { std::time::Duration::MAX };
+                let executor = cx.background_executor().clone();
+                let wait = async {
+                    match wait {
+                        std::time::Duration::MAX => std::future::pending().await,
+                        wait => executor.timer(wait).await,
+                    }
+                };
+                match futures::future::select(symbols, std::pin::pin!(wait)).await {
+                    futures::future::Either::Left((found, _)) => rows.extend(found.into_iter().map(Row::Symbol)),
+                    futures::future::Either::Right((_, symbols)) => {
+                        let query = query.clone();
+                        this.update(cx, |this, cx| {
+                            this.symbols = Some(cx.spawn(async move |this, cx| {
+                                let found = symbols.await;
+                                this.update(cx, |this, cx| this.add_symbols(found, query, cx)).ok();
+                            }));
+                        })
+                        .ok();
+                    }
+                }
+            }
+            rows.sort_by_key(Row::order);
             // Text, which weighs nothing, comes after the others, which don't wait for it.
             let early = job.is_some() && !rows.is_empty();
             if early {
@@ -562,7 +612,9 @@ impl SearchEverywhere {
             });
             let (text, scan) = text.await;
             this.update(cx, |this, cx| {
-                if early {
+                this.searching = false;
+                // Symbols may have come before it.
+                if early || this.fresh {
                     this.in_progress = false;
                     this.add_text(text, scan, cx);
                 } else {
@@ -580,8 +632,7 @@ impl SearchEverywhere {
         let count = hits.len();
         self.results.borrow_mut().rows.extend(hits.into_iter().map(Row::Text));
         self.scan = scan.filter(|scan| !scan.exhausted());
-        self.completed = self.scan.is_none();
-        self.set_loading_row(self.scan.is_some(), cx);
+        self.update_completed(cx);
         self.table.update(cx, |table, cx| {
             table.append_rows(count, cx);
             table.report_view(cx);
@@ -589,12 +640,80 @@ impl SearchEverywhere {
         cx.notify();
     }
 
+    /// Whether there is more to come, which the loading row says.
+    fn update_completed(&mut self, cx: &mut Context<Self>) {
+        self.completed = !self.searching && self.symbols.is_none() && self.scan.is_none();
+        self.set_loading_row(!self.completed, cx);
+    }
+
+    /// Asks the language servers for the classes and symbols the tab shows, those in its scope.
+    fn ask_for_symbols(&mut self, query: &str, scope: usize, cx: &mut Context<Self>) -> Option<Task<Vec<SymbolItem>>> {
+        let (classes, symbols) = (self.searches(CLASSES), self.searches(SYMBOLS));
+        let pattern = symbols::Pattern::new(query).filter(|_| classes || symbols)?;
+        let servers = self.servers.upgrade()?;
+        let (name, libraries) = (pattern.query(), scope == ALL_PLACES);
+        let ask =
+            |only_types| servers.read(cx).clients().filter_map(|client| client.symbols(&name, only_types, libraries)).collect::<Vec<_>>();
+        let asked_classes = if classes { ask(true) } else { Vec::new() };
+        let asked_symbols = if symbols { ask(false) } else { Vec::new() };
+        if asked_classes.is_empty() && asked_symbols.is_empty() {
+            return None;
+        }
+        let listing = (!libraries).then(|| self.listing(scope, cx));
+        let hidden = self.hidden.languages.clone();
+        Some(cx.background_spawn(async move {
+            let (classes, symbols) = futures::join!(futures::future::join_all(asked_classes), futures::future::join_all(asked_symbols));
+            let mut found = pattern.matching(classes.concat(), symbols.concat());
+            if let Some(listing) = listing {
+                symbols::keep_listed(&mut found, &listing.await.files);
+            }
+            found.retain(|item| !hidden.contains(crate::file_type::of_file(&item.symbol.path).name));
+            found
+        }))
+    }
+
+    /// Puts symbols that came after the other results in their places among them; what is selected stays so,
+    /// but for the first row, which nobody may have chosen.
+    fn add_symbols(&mut self, found: Vec<SymbolItem>, query: String, cx: &mut Context<Self>) {
+        self.symbols = None;
+        let found = found.into_iter().map(Row::Symbol);
+        if !self.fresh {
+            let rows: Vec<Row> = found.collect();
+            if !rows.is_empty() {
+                self.in_progress = false;
+                self.set_rows(rows, query, cx);
+            } else if !self.searching {
+                return self.found(rows, query, None, cx);
+            }
+            return self.update_completed(cx);
+        }
+        if found.len() > 0 {
+            let lead = self.table.read(cx).selection().lead().filter(|lead| *lead > 0);
+            let mut rows: Vec<_> = std::mem::take(&mut self.results.borrow_mut().rows).into_iter().enumerate().collect();
+            rows.extend(found.map(|row| (usize::MAX, row)));
+            rows.sort_by_key(|(_, row)| row.order());
+            let selected = lead.and_then(|lead| rows.iter().position(|(index, _)| *index == lead)).unwrap_or(0);
+            let count = rows.len();
+            self.results.borrow_mut().rows = rows.into_iter().map(|(_, row)| row).collect();
+            self.table.update(cx, |table, cx| {
+                table.set_row_count(count, cx);
+                table.select(Some(selected), cx);
+                table.report_view(cx);
+            });
+        }
+        self.update_completed(cx);
+        cx.notify();
+    }
+
     /// The first results are there, or none are: then the tab looks everywhere, once
     /// (`autoToggle`).
     fn found(&mut self, rows: Vec<Row>, query: String, scan: Option<TextScan>, cx: &mut Context<Self>) {
-        let searches = matches!(self.tab_id(), ALL | FILES | ACTIONS | TEXT);
+        if rows.is_empty() && self.symbols.is_some() {
+            // They say whether anything is found.
+            return;
+        }
         let filter = self.filter();
-        if rows.is_empty() && searches && filter.auto_toggle && filter.scope == PROJECT_FILES {
+        if rows.is_empty() && filter.auto_toggle && filter.scope == PROJECT_FILES {
             filter.scope = ALL_PLACES;
             filter.last_not_found = Some(query.clone());
             // IntelliJ leaves the rows before until the wider search ends, which its indexes make
@@ -604,14 +723,14 @@ impl SearchEverywhere {
         }
         self.in_progress = false;
         self.scan = scan.filter(|scan| !scan.exhausted());
-        self.completed = self.scan.is_none();
-        self.set_loading_row(self.scan.is_some(), cx);
+        self.update_completed(cx);
         self.set_rows(rows, query, cx);
     }
 
     /// New rows in place of the old, the first selected (`autoSelectIndex`).
     fn set_rows(&mut self, rows: Vec<Row>, query: String, cx: &mut Context<Self>) {
         let count = rows.len();
+        self.fresh = true;
         *self.results.borrow_mut() = Results { rows, query };
         self.table.update(cx, |table, cx| {
             table.set_row_count(count, cx);
@@ -697,6 +816,8 @@ impl SearchEverywhere {
         if !self.previews(cx) {
             return;
         }
+        self.placing = None;
+        let buffers = self.source.buffers();
         let previewed = {
             let results = self.results.borrow();
             let row = self.table.read(cx).selection().rows().next().and_then(|row| results.rows.get(row));
@@ -704,11 +825,26 @@ impl SearchEverywhere {
                 None => Previewed::Nothing,
                 Some(Row::File(file)) if file.folder => Previewed::Unavailable,
                 Some(Row::File(file)) => Previewed::new([(Arc::new(file.path.clone()), WHOLE_FILE)]),
+                Some(Row::Symbol(SymbolItem { symbol, .. })) => {
+                    let (path, range) = (Arc::new(symbol.path.clone()), symbol.range.unwrap_or_default());
+                    self.placing = Some(cx.spawn(async move |this, cx| {
+                        let (of, open) = (path.clone(), buffers.clone());
+                        let place = cx.background_spawn(async move {
+                            let document = crate::find_files::load(&of, &open)?;
+                            jolt_lsp::to_range(document.rope(), range)
+                        });
+                        let place = place.await.map_or(WHOLE_FILE, |place| (place.start, place.end));
+                        this.update(cx, |this, cx| {
+                            this.preview.update(cx, |preview, cx| preview.show(Previewed::new([(path, place)]), buffers, cx));
+                        })
+                        .ok();
+                    }));
+                    return;
+                }
                 Some(Row::Text(hit)) => Previewed::new(hit.matches().map(|range| (hit.path.clone(), range))),
                 Some(Row::Action(_)) => Previewed::Unavailable,
             }
         };
-        let buffers = self.source.buffers();
         self.preview.update(cx, |preview, cx| preview.show(previewed, buffers, cx));
     }
 
@@ -727,6 +863,7 @@ impl SearchEverywhere {
         let row = self.table.read(cx).selection().lead().and_then(|row| results.rows.get(row));
         let info = row.map(|row| match row {
             Row::File(file) => Info { text: rows::user_home_relative(&file.path), action: false },
+            Row::Symbol(item) => Info { text: rows::user_home_relative(&item.symbol.path), action: false },
             Row::Text(hit) => Info { text: rows::user_home_relative(&hit.path), action: false },
             Row::Action(action) => Info { text: action.description.as_deref().unwrap_or_default().to_owned(), action: true },
         });
@@ -846,6 +983,10 @@ impl SearchEverywhere {
                 Row::File(file) => {
                     Choice::Open { path: file.path, place: line.map_or(Place::AsItWas, |(line, column)| Place::Line(line, column)), split }
                 }
+                Row::Symbol(SymbolItem { symbol, .. }) => {
+                    let place = symbol.range.map_or(Place::AsItWas, |range| Place::Position(range.start));
+                    Choice::Open { path: symbol.path, place, split }
+                }
                 Row::Text(hit) => Choice::Open { path: hit.path.to_path_buf(), place: Place::Offset(hit.start), split },
                 Row::Action(action) => Choice::Perform(action.id),
             };
@@ -883,7 +1024,10 @@ impl SearchEverywhere {
         }
         let scope = self.filters[self.selected].scope;
         let root = self.source.root().to_owned();
-        let mut results = TabResults { query, sources: Vec::new(), root: root.clone(), files: None, text: None };
+        let mut results = TabResults { query, sources: Vec::new(), root: root.clone(), files: None, symbols: Vec::new(), text: None };
+        if self.searches(CLASSES) {
+            results.sources.push("Classes".into());
+        }
         if self.searches(FILES) {
             results.sources.push(ide_message("search.everywhere.group.name.files", cx).into());
             results.files = Some(find_window::FileResults {
@@ -892,6 +1036,16 @@ impl SearchEverywhere {
                 usages: FindRequest::whole_files(root, cx),
             });
         }
+        if self.searches(SYMBOLS) {
+            results.sources.push(ide_message("search.everywhere.group.name.symbols", cx).into());
+        }
+        let rows = self.results.borrow();
+        let symbols = rows.rows.iter().filter_map(|row| match row {
+            Row::Symbol(SymbolItem { symbol, .. }) => Some(jolt_lsp::Target { path: symbol.path.clone(), range: symbol.range? }),
+            _ => None,
+        });
+        results.symbols = symbols.filter(|_| self.fresh).collect();
+        drop(rows);
         if self.searches(TEXT) {
             results.sources.push(find_message("search.everywhere.group.name", cx).into());
             self.model.set_query(results.query.clone());
@@ -1069,6 +1223,8 @@ impl SearchEverywhere {
             _ if matches("NextTab", cx) => self.select_tab(next, cx),
             _ if matches("PreviousTab", cx) => self.select_tab(previous, cx),
             _ if matches("GotoFile", cx) => self.show_tab(FILES, cx),
+            _ if matches("GotoClass", cx) => self.show_tab(CLASSES, cx),
+            _ if matches("GotoSymbol", cx) => self.show_tab(SYMBOLS, cx),
             _ if matches("GotoAction", cx) => self.show_tab(ACTIONS, cx),
             _ if matches("TextSearchAction", cx) => self.show_tab(TEXT, cx),
             _ if matches("FindInPath", cx) => self.find_in_files(window, cx),
@@ -1404,21 +1560,15 @@ impl SearchEverywhere {
                     gpui::transparent_black(),
                 )
                 .help(HelpTooltip::new(ide_message("action.ToggleAction.show.filter.text.filter", cx)));
-            if filter::has_filter(tab) {
-                let bounds = self.filter_bounds.clone();
-                let click = cx.listener(|this, _, window, cx| this.show_filter(this.filter_bounds.get(), window, cx));
-                button(filter.on_click(click), Some(bounds));
-            } else {
-                button(filter.unported(), None);
-            }
+            let bounds = self.filter_bounds.clone();
+            let click = cx.listener(|this, _, window, cx| this.show_filter(this.filter_bounds.get(), window, cx));
+            button(filter.on_click(click), Some(bounds));
         }
         let find = ActionButton::new("se-find", "expui/general/openInToolWindow.svg")
             .help(HelpTooltip::new(ide_message("show.in.find.window.button.name", cx)));
         let find = match tab {
-            ALL | FILES | TEXT => find.on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
             ACTIONS => find.disabled(true),
-            // Classes and Symbols find nothing yet.
-            _ => find.unported(),
+            _ => find.on_click(cx.listener(|this, _, window, cx| this.open_in_find_window(window, cx))),
         };
         button(find, None);
         let toolbar_width = f32::from(toolbar.left) + width + f32::from(toolbar.right);
@@ -1738,6 +1888,7 @@ pub(crate) fn show(
     tab: &str,
     initial: Option<String>,
     source: SearchSource,
+    servers: WeakEntity<LanguageServers>,
     model: FindModel,
     area: WeakEntity<EditorArea>,
     on_choice: OnChoice,
@@ -1747,7 +1898,7 @@ pub(crate) fn show(
     let saved = jolt_settings::window_state::restore(source.root(), POPUP_LOCATION_KEY, window, cx);
     let extended = saved.as_ref().map(|(_, bounds)| bounds.size.map(f32::from)).filter(|size| size.width > 0.);
     let frame_handle = window.window_handle();
-    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, model, area, on_choice, frame_handle, extended, cx));
+    let content = cx.new(|cx| SearchEverywhere::new(tab, initial, source, servers, model, area, on_choice, frame_handle, extended, cx));
     let minimum = SearchEverywhere::minimum_size(true, cx);
     let size = content.read(cx).preferred_size(true, cx).max(&minimum);
     let frame_display = window.display(cx).or_else(|| cx.primary_display());

@@ -255,6 +255,11 @@ impl LanguageServers {
         }
     }
 
+    /// Those that run, whatever files are open.
+    pub(crate) fn clients(&self) -> impl Iterator<Item = &Client> {
+        self.running.iter().map(|running| &running.client)
+    }
+
     /// The servers a file is open in.
     pub(crate) fn clients_of(&self, path: &Path) -> impl Iterator<Item = &Client> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| &running.client)

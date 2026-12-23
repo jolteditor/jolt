@@ -237,4 +237,6 @@ platform/icons/src/expui/nodes/enum.svg
 platform/icons/src/expui/nodes/template.svg
 platform/icons/src/expui/nodes/constant.svg
 platform/icons/src/expui/nodes/type.svg
+platform/icons/src/expui/nodes/package.svg
+platform/icons/src/expui/nodes/parameter.svg
 platform/icons/src/expui/json/object.svg
