@@ -34,6 +34,8 @@ pub struct EditorSettings {
     pub code_lens: bool,
     /// `isShowIntentionBulb`.
     pub intention_bulb: bool,
+    /// `HIGHLIGHT_SELECTION_OCCURRENCES`.
+    pub highlight_occurrences: bool,
 }
 
 impl Default for EditorSettings {
@@ -53,6 +55,7 @@ impl Default for EditorSettings {
             rounded_highlighting: true,
             code_lens: true,
             intention_bulb: true,
+            highlight_occurrences: true,
         }
     }
 }

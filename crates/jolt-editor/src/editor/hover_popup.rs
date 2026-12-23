@@ -473,11 +473,19 @@ impl Editor {
     }
 
     /// `showTooltipByMouseMove`: the problems of the error stripe's marks, left of a place in it.
-    pub(super) fn show_stripe_tooltip(&mut self, problem: Problem, left_of: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_stripe_tooltip(
+        &mut self,
+        problem: Problem,
+        fixable: bool,
+        left_of: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_hover(cx);
         let offset = problem.0.start;
         let hover = move |fix| Hover { offset, documentation: None, fix, keep: false, stripe: Some((problem, left_of)) };
-        let Some(asked) = self.first_fix(offset, cx) else { return self.show_hover(hover(FirstFix::None), window, cx) };
+        let asked = if fixable { self.first_fix(offset, cx) } else { None };
+        let Some(asked) = asked else { return self.show_hover(hover(FirstFix::None), window, cx) };
         let task = cx.spawn_in(window, async move |this, cx| {
             let fix = FirstFix::within(Some(asked), DOCUMENTATION_WAIT, &cx.background_executor().clone()).await;
             this.update_in(cx, |this, window, cx| {

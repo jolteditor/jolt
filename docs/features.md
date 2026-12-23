@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret |
 | Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
 | Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
@@ -493,6 +493,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 |---|---|---|
 | [Text editing](#text-editing) | Typing, selection, undo, clipboard | Partial |
 | [Smart keys](#smart-keys) | Paired brackets and quotes, indenting on Enter, unindenting on Backspace | Partial |
+| [Usages at the caret](#usages-at-the-caret) | Highlighting where the thing at the caret, or the selected text, is used in the file | Partial |
 | [Matching brackets](#matching-brackets) | Highlighting the pair at the caret and moving between brackets | Partial |
 | [Comments](#comments) | Comment with Line Comment and with Block Comment | Partial |
 | [Multiple carets and column selection](#multiple-carets-and-column-selection) | Editing several places at once | Partial |
@@ -600,6 +601,27 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   match; in one invalid text `<>` isn't known to surround types; the others were at indent guides, which the
   reference hadn't made yet). Colors, light: only text smoothing differs, in Java and Python. Dark in Jolt only.
 - **Not checked:** block moves along an indent guide against the reference, folded and wrapped lines.
+
+#### Usages at the caret
+
+`editor/occurrences.rs` in `jolt-editor`; the usages come from language servers.
+
+- **Works:**
+  - The usages in the file of what the caret is at, those that write it in another color, with marks in the
+    error stripe and the line's text as their tooltip.
+  - The other places with the selected text, whatever their case, if there are at most 50. The option for it on the
+    Editor Appearance page works.
+  - Highlights that touch, from one line to the next, join into one shape. So do find matches.
+- **Missing:**
+  - The option Usages of element at caret (always on); its page, Editor > General > Code Editing, isn't there.
+  - The places a function returns from at `return`, and the loop's ends at `break`, unless the server names them
+    (rust-analyzer does).
+  - Selected text is looked for with plain options, not those of the last search in a file.
+  - Going to the next and previous highlighted usage.
+- **Checked:** against the reference, in Java, light and dark: the backgrounds and stripe marks are the same but for
+  one edge a device pixel off (the text starts at another part of a pixel); the tooltip's place and size. In Jolt with
+  rust-analyzer: moving, typing, selecting.
+- **Not checked:** folded and wrapped lines, split editors.
 
 #### Comments
 
@@ -774,8 +796,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Editor settings
 
 - **Missing:**
-  - Saved but not applied: smooth and animated caret, method separators, highlight selection
-    occurrences, end highlighting at text end, letter spacing.
+  - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
   - Editor > General: zooming with the wheel, dragging text, placing the caret past a line's end or in tabs, where word
     moves stop, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
     A number field with something else in it doesn't show an error.

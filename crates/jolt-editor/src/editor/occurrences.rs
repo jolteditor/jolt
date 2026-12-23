@@ -1,0 +1,255 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/BackgroundHighlighter.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/IdentifierHighlighterUpdater.kt
+// - platform/lsp-impl/src/impl/features/highlighting/LspDocumentHighlightCache.kt
+
+//! The usages of what the caret is at, and the other occurrences of the selected text, highlighted as the caret moves.
+
+use std::ops::Range;
+
+use super::*;
+
+/// `editor.highlight.selected.text.max.occurrences.threshold`: with more, none are highlighted.
+const MOST_OCCURRENCES: usize = 50;
+/// `HighlighterLayer.ELEMENT_UNDER_CARET`.
+const LAYER: i32 = 5500;
+
+/// Where something is used in the text, and whether it is written there.
+pub type Occurrence = (Range<usize>, bool);
+
+/// Knows where things are used in the file.
+pub trait OccurrenceProvider {
+    /// Where the thing at an offset is used, if there is anyone to ask.
+    fn occurrences(&self, offset: usize, cx: &mut App) -> Option<gpui::Task<Vec<Occurrence>>>;
+}
+
+/// What the occurrences are for: the text, and what is selected in it or the caret.
+struct Place {
+    text: ropey::Rope,
+    selection: Range<usize>,
+    /// Nothing is looked for: a snippet is filled in, there are several carets or the find bar is open.
+    busy: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Occurrences {
+    provider: Option<Rc<dyn OccurrenceProvider>>,
+    place: Option<Place>,
+    /// The usages of what the caret is at, and the text they are known for: until the next answer they are the last text's.
+    used_in: Option<ropey::Rope>,
+    used: Vec<Occurrence>,
+    /// The selected text that `same` has the other occurrences of.
+    selected: String,
+    same: Vec<Range<usize>>,
+    request: Option<gpui::Task<()>>,
+}
+
+impl Occurrences {
+    fn all(&self) -> impl Iterator<Item = (&Range<usize>, bool)> {
+        self.used.iter().map(|(range, written)| (range, *written)).chain(self.same.iter().map(|range| (range, false)))
+    }
+
+    /// The highlighters follow the text.
+    pub(super) fn follow(&mut self, change: &crate::DocumentChange) {
+        let moved = |range: &mut Range<usize>| {
+            let to = crate::apply_change(range.clone(), change).filter(|range| !range.is_empty());
+            to.map(|to| *range = to).is_some()
+        };
+        self.used.retain_mut(|(range, _)| moved(range));
+        self.same.retain_mut(moved);
+    }
+}
+
+fn attributes_key(written: bool) -> &'static str {
+    if written { "WRITE_IDENTIFIER_UNDER_CARET_ATTRIBUTES" } else { "IDENTIFIER_UNDER_CARET_ATTRIBUTES" }
+}
+
+impl Editor {
+    pub fn set_occurrence_provider(&mut self, provider: Option<Rc<dyn OccurrenceProvider>>) {
+        self.occurrences.provider = provider;
+        self.occurrences.place = None;
+    }
+
+    /// Asks again though nothing changed here: the provider may know more now.
+    pub fn refresh_occurrences(&mut self, cx: &mut Context<Self>) {
+        if self.occurrences.used.is_empty() && self.occurrences.request.as_ref().is_none_or(|request| request.is_ready()) {
+            self.occurrences.place = None;
+            cx.notify();
+        }
+    }
+
+    /// Looks for the occurrences again once the caret, the selection or the text has changed.
+    pub(super) fn watch_occurrences(&mut self, cx: &mut Context<Self>) {
+        if self.embedded.is_some() || self.one_line {
+            return;
+        }
+        let (start, end) = self.selected_chars();
+        let off = !EditorSettings::get(cx).highlight_occurrences;
+        let busy = off || !self.templates.is_empty() || !self.secondary.is_empty() || self.search.is_some();
+        // With the option off the selection plays no part.
+        let selection = if off { self.caret_offset()..self.caret_offset() } else { start..end };
+        let same_text = |place: &Place| place.text.is_instance(self.document.rope());
+        let before = self.occurrences.place.as_ref();
+        if before.is_some_and(|place| same_text(place) && place.selection == selection && place.busy == busy) {
+            return;
+        }
+        let kept_text = before.is_some_and(same_text);
+        self.occurrences.place = Some(Place { text: self.document.rope().clone(), selection: selection.clone(), busy });
+        if !selection.is_empty() {
+            self.set_occurrences(|found| std::mem::take(&mut found.used).len(), cx);
+            return self.find_selected(selection, busy, kept_text, cx);
+        }
+        self.occurrences.selected.clear();
+        self.set_occurrences(|found| std::mem::take(&mut found.same).len(), cx);
+        let start = selection.start;
+        // `isCaretInVirtualSpace`.
+        if self.caret.column > self.document.line_len(self.caret.line) {
+            self.occurrences.request = None;
+            return self.set_occurrences(|found| std::mem::take(&mut found.used).len(), cx);
+        }
+        // What is known of the text as it is holds for every place in it.
+        let known = self.occurrences.used_in.as_ref().is_some_and(|text| text.is_instance(self.document.rope()));
+        if known && self.occurrences.used.iter().any(|(range, _)| range.contains(&start)) {
+            self.occurrences.request = None;
+            return;
+        }
+        let Some(provider) = self.occurrences.provider.clone() else { return };
+        let text = self.document.rope().clone();
+        self.occurrences.request = Some(cx.spawn(async move |this, cx| {
+            // What is asked hears of the text's last change first.
+            let Ok(asked) = this.update(cx, |_, cx| provider.occurrences(start, cx)) else { return };
+            let found = match asked {
+                Some(asked) => asked.await,
+                None => Vec::new(),
+            };
+            this.update(cx, |this, cx| {
+                // The text has changed since, and is about to be asked about.
+                if !text.is_instance(this.document.rope()) {
+                    return;
+                }
+                this.occurrences.used_in = Some(text);
+                this.set_occurrences(
+                    |occurrences| {
+                        let changed = occurrences.used != found;
+                        occurrences.used = found;
+                        changed.into()
+                    },
+                    cx,
+                )
+            })
+            .ok();
+        }));
+    }
+
+    /// `highlightSelection`: the selected text elsewhere, whatever its case, if it is on one line.
+    fn find_selected(&mut self, selection: Range<usize>, busy: bool, kept_text: bool, cx: &mut Context<Self>) {
+        let one_line = self.position_of(selection.start).line == self.position_of(selection.end).line;
+        let wanted = one_line && !busy;
+        let selected = if wanted { self.document.text(selection.start, selection.end) } else { String::new() };
+        let searcher = (!selected.trim().is_empty()).then(|| Search::new(&selected, SearchOptions::default())).flatten();
+        let Some(Ok(searcher)) = searcher else {
+            self.occurrences.request = None;
+            self.occurrences.selected.clear();
+            return self.set_occurrences(|found| std::mem::take(&mut found.same).len(), cx);
+        };
+        if kept_text && selected == self.occurrences.selected {
+            return;
+        }
+        let (document, text) = (self.document.clone(), self.document.rope().clone());
+        let found = cx.background_spawn(async move { searcher.find_all(&document, MOST_OCCURRENCES + 1) });
+        self.occurrences.request = Some(cx.spawn(async move |this, cx| {
+            let mut found = found.await;
+            if found.len() > MOST_OCCURRENCES {
+                found.clear();
+            }
+            let same = found.into_iter().map(|(start, end)| start..end).filter(|range| *range != selection).collect();
+            this.update(cx, |this, cx| {
+                if !text.is_instance(this.document.rope()) {
+                    return;
+                }
+                this.set_occurrences(
+                    |occurrences| {
+                        (occurrences.same, occurrences.selected) = (same, selected);
+                        1
+                    },
+                    cx,
+                )
+            })
+            .ok();
+        }));
+    }
+
+    /// Changes the occurrences by `change`, which tells how many changed.
+    fn set_occurrences(&mut self, change: impl FnOnce(&mut Occurrences) -> usize, cx: &mut Context<Self>) {
+        if change(&mut self.occurrences) > 0 {
+            self.update_stripe_marks(cx);
+            cx.notify();
+        }
+    }
+
+    /// The occurrences over the text, above the problems.
+    pub(super) fn painted_occurrences(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
+        let theme = cx.theme();
+        let paint = |(range, written): (&Range<usize>, bool)| {
+            Some(diagnostics::PaintedDiagnostic {
+                span: span((self.position_of(range.start), self.position_of(range.end))),
+                after_end_of_line: false,
+                attributes: theme.scheme_attributes(attributes_key(written))?.clone(),
+            })
+        };
+        self.occurrences.all().filter_map(paint).collect()
+    }
+
+    /// `getLineTextErrorStripeTooltip`, for the usages only. The blanks it puts around the text don't show in HTML.
+    fn line_tooltip(&self, offset: usize) -> SharedString {
+        const LONGEST: usize = 140;
+        let line = self.document.position_of(offset).0;
+        let start = self.char_index(Position { line, column: 0 });
+        let len = self.document.line_len(line);
+        let text = self.document.text(start, start + len.min(LONGEST));
+        let dots = if len > LONGEST { "..." } else { "" };
+        jolt_ui::notification_balloon::escape_html(&format!("{}{dots}", text.trim())).into()
+    }
+
+    /// Their marks in the stripe: the place, the color, the layer and the tooltip.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn occurrence_marks(&self, cx: &App) -> Vec<(Range<usize>, Hsla, i32, Option<SharedString>)> {
+        let color = |written| cx.theme().scheme_attributes(attributes_key(written)).and_then(|it| it.error_stripe).map(hsla);
+        let used = self.occurrences.used.len();
+        let mark = |(index, (range, written)): (usize, (&Range<usize>, bool))| {
+            let tooltip = (index < used).then(|| self.line_tooltip(range.start));
+            Some((range.clone(), color(written)?, LAYER, tooltip))
+        };
+        self.occurrences.all().enumerate().filter_map(mark).collect()
+    }
+
+    /// The occurrences highlighted now, for the debug port.
+    pub fn highlighted_occurrences(&self) -> Vec<Occurrence> {
+        self.occurrences.all().map(|(range, written)| (range.clone(), written)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn occurrences_follow_the_text() {
+        let mut occurrences = Occurrences { used: vec![(2..5, true), (8..11, false)], same: vec![20..23], ..Default::default() };
+        let at = Position::default();
+        let change = |range, text: &str| crate::DocumentChange {
+            start: at,
+            end: at,
+            inserted_lines: 0,
+            range,
+            inserted: text.chars().count(),
+            text: text.into(),
+        };
+        // Text before them moves them, and replacing one takes it away.
+        occurrences.follow(&change(0..1, "abc"));
+        assert_eq!(occurrences.used, [(4..7, true), (10..13, false)]);
+        occurrences.follow(&change(9..14, ""));
+        assert_eq!((occurrences.used, occurrences.same), (vec![(4..7, true)], vec![17..20]));
+    }
+}

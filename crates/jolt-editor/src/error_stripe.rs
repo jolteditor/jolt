@@ -103,7 +103,7 @@ pub struct ErrorStripe {
     /// Where the button went down, until it moves.
     pressed: Option<Point<Pixels>>,
     last: Rc<Cell<(Pixels, Bounds<Pixels>)>>,
-    /// The marks, by layer, lowest first, and whether the stripe is on the editor's left.
+    /// The marks, by layer, lowest first, then by offset, and whether the stripe is on the editor's left.
     marks: Rc<Vec<StripeMark>>,
     mirrored: bool,
 }
@@ -589,10 +589,18 @@ fn mark_range(mark: &StripeMark, target: f32, source: f32) -> (f32, f32) {
 fn paint_marks(marks: &[StripeMark], mirrored: bool, bounds: Bounds<Pixels>, range: ScrollRange, window: &mut Window) {
     let target = f32::from(bounds.size.height).max(0.);
     let source = f32::from(range.content);
+    // How far the marks of a layer reach: among those that start together the first shows (`PositionedStripe`).
+    let mut reached: Vec<((bool, i32), f32)> = Vec::new();
     for mark in marks {
         let (mut start, mut end) = mark_range(mark, target, source);
         if end - start < MIN_MARK_HEIGHT {
             end = start + MIN_MARK_HEIGHT;
+        }
+        let key = (mark.thin, mark.layer);
+        match reached.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, last)) if end <= *last => continue,
+            Some((_, last)) => *last = end,
+            None => reached.push((key, end)),
         }
         let (x, width) = if mark.thin {
             if end - start < 6. {

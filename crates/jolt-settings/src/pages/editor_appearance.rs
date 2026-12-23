@@ -52,6 +52,7 @@ impl EditorAppearanceOptions {
         s.numeration = self.line_numeration;
         s.block_caret = self.block_caret;
         s.full_height = self.full_line_height_caret;
+        s.highlight_occurrences = self.highlight_occurrences;
     }
 }
 impl Default for EditorAppearanceOptions {
@@ -239,7 +240,7 @@ impl EditorAppearancePage {
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         // Saved but not applied yet, marked as unported.
-        let unapplied = ["smooth-blink", "smooth-caret", "method-separators", "occurrences"].contains(&id);
+        let unapplied = ["smooth-blink", "smooth-caret", "method-separators"].contains(&id);
         let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);

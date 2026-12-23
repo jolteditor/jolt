@@ -33,6 +33,7 @@ pub use editor::excerpt::Excerpt;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
+pub use editor::occurrences::{Occurrence, OccurrenceProvider};
 pub use editor::parameter_info::ParameterInfoProvider;
 pub use editor::snippet::plain_text;
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};

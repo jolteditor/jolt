@@ -43,12 +43,19 @@ const ROTATION_PER_PIXEL: f32 = 0.1;
 const CUSTOMIZE_LEVEL: &str = "customize-level";
 const CODE_LENS: &str = "code-lens";
 
+/// `HighlightInfo.getSeverity`: `ELEMENT_UNDER_CARET_SEVERITY` is above the errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Rank {
+    Problem(diagnostics::Severity),
+    Usage,
+}
+
 /// A range with a mark in the stripe (`RangeHighlighter` with an error stripe color).
 pub(super) struct StripeHighlighter {
     pub(super) range: Range<usize>,
     pub(super) mark: StripeMark,
     /// `getErrorStripeTooltip`: how bad the problem is, and its tooltip.
-    pub(super) problem: Option<(diagnostics::Severity, SharedString)>,
+    pub(super) problem: Option<(Rank, SharedString)>,
 }
 
 #[derive(Default)]
@@ -223,14 +230,17 @@ impl Editor {
             return true;
         }
         self.hide_preview(cx);
-        let Some((_, range)) = problems.first().cloned() else {
+        // Only problems have fixes.
+        let problem = problems.iter().find(|((rank, _), _)| *rank != Rank::Usage).or(problems.first());
+        let fixable = problem.is_some_and(|((rank, _), _)| *rank != Rank::Usage);
+        let Some((_, range)) = problem.cloned() else {
             self.close_hover(cx);
             return true;
         };
         let texts: Vec<_> = problems.into_iter().map(|((_, text), _)| text).collect();
         self.stripe_hover.anchor = Some(anchor);
         let left_of = self.stripe.read(cx).bounds().origin + point(px(0.), px(anchor as f32 + 1.));
-        self.show_stripe_tooltip((range, texts.join(jolt_ui::highlight_hover_popup::BORDER_LINE).into()), left_of, window, cx);
+        self.show_stripe_tooltip((range, texts.join(jolt_ui::highlight_hover_popup::BORDER_LINE).into()), fixable, left_of, window, cx);
         true
     }
 
@@ -387,7 +397,9 @@ impl Editor {
             let mark = &highlighter.mark;
             mark.top <= last as f32 * line_height && mark.bottom >= first as f32 * line_height
         });
+        // A usage has a tooltip but no description.
         let mut problems: Vec<_> = shown
+            .filter(|highlighter| highlighter.problem.as_ref().is_some_and(|(rank, _)| *rank != Rank::Usage))
             .filter_map(|highlighter| Some((visual(highlighter.range.start), highlighter.range.end, &highlighter.problem.as_ref()?.1)))
             .collect();
         problems.sort_by_key(|(start, ..)| (start.line, start.column));

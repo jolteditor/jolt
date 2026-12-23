@@ -424,6 +424,10 @@ impl State {
                     return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), cx);
                 }
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.
+                // occurrences [START,END,WRITTEN;…]: the highlighted usages, or shows these.
+                "occurrences" => {
+                    return jolt_workbench::debug_occurrences(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
+                }
                 "paraminfo" => {
                     return jolt_workbench::debug_parameters(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
                 }

@@ -374,6 +374,29 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, cx: &mut 
     }))
 }
 
+/// For the debug port: the usages and occurrences highlighted in the selected editor, or shows `made_up`'s START,END,WRITTEN
+/// (0 or 1) between `;` as the usages, which stay the answer.
+pub fn debug_occurrences(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    if made_up.is_empty() {
+        return Ok(format!("{:?}", editor.read(cx).highlighted_occurrences()));
+    }
+    let usage = |usage: &str| {
+        let mut parts = usage.split(',').map(|part| part.trim().parse::<usize>().ok());
+        Some((parts.next()??..parts.next()??, parts.next()?? != 0))
+    };
+    let usages = made_up.split(';').map(usage).collect::<Option<_>>().ok_or("expected START,END,WRITTEN")?;
+    let provider = std::rc::Rc::new(language_servers::MadeUpUsages(usages));
+    editor.update(cx, |editor, cx| {
+        editor.set_occurrence_provider(Some(provider));
+        cx.notify();
+    });
+    Ok("ok".into())
+}
+
 /// For the debug port: the parameter info that shows, or shows `made_up`'s LABEL|START|END signatures between `;;`, the bold
 /// part in bytes, which stay the answer.
 pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {

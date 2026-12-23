@@ -4,6 +4,7 @@
 // - platform/lsp-impl/src/impl/features/navigation/LspDefinitionSymbol.kt
 // - platform/lsp-impl/src/impl/features/navigation/LspGotoImplementation.kt
 // - platform/lsp-impl/src/impl/features/usages/LspUsageSearcher.kt
+// - platform/lsp-impl/src/impl/features/highlighting/LspHighlightUsagesHandlerFactory.kt
 // - platform/lsp-impl/src/impl/util/Lsp4jConverters.kt
 
 //! Where the thing at a place is defined, implemented and used.
@@ -233,6 +234,24 @@ impl Client {
                 }
             }
             targets
+        })
+    }
+
+    /// Asks where the thing at `offset` of an open file is used in it, and whether it is written there.
+    pub fn occurrences(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Vec<(Range<usize>, bool)>> + Send + use<>> {
+        if matches!(self.capabilities().document_highlight_provider, None | Some(OneOf::Left(false))) {
+            return None;
+        }
+        let text = self.text(path)?;
+        let response = self.request::<request::DocumentHighlightRequest>(DocumentHighlightParams {
+            text_document_position_params: self.place(path, &text, offset)?,
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        });
+        Some(async move {
+            let found = response.await.inspect_err(|error| log::debug!("occurrences: {error}")).ok().flatten().unwrap_or_default();
+            let place = |found: DocumentHighlight| Some((to_range(&text, found.range)?, found.kind == Some(DocumentHighlightKind::WRITE)));
+            found.into_iter().filter_map(place).collect()
         })
     }
 

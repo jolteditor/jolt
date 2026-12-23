@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task, Window};
 use jolt_editor::{
     ActionProvider, ActionRequest, CompletionDetails, CompletionItem, CompletionList, CompletionProvider, ContextAction,
-    DocumentationProvider, HighlightLevel, HoverDocumentation, ParameterInfoProvider, Severity,
+    DocumentationProvider, HighlightLevel, HoverDocumentation, Occurrence, OccurrenceProvider, ParameterInfoProvider, Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
 use jolt_lsp::{Action, Client, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
@@ -230,7 +230,8 @@ impl LanguageServers {
                 editor.set_highlight_level(level, cx);
                 editor.set_level_handler(Some((name, level_handler)));
                 editor.set_completion_provider(Some(completion.clone()));
-                editor.set_parameter_info_provider(Some(completion));
+                editor.set_parameter_info_provider(Some(completion.clone()));
+                editor.set_occurrence_provider(Some(completion));
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));
                 editor.set_navigation_provider(Some(navigation));
@@ -279,7 +280,10 @@ impl LanguageServers {
         let diagnostics: Vec<_> =
             found.map(crate::diagnostics::editor_diagnostic).filter(|diagnostic| level.shows(diagnostic.severity)).collect();
         for editor in self.editors.read(cx).editors_of(path) {
-            editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
+            editor.update(cx, |editor, cx| {
+                editor.set_diagnostics(diagnostics.clone(), cx);
+                editor.refresh_occurrences(cx);
+            });
         }
     }
 
@@ -792,6 +796,23 @@ impl CompletionProvider for Suggestions {
     }
 }
 
+impl OccurrenceProvider for Suggestions {
+    fn occurrences(&self, offset: usize, cx: &mut App) -> Option<Task<Vec<Occurrence>>> {
+        let servers = self.servers.upgrade()?;
+        let running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
+        let asked: Vec<_> = running.filter_map(|running| running.client.occurrences(&self.path, offset)).collect();
+        (!asked.is_empty()).then(|| {
+            cx.spawn(async move |_| {
+                let mut found = Vec::new();
+                for asked in asked {
+                    found.extend(asked.await);
+                }
+                found
+            })
+        })
+    }
+}
+
 impl ParameterInfoProvider for Suggestions {
     fn parameters(&self, offset: usize, cx: &mut App) -> Option<Task<Option<ParameterInfo>>> {
         let servers = self.servers.upgrade()?;
@@ -830,6 +851,15 @@ impl ParameterInfoProvider for MadeUpParameters {
 
     fn asks_after(&self, character: char, _: &App) -> bool {
         matches!(character, '(' | ',')
+    }
+}
+
+/// Usages that are always the same, for the debug port.
+pub struct MadeUpUsages(pub Vec<Occurrence>);
+
+impl OccurrenceProvider for MadeUpUsages {
+    fn occurrences(&self, _: usize, _: &mut App) -> Option<Task<Vec<Occurrence>>> {
+        Some(Task::ready(self.0.clone()))
     }
 }
 

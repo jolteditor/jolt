@@ -61,6 +61,11 @@ fn errors_come_and_go() {
     assert_eq!(text[hover.range].iter().collect::<String>(), "count");
     assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
 
+    let name = text.windows(4).position(|word| *word == ['n', 'a', 'm', 'e']).unwrap();
+    let mut found = futures::executor::block_on(client.occurrences(&path, name).unwrap());
+    found.sort_by_key(|(range, _)| range.start);
+    assert_eq!(found, [(name..name + 4, false), (range.clone(), false)]);
+
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");
     let bytes = |offset| source.char_indices().nth(offset).unwrap().0;

@@ -242,8 +242,9 @@ impl Editor {
                 attributes: diagnostic.attributes(cx.theme())?.clone(),
             })
         });
-        // The brackets are above both (`HighlighterLayer.LAST + 1`).
-        self.painted_braces(&span, cx).into_iter().chain(link).chain(problems).collect()
+        // The brackets are above all (`HighlighterLayer.LAST + 1`), the occurrences between the link and the problems.
+        let occurrences = self.painted_occurrences(&span, cx);
+        self.painted_braces(&span, cx).into_iter().chain(link).chain(occurrences).chain(problems).collect()
     }
 
     /// The problems that have marks: their characters, colors, layers and tooltips.
@@ -545,6 +546,9 @@ impl Frame {
         last: usize,
         window: &mut Window,
     ) {
+        // One shape for each color (`HighlighterVisualModel`); a place after a line's end has its own.
+        let mut styles: Vec<(Hsla, Vec<Row>)> = Vec::new();
+        let mut after_ends = Vec::new();
         for painted in self.diagnostics.iter().rev() {
             let Some(color) = painted.attributes.background.map(hsla) else { continue };
             let (start, end) = painted.span;
@@ -554,7 +558,15 @@ impl Frame {
             let mut rows = self.rows(start, end, first, last, bounds, text_area, true, window);
             if painted.after_end_of_line {
                 rows.iter_mut().for_each(|row| row.right = row.left + self.metrics.space_width);
+                after_ends.push((color, rows));
+                continue;
             }
+            match styles.iter_mut().find(|(known, _)| *known == color) {
+                Some((_, known)) => known.extend(rows),
+                None => styles.push((color, rows)),
+            }
+        }
+        for (color, rows) in styles.into_iter().chain(after_ends) {
             self.fill_rows(&rows, color, text_area, window);
         }
     }

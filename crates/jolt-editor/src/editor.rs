@@ -43,6 +43,7 @@ pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
 pub(crate) mod navigation;
+pub(crate) mod occurrences;
 mod on_save;
 pub(crate) mod parameter_info;
 mod projection;
@@ -325,6 +326,7 @@ pub struct Editor {
     light_bulb: light_bulb::LightBulb,
     completion: completion::Completion,
     parameters: parameter_info::ParameterHint,
+    occurrences: occurrences::Occurrences,
     tab_outs: Vec<smart_typing::TabOut>,
     /// Runs an action "in different CamelHumps mode".
     other_humps: bool,
@@ -1057,6 +1059,7 @@ impl Editor {
             light_bulb: Default::default(),
             completion: Default::default(),
             parameters: Default::default(),
+            occurrences: Default::default(),
             tab_outs: Vec::new(),
             other_humps: false,
             commented_lines: false,
@@ -2615,6 +2618,7 @@ impl Editor {
         // `updateExcluded`.
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
+        self.occurrences.follow(&change);
         self.close_link(cx);
         self.templates_changed(start, end, change.inserted);
         self.parameters.text_changed = true;
@@ -3306,7 +3310,12 @@ impl Editor {
             marks.extend(self.diagnostic_marks(cx).into_iter().map(|(range, color, layer, problem)| {
                 let line = |offset| self.document.position_of(offset).0;
                 let lines = (line(range.start), line(range.end));
-                highlighted(range, lines, color, false, layer, Some(problem))
+                highlighted(range, lines, color, false, layer, Some((stripe_hover::Rank::Problem(problem.0), problem.1)))
+            }));
+            marks.extend(self.occurrence_marks(cx).into_iter().map(|(range, color, layer, tooltip)| {
+                let line = |offset| self.document.position_of(offset).0;
+                let lines = (line(range.start), line(range.end));
+                highlighted(range, lines, color, false, layer, tooltip.map(|text| (stripe_hover::Rank::Usage, text)))
             }));
             // `LineStatusMarkerRenderer.createErrorStripeHighlighter`: the changes since the last commit.
             for change in self.line_status.iter().flat_map(|ranges| ranges.iter()) {
@@ -3334,6 +3343,7 @@ impl Editor {
                     .map(|(start, first, last)| highlighted(start..start, (first, last), color, false, OCCURRENCE_LAYER, None)),
             );
         }
+        marks.sort_by_key(|highlighter| highlighter.range.start);
         let mirrored = self.mirrored;
         let painted = marks.iter().map(|highlighter| highlighter.mark).collect();
         self.stripe_hover.highlighters = marks;
@@ -3399,6 +3409,7 @@ impl Render for Editor {
         self.follow_selection(cx);
         self.completion_watch(window, cx);
         self.watch_parameters(window, cx);
+        self.watch_occurrences(cx);
         self.update_search_marks(cx);
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {
@@ -3716,10 +3727,10 @@ impl Frame {
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
         if let Some(color) = self.colors.search_result {
-            for &(start, end) in &self.match_fills {
-                let rows = self.rows(start, end, first, last, bounds, text_area, true, window);
-                self.fill_rows(&rows, color, text_area, window);
-            }
+            let fills = self.match_fills.iter();
+            let rows: Vec<_> =
+                fills.flat_map(|&(start, end)| self.rows(start, end, first, last, bounds, text_area, true, window)).collect();
+            self.fill_rows(&rows, color, text_area, window);
         }
         if !selection.is_empty() && self.paint_selection {
             let color = if self.focused { self.colors.selection } else { self.colors.selection_inactive };
@@ -4390,9 +4401,11 @@ impl Frame {
     fn fill_rows(&self, rows: &[Row], color: Hsla, text_area: Bounds<Pixels>, window: &mut Window) {
         let radius = if self.rounded { corner_radius(self.metrics.line_height as f32) } else { 0. };
         window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
-            for shape in shapes(rows) {
-                let mut path = gpui::PathBuilder::fill();
-                for segment in rounded(&shape, radius) {
+            // One path, so that holes stay empty.
+            let mut path = gpui::PathBuilder::fill();
+            let shapes = shapes(rows);
+            for shape in &shapes {
+                for segment in rounded(shape, radius) {
                     match segment {
                         Segment::Move((x, y)) => path.move_to(point(px(x), px(y))),
                         Segment::Line((x, y)) => path.line_to(point(px(x), px(y))),
@@ -4400,9 +4413,11 @@ impl Frame {
                     }
                 }
                 path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
+            }
+            if !shapes.is_empty()
+                && let Ok(path) = path.build()
+            {
+                window.paint_path(path, color);
             }
         });
     }
