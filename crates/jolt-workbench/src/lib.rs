@@ -353,14 +353,24 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, cx: &mut 
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
-    let caret = text[..text.find('|').ok_or("no caret")?].chars().count();
+    // Two bars are a selection, with the caret at the second.
+    let bars: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == '|').map(|(at, _)| at).collect();
+    let (caret, anchor) = match bars[..] {
+        [caret] => (caret, None),
+        [anchor, caret] => (caret - 1, Some(anchor)),
+        _ => return Err("one or two carets expected".into()),
+    };
     Ok(editor.update(cx, |editor, cx| {
         let length = editor.document().len_chars();
-        editor.replace_text(0, length, &text.replacen('|', "", 1), cx);
-        editor.type_at(caret, keys, window, cx);
-        let (caret, text) = (editor.viewport().0, editor.text());
-        let (before, after): (String, String) = (text.chars().take(caret).collect(), text.chars().skip(caret).collect());
-        serde_json::json!(format!("{before}|{after}")).to_string()
+        editor.replace_text(0, length, &text.replace('|', ""), cx);
+        editor.type_at(caret, anchor, keys, window, cx);
+        let mut text: Vec<char> = editor.text().chars().collect();
+        let (start, end) = editor.selected_range();
+        text.insert(end, '|');
+        if start != end {
+            text.insert(start, '|');
+        }
+        serde_json::json!(text.into_iter().collect::<String>()).to_string()
     }))
 }
 

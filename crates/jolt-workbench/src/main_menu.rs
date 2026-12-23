@@ -113,6 +113,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorUnindentSelection"
         | "EditorIndentLineOrSelection" => {}
         "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" | "ShowErrorDescription" => {}
+        "CommentByLineComment" => item.enabled = editor.comments.0,
+        "CommentByBlockComment" => item.enabled = editor.comments.1,
         "Back" => item.enabled = editor.back,
         "Forward" => item.enabled = editor.forward,
         "EditorCloneCaretAbove"
@@ -216,6 +218,7 @@ mod tests {
             undo: false,
             redo: true,
             multiple_lines: true,
+            comments: (true, false),
             in_search_field: false,
         };
         let item = |id, state| present_edit_menu(id, "", state).unwrap();

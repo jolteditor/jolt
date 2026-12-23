@@ -136,6 +136,14 @@ impl Editor {
         self.clamp_scroll(cx);
     }
 
+    /// Whether the top left of the character at `offset` is in view.
+    pub(super) fn is_in_view(&self, offset: usize, cx: &App) -> bool {
+        let (x, y) = self.hint_place(offset, cx);
+        let (x, y) = (px(x) - self.scroll.x, px(y) - self.scroll.y);
+        let size = self.painted.get().0.size;
+        x >= px(0.) && y >= px(0.) && x < size.width - px(self.gutter(cx).width) && y < size.height
+    }
+
     /// `ScrollType.CENTER`.
     pub(super) fn scroll_to_center(&mut self, position: Position, cx: &App) {
         self.reveal_column |= position == self.caret;

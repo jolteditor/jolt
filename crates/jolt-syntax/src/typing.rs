@@ -18,6 +18,10 @@ pub struct Typing {
     /// The one to comment lines with.
     pub line_comment: Option<&'static str>,
     pub block_comment: Option<(&'static str, &'static str)>,
+    /// How a comment's start and end are written in another comment; none if the outer one is split around it.
+    pub nested_comment: Option<(&'static str, &'static str)>,
+    /// Lines are commented at their indentation with a space after the sign, not in the first column.
+    pub comment_indented: bool,
     /// `/**` comments whose lines start with an asterisk.
     pub doc_comments: bool,
     /// Columns of a level, and whether they are written as a tab.
@@ -36,6 +40,8 @@ const C_LIKE: Typing = Typing {
     line_comments: &["//"],
     line_comment: Some("//"),
     block_comment: Some(("/*", "*/")),
+    nested_comment: None,
+    comment_indented: false,
     doc_comments: true,
     indent: 4,
     tabs: false,
@@ -44,29 +50,37 @@ const C_LIKE: Typing = Typing {
     colon_blocks: false,
 };
 const HASH: Typing = Typing { line_comments: &["#"], line_comment: Some("#"), block_comment: None, doc_comments: false, ..C_LIKE };
-const MARKUP: Typing =
-    Typing { quotes: "\"", line_comments: &[], line_comment: None, block_comment: Some(("<!--", "-->")), doc_comments: false, ..C_LIKE };
+const MARKUP: Typing = Typing {
+    quotes: "\"",
+    line_comments: &[],
+    line_comment: None,
+    block_comment: Some(("<!--", "-->")),
+    nested_comment: Some(("&lt;!&ndash;", "&ndash;&gt;")),
+    doc_comments: false,
+    ..C_LIKE
+};
 
 impl Language {
     pub fn typing(&self) -> Typing {
         match self.name {
             // A single quote is a lifetime's as often as a character's.
-            "rust" => Typing { quotes: "\"", line_comments: &["///", "//!", "//"], ..C_LIKE },
+            // rustfmt and gofmt keep comments with their code.
+            "rust" => Typing { comment_indented: true, quotes: "\"", line_comments: &["///", "//!", "//"], ..C_LIKE },
             "c" | "cpp" => Typing { string_break: Some(""), ..C_LIKE },
             "java" => Typing { continuation: 2, string_break: Some(" +"), ..C_LIKE },
             "javascript" | "typescript" | "tsx" => Typing { quotes: "\"'`", string_break: Some(" +"), ..C_LIKE },
-            "go" => Typing { quotes: "\"'`", doc_comments: false, tabs: true, string_break: Some(" +"), ..C_LIKE },
+            "go" => Typing { comment_indented: true, quotes: "\"'`", doc_comments: false, tabs: true, string_break: Some(" +"), ..C_LIKE },
             "c_sharp" => Typing { string_break: Some(" +"), line_comments: &["///", "//"], ..C_LIKE },
             "php" => Typing { line_comments: &["//", "#"], ..C_LIKE },
             "css" => Typing { line_comments: &[], line_comment: None, ..C_LIKE },
             "json" => Typing { quotes: "\"", indent: 2, ..C_LIKE },
-            "python" => Typing { colon_blocks: true, ..HASH },
+            "python" => Typing { line_comment: Some("# "), colon_blocks: true, ..HASH },
             "yaml" => Typing { colon_blocks: true, indent: 2, ..HASH },
             "ruby" => Typing { quotes: "\"'`", indent: 2, ..HASH },
             "bash" => Typing { quotes: "\"'`", ..HASH },
             "toml" => HASH,
             "html" => MARKUP,
-            "markdown" | "markdown_inline" => Typing { quotes: "", ..MARKUP },
+            "markdown" | "markdown_inline" => Typing { quotes: "", nested_comment: None, ..MARKUP },
             _ => Typing { quotes: "", line_comments: &[], line_comment: None, block_comment: None, doc_comments: false, ..C_LIKE },
         }
     }

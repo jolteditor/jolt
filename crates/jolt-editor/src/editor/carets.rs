@@ -196,7 +196,7 @@ impl Editor {
         }
         let mut after = (*self.document).clone();
         after.replace(first, cursor, &value);
-        let mut carets = offsets
+        let carets = offsets
             .into_iter()
             .map(|(anchor, caret)| {
                 let position = |offset| {
@@ -206,6 +206,19 @@ impl Editor {
                 (position(anchor), position(caret))
             })
             .collect::<Vec<_>>();
+        self.replace_and_place(first..cursor, value, carets, typing, cx)
+    }
+
+    /// One undoable replacement, with the carets after it, each with its selection's other end before it.
+    pub(super) fn replace_and_place(
+        &mut self,
+        range: std::ops::Range<usize>,
+        value: String,
+        mut carets: Vec<Span>,
+        typing: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let std::ops::Range { start: first, end: cursor } = range;
         carets.dedup();
         let (anchor, primary) = carets.pop().unwrap();
         let anchor = (anchor != primary).then_some(anchor);

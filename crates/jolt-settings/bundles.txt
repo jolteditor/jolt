@@ -4,6 +4,7 @@ ApplicationBundle
 CodeInsightBundle
 CompletionBundle
 DiffBundle
+EditorBundle
 ExternalSystemBundle
 FileTypesBundle
 IdeBundle

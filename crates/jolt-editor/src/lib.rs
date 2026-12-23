@@ -8,6 +8,7 @@ mod editor;
 mod error_stripe;
 #[cfg(feature = "debug-port")]
 pub use error_stripe::AnimationTrace;
+mod comments;
 pub mod gutter;
 mod line_actions;
 pub mod line_status;

@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use super::carets::Change;
 use super::*;
+use crate::comments;
 use crate::settings::SmartKeysSettings;
 use crate::smart_keys::{Code, Edit as SmartEdit};
 
@@ -21,10 +22,11 @@ pub(super) struct TabOut {
 
 impl Editor {
     /// For the debug port: types keys at an offset.
-    pub fn type_at(&mut self, offset: usize, keys: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.anchor = None;
+    pub fn type_at(&mut self, offset: usize, anchor: Option<usize>, keys: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.secondary.clear();
+        self.anchor = None;
         self.move_caret(self.position_of(offset), cx);
+        self.anchor = anchor.map(|anchor| self.position_of(anchor));
         for key in keys.chars() {
             self.document.parse(None);
             let id = match key {
@@ -32,6 +34,8 @@ impl Editor {
                 '\u{8}' => "EditorBackSpace",
                 '\t' => "EditorTab",
                 '\u{5}' => "EditorLineEnd",
+                '\u{1f}' => "CommentByLineComment",
+                '\u{1e}' => "CommentByBlockComment",
                 '\u{1}' => "EditorLineStart",
                 '\u{6}' => "EditorNextWord",
                 '\u{2}' => "EditorPreviousWord",
@@ -151,6 +155,61 @@ impl Editor {
         }
         if SmartKeysSettings::get(cx).tab_exits {
             self.tab_outs.extend(closed);
+        }
+    }
+
+    /// Comment with Line Comment and with Block Comment.
+    pub(super) fn toggle_comments(&mut self, lines: bool, again: bool, cx: &mut Context<Self>) {
+        self.document.parse(None);
+        let selections: Vec<_> = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
+        let backward = self.secondary.is_empty() && self.anchor.is_some_and(|anchor| anchor > self.caret);
+        let commented = if lines {
+            comments::toggle_lines(&self.document, &selections, again)
+        } else {
+            comments::toggle_blocks(&self.document, &selections)
+        };
+        let Some(comments::Commented { mut edits, places, warning }) = commented else { return };
+        edits.sort_by_key(|(range, _)| range.start);
+        if let (Some((first, _)), Some((last, _))) = (edits.first(), edits.last()) {
+            let whole = first.start..last.end;
+            let mut value = String::new();
+            let mut at = whole.start;
+            for (range, text) in &edits {
+                value.push_str(&self.document.text(at, range.start));
+                value.push_str(text);
+                at = range.end;
+            }
+            let mut after = (*self.document).clone();
+            after.replace(whole.start, whole.end, &value);
+            let position = |offset: usize| {
+                let (line, column) = after.position_of(offset.min(after.len_chars()));
+                Position { line, column }
+            };
+            let carets = places.into_iter().map(|place| match place {
+                comments::Place::Below(offset) => {
+                    let caret = position(offset);
+                    let line = caret.line + 1;
+                    let below =
+                        Position { line, column: caret.column.min(if line < after.line_count() { after.line_len(line) } else { 0 }) };
+                    let caret = if line < after.line_count() { below } else { caret };
+                    (caret, caret)
+                }
+                comments::Place::Selection(range) if backward => (position(range.end), position(range.start)),
+                comments::Place::Selection(range) => (position(range.start), position(range.end)),
+            });
+            let carets = carets.collect();
+            self.replace_and_place(whole, value, carets, false, cx);
+        }
+        if let Some((warning, place)) = warning {
+            let (key, count) = match warning {
+                comments::Warning::IntersectsComment => ("block.comment.intersects.existing.comment", 0),
+                comments::Warning::WrapsSuffix => ("block.comment.wrapping.suffix", 0),
+                comments::Warning::Nested(count) => ("block.comment.nested.comment", count),
+            };
+            let text = jolt_ui::popup_menu::ActionTexts::message("messages.CodeInsightBundle", key, &[&count.to_string()], cx);
+            self.scroll_to_caret(cx);
+            let offset = place.filter(|offset| self.is_in_view(*offset, cx)).unwrap_or_else(|| self.caret_offset());
+            self.show_hint(EditorHint::new(text.unwrap_or_default(), HintPosition::Above), offset, cx);
         }
     }
 

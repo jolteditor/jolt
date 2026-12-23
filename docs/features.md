@@ -493,6 +493,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 |---|---|---|
 | [Text editing](#text-editing) | Typing, selection, undo, clipboard | Partial |
 | [Smart keys](#smart-keys) | Paired brackets and quotes, indenting on Enter, unindenting on Backspace | Partial |
+| [Comments](#comments) | Comment with Line Comment and with Block Comment | Partial |
 | [Multiple carets and column selection](#multiple-carets-and-column-selection) | Editing several places at once | Partial |
 | [Find and replace](#find-and-replace) | Search bar in the editor | Partial |
 | [Folding](#folding) | Collapsing regions | Partial |
@@ -562,6 +563,31 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   above), 246 word moves (none differ), and deletions by words. The settings page, light: only text and
   check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
   keys as the system sends them, three carets, undo.
+
+#### Comments
+
+- **Works:** in every language with colors that has comments:
+  - Comment with Line Comment comments out the lines of all carets and selections, or uncomments them if all
+    are commented; without a selection the caret then goes down a line.
+  - Comment with Block Comment wraps the selection, or takes away the comment around the caret.
+  - Comments inside a new block comment are split around, or escaped in HTML and XML; a hint says so, or why
+    nothing was done.
+  - Languages with only one of the two kinds: lines use `/* */` in CSS and `<!-- -->` in HTML; the menu item
+    for the other is greyed out.
+- **Differs:**
+  - Rust and Go get `// ` at the code's indentation, as rustfmt and gofmt keep it. Java and the rest have
+    IntelliJ's default, `//` in the first column.
+  - Python has no block comments; IntelliJ wraps in `"""`, and can't take it away again.
+  - CSS and Markdown follow the general rules; the reference build has no CSS support to compare with.
+- **Missing:**
+  - The code style options for the first column and the space.
+  - Markdown's `[//]: # (…)` form for lines with `-->` in them.
+  - The language at the caret, such as a script in HTML: the file's own is used.
+  - Folded regions aren't taken as a whole.
+- **Checked:** against the reference: 108 cases in Java (none differ), 38 in HTML (one: a selection ending at the
+  line's end leaves the new `-->` out) and 28 in Python (block comments only). Several carets and undo in Jolt.
+- **Not checked:** the hint against the reference, and the shortcuts as the system sends them (the screen was
+  locked).
 - **Not checked:** other languages against the reference; the page in dark; input methods.
 
 #### Multiple carets and column selection

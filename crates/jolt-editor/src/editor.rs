@@ -130,6 +130,8 @@ pub const ACTIONS: &[&str] = &[
     "MoveLineUp",
     "MoveLineDown",
     "EditorJoinLines",
+    "CommentByLineComment",
+    "CommentByBlockComment",
     "EditorSplitLine",
     "EditorIndentSelection",
     "EditorUnindentSelection",
@@ -229,6 +231,8 @@ pub struct EditMenuState {
     pub undo: bool,
     pub redo: bool,
     pub multiple_lines: bool,
+    /// Whether there are comments for lines, and for selections.
+    pub comments: (bool, bool),
     pub in_search_field: bool,
 }
 
@@ -317,6 +321,8 @@ pub struct Editor {
     tab_outs: Vec<smart_typing::TabOut>,
     /// Runs an action "in different CamelHumps mode".
     other_humps: bool,
+    /// Comment with Line Comment is what was done last.
+    commented_lines: bool,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
@@ -1020,6 +1026,7 @@ impl Editor {
             parameters: Default::default(),
             tab_outs: Vec::new(),
             other_humps: false,
+            commented_lines: false,
             templates: Vec::new(),
             navigation: Default::default(),
             action_provider: None,
@@ -2059,6 +2066,7 @@ impl Editor {
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
+            comments: crate::comments::available(&self.document),
         })
     }
 
@@ -2073,6 +2081,11 @@ impl Editor {
 
     pub fn has_selection(&self) -> bool {
         self.block().map_or_else(|| self.selection().is_some(), |b| b.left != b.right)
+    }
+
+    /// The selection in characters, or the caret.
+    pub fn selected_range(&self) -> (usize, usize) {
+        self.selected_chars()
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -2750,6 +2763,14 @@ impl Editor {
             return;
         }
         if self.embedded.is_none() && self.view_action(base, cx) {
+            return;
+        }
+        let again = std::mem::take(&mut self.commented_lines);
+        if matches!(base, "CommentByLineComment" | "CommentByBlockComment") {
+            if !self.one_line && !self.viewer && self.block().is_none() {
+                self.commented_lines = base == "CommentByLineComment";
+                self.toggle_comments(self.commented_lines, again, cx);
+            }
             return;
         }
         if self.embedded.is_none() && self.multi_action(base, extend, cx) {
