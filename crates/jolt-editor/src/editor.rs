@@ -56,6 +56,7 @@ mod paste_text;
 mod projection;
 pub(crate) mod renaming;
 mod scrolling;
+pub(crate) mod semantic;
 mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
@@ -418,6 +419,7 @@ pub struct Editor {
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
     navigation: navigation::Navigation,
+    semantics: semantic::Semantics,
     refactoring: Option<Rc<dyn renaming::RefactoringProvider>>,
     renaming: Option<renaming::Renaming>,
     document: Arc<Document>,
@@ -801,6 +803,7 @@ struct Frame {
     diff: bool,
     /// The lines and columns it scrolls past the text (`EditorKind::additional`).
     additional: (f32, f32),
+    names: Rc<Vec<jolt_syntax::Span>>,
     highlights: highlighting::Cache,
 }
 
@@ -1184,6 +1187,7 @@ impl Editor {
             braces: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
+            semantics: Default::default(),
             refactoring: None,
             renaming: None,
             action_provider: None,
@@ -1276,6 +1280,7 @@ impl Editor {
         self.renaming = None;
         self.document = source.document.clone();
         self.diagnostics = source.diagnostics.clone();
+        self.take_names(source);
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
         self.changed_lines = source.changed_lines.clone();
@@ -2803,6 +2808,7 @@ impl Editor {
         // `updateExcluded`.
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
+        self.move_names(&change);
         self.occurrences.follow(&change);
         self.expanded_from = None;
         self.close_link(cx);
@@ -3497,6 +3503,7 @@ impl Editor {
             diff: self.kind == EditorKind::Diff,
             additional: self.additional(cx),
             highlights: self.highlights.clone(),
+            names: self.names(),
             diagnostics: self.painted_diagnostics(&span, cx),
             brace_lines: self
                 .highlighted_braces(cx)
@@ -3671,6 +3678,7 @@ impl Render for Editor {
         self.completion_watch(window, cx);
         self.watch_parameters(window, cx);
         self.watch_occurrences(cx);
+        self.watch_names(cx);
         self.update_search_marks(cx);
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {

@@ -58,6 +58,7 @@ mod rename_dialog;
 mod reset_dialog;
 mod rollback_dialog;
 mod search_everywhere;
+mod semantic_colors;
 mod stage_tree;
 mod stash_dialog;
 mod status_bar;

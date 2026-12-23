@@ -15,6 +15,7 @@ mod navigation;
 mod position;
 mod process;
 mod refactoring;
+mod semantic_tokens;
 mod signature_help;
 mod transport;
 mod uri;

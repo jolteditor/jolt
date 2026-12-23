@@ -1325,8 +1325,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Feature | What it is | Status | Notes |
 |---|---|---|---|
 | PSI and indexes | Language model behind highlighting, completion and refactorings | Replaced | Language servers through LSP |
-| [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
-| Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
+| [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`) and language servers, by the color scheme's keys |
+| Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | Colors by what a name is come from language servers, see [Syntax highlighting](#syntax-highlighting) |
 | Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
 | Completion | Suggestions while typing and by ⌃Space | Partial | From language servers (see [Completion](#completion)) |
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
@@ -1615,16 +1615,23 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Scripts and styles in HTML; inline text, HTML, front matter and code fences in Markdown.
   - In the editor, sticky lines, soft wrapped and folded text, Find in Files' preview, and both
     sides of a diff (a text without a path takes the other side's language).
+  - With a language server, colors by what names are (`editor/semantic.rs`, `semantic_colors.rs`): fields, enum
+    members, constants, type parameters, derives, declared functions; variables that change are underlined.
+    Asked for .3 s after an edit, for the files shown; until then the colors follow the text.
   - Follows typing and undo at once; a large file shows its colors once parsed in the background.
 - **Checked:** dark and light themes, eleven languages by eye, typing and undo, soft wraps, the
   preview, a clipboard diff. Speed in a release build: an edit to 169 KB takes 0.2 ms to parse, to
   1.7 MB 1 ms.
 - **Differs, on purpose:** which parts get which color is Jolt's choice (see
-  `docs/architecture.md`), and need not match IntelliJ's.
+  `docs/architecture.md`), and need not match IntelliJ's. For language servers, IntelliJ also colors calls
+  as declarations, and leaves structures, type parameters, constants and changing variables plain.
 - **Missing:**
   - Kotlin (its grammar crate has no rules), SQL, XML, Swift, Dockerfile, SCSS and others.
   - Backgrounds of attributes, such as Markdown's code spans and fences; effects other than
     underlines.
+  - Names' colors from servers outside editors (previews, diffs' other side, Find in Files), and asking for
+    changes only (`semanticTokens/full/delta`).
+  - After reformatting or undoing a large change, names there show the syntax's colors until the server answers.
   - Keywords in Rust macros' arguments; embedded languages in PHP, JavaScript and C#.
   - Files without a known name by their `#!` line; choosing a language by hand.
   - The Color Scheme settings page's per-language keys.
@@ -1821,7 +1828,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for semantic tokens, symbols of the file and the project, call and type hierarchies,
+  - Asking a server for symbols of the file and the project, call and type hierarchies,
     inlay hints, code lenses, folding, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.

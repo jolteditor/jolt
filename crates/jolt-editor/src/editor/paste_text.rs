@@ -79,9 +79,7 @@ impl Editor {
             font_size: size.into(),
             tab_size: TAB_SIZE,
         };
-        Some(crate::rich_copy::rich(&self.document, ranges, &defaults, |range| {
-            highlighting::looks(self.document.highlights(range), scheme)
-        }))
+        Some(crate::rich_copy::rich(&self.document, ranges, &defaults, |range| highlighting::looks(self.colored(range), scheme)))
     }
 
     pub(super) fn copy(&mut self, id: &str, cx: &mut Context<Self>) {

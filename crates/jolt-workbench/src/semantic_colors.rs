@@ -1,0 +1,76 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lsp/src/api/customization/LspSemanticTokensCustomizer.kt
+// - java/java-frontback-psi-impl/src/com/intellij/ide/highlighter/JavaHighlightingColors.java (type parameters)
+
+//! The color scheme keys for what language servers say names are.
+
+use std::path::PathBuf;
+
+use gpui::{App, AppContext as _, Task, WeakEntity};
+use jolt_editor::SemanticProvider;
+use jolt_syntax::{Keys, Span};
+
+use crate::language_servers::LanguageServers;
+
+/// The names in a file.
+pub(crate) struct Names {
+    pub servers: WeakEntity<LanguageServers>,
+    pub path: PathBuf,
+}
+
+/// The keys of a token, or none to leave it to the syntax: words, texts and signs, whose colors are there at once.
+/// The types and modifiers beyond the protocol's are rust-analyzer's.
+///
+/// It differs from `getTextAttributesKey`, which colors calls as declarations, and leaves structures, type
+/// parameters, constants and variables that change plain.
+fn keys(kind: &str, modifiers: &[&str]) -> Option<Keys> {
+    const IDENTIFIER: &str = "DEFAULT_IDENTIFIER";
+    let is = |modifier: &str| modifiers.contains(&modifier);
+    let declared = is("declaration") || is("definition");
+    // Links and code in documentation comments, which keep the comment's color.
+    if is("documentation") || is("injected") {
+        return None;
+    }
+    Some(match kind {
+        "namespace" | "event" => &[IDENTIFIER],
+        "class" | "enum" | "struct" | "type" | "typeAlias" | "union" if declared => &["DEFAULT_CLASS_NAME", IDENTIFIER],
+        "class" | "enum" | "struct" | "type" | "typeAlias" | "union" => &["DEFAULT_CLASS_REFERENCE", IDENTIFIER],
+        "interface" => &["DEFAULT_INTERFACE_NAME", IDENTIFIER],
+        "typeParameter" => &["TYPE_PARAMETER_NAME_ATTRIBUTES", IDENTIFIER],
+        "parameter" if is("mutable") => &["DEFAULT_REASSIGNED_PARAMETER", "DEFAULT_PARAMETER", IDENTIFIER],
+        "parameter" => &["DEFAULT_PARAMETER", IDENTIFIER],
+        "variable" if is("mutable") => &["DEFAULT_REASSIGNED_LOCAL_VARIABLE", "DEFAULT_LOCAL_VARIABLE", IDENTIFIER],
+        "variable" => &["DEFAULT_LOCAL_VARIABLE", IDENTIFIER],
+        "const" | "constParameter" | "static" => &["DEFAULT_CONSTANT", IDENTIFIER],
+        "property" | "enumMember" if is("static") => &["DEFAULT_STATIC_FIELD", IDENTIFIER],
+        "property" | "enumMember" => &["DEFAULT_INSTANCE_FIELD", IDENTIFIER],
+        "function" | "method" if declared => &["DEFAULT_FUNCTION_DECLARATION", IDENTIFIER],
+        "function" | "method" => &["DEFAULT_FUNCTION_CALL", IDENTIFIER],
+        "attribute" | "builtinAttribute" | "decorator" | "derive" | "deriveHelper" => &["DEFAULT_METADATA"],
+        _ => return None,
+    })
+}
+
+impl SemanticProvider for Names {
+    fn names(&self, cx: &mut App) -> Option<Task<Option<Vec<Span>>>> {
+        let servers = self.servers.upgrade()?;
+        let asked = servers.read(cx).runs_of(&self.path).find_map(|(_, client)| client.semantic_tokens(&self.path, keys))?;
+        Some(cx.background_spawn(async move { Some(asked.await?.into_iter().map(|(range, keys)| Span { range, keys }).collect()) }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_have_colors_and_words_have_not() {
+        let first = |kind, modifiers: &[&str]| keys(kind, modifiers).map(|keys| keys[0]);
+        assert_eq!(first("variable", &["declaration", "mutable"]), Some("DEFAULT_REASSIGNED_LOCAL_VARIABLE"));
+        assert_eq!(first("function", &["declaration", "public"]), Some("DEFAULT_FUNCTION_DECLARATION"));
+        assert_eq!(first("function", &["public"]), Some("DEFAULT_FUNCTION_CALL"));
+        assert_eq!(first("struct", &["documentation"]), None);
+        assert_eq!(first("keyword", &[]), None);
+    }
+}

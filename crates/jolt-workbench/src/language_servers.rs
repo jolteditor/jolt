@@ -182,6 +182,7 @@ impl LanguageServers {
         let new_editors: Vec<_> = new_editors.map(|(path, editor)| ((*path).clone(), editor.clone())).collect();
         self.shown = shown.iter().map(|(_, editor)| editor.entity_id()).collect();
         let mut missing = Vec::new();
+        let mut opened = Vec::new();
         for server in &self.servers {
             let mut files = wanted.iter().filter(|path| server.supports(path)).peekable();
             if files.peek().is_none() {
@@ -203,6 +204,7 @@ impl LanguageServers {
                     {
                         running.client.set_saved_text(&path, saved.rope().clone());
                     }
+                    opened.push(editor.clone());
                     running.open.insert(path);
                 }
             }
@@ -221,6 +223,7 @@ impl LanguageServers {
                 root: self.root.clone(),
             });
             let refactoring = Rc::new(crate::refactoring::Refactorer { servers: cx.weak_entity(), path: file.clone() });
+            let names = Rc::new(crate::semantic_colors::Names { servers: cx.weak_entity(), path: file.clone() });
             let (this, leveled) = (cx.weak_entity(), file.clone());
             let level_handler: jolt_editor::LevelHandler =
                 Rc::new(move |level, cx| drop(this.update(cx, |this, cx| this.set_highlight_level(&leveled, level, cx))));
@@ -237,7 +240,12 @@ impl LanguageServers {
                 editor.set_action_provider(Some(actions));
                 editor.set_navigation_provider(Some(navigation));
                 editor.set_refactoring_provider(Some(refactoring));
+                editor.set_semantic_provider(Some(names));
             });
+        }
+        // The server is to be asked about what they show.
+        for editor in opened {
+            editor.update(cx, |editor, cx| editor.refresh_names(cx));
         }
         for path in closed_files.iter().chain(&fresh) {
             self.show_diagnostics(path, cx);
@@ -618,6 +626,13 @@ impl LanguageServers {
                     });
                     drop(answered);
                 });
+            }
+            Event::NamesChanged => {
+                for path in &self.running[index].open {
+                    for editor in self.editors.read(cx).editors_of(path) {
+                        editor.update(cx, |editor, cx| editor.refresh_names(cx));
+                    }
+                }
             }
             Event::Progress(token, progress) => self.progressed(index, token, progress, cx),
             Event::Message(kind, message) => {

@@ -17,7 +17,8 @@ pub(super) const PARSE_BUDGET: Duration = Duration::from_millis(5);
 /// The last painted highlights, by the text's version and the characters asked for.
 pub(super) type Cache = Rc<std::cell::RefCell<Option<Cached>>>;
 pub(super) struct Cached {
-    version: (u64, bool),
+    version: Option<(u64, bool)>,
+    names: Rc<Vec<jolt_syntax::Span>>,
     ranges: Vec<Range<usize>>,
     spans: Rc<Vec<jolt_syntax::Span>>,
 }
@@ -176,7 +177,10 @@ impl Frame {
     /// The attributes of the lines `lines`, in the text's order.
     pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels, cx: &App) -> Vec<Styled> {
         let source = self.projection.as_ref().map_or(&self.document, |projection| &projection.source);
-        let Some(version) = source.syntax().map(jolt_syntax::Syntax::version) else { return Vec::new() };
+        let version = source.syntax().map(jolt_syntax::Syntax::version);
+        if version.is_none() && self.names.is_empty() {
+            return Vec::new();
+        }
         let mut ranges: Vec<Range<usize>> = Vec::new();
         for line in lines {
             let start = self.document.char_index(line, 0);
@@ -192,10 +196,17 @@ impl Frame {
         }
         let mut cache = self.highlights.borrow_mut();
         let spans = match &*cache {
-            Some(cached) if cached.version == version && cached.ranges == ranges => cached.spans.clone(),
+            Some(cached) if cached.version == version && Rc::ptr_eq(&cached.names, &self.names) && cached.ranges == ranges => {
+                cached.spans.clone()
+            }
             _ => {
-                let spans = Rc::new(ranges.iter().flat_map(|range| source.highlights(range.clone())).collect::<Vec<_>>());
-                *cache = Some(Cached { version, ranges, spans: spans.clone() });
+                let spans = Rc::new(
+                    ranges
+                        .iter()
+                        .flat_map(|range| semantic::merged(source.highlights(range.clone()), &self.names, range.clone()))
+                        .collect::<Vec<_>>(),
+                );
+                *cache = Some(Cached { version, names: self.names.clone(), ranges, spans: spans.clone() });
                 spans
             }
         };

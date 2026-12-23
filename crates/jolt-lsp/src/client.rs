@@ -101,6 +101,8 @@ pub enum Event {
     Diagnostics(PathBuf),
     /// The progress with this token has changed, or ended.
     Progress(String, Option<Progress>),
+    /// What names are may have changed in any file (`workspace/semanticTokens/refresh`).
+    NamesChanged,
     /// A message for the user (`window/showMessage`).
     Message(MessageType, String),
     /// The server asks to change files (`workspace/applyEdit`): answer with
@@ -625,6 +627,10 @@ impl Client {
             }
             request::WorkspaceFoldersRequest::METHOD => Some(to_value(self.workspace_folders())),
             request::WorkDoneProgressCreate::METHOD => Some(Value::Null),
+            request::SemanticTokensRefresh::METHOD => {
+                self.emit(Event::NamesChanged);
+                Some(Value::Null)
+            }
             request::ShowMessageRequest::METHOD => {
                 let params: ShowMessageRequestParams = from_value(params).ok()?;
                 self.emit(Event::Message(params.typ, params.message));
@@ -839,6 +845,7 @@ fn client_capabilities() -> ClientCapabilities {
             configuration: Some(true),
             workspace_folders: Some(true),
             apply_edit: Some(true),
+            semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities { refresh_support: Some(true) }),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
                 resource_operations: Some(vec![
@@ -899,6 +906,7 @@ fn client_capabilities() -> ClientCapabilities {
                 resolve_support: Some(CodeActionCapabilityResolveSupport { properties: vec!["edit".into(), "command".into()] }),
                 honors_change_annotations: Some(false),
             }),
+            semantic_tokens: Some(crate::semantic_tokens::capabilities()),
             formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             rename: Some(RenameClientCapabilities {
