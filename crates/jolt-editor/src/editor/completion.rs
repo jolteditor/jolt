@@ -19,15 +19,17 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use jolt_ui::documentation_pane::Documentation;
-use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupEvent, LookupItem};
+use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupEvent, LookupItem, LookupKind};
 use jolt_ui::name_matcher::{MatcherBuilder, MatchingMode, MinusculeMatcher};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 
 use super::carets::Change;
+use super::live_templates::TemplateItem;
 use super::snippet::Snippet;
 use super::word_completion::{Words, suggestions};
 use super::*;
 use crate::feature_usage::{self, FeatureUsage};
+use crate::live_templates::{ExpandKey, LiveTemplates};
 use crate::settings::CompletionSettings;
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
@@ -57,6 +59,8 @@ pub struct CompletionItem {
     pub is_snippet: bool,
     /// It is a word of the text, not a server's.
     pub is_word: bool,
+    /// The live template to expand instead.
+    pub template: Option<TemplateItem>,
     /// Finds the rest of what is known of it.
     pub details: Rc<dyn Fn(&mut App) -> Option<gpui::Task<CompletionDetails>>>,
 }
@@ -103,6 +107,8 @@ struct Session {
     touched: bool,
     /// What to choose from is said by a template (`TemplateExpressionLookupElement`).
     is_choice: bool,
+    /// Only live templates are listed (`ListTemplatesHandler`).
+    lists_templates: bool,
     /// The documentation of what is selected shows: by itself, or asked for.
     documents: bool,
     caret: usize,
@@ -251,8 +257,11 @@ fn arrange(
     let sort_text = |found: &Match| items[found.index].sort_text.clone();
     // An item without a place in the server's order goes last (`null` weights).
     found.sort_by(|a, b| {
-        b.start_match
-            .cmp(&a.start_match)
+        // `LiveTemplateWeigher`.
+        let is_template = |found: &Match| items[found.index].template.is_some();
+        is_template(a)
+            .cmp(&is_template(b))
+            .then(b.start_match.cmp(&a.start_match))
             .then_with(|| match (sort_text(a), sort_text(b)) {
                 (Some(a), Some(b)) => a.cmp(&b),
                 (a, b) => a.is_none().cmp(&b.is_none()),
@@ -301,6 +310,27 @@ fn arrange_choices(items: &[CompletionItem], typed: &str, before: &Arranged, tou
     let mut found: Vec<(usize, String)> = items.iter().map(|item| item.text.to_lowercase()).enumerate().collect();
     found.retain(|(_, text)| text.contains(&typed));
     found.sort_by_key(|(index, text)| (items[*index].text.as_ref() != typed && *text != typed, !text.starts_with(&typed)));
+    let items: Vec<usize> = found.into_iter().map(|(index, _)| index).collect();
+    let current = before.current().filter(|_| touched);
+    let selected = current.and_then(|current| items.iter().position(|index| *index == current)).unwrap_or(0);
+    Arranged { items, selected }
+}
+
+/// `TemplatesArranger`: those whose key starts as what is typed, then those that have it in the key or the description.
+fn arrange_templates(
+    items: &[CompletionItem],
+    typed: impl Fn(&CompletionItem) -> Option<String>,
+    before: &Arranged,
+    touched: bool,
+) -> Arranged {
+    let mut found: Vec<(usize, bool)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let typed = typed(item).unwrap_or_default();
+        if item.template.as_ref().is_some_and(|template| template.matches(&typed)) {
+            found.push((index, !item.text.starts_with(&typed)));
+        }
+    }
+    found.sort_by_key(|(_, is_other)| *is_other);
     let items: Vec<usize> = found.into_iter().map(|(index, _)| index).collect();
     let current = before.current().filter(|_| touched);
     let selected = current.and_then(|current| items.iter().position(|index| *index == current)).unwrap_or(0);
@@ -395,12 +425,23 @@ impl Editor {
                 insert: text,
                 is_snippet: false,
                 is_word: false,
+                template: None,
                 details: Rc::new(|_| None),
             }
         };
         if let Some(session) = &mut self.completion.session {
             session.is_choice = true;
             session.list.items = choices.into_iter().map(item).collect();
+        }
+        self.show_completion(true, window, cx);
+    }
+
+    /// Shows live templates to choose from (`showTemplatesLookup`).
+    pub(super) fn offer_templates(&mut self, items: Vec<CompletionItem>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_completion(cx);
+        self.open_session(self.caret_offset(), true, window, cx);
+        if let Some(session) = &mut self.completion.session {
+            (session.lists_templates, session.explicit, session.list.items) = (true, true, items);
         }
         self.show_completion(true, window, cx);
     }
@@ -438,6 +479,7 @@ impl Editor {
             focused,
             touched: false,
             is_choice: false,
+            lists_templates: false,
             documents: false,
             caret,
             asked_at: caret,
@@ -468,10 +510,11 @@ impl Editor {
                 let asked = provider.and_then(|provider| provider.suggest(caret, !explicit, cx));
                 let wanted = this.words_to_suggest(asked.is_some(), explicit);
                 let text = this.document.rope().clone();
+                let templates = this.suggested_templates(caret, explicit, cx);
                 let words = (wanted != Words::None).then(|| cx.background_spawn(async move { suggestions(&text, caret, wanted) }));
-                (asked, words)
+                (asked, words, templates)
             });
-            let (asked, words) = asked.unwrap_or_default();
+            let (asked, words, templates) = asked.unwrap_or_default();
             let mut found = match asked {
                 Some(asked) => asked.await,
                 None => CompletionList::default(),
@@ -479,6 +522,7 @@ impl Editor {
             if let Some(words) = words {
                 found.items.extend(words.await.into_iter().map(super::word_completion::item));
             }
+            found.items.extend(templates);
             // The session owns this task: what replaces it starts once it is done.
             this.update_in(cx, |_, window, cx| {
                 cx.defer_in(window, move |this, window, cx| this.completion_found(caret, found, window, cx));
@@ -539,6 +583,8 @@ impl Editor {
         let arranged = if session.is_choice {
             let typed = session.list.items.first().and_then(typed).unwrap_or_default();
             arrange_choices(&session.list.items, &typed, &session.arranged, session.touched)
+        } else if session.lists_templates {
+            arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
         } else {
             arrange(&session.list.items, typed, &session.arranged, session.touched, again || session.lookup.is_none(), &settings)
         };
@@ -566,7 +612,7 @@ impl Editor {
         }
         let whole = |index: &usize| {
             let item = &session.list.items[*index];
-            !item.is_snippet && typed(item).is_some_and(|typed| typed == item.insert.as_ref())
+            !item.is_snippet && item.template.is_none() && typed(item).is_some_and(|typed| typed == item.insert.as_ref())
         };
         if !waiting && !session.is_choice && !session.explicit && !session.touched && arranged.items.iter().all(whole) {
             return self.close_completion(cx);
@@ -574,7 +620,8 @@ impl Editor {
         // `shouldAutoComplete`.
         if let ([only], true, true, false) = (&arranged.items[..], is_new && settings.insert_single, session.explicit, waiting) {
             let item = &session.list.items[*only];
-            let starts = typed(item).is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
+            let starts = item.template.is_none()
+                && typed(item).is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
             if starts && self.identifier_end(session.caret) == session.caret {
                 let session = self.completion.session.as_mut().expect("just seen");
                 session.arranged = arranged;
@@ -591,6 +638,7 @@ impl Editor {
                 tail: item.tail.clone(),
                 type_text: item.type_text.clone(),
                 icon: item.icon.clone(),
+                actions: item.template.iter().flat_map(|item| LiveTemplates::actions(&item.template, cx)).collect(),
             }
         });
         let mut rows: Vec<LookupItem> = rows.collect();
@@ -626,7 +674,12 @@ impl Editor {
             by_name: settings.sort_by_name,
             documents: settings.documentation,
             calculating: waiting,
-            is_choice: session.is_choice,
+            kind: match () {
+                () if session.is_choice => LookupKind::Choice,
+                () if session.lists_templates => LookupKind::Templates,
+                () => LookupKind::Suggestions,
+            },
+            shows_bulb: settings.shows_bulb,
             limits: settings.limits,
             tips,
         };
@@ -760,6 +813,20 @@ impl Editor {
                 let settings = CompletionSettings { limits, ..CompletionSettings::get(cx) };
                 cx.set_global(settings);
             }
+            LookupEvent::Action(row, action) => {
+                let session = self.completion.session.as_ref();
+                let item = session.and_then(|session| session.list.items.get(*session.arranged.items.get(row)?));
+                let template = item.and_then(|item| item.template.as_ref()).map(|item| item.template.clone());
+                self.close_completion(cx);
+                if let Some(template) = template {
+                    LiveTemplates::act(&template, action, cx);
+                }
+            }
+            LookupEvent::ShowsBulb(shows_bulb) => {
+                let settings = CompletionSettings { shows_bulb, ..CompletionSettings::get(cx) };
+                cx.set_global(settings);
+                self.show_completion(false, window, cx);
+            }
             LookupEvent::Settings => {
                 self.close_completion(cx);
                 cx.emit(EditorEvent::OpenSettings("editor.preferences.completion.popup"));
@@ -816,6 +883,19 @@ impl Editor {
             return true;
         }
         let matches = |id: &str| ActionKeystrokes::matches(id, key, cx);
+        // `ChooseItemAction.Handler`.
+        let is_automatic = self
+            .completion
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.explicit && !session.touched && !session.is_choice && !session.lists_templates);
+        for (id, key) in [("EditorChooseLookupItemReplace", ExpandKey::Tab), ("EditorChooseLookupItem", ExpandKey::Enter)] {
+            if is_automatic && matches(id) && self.is_template_typed(key, cx) {
+                self.close_completion(cx);
+                self.expand_typed(key, window, cx);
+                return true;
+            }
+        }
         if matches("EditorChooseLookupItemReplace") {
             FeatureUsage::used(feature_usage::COMPLETION_REPLACE, cx);
             self.choose_with(true, None, false, window, cx);
@@ -831,6 +911,10 @@ impl Editor {
             self.choose_with(false, Some("."), false, window, cx);
         } else if matches("QuickJavaDoc") {
             self.document_now(window, cx);
+        } else if matches("ShowIntentionActions") {
+            if let Some(lookup) = self.completion.session.as_ref().and_then(|session| session.lookup.as_ref()) {
+                lookup.show_actions(cx);
+            }
         } else {
             return false;
         }
@@ -925,6 +1009,16 @@ impl Editor {
         if is_identifier_part(character) {
             return Typed::AddToPrefix;
         }
+        // `LiveTemplateCharFilter`.
+        let template = session.arranged.current().and_then(|index| session.list.items[index].template.as_ref());
+        if let Some(template) = template.filter(|_| !session.lists_templates) {
+            if character == '%' {
+                return Typed::AddToPrefix;
+            }
+            if character == ' ' && template.key(cx) == ExpandKey::Space {
+                return Typed::SelectAndFinish;
+            }
+        }
         match character {
             '-' => {
                 let case = CompletionSettings::get(cx).case;
@@ -958,6 +1052,12 @@ impl Editor {
             return self.replace_typed(None, text, cx);
         };
         let formats = self.can_format_typed();
+        // `SpaceHandler`.
+        if character == ' ' && self.completion.session.as_ref().is_none_or(|session| session.lookup.is_none()) {
+            if self.expand_typed(ExpandKey::Space, window, cx) {
+                return;
+            }
+        }
         let shown = self.completion.session.as_ref();
         let typed = match shown {
             Some(session) if session.lookup.is_some() => self.typed_in_completion(session, character, cx),
@@ -979,7 +1079,12 @@ impl Editor {
 
     /// Chooses the selected item, then types `text` after it. A template goes on once its place is said.
     fn choose_with(&mut self, replace: bool, text: Option<&str>, formats: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let is_choice = self.completion.session.as_ref().is_some_and(|session| session.is_choice);
+        let session = self.completion.session.as_ref();
+        let is_choice = session.is_some_and(|session| session.is_choice);
+        // `setAddCompletionChar`.
+        let is_template =
+            session.is_some_and(|session| session.arranged.current().is_some_and(|index| session.list.items[index].template.is_some()));
+        let text = text.filter(|_| !is_template);
         self.choose_completion(replace, window, cx);
         if let Some(character) = text.and_then(|text| text.chars().next()) {
             self.finish_typing(character, formats, window, cx);
@@ -1047,6 +1152,9 @@ impl Editor {
             // The text it is about is selected until something is typed.
             let (start, end) = if self.anchor.is_some() { self.selected_chars() } else { (typed.start, caret) };
             return self.edit(start, end, &item.insert, false, cx);
+        }
+        if let Some(template) = &item.template {
+            return self.expand_item(template, typed, cx);
         }
         let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
         let snippet =
@@ -1157,6 +1265,7 @@ mod tests {
             insert: text.to_owned().into(),
             is_snippet: false,
             is_word: false,
+            template: None,
             details: Rc::new(|_| None),
         }
     }

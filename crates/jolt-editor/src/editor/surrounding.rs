@@ -25,19 +25,17 @@ impl Editor {
         }
         let is_selected = self.has_selection();
         let (start, end) = self.selected_chars();
-        let mut range = start..end;
-        if !is_selected {
-            let line = self.caret.line;
-            let text = self.document.line(line);
-            let blanks = text.chars().count() - text.trim_start().chars().count();
-            let start = self.document.char_index(line, 0);
-            range = start + blanks..start + text.trim_end().chars().count().max(blanks);
-        }
+        let range = self.selected_line().unwrap_or(start..end);
         let found = surroundings(&self.document, range.clone(), is_selected);
-        if !is_selected && !found.is_empty() && !range.is_empty() {
-            self.mark_ranges(vec![(range, SELECTED)], cx);
-        }
+        self.look_selected(cx);
         found
+    }
+
+    /// The caret's line looks selected.
+    pub fn look_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(line) = self.selected_line().filter(|line| line.start < line.end) {
+            self.mark_ranges(vec![(line, SELECTED)], cx);
+        }
     }
 
     /// The caret's line no longer looks selected.

@@ -34,6 +34,9 @@ which a plugin in `plugins/` names.
 | HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
 | Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
 
+Live templates: IntelliJ's own in Java, Python, shell and HTML; Jolt's own in Rust, Go, JavaScript, TypeScript, C, C++ and C#;
+the other languages have none yet, but templates can be written for them ([Live templates](#live-templates)).
+
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
   - Only after a save: what `cargo check` finds, such as borrow checker errors and most warnings. It
@@ -511,7 +514,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Saving and recovery](#saving-and-recovery) | Saving, external change detection, crash recovery | Partial |
 | [Scratch files](#scratch-files) | Files outside the project | Partial |
 | Large file viewer | Read-only paged viewer above 20 MB | Todo (documents are already marked) |
-| Live templates | Expandable code snippets | Todo |
+| [Live templates](#live-templates) | Expandable code snippets | Partial |
 | [Editor context menu](#editor-context-menu) | Right-click menu in the editor | Partial |
 | [Gutter menu](#gutter-menu) | Right-click menu in the gutter | Partial |
 | [Editor settings](#editor-settings) | Editor, appearance and font pages | Partial |
@@ -648,14 +651,48 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A variable that is used after the statements is declared before what goes around them, and gets its value inside.
   - The caret goes to what is to fill in, or Tab goes through it. One undo.
 - **Checked:** IntelliJ's own Java, Python and JSON tests: 42 of 70 the same, 20 more but for indentation (IntelliJ reindents with
-  its own width) or where a template's caret is; the rest are thrown types and the layout of JSON. All 13 ways around two Java samples in the reference: the same text and caret but for
-  what is under Differs. The list's size and entries in light, dark by eye; keys, mouse, Escape, undo.
+  its own width) or where a template's caret is; the rest are thrown types and the layout of JSON. All 13 ways around two Java
+  samples in the reference: the same text and caret but for what is under Differs. The list with templates, a template's ⋮ and
+  its list: the same sizes, places and pixels in light, dark by eye; keys, mouse, Escape, undo.
 - **Differs:** the caret's line only looks selected while the list is open, IntelliJ leaves it selected. Several variables of one
   declaration go before it all in the right order. `catch` always takes `Exception`: the thrown types aren't known. Parameters
   don't become `final` for a `Runnable`. A `case` of a `switch` statement gets no `yield`. JSON around it isn't reformatted.
-- **Missing:** live templates in the list, several carets (one is left), scripts in HTML, tags, shell, Ruby, Java's
-  try-with-resources.
+- **Works, live templates:** those that take a selection are at the end of the list, also alone with ⌥⌘J (Surround with Live
+  Template…). A template's ⋮ turns it off. See [Live templates](#live-templates).
+- **Missing:** several carets (one is left), scripts in HTML, tags, shell, Ruby, Java's try-with-resources; Configure Live
+  Templates… and Edit live template settings (marked).
 - **Not checked:** window edges on screen, folded text.
+
+#### Live templates
+
+- **Works:** an abbreviation and Tab put a piece of code there, its variables filled in from the code around it. Tab and ⇧Tab
+  go through the variables, Escape ends it.
+  - ⌘J lists the templates that apply where the caret is; completion has them after its other suggestions. The list's light bulb
+    and ⌥⏎ turn a template off, or the bulb itself.
+  - `$SELECTION$` templates go around a selection ([Surround With](#surround-with)). `itar.items` style arguments.
+  - IntelliJ's own templates for Java, Python, shell and HTML's elements (Emmet's). Own ones for Rust, Go, JavaScript and
+    TypeScript, C, C++ and C#, as `intellij-community` has none for those.
+  - Where a template applies (statement, expression, declaration, comment, string, class member) comes from the syntax tree,
+    in each language that has one.
+  - All of the macros that don't need types: `suggestVariableName`, `suggestIndexName`, `iterableVariable`, `arrayVariable`,
+    `className`, `methodName`, `clipboard`, `date`, `camelCase` and so on. Variables of a type are found by the types that the file
+    itself declares.
+  - Java's full names get an import. Lines are indented by the syntax tree, or as the line around them in Python and shell.
+  - Several carets: each gets its own; the carets stay at the first variable, as in IntelliJ.
+  - Changes are kept as IntelliJ's XML files in the `templates` folder of the configuration. By hand they can already be edited or
+    added there; they are read at the start.
+- **Checked** against the reference: 26 Java samples expanded and gone through (22 the same; the others need the JDK, which the
+  reference's project lacks), 9 of shell, 1 of HTML, surrounding, several carets. The ⌘J list, its light bulb and the list of
+  actions: the same sizes, places and pixels in light. Tab, Enter and Space with and without the list, undo. Rust, Go and Python
+  by eye. No delay on a file of 68,000 lines.
+- **Differs:** a variable that the user has typed in isn't recalculated any more. `psvm` always writes the classic form. Reformatting
+  only indents. `iop` and `ior` show for every Java version, IntelliJ has them from Java 25 on.
+- **Missing:**
+  - The settings page: editing, adding, moving and restoring templates, the key that expands (the entries that open it are marked).
+  - Emmet's abbreviations (`ul>li*3`); only its single elements expand.
+  - Macros that ask the types of a project: `subtypes`, `expectedType` and others give nothing.
+  - Postfix templates (`expr.if`), scripts inside HTML, JSX's own contexts.
+- **Not checked:** dark, other than by eye; Windows' and Linux's keys.
 
 #### Completing statements
 
@@ -1661,8 +1698,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - On the settings page: Type-Matching Completion, inserting parentheses, inserting parameter
     names, full signatures (marked). The Inline page is empty.
   - Quick Definition of an item: servers don't say where a suggestion is declared. The light bulb with an item's own
-    actions (⌥⏎ in the list) comes with live templates: IntelliJ has such actions only for those and for Java.
-  - Suggestions without a server: file names, live templates, text of other strings.
+    actions (⌥⏎ in the list) is there for live templates; IntelliJ has other such actions only for Java.
+  - Suggestions without a server: file names, text of other strings.
   - Smart Type (⌃⇧Space).
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.

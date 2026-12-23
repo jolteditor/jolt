@@ -10,11 +10,14 @@ publish.workspace = true
 debug-port = []
 
 [dependencies]
+chrono.workspace = true
 jolt-diff.workspace = true
 gpui.workspace = true
+jolt-icons.workspace = true
 jolt-syntax.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
 regex.workspace = true
 ropey.workspace = true
+roxmltree.workspace = true

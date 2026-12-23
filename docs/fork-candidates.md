@@ -1427,3 +1427,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   insets, as no other New UI list has.
 - **Jolt:** the same (`LeftRightRow` in `crates/jolt-ui/src/combo_box.rs`, `ListStyle::flat`).
 - **Fork:** draw the box's value on the box's background, and give the list the usual rows.
+
+### Live templates at several carets stop at their first variable
+
+- **IntelliJ:** with more than one caret a template isn't interactive (`TemplateState.isInteractiveModeSupported`): each caret stays
+  after its template's first variable, and Tab doesn't go to the next. A template whose text starts with variables that need
+  filling in is of little use then.
+- **Jolt:** the same (`Editor::expand_each` in `crates/jolt-editor/src/editor/live_templates.rs`).
+- **Fork:** go through the variables at all carets together.

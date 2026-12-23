@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templateSet group="Shell Script">
+  <template name="fori" value="for $INDEX$ in $LOOP_ITEMS$ ; do&#10;    $END$$SELECTION$&#10;done" description="For loop in list" toReformat="true" toShortenFQNames="false">
+    <variable name="INDEX" expression="" defaultValue="&quot;i&quot;" alwaysStopAt="true"/>
+    <variable name="LOOP_ITEMS" expression="" defaultValue="&quot;{1..5}&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="cmd" value="`$COMMAND$`" toShortenFQNames="false" description="Command substitution">
+    <variable name="COMMAND" expression="" defaultValue="&quot;command&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="cmd success check" value="if [[ $? == 0 ]]; then&#10;    echo &quot;Succeed&quot;$END$&#10;else&#10;    echo &quot;Failed&quot;&#10;fi" toReformat="true" toShortenFQNames="false" description="Cmd success check">
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="tar compress" value="tar -czvf $ARCHIVE$.tar.gz $DIRECTORY$" toShortenFQNames="false" description="tar compress">
+    <variable name="ARCHIVE" expression="" defaultValue="&quot;/path/to/archive&quot;" alwaysStopAt="true"/>
+    <variable name="DIRECTORY" expression="" defaultValue="&quot;/path/to/directory&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="tar decompress" value="tar -C $DIRECTORY$ -xzvf $ARCHIVE$.tar.gz" toShortenFQNames="false" description="tar decompress">
+    <variable name="DIRECTORY" expression="" defaultValue="&quot;/extract/to/path&quot;" alwaysStopAt="true"/>
+    <variable name="ARCHIVE" expression="" defaultValue="&quot;/path/to/archive&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="mkdir" value="mkdir &quot;$DIRECTORY$&quot;" toShortenFQNames="false" description="Create directory">
+    <variable name="DIRECTORY" expression="" defaultValue="&quot;dirname&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="git branch create" value="git checkout -b $BRANCH$" toShortenFQNames="false" description="Create branch">
+    <variable name="BRANCH" expression="" defaultValue="&quot;branch_name&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="git push" value="git push origin $BRANCH$" toShortenFQNames="false" description="Push branch to remote">
+    <variable name="BRANCH" expression="" defaultValue="&quot;branch_name&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="git commit" value="git commit -m &quot;$MESSAGE$&quot;" toShortenFQNames="false" description="Commit changes">
+    <variable name="MESSAGE" expression="" defaultValue="&quot;commit_message&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="curl" value="curl --request $METHOD$ -sL \&#10;     --url '$URL$'\&#10;     --output '$FILE$'" toReformat="true" toShortenFQNames="false" description="Http request">
+    <variable name="METHOD" expression="enum(&quot;GET&quot;,&quot;POST&quot;,&quot;PUT&quot;,&quot;DELETE&quot;)" defaultValue="" alwaysStopAt="true"/>
+    <variable name="URL" expression="" defaultValue="&quot;http://example.com&quot;" alwaysStopAt="true"/>
+    <variable name="FILE" expression="" defaultValue="&quot;./path/to/file&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="rm" value="rm $PARAM$ $PATH$" toShortenFQNames="false" description="Remove file or dir">
+    <variable name="PARAM" expression="enum(&quot;-f&quot;,&quot;-d&quot;)" defaultValue="" alwaysStopAt="true"/>
+    <variable name="PATH" expression="" defaultValue="&quot;./path/file&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="find" value="find $PATH$ -type $PARAM$ -name &quot;$NAME$&quot;" toShortenFQNames="false" description="Find file or directory">
+    <variable name="PATH" expression="" defaultValue="&quot;./path&quot;" alwaysStopAt="true"/>
+    <variable name="PARAM" expression="enum(&quot;f&quot;,&quot;d&quot;)" defaultValue="" alwaysStopAt="true"/>
+    <variable name="NAME" expression="" defaultValue="&quot;file_name&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="heredoc" value="&lt;&lt;EOF&#10;    $TEXT$$END$&#10;EOF" toReformat="true" toShortenFQNames="false" description="Multiline string">
+    <variable name="TEXT" expression="" defaultValue="&quot;text&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="xargs" value=" | xargs $COMMAND$" toShortenFQNames="false" description="Execute commands from standard input">
+    <variable name="COMMAND" expression="" defaultValue="&quot;command&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="system info linux" value="lsb_release -a" toShortenFQNames="false" description="Linux system information">
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="system info mac" value="sw_vers" toShortenFQNames="false" description="Mac OS system information">
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="system kernel info" value="uname -a" toShortenFQNames="false" description="Kernel information">
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+</templateSet>

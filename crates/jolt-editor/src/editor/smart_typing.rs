@@ -110,7 +110,7 @@ impl Editor {
     pub fn perform_all(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) -> Vec<(usize, usize)> {
         for id in ids {
             self.document.parse(None);
-            self.perform_action(&PerformAction { id: id.clone().into() }, window, cx);
+            self.perform(&PerformAction { id: id.clone().into() }, window, cx);
         }
         let mut carets: Vec<_> = self.secondary.iter().map(|(a, b)| (self.char_index(*a), self.char_index(*b))).collect();
         carets.push((self.anchor.map_or(self.caret_offset(), |anchor| self.char_index(anchor)), self.caret_offset()));

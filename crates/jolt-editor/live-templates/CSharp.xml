@@ -1,0 +1,67 @@
+<templateSet group="C#">
+  <template name="main" value="static void Main(string[] args)&#10;{&#10;    $END$&#10;}" description="Main method" toReformat="true" toShortenFQNames="true">
+    <context>
+      <option name="C_SHARP_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="cw" value="Console.WriteLine($END$);" description="Print a line" toReformat="true" toShortenFQNames="true">
+    <context>
+      <option name="C_SHARP_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="cwv" value="Console.WriteLine($$&quot;$NAME$ = {$VALUE$}&quot;);$END$" description="Print a value with its name" toReformat="true" toShortenFQNames="true">
+    <variable name="VALUE" expression="suggestFirstVariableName(&quot;&quot;)" defaultValue="&quot;value&quot;" alwaysStopAt="true" />
+    <variable name="NAME" expression="escapeString(VALUE)" defaultValue="" alwaysStopAt="false" />
+    <context>
+      <option name="C_SHARP_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="fori" value="for (var $INDEX$ = 0; $INDEX$ &lt; $LIMIT$; $INDEX$++)&#10;{&#10;    $END$&#10;}" description="Count up to a limit" toReformat="true" toShortenFQNames="true">
+    <variable name="INDEX" expression="suggestIndexName()" defaultValue="&quot;i&quot;" alwaysStopAt="true" />
+    <variable name="LIMIT" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="foreach" value="foreach (var $ITEM$ in $ITERABLE$)&#10;{&#10;    $END$&#10;}" description="Go through a collection" toReformat="true" toShortenFQNames="true">
+    <variable name="ITERABLE" expression="iterableVariable()" defaultValue="&quot;items&quot;" alwaysStopAt="true" />
+    <variable name="ITEM" expression="collectionElementName(ITERABLE)" defaultValue="&quot;item&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="prop" value="public $TYPE$ $NAME$ { get; set; }$END$" description="Property" toReformat="true" toShortenFQNames="true">
+    <variable name="TYPE" expression="" defaultValue="&quot;string&quot;" alwaysStopAt="true" />
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="ctor" value="public $CLASS$($PARAMETERS$)&#10;{&#10;    $END$&#10;}" description="Constructor" toReformat="true" toShortenFQNames="true">
+    <variable name="CLASS" expression="className()" defaultValue="&quot;Name&quot;" alwaysStopAt="false" />
+    <variable name="PARAMETERS" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="cls" value="public class $NAME$&#10;{&#10;    $END$&#10;}" description="Class" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="fileNameWithoutExtension()" defaultValue="&quot;Name&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="tryc" value="try&#10;{&#10;    $END$&#10;}&#10;catch ($EXCEPTION$ e)&#10;{&#10;    $HANDLE$&#10;}" description="Try and catch" toReformat="true" toShortenFQNames="true">
+    <variable name="EXCEPTION" expression="" defaultValue="&quot;Exception&quot;" alwaysStopAt="true" />
+    <variable name="HANDLE" expression="" defaultValue="&quot;throw;&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="usn" value="using var $NAME$ = $VALUE$;$END$" description="Use something and dispose of it" toReformat="true" toShortenFQNames="true">
+    <variable name="VALUE" expression="" defaultValue="" alwaysStopAt="true" />
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="C_SHARP_STATEMENT" value="true" />
+    </context>
+  </template>
+</templateSet>

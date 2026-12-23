@@ -10,6 +10,10 @@ descriptors, message bundles and keymaps in crates/jolt-actions/upstream, and th
 crates/jolt-settings/upstream are copied unmodified from intellij-community (https://github.com/JetBrains/intellij-community), which is licensed under the
 Apache License, Version 2.0.
 
+The live templates Java.xml, Python.xml, ShellScript.xml, ShellScriptArray.xml, html_xml.xml and zen_html.xml in
+crates/jolt-editor/live-templates come from intellij-community too, modified by scripts/live-templates.py: their descriptions are
+written out, and what Jolt has no support for is left out.
+
 JetBrains Mono, in crates/jolt-ui/fonts/jetbrains-mono, is bundled unmodified.
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 It is licensed under the SIL Open Font License, Version 1.1 (see OFL.txt in that folder), not

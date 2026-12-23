@@ -89,6 +89,16 @@ pub struct InlineButton {
     pub id: SharedString,
     pub text: SharedString,
     pub icon: SharedString,
+    /// What else can be done with the row: a next step that it opens, its popup staying ([`PopupWindow`]).
+    pub more: Vec<ListEntry>,
+}
+
+impl InlineButton {
+    /// `AllIcons.Actions.More`: the button for a row's other actions.
+    pub fn more(entries: Vec<ListEntry>, cx: &App) -> Self {
+        let text = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "inline.actions.more.actions.text", &[], cx);
+        Self { id: "".into(), text: text.unwrap_or_default().into(), icon: jolt_icons::expui::general::MORE_VERTICAL.into(), more: entries }
+    }
 }
 
 /// Stands for the check mark of a toggle that is on ([`ListItem::checked`]), whose icon depends on
@@ -314,6 +324,9 @@ pub const PIN: &str = "$pin";
 
 pub enum ListPopupEvent {
     Chosen(SharedString),
+    /// A row's other actions are asked for ([`InlineButton::more`]). [`PopupWindow`] shows them, and has the popup tell the one
+    /// chosen.
+    More(Vec<ListEntry>),
     Dismissed,
 }
 
@@ -1207,7 +1220,11 @@ impl ListPopup {
             && item.enabled
         {
             let button = self.selected_button.filter(|_| self.selected == Some(index)).and_then(|button| item.buttons.get(button));
-            cx.emit(ListPopupEvent::Chosen(button.map_or(&item.id, |button| &button.id).clone()));
+            cx.emit(match button {
+                Some(button) if !button.more.is_empty() => ListPopupEvent::More(button.more.clone()),
+                Some(button) => ListPopupEvent::Chosen(button.id.clone()),
+                None => ListPopupEvent::Chosen(item.id.clone()),
+            });
         }
     }
 
@@ -2014,8 +2031,10 @@ fn header_font_size(cx: &App) -> gpui::Pixels {
     cx.theme().ui_font_size - px(1.)
 }
 
-/// `SeparatorWithText.getVgap`: 1 under the native Mac look and feel, else 3.
-const SEPARATOR_WITH_TEXT_VGAP: f32 = if cfg!(target_os = "macos") { 1. } else { 3. };
+/// `SeparatorWithText.getVgap`: `isUnderNativeMacLookAndFeel` is whether the theme is dark.
+fn separator_with_text_vgap(cx: &App) -> f32 {
+    if cx.theme().is_dark() { 1. } else { 3. }
+}
 
 /// `SeparatorWithText.getPreferredElementSize`'s height: a line, or the bold caption's height,
 /// and the gap above and below.
@@ -2027,7 +2046,7 @@ fn separator_with_text_height(caption: Option<&str>, cx: &App) -> f32 {
         }
         None => 1.,
     };
-    label + 2. * SEPARATOR_WITH_TEXT_VGAP
+    label + 2. * separator_with_text_vgap(cx)
 }
 
 /// `JBUI.CurrentTheme.Popup.separatorInsets` (4 above and below the line, 8 at its ends) and
@@ -2180,21 +2199,30 @@ impl PopupWindow {
                 }
             }
         };
-        let on_close = std::rc::Rc::new(std::cell::RefCell::new(Some(on_close)));
-        let chosen_close = close.clone();
-        let chosen = on_close.clone();
-        cx.subscribe(&popup, move |_, event: &ListPopupEvent, cx| {
-            chosen_close(cx);
-            if let Some(on_close) = chosen.borrow_mut().take() {
-                on_close(if let ListPopupEvent::Chosen(id) = event { Some(id.clone()) } else { None }, cx);
+        let on_close = std::cell::RefCell::new(Some(on_close));
+        let finish: std::rc::Rc<dyn Fn(Option<SharedString>, &mut App)> = std::rc::Rc::new(move |chosen, cx| {
+            close(cx);
+            if let Some(on_close) = on_close.borrow_mut().take() {
+                on_close(chosen, cx);
+            }
+        });
+        // Its next step, while that shows.
+        let next: std::rc::Rc<std::cell::RefCell<Option<Self>>> = std::rc::Rc::default();
+        let (chosen, opened, own) = (finish.clone(), next.clone(), handle.clone());
+        cx.subscribe(&popup, move |popup, event: &ListPopupEvent, cx| match event {
+            ListPopupEvent::Chosen(id) => chosen(Some(id.clone()), cx),
+            ListPopupEvent::Dismissed => chosen(None, cx),
+            ListPopupEvent::More(entries) => {
+                if let Some(handle) = own.get() {
+                    Self::open_next(entries.clone(), &popup, handle, &opened, cx);
+                }
             }
         })
         .detach();
         let root = popup.clone();
         let left_close = std::rc::Rc::new(move |cx: &mut App| {
-            close(cx);
-            if let Some(on_close) = on_close.borrow_mut().take() {
-                on_close(None, cx);
+            if next.borrow().is_none() {
+                finish(None, cx);
             }
         });
         let task = cx.open_window(options, move |window, cx| {
@@ -2235,6 +2263,38 @@ impl PopupWindow {
         Self { handle }
     }
 
+    /// Opens a row's other actions beside it. What is chosen there is chosen from the popup too.
+    fn open_next(
+        entries: Vec<ListEntry>,
+        parent: &gpui::Entity<ListPopup>,
+        handle: gpui::WindowHandle<ListPopup>,
+        next: &std::rc::Rc<std::cell::RefCell<Option<Self>>>,
+        cx: &mut App,
+    ) {
+        use gpui::AppContext as _;
+        let popup = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let Some((origin, _)) = step_place(parent, handle, &popup, cx) else { return };
+        let (own, focus, parent) = (next.clone(), parent.focus_handle(cx), parent.clone());
+        // `WizardPopup.goBack` leaves it for its parent; else both are left.
+        let goes_back = std::rc::Rc::new(std::cell::Cell::new(false));
+        let went_back = goes_back.clone();
+        cx.subscribe(&popup, move |_, event: &ListPopupEvent, _| went_back.set(matches!(event, ListPopupEvent::Dismissed))).detach();
+        let on_close = move |id: Option<SharedString>, cx: &mut App| {
+            own.take();
+            if !goes_back.get() {
+                let event = id.map_or(ListPopupEvent::Dismissed, ListPopupEvent::Chosen);
+                return parent.update(cx, |_, cx| cx.emit(event));
+            }
+            let back = move |_: &mut ListPopup, window: &mut Window, cx: &mut Context<ListPopup>| {
+                window.activate_window();
+                window.focus(&focus, cx);
+            };
+            handle.update(cx, back).ok();
+        };
+        let opened = handle.update(cx, |_, window, cx| Self::open_popup(popup, origin, window, on_close, cx));
+        *next.borrow_mut() = opened.ok();
+    }
+
     pub fn is_open(&self) -> bool {
         self.handle.get().is_some()
     }
@@ -2264,6 +2324,24 @@ fn step_origin(mut step: gpui::Bounds<Pixels>, parent: gpui::Bounds<Pixels>, scr
         step.origin.x = (parent.origin.x - step.size.width - padding).max(screen.origin.x);
     }
     step.origin
+}
+
+/// Where a popup goes as the next step of the selected row, and its size.
+fn step_place(
+    parent: &gpui::Entity<ListPopup>,
+    handle: gpui::WindowHandle<ListPopup>,
+    popup: &gpui::Entity<ListPopup>,
+    cx: &mut App,
+) -> Option<(Point<Pixels>, gpui::Size<f32>)> {
+    let row_top = parent.read(cx).selected_step_y(cx)?;
+    let (bounds, size) = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx))).ok()?;
+    // The screen that the parent's center is on; a new window doesn't know its own.
+    let displays = cx.displays();
+    let screen = displays.iter().find(|display| display.bounds().contains(&bounds.center())).map(|display| display.visible_bounds());
+    let at = gpui::point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + px(row_top));
+    let origin = screen.map_or(at, |screen| step_origin(gpui::Bounds::new(at, size.map(px)), bounds, screen));
+    popup.update(cx, |popup, _| popup.style.nested = true);
+    Some((origin, size))
 }
 
 struct ChainState {
@@ -2310,15 +2388,7 @@ impl PopupChain {
     pub fn open_step(&self, level: usize, popup: gpui::Entity<ListPopup>, cx: &mut App) {
         self.close_steps(level + 1, cx);
         let Some((parent, Some(handle))) = self.0.borrow().steps.get(level).cloned() else { return };
-        let Some(row_top) = parent.read(cx).selected_step_y(cx) else { return };
-        let measured = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx)));
-        let Ok((bounds, size)) = measured else { return };
-        // The screen that the parent's center is on; a new window doesn't know its own.
-        let displays = cx.displays();
-        let screen = displays.iter().find(|display| display.bounds().contains(&bounds.center())).map(|display| display.visible_bounds());
-        let at = gpui::point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + px(row_top));
-        let origin = screen.map_or(at, |screen| step_origin(gpui::Bounds::new(at, size.map(px)), bounds, screen));
-        popup.update(cx, |popup, _| popup.style.nested = true);
+        let Some((origin, size)) = step_place(&parent, handle, &popup, cx) else { return };
         self.open_window(popup, origin, size, cx);
     }
 

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templateSet group="Shell Script">
+  <template name="array create" value="$ARRAY$=($ITEMS$)&#10;" toShortenFQNames="false" description="Create array">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <variable name="ITEMS" expression="" defaultValue="&quot;item1 item2 item3&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array all" value="${$ARRAY$[@]}&#10;" toShortenFQNames="false" description="All array elements">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array at index" value="${$ARRAY$[$INDEX$]}&#10;" toShortenFQNames="false" description="Elements at index">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <variable name="INDEX" expression="" defaultValue="&quot;index&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array length" value="${#$ARRAY$[@]}&#10;" toShortenFQNames="false" description="Array length">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array delete" value="unset $ARRAY$&#10;" toShortenFQNames="false" description="Delete array">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array delete at" value="unset $ARRAY$[$INDEX$]&#10;" toShortenFQNames="false" description="Delete from array">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <variable name="INDEX" expression="" defaultValue="&quot;index&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array set element" value="$ARRAY$[$INDEX$]=$VALUE$&#10;" toShortenFQNames="false" description="Array set element at index">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <variable name="INDEX" expression="" defaultValue="&quot;index&quot;" alwaysStopAt="true"/>
+    <variable name="VALUE" expression="" defaultValue="&quot;value&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array add" value="$ARRAY$+=($ITEM$)&#10;" toShortenFQNames="false" description="Add new item to the end of array">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <variable name="ITEM" expression="" defaultValue="&quot;item&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+  <template name="array iteration" value="for item in ${$ARRAY$[@]}; do&#10;    echo &quot;$item&quot;$END$&#10;done&#10;" toReformat="true" toShortenFQNames="false" description="Iterate through array">
+    <variable name="ARRAY" expression="" defaultValue="&quot;myArray&quot;" alwaysStopAt="true"/>
+    <context>
+      <option name="SHELL_SCRIPT" value="true"/>
+      <option name="OTHER" value="false"/>
+    </context>
+  </template>
+</templateSet>

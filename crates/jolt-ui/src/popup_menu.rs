@@ -1186,6 +1186,8 @@ impl ContextMenu {
             let chosen = match event {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),
                 ListPopupEvent::Dismissed => None,
+                // Its window shows them.
+                ListPopupEvent::More(_) => return,
             };
             Self::closed(view, menu, chosen, &on_choose, window, cx);
         });

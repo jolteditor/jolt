@@ -22,8 +22,9 @@ use gpui::{
 
 use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink, PaneScroll, PlacedPane};
 use crate::expandable_items::{ExpandableDetails, ExpandableItemsHandler, ExpandedItem, ItemPainter};
+use crate::help_tooltip::HelpTooltip;
 use crate::highlight_hover_popup::Highlight;
-use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
+use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::popup_menu::ActionShortcuts;
 use crate::popup_window::{self, PopupHost};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
@@ -62,6 +63,12 @@ const TIP_END: &str = "  ";
 const NEXT_TIP: &str = "Next Tip";
 const SORT_BY_NAME: &str = "Sort by Name";
 const SETTINGS: &str = "Code Completion Settings";
+const NEVER_SHOW_BULB: &str = "Never show intention icon";
+const SHOW_BULB: &str = "Show intention icon";
+const BULB_TEXT: &str = "Click or Press";
+
+/// `updateHint`.
+const BULB_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A row (`LookupElementPresentation`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,6 +81,17 @@ pub struct LookupItem {
     pub tail: SharedString,
     pub type_text: SharedString,
     pub icon: Option<SharedString>,
+    /// What else can be done with it (`LookupElementAction`).
+    pub actions: Vec<LookupAction>,
+}
+
+/// `LookupElementAction`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookupAction {
+    pub text: SharedString,
+    pub icon: SharedString,
+    /// Whether it does what it says yet.
+    pub is_ported: bool,
 }
 
 /// What the user does in the popup.
@@ -89,6 +107,21 @@ pub enum LookupEvent {
     /// "Code Completion Settings" of the menu.
     Settings,
     Resized(LookupLimits),
+    /// One of a row's actions.
+    Action(usize, usize),
+    /// `ShowHideIntentionIconLookupAction`.
+    ShowsBulb(bool),
+}
+
+/// What the list has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LookupKind {
+    #[default]
+    Suggestions,
+    /// Other texts for a place of a template (`InteractiveTemplateStateProcessor.runLookup`).
+    Choice,
+    /// `ListTemplatesHandler`'s.
+    Templates,
 }
 
 pub type OnLookupEvent = Rc<dyn Fn(LookupEvent, &mut App)>;
@@ -123,8 +156,9 @@ pub struct LookupContents {
     pub calculating: bool,
     /// The most that it takes (`UISettings.maxLookupWidth`, `maxLookupListHeight`).
     pub limits: LookupLimits,
-    /// These are other texts for a place of a template (`InteractiveTemplateStateProcessor.runLookup`), not suggestions.
-    pub is_choice: bool,
+    pub kind: LookupKind,
+    /// Whether a light bulb shows for a row with actions (`completion.show.intention.icon`).
+    pub shows_bulb: bool,
     /// What the bottom line says besides which keys choose.
     pub tips: Rc<Vec<SharedString>>,
 }
@@ -419,6 +453,8 @@ struct LookupView {
     advertisements: Vec<SharedString>,
     advertisement: usize,
     menu: Option<(Entity<ListPopup>, PopupWindow)>,
+    /// The row that the light bulb is for, and the wait for it, until it shows.
+    bulb: Option<(usize, Option<gpui::Task<()>>)>,
     on_event: OnLookupEvent,
     /// Makes the window follow the size.
     on_wider: Rc<dyn Fn(&mut App)>,
@@ -486,16 +522,18 @@ impl Lookup {
         let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).unwrap_or_default();
         // `completion.ad.press.0.to.insert.1.to.replace`.
         let keys = (shortcut("EditorChooseLookupItem", cx), shortcut("EditorChooseLookupItemReplace", cx));
-        let advertisement = match contents.is_choice {
+        let advertisement = match contents.kind {
+            LookupKind::Suggestions => Some(format!("Press {} to insert, {} to replace", keys.0, keys.1)),
             // `popup.advertisement.press.or.to.replace`.
-            true => format!("Press {} or {} to replace", keys.0, keys.1),
-            false => format!("Press {} to insert, {} to replace", keys.0, keys.1),
+            LookupKind::Choice => Some(format!("Press {} or {} to replace", keys.0, keys.1)),
+            LookupKind::Templates => None,
         };
         let tips = contents.tips.iter().map(|tip| format!("{tip}{TIP_END}").into());
-        let advertisements: Vec<SharedString> = std::iter::once(format!("{advertisement}{TIP_END}").into()).chain(tips).collect();
+        let advertisement = advertisement.map(|text| format!("{text}{TIP_END}").into());
+        let advertisements: Vec<SharedString> = advertisement.into_iter().chain(tips).collect();
         // `Advertiser.showRandomText`.
         let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.subsec_micros());
-        let advertisement = time as usize % advertisements.len();
+        let advertisement = time as usize % advertisements.len().max(1);
         let host: Rc<RefCell<Option<Rc<PopupHost>>>> = Rc::default();
         let view = cx.new(|cx: &mut Context<LookupView>| {
             let scroll = UniformListScrollHandle::new();
@@ -535,6 +573,7 @@ impl Lookup {
                 advertisements,
                 advertisement,
                 menu: None,
+                bulb: None,
                 on_event,
                 on_wider,
             }
@@ -566,6 +605,7 @@ impl Lookup {
         self.view.update(cx, |view, cx| {
             (view.contents.selected, view.contents.focused) = (index, true);
             view.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            view.update_bulb(true, cx);
             cx.notify();
         });
     }
@@ -590,6 +630,13 @@ impl Lookup {
         let list = self.view.read(cx).menu.as_ref().map(|(list, _)| list.clone());
         let (Some(list), Some(window)) = (list, self.host.window()) else { return false };
         window.update(cx, |_, window, cx| list.update(cx, |list, cx| list.key(keystroke, window, cx))).unwrap_or(false)
+    }
+
+    /// `showElementActions`: a list of the selected item's actions.
+    pub fn show_actions(&self, cx: &mut App) {
+        if let Some(window) = self.host.window() {
+            window.update(cx, |_, window, cx| self.view.update(cx, |view, cx| view.show_actions(None, window, cx))).ok();
+        }
     }
 
     /// Shows documentation beside the list, or none.
@@ -667,7 +714,11 @@ impl LookupView {
     fn set_contents(&mut self, contents: LookupContents, from_top: bool, window: &Window, cx: &mut Context<Self>) {
         self.has_icons |= contents.items.iter().any(|item| item.icon.is_some());
         let selected = contents.selected;
+        let is_other = contents.items.get(selected) != self.contents.items.get(self.contents.selected)
+            || contents.calculating != self.contents.calculating
+            || contents.shows_bulb != self.contents.shows_bulb;
         self.contents = contents;
+        self.update_bulb(is_other, cx);
         (self.dragged, self.limits) = (None, None);
         let top = if from_top {
             let top = selected.saturating_sub(1);
@@ -681,6 +732,28 @@ impl LookupView {
         let end = (top + self.contents.limits.rows).min(self.contents.items.len());
         self.widen(top..end, window);
         cx.notify();
+    }
+
+    /// `updateHint`: the light bulb shows some time after a row with actions is selected.
+    fn update_bulb(&mut self, is_other: bool, cx: &mut Context<Self>) {
+        let selected = self.contents.selected;
+        if !is_other {
+            self.bulb = self.bulb.take().map(|(_, wait)| (selected, wait));
+            return;
+        }
+        let has_actions = self.contents.items.get(selected).is_some_and(|item| !item.actions.is_empty());
+        self.bulb = (has_actions && self.contents.shows_bulb && !self.contents.calculating).then(|| {
+            let wait = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BULB_DELAY).await;
+                this.update(cx, |this, cx| {
+                    // Not while the rest of a cut off row shows.
+                    this.bulb = this.bulb.take().filter(|_| this.expandable.expanded().is_none()).map(|(row, _)| (row, None));
+                    cx.notify();
+                })
+                .ok();
+            });
+            (selected, Some(wait))
+        });
     }
 
     /// `updateLookupWidthFromVisibleItems`; whether it is wider now.
@@ -789,18 +862,62 @@ impl LookupView {
             entries.insert(1, ListEntry::Item(documentation));
         }
         let list = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let event = |this: &Self, chosen: &str| match chosen {
+            "ChangeSortingAction" => Some(LookupEvent::SortByName(!this.contents.by_name)),
+            "QuickJavaDoc" => Some(LookupEvent::Document),
+            "settings" => Some(LookupEvent::Settings),
+            _ => None,
+        };
+        self.show_list(list, at, event, window, cx);
+    }
+
+    /// `showElementActions`: beside the selected row, or under the button at `button` when the row is scrolled away.
+    fn show_actions(&mut self, button: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.contents.selected;
+        let Some(item) = self.contents.items.get(row).filter(|item| !item.actions.is_empty()) else { return };
+        let bulb = LookupAction {
+            text: if self.contents.shows_bulb { NEVER_SHOW_BULB } else { SHOW_BULB }.into(),
+            icon: jolt_icons::action_icon("AllIcons.Actions.IntentionBulb").unwrap_or_default().into(),
+            is_ported: true,
+        };
+        let entries = item.actions.iter().chain([&bulb]).enumerate();
+        let entries = entries.map(|(index, action)| {
+            let item = ListItem::new(index.to_string(), action.text.clone()).icon(action.icon.clone());
+            ListEntry::Item(if action.is_ported { item } else { item.unported() })
+        });
+        let count = item.actions.len();
+        let entries = entries.collect();
+        // `ClosableByLeftArrow`.
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(ListStyle { nested: true, ..ListStyle::default() }));
+        let base = self.scroll.0.borrow().base_handle.clone();
+        let (view, height) = (base.bounds(), px(self.style.row_height(cx)));
+        let top = view.top() + base.offset().y + height * row as f32;
+        let at = match button.filter(|_| top + height <= view.top() || top >= view.bottom()) {
+            Some(button) => point(button.left(), button.bottom() + px(2.)),
+            None => point(view.right(), top),
+        };
+        let event = move |this: &Self, chosen: &str| {
+            let action = chosen.parse().ok()?;
+            Some(if action < count { LookupEvent::Action(row, action) } else { LookupEvent::ShowsBulb(!this.contents.shows_bulb) })
+        };
+        self.show_list(list, at, event, window, cx);
+    }
+
+    /// Shows a list with its top left at `at`; `event` is what a choice there is.
+    fn show_list(
+        &mut self,
+        list: Entity<ListPopup>,
+        at: Point<Pixels>,
+        event: impl Fn(&Self, &str) -> Option<LookupEvent> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.weak_entity();
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
             let update = this.update(cx, |this, cx| {
                 this.menu = None;
                 cx.notify();
-                let event = match chosen.as_deref()? {
-                    "ChangeSortingAction" => LookupEvent::SortByName(!this.contents.by_name),
-                    "QuickJavaDoc" => LookupEvent::Document,
-                    "settings" => LookupEvent::Settings,
-                    _ => return None,
-                };
-                Some((this.on_event.clone(), event))
+                Some((this.on_event.clone(), event(this, chosen.as_deref()?)?))
             });
             if let Ok(Some((on_event, event))) = update {
                 on_event(event, cx);
@@ -917,9 +1034,9 @@ impl LookupView {
         // `AdvertiserLayout.layoutContainer`: "Next Tip" follows the text, which gives way.
         let end = self.row_width - style.advertiser.right - BUTTON - if self.contents.calculating { ICON } else { BUTTON };
         let room = end - style.advertiser.left - width(NEXT_TIP);
-        let text = &self.advertisements[self.advertisement];
-        let text_width = width(text).min(room);
-        let shown = crate::text_metrics::clip_string(text, room, font, font_size, window);
+        let text = self.advertisements.get(self.advertisement).cloned().unwrap_or_default();
+        let text_width = width(&text).min(room);
+        let shown = crate::text_metrics::clip_string(&text, room, font, font_size, window);
         let next = (self.advertisements.len() > 1).then(|| {
             label(style.advertiser.left + text_width, theme.color_or("Link.activeForeground", 0x589DF6))
                 .id("next-tip")
@@ -939,6 +1056,17 @@ impl LookupView {
                 this.update(cx, |this, cx| this.show_menu(at, window, cx)).ok();
             },
         );
+        let this = cx.weak_entity();
+        let bulb = matches!(self.bulb, Some((_, None))).then(|| {
+            let shortcut = ActionShortcuts::text("ShowIntentionActions", cx);
+            ActionButton::new("lookup-bulb", jolt_icons::action_icon("AllIcons.Actions.IntentionBulb").unwrap_or_default())
+                .size(px(BUTTON))
+                .help(HelpTooltip::new(BULB_TEXT).shortcut(shortcut))
+                .on_click_bounds(move |bounds, window, cx| {
+                    let bounds = *bounds;
+                    this.update(cx, |this, cx| this.show_actions(Some(bounds), window, cx)).ok();
+                })
+        });
         let place = |right: f32, side: f32| {
             let top = style.advertiser.top + ((BUTTON - side) / 2.).floor();
             div().absolute().right(px(style.advertiser.right + right)).top(px(top)).size(px(side))
@@ -951,6 +1079,7 @@ impl LookupView {
             .child(text)
             .children(next)
             .children(self.contents.calculating.then(|| place(BUTTON, ICON).child(self.spinner.clone())))
+            .children(bulb.map(|bulb| place(BUTTON, BUTTON).child(bulb)))
             .child(place(0., BUTTON).child(menu))
     }
 }

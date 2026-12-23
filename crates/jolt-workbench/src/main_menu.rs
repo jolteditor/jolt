@@ -189,6 +189,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "AutoIndentLines" => item.enabled = editor.can_auto_indent,
         crate::surround_with::ACTION => item.enabled = editor.can_surround,
         crate::unwrap::ACTION => item.enabled = editor.can_unwrap,
+        "InsertLiveTemplate" => item.enabled = editor.can_insert_template,
         id if jolt_editor::FOLDING_ACTIONS.contains(&id) => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
@@ -312,6 +313,7 @@ mod tests {
             can_move_element: true,
             can_auto_indent: true,
             can_surround: true,
+            can_insert_template: true,
             can_unwrap: true,
             can_fold_blocks: true,
             refactorings: Default::default(),

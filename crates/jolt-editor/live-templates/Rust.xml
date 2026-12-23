@@ -1,0 +1,128 @@
+<templateSet group="Rust">
+  <template name="main" value="fn main() {&#10;    $END$&#10;}" description="Main function" toReformat="true" toShortenFQNames="true">
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="pln" value="println!(&quot;$END$&quot;);" description="Print a line" toReformat="true" toShortenFQNames="true">
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="pvar" value="println!(&quot;$NAME$ = {:?}&quot;, $VALUE$);$END$" description="Print a value with its name" toReformat="true" toShortenFQNames="true">
+    <variable name="VALUE" expression="suggestFirstVariableName(&quot;&quot;)" defaultValue="&quot;value&quot;" alwaysStopAt="true" />
+    <variable name="NAME" expression="escapeString(VALUE)" defaultValue="" alwaysStopAt="false" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="epln" value="eprintln!(&quot;$END$&quot;);" description="Print a line to the error output" toReformat="true" toShortenFQNames="true">
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="fmt" value="format!(&quot;$TEXT$&quot;, $VALUE$)$END$" description="Format a string" toReformat="true" toShortenFQNames="true">
+    <variable name="TEXT" expression="" defaultValue="&quot;{}&quot;" alwaysStopAt="true" />
+    <variable name="VALUE" expression="suggestFirstVariableName(&quot;&quot;)" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_EXPRESSION" value="true" />
+    </context>
+  </template>
+  <template name="iter" value="for $ITEM$ in $ITERABLE$ {&#10;    $END$&#10;}" description="Go through a collection" toReformat="true" toShortenFQNames="true">
+    <variable name="ITERABLE" expression="iterableVariable()" defaultValue="&quot;items&quot;" alwaysStopAt="true" />
+    <variable name="ITEM" expression="collectionElementName(ITERABLE)" defaultValue="&quot;item&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="itere" value="for ($INDEX$, $ITEM$) in $ITERABLE$.iter().enumerate() {&#10;    $END$&#10;}" description="Go through a collection with indexes" toReformat="true" toShortenFQNames="true">
+    <variable name="ITERABLE" expression="iterableVariable()" defaultValue="&quot;items&quot;" alwaysStopAt="true" />
+    <variable name="INDEX" expression="suggestIndexName()" defaultValue="&quot;i&quot;" alwaysStopAt="true" />
+    <variable name="ITEM" expression="collectionElementName(ITERABLE)" defaultValue="&quot;item&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="fori" value="for $INDEX$ in 0..$LIMIT$ {&#10;    $END$&#10;}" description="Count through a range" toReformat="true" toShortenFQNames="true">
+    <variable name="INDEX" expression="suggestIndexName()" defaultValue="&quot;i&quot;" alwaysStopAt="true" />
+    <variable name="LIMIT" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="iflet" value="if let $PATTERN$ = $VALUE$ {&#10;    $END$&#10;}" description="If a value matches a pattern" toReformat="true" toShortenFQNames="true">
+    <variable name="PATTERN" expression="" defaultValue="&quot;Some(value)&quot;" alwaysStopAt="true" />
+    <variable name="VALUE" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="letelse" value="let $PATTERN$ = $VALUE$ else {&#10;    $LEAVE$&#10;};$END$" description="Take a value out of a pattern or leave" toReformat="true" toShortenFQNames="true">
+    <variable name="PATTERN" expression="" defaultValue="&quot;Some(value)&quot;" alwaysStopAt="true" />
+    <variable name="VALUE" expression="" defaultValue="" alwaysStopAt="true" />
+    <variable name="LEAVE" expression="" defaultValue="&quot;return;&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="whilelet" value="while let $PATTERN$ = $VALUE$ {&#10;    $END$&#10;}" description="While a value matches a pattern" toReformat="true" toShortenFQNames="true">
+    <variable name="PATTERN" expression="" defaultValue="&quot;Some(value)&quot;" alwaysStopAt="true" />
+    <variable name="VALUE" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="mat" value="match $VALUE$ {&#10;    $PATTERN$ =&gt; $END$,&#10;}" description="Match a value" toReformat="true" toShortenFQNames="true">
+    <variable name="VALUE" expression="suggestFirstVariableName(&quot;&quot;)" defaultValue="" alwaysStopAt="true" />
+    <variable name="PATTERN" expression="" defaultValue="&quot;_&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="fn" value="fn $NAME$($PARAMETERS$) {&#10;    $END$&#10;}" description="Function" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true" />
+    <variable name="PARAMETERS" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="tfn" value="#[test]&#10;fn $NAME$() {&#10;    $END$&#10;}" description="Test function" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="&quot;it_works&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="tmod" value="#[cfg(test)]&#10;mod tests {&#10;    use super::*;&#10;&#10;    #[test]&#10;    fn $NAME$() {&#10;        $END$&#10;    }&#10;}" description="Module of tests" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="&quot;it_works&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="st" value="#[derive($DERIVES$)]&#10;struct $NAME$ {&#10;    $END$&#10;}" description="Struct" toReformat="true" toShortenFQNames="true">
+    <variable name="DERIVES" expression="" defaultValue="&quot;Clone, Debug&quot;" alwaysStopAt="true" />
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="en" value="#[derive($DERIVES$)]&#10;enum $NAME$ {&#10;    $END$&#10;}" description="Enum" toReformat="true" toShortenFQNames="true">
+    <variable name="DERIVES" expression="" defaultValue="&quot;Clone, Debug&quot;" alwaysStopAt="true" />
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="imp" value="impl $TYPE$ {&#10;    $END$&#10;}" description="Methods of a type" toReformat="true" toShortenFQNames="true">
+    <variable name="TYPE" expression="" defaultValue="&quot;Type&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="impf" value="impl $TRAIT$ for $TYPE$ {&#10;    $END$&#10;}" description="Trait for a type" toReformat="true" toShortenFQNames="true">
+    <variable name="TRAIT" expression="" defaultValue="&quot;Trait&quot;" alwaysStopAt="true" />
+    <variable name="TYPE" expression="" defaultValue="&quot;Type&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="RUST_DECLARATION" value="true" />
+    </context>
+  </template>
+</templateSet>

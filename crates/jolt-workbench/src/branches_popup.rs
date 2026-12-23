@@ -983,6 +983,7 @@ impl BranchesPopup {
                 this.close(cx);
                 this.run_branch_action(id, ty_chosen, &name_chosen, cx);
             }
+            ListPopupEvent::More(_) => {}
             ListPopupEvent::Dismissed => this.close_submenu_and_refocus(cx),
         })
         .detach();
@@ -1067,6 +1068,7 @@ impl BranchesPopup {
                 }
             }
             // Back to the branch's actions.
+            ListPopupEvent::More(_) => {}
             ListPopupEvent::Dismissed => {
                 this.close_tracked(cx);
                 if let Some((_, parent)) = this.submenu {

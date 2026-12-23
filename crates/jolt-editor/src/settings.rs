@@ -143,6 +143,8 @@ pub struct CompletionSettings {
     pub parameter_info_delay_ms: u64,
     /// How large the list gets by itself.
     pub limits: jolt_ui::lookup_popup::LookupLimits,
+    /// A light bulb in the list for what else can be done with an item (`completion.show.intention.icon`).
+    pub shows_bulb: bool,
 }
 
 impl Default for CompletionSettings {
@@ -158,6 +160,7 @@ impl Default for CompletionSettings {
             parameter_info: true,
             parameter_info_delay_ms: 1000,
             limits: Default::default(),
+            shows_bulb: true,
         }
     }
 }

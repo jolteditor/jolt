@@ -9,6 +9,7 @@ mod form;
 mod keyboard_shortcut_dialog;
 pub mod keymap;
 pub mod keymap_schemes;
+mod live_template_files;
 mod pages;
 mod patterns_panel;
 pub use keymap::{Keymaps, Overrides};

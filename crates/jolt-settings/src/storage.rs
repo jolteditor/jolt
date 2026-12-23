@@ -208,6 +208,7 @@ pub fn load(cx: &mut App) {
                     .and_then(Value::as_u64)
                     .map_or(defaults.limits.rows, |rows| rows.max(1) as usize),
             },
+            shows_bulb: flag("showIntentionIcon", defaults.shows_bulb),
         });
     }
     if let Some(Value::Object(keys)) = options.get("smartKeys") {
@@ -243,6 +244,7 @@ pub fn load(cx: &mut App) {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
     load_feature_usage(cx);
+    crate::live_template_files::load(cx);
     remember_font_size_to_reset(cx);
     cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
 }
@@ -623,6 +625,7 @@ pub fn save(cx: &App) {
                 "parameterInfoDelay": completion.parameter_info_delay_ms,
                 "maxLookupWidth": completion.limits.width,
                 "maxLookupListHeight": completion.limits.rows,
+                "showIntentionIcon": completion.shows_bulb,
             }),
         );
     }

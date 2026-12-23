@@ -136,6 +136,7 @@ fn install(cx: &mut App) {
     ids.insert("ShowSettings".to_owned());
     // In no menu.
     ids.insert("Switcher".to_owned());
+    ids.insert("SurroundWithLiveTemplate".to_owned());
     ids.extend(overrides.0.keys().filter(|id| !jolt_editor::ACTIONS.contains(&id.as_str())).cloned());
     // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
     // dynamic Tool Windows group holds.

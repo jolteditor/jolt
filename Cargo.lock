@@ -3148,14 +3148,17 @@ version = "0.1.0"
 name = "jolt-editor"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui",
  "jolt-diff",
+ "jolt-icons",
  "jolt-syntax",
  "jolt-theme",
  "jolt-ui",
  "log",
  "regex",
  "ropey",
+ "roxmltree",
 ]
 
 [[package]]

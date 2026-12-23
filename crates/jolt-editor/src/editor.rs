@@ -52,6 +52,7 @@ pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
+pub(crate) mod live_templates;
 mod mouse_carets;
 pub(crate) mod navigation;
 pub(crate) mod occurrences;
@@ -267,6 +268,11 @@ pub const ACTIONS: &[&str] = &[
     "FindUsages",
     "ShowUsages",
     "CodeCompletion",
+    "InsertLiveTemplate",
+    "ExpandLiveTemplateByTab",
+    "ExpandLiveTemplateCustom",
+    "NextTemplateVariable",
+    "PreviousTemplateVariable",
     "HippieCompletion",
     "HippieBackwardCompletion",
     "ParameterInfo",
@@ -356,6 +362,7 @@ pub struct EditMenuState {
     /// Whether lines can be indented by what they are in, and blocks of code folded.
     pub can_auto_indent: bool,
     pub can_surround: bool,
+    pub can_insert_template: bool,
     pub can_fold_blocks: bool,
     pub can_unwrap: bool,
     /// Whether there are comments for lines, and for selections.
@@ -2382,6 +2389,7 @@ impl Editor {
             can_auto_indent: crate::auto_indent::is_supported(&self.document),
             can_fold_blocks: self.can_fold_blocks(),
             can_surround: self.can_surround(),
+            can_insert_template: !self.viewer && !self.one_line,
             can_unwrap: self.can_unwrap(),
             can_move_element: crate::statement_moving::has_elements(&self.document, self.caret, self.selection()),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
@@ -3108,7 +3116,8 @@ impl Editor {
             }
             completion::Handled::No => {
                 // `EscapeHandler` of a template, then of the hints.
-                if !self.renaming_action(&action.id, window, cx)
+                if !self.expanding_action(&action.id, window, cx)
+                    && !self.renaming_action(&action.id, window, cx)
                     && !self.template_action(&action.id, cx)
                     && !(action.id == "EditorEscape" && self.hide_parameters(cx))
                 {

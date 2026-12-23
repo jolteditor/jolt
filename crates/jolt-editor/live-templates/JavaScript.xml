@@ -1,0 +1,108 @@
+<templateSet group="JavaScript">
+  <template name="log" value="console.log($END$);" description="Print to the console" toReformat="true" toShortenFQNames="true">
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="logv" value="console.log('$NAME$', $VALUE$);$END$" description="Print a value with its name" toReformat="true" toShortenFQNames="true">
+    <variable name="VALUE" expression="suggestFirstVariableName(&quot;&quot;)" defaultValue="&quot;value&quot;" alwaysStopAt="true" />
+    <variable name="NAME" expression="regularExpression(VALUE, &quot;'&quot;, &quot;&quot;)" defaultValue="" alwaysStopAt="false" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="fori" value="for (let $INDEX$ = 0; $INDEX$ &lt; $LIMIT$; $INDEX$++) {&#10;    $END$&#10;}" description="Count up to a limit" toReformat="true" toShortenFQNames="true">
+    <variable name="INDEX" expression="suggestIndexName()" defaultValue="&quot;i&quot;" alwaysStopAt="true" />
+    <variable name="LIMIT" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="itar" value="for (let $INDEX$ = 0; $INDEX$ &lt; $ITERABLE$.length; $INDEX$++) {&#10;    const $ITEM$ = $ITERABLE$[$INDEX$];&#10;    $END$&#10;}" description="Go through an array by index" toReformat="true" toShortenFQNames="true">
+    <variable name="INDEX" expression="suggestIndexName()" defaultValue="&quot;i&quot;" alwaysStopAt="true" />
+    <variable name="ITERABLE" expression="iterableVariable()" defaultValue="&quot;items&quot;" alwaysStopAt="true" />
+    <variable name="ITEM" expression="collectionElementName(ITERABLE)" defaultValue="&quot;item&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="forof" value="for (const $ITEM$ of $ITERABLE$) {&#10;    $END$&#10;}" description="Go through a collection" toReformat="true" toShortenFQNames="true">
+    <variable name="ITERABLE" expression="iterableVariable()" defaultValue="&quot;items&quot;" alwaysStopAt="true" />
+    <variable name="ITEM" expression="collectionElementName(ITERABLE)" defaultValue="&quot;item&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="forin" value="for (const $KEY$ in $OBJECT$) {&#10;    $END$&#10;}" description="Go through the keys of an object" toReformat="true" toShortenFQNames="true">
+    <variable name="OBJECT" expression="suggestFirstVariableName(&quot;&quot;)" defaultValue="&quot;object&quot;" alwaysStopAt="true" />
+    <variable name="KEY" expression="" defaultValue="&quot;key&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="fn" value="function $NAME$($PARAMETERS$) {&#10;    $END$&#10;}" description="Function" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true" />
+    <variable name="PARAMETERS" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+      <option name="JAVASCRIPT_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="afn" value="($PARAMETERS$) =&gt; {&#10;    $END$&#10;}" description="Arrow function" toReformat="true" toShortenFQNames="true">
+    <variable name="PARAMETERS" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_EXPRESSION" value="true" />
+    </context>
+  </template>
+  <template name="asfn" value="async function $NAME$($PARAMETERS$) {&#10;    $END$&#10;}" description="Async function" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true" />
+    <variable name="PARAMETERS" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+      <option name="JAVASCRIPT_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="tryc" value="try {&#10;    $END$&#10;} catch ($ERROR$) {&#10;    $HANDLE$&#10;}" description="Try and catch" toReformat="true" toShortenFQNames="true">
+    <variable name="ERROR" expression="" defaultValue="&quot;error&quot;" alwaysStopAt="true" />
+    <variable name="HANDLE" expression="ERROR=&quot;console.error(error);&quot;" defaultValue="&quot;console.error(error);&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="imp" value="import { $NAMES$ } from '$MODULE$';$END$" description="Import names from a module" toReformat="true" toShortenFQNames="true">
+    <variable name="MODULE" expression="" defaultValue="" alwaysStopAt="true" />
+    <variable name="NAMES" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+      <option name="JAVASCRIPT_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="impd" value="import $NAME$ from '$MODULE$';$END$" description="Import the default of a module" toReformat="true" toShortenFQNames="true">
+    <variable name="MODULE" expression="" defaultValue="" alwaysStopAt="true" />
+    <variable name="NAME" expression="camelCase(regularExpression(MODULE, &quot;^.*/&quot;, &quot;&quot;))" defaultValue="&quot;name&quot;" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+      <option name="JAVASCRIPT_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="cls" value="class $NAME$ {&#10;    constructor($PARAMETERS$) {&#10;        $END$&#10;    }&#10;}" description="Class" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="capitalize(camelCase(fileNameWithoutExtension()))" defaultValue="&quot;Name&quot;" alwaysStopAt="true" />
+    <variable name="PARAMETERS" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+      <option name="JAVASCRIPT_DECLARATION" value="true" />
+    </context>
+  </template>
+  <template name="desc" value="describe('$NAME$', () =&gt; {&#10;    $END$&#10;});" description="Group of tests" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+  <template name="it" value="it('$NAME$', () =&gt; {&#10;    $END$&#10;});" description="Test" toReformat="true" toShortenFQNames="true">
+    <variable name="NAME" expression="" defaultValue="" alwaysStopAt="true" />
+    <context>
+      <option name="JAVASCRIPT_STATEMENT" value="true" />
+    </context>
+  </template>
+</templateSet>

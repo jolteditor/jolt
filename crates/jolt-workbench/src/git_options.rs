@@ -181,6 +181,7 @@ impl<T: GitOption> Options<T> {
                     cx.notify();
                 }
             }
+            ListPopupEvent::More(_) => {}
             ListPopupEvent::Dismissed => {
                 state(view).close_popup(cx);
                 cx.notify();
