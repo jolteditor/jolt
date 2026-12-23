@@ -492,7 +492,7 @@ impl LookupView {
         let documentation = ListItem::new("QuickJavaDoc", "Quick Documentation");
         let documentation = ListItem { shortcut: ActionShortcuts::text("QuickJavaDoc", cx), ..documentation };
         let mut entries = vec![
-            ListEntry::Item(if self.contents.by_name { sort.checked() } else { sort }),
+            ListEntry::Item(sort.toggle(self.contents.by_name)),
             ListEntry::Item(definition.unported()),
             ListEntry::Separator,
             ListEntry::Item(ListItem::new("settings", SETTINGS).icon(crate::icons::general::SETTINGS)),

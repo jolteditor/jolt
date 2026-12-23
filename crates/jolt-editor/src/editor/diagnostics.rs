@@ -21,8 +21,8 @@ use gpui::AnyElement;
 use jolt_theme::{EffectType, TextAttributes};
 use jolt_ui::ActionButton;
 use jolt_ui::text_effect::{self, Effect};
-use jolt_ui::unported::Unported;
 
+use super::inspection_popup::{HighlightLevel, InspectionWidget};
 use super::*;
 
 /// How bad a problem is (`HighlightSeverity`), the least first.
@@ -55,11 +55,14 @@ impl Severity {
         }
     }
 
-    /// `HighlightDisplayLevel`'s icon.
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Error => "expui/general/inspections/inspectionsError.svg",
-            Self::Warning | Self::WeakWarning => "expui/general/inspections/inspectionsWarning.svg",
+    /// `HighlightDisplayLevel`'s icon,
+    /// or its outline where the text isn't fully analysed (`getRendererIconBySeverity`).
+    fn icon(self, full: bool) -> &'static str {
+        match (self, full) {
+            (Self::Error, true) => "expui/general/inspections/inspectionsError.svg",
+            (Self::Error, false) => "expui/general/inspections/inspectionsErrorEmpty.svg",
+            (_, true) => "expui/general/inspections/inspectionsWarning.svg",
+            (_, false) => "expui/general/inspections/inspectionsWarningEmpty.svg",
         }
     }
 
@@ -181,6 +184,9 @@ const FONT_SIZE_DELTA: f32 = if cfg!(windows) { 0. } else { 2. };
 const PREVIOUS_INSETS: (f32, f32) = (1., 2.);
 const NEXT_INSETS: (f32, f32) = (1., 1.);
 
+/// `iw.status.off`.
+const STATUS_OFF: &str = "OFF";
+
 impl Editor {
     /// Replaces the problems the text shows.
     pub fn set_diagnostics(&mut self, mut diagnostics: Vec<Diagnostic>, cx: &mut Context<Self>) {
@@ -245,7 +251,7 @@ impl Editor {
     }
 
     /// `TrafficLightRenderer.getErrorCounts`: the severities that problems have, the worst first.
-    fn severity_counts(&self) -> Vec<(Severity, usize)> {
+    pub(super) fn severity_counts(&self) -> Vec<(Severity, usize)> {
         let count = |severity| self.diagnostics.iter().filter(|diagnostic| diagnostic.severity == severity).count();
         Severity::DESCENDING.into_iter().map(|severity| (severity, count(severity))).filter(|(_, count)| *count > 0).collect()
     }
@@ -256,9 +262,10 @@ impl Editor {
     pub(super) fn status_panel(&self, colors: StatusColors, gutter_width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let counts = self.severity_counts();
-        let icon_of = |severity: Severity| jolt_ui::icon(severity.icon()).stroke(severity.icon_color(theme));
-        let ok =
-            if self.inspected { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
+        let off = self.level == HighlightLevel::None;
+        let full = self.inspected && self.level == HighlightLevel::All;
+        let icon_of = |severity: Severity| jolt_ui::icon(severity.icon(full)).stroke(severity.icon_color(theme));
+        let ok = if full { "expui/general/inspections/inspectionsOK.svg" } else { "expui/general/inspections/inspectionsOKEmpty.svg" };
         let mirrored = self.mirrored;
         let panel = div().absolute().top_0().when(mirrored, |d| d.left_0()).when(!mirrored, |d| d.right_0());
 
@@ -269,7 +276,10 @@ impl Editor {
         let icon_size = f32::from(SMALL_STATUS_ICON);
         let height = f32::from(STATUS_ICON_SIZE);
         let labels: Vec<_> = counts.iter().map(|(severity, count)| (*severity, SharedString::from(count.to_string()))).collect();
-        let content = if labels.is_empty() {
+        let content = if off {
+            // Its status is a text alone (`withTextStatus`).
+            2. * LEFT_RIGHT_INDENT + text_width(STATUS_OFF)
+        } else if labels.is_empty() {
             height
         } else {
             let labels: f32 = labels.iter().map(|(_, text)| icon_size + ICON_TEXT_GAP + text_width(text)).sum();
@@ -281,7 +291,7 @@ impl Editor {
         let width = 2. * border + inset + content + buttons;
 
         // A diff editor's shows no toolbar (`isToolbarEnabled` off).
-        let small = self.kind == EditorKind::Diff || {
+        let small = self.kind == EditorKind::Diff || InspectionWidget::get(cx).compact || {
             let (bounds, _) = self.painted.get();
             let caret = self.projection(cx).map_or(self.caret, |projection| projection.visual(self.caret));
             let y = f32::from(self.metrics(cx).line_height_px()) * caret.line as f32 - f32::from(self.scroll.y);
@@ -291,8 +301,13 @@ impl Editor {
             bounds.size.width > px(0.) && (0. ..height + 2. * (border + inset)).contains(&y) && (left..left + width).contains(&x)
         };
         if small {
-            let icon = counts.first().map_or_else(|| jolt_ui::icon(ok), |(severity, _)| icon_of(*severity));
-            return panel.w(SMALL_STATUS_ICON).h(STATUS_ICON_SIZE).flex().items_center().child(icon).into_any_element();
+            let icon = match counts.first() {
+                _ if off => jolt_ui::icon("expui/general/inspections/inspectionsTrafficOff.svg"),
+                Some((severity, _)) => icon_of(*severity),
+                None => jolt_ui::icon(ok),
+            };
+            let label = div().id("traffic-light").w(SMALL_STATUS_ICON).h(STATUS_ICON_SIZE).flex().items_center().child(icon);
+            return panel.occlude().cursor_default().child(self.with_popup(label, px(0.), cx)).into_any_element();
         }
 
         let foreground =
@@ -307,29 +322,31 @@ impl Editor {
             .rounded(colors.radius)
             .group_hover("traffic-light", move |style| style.bg(colors.hover))
             .group_active("traffic-light", move |style| style.bg(colors.pressed));
-        let look = if labels.is_empty() {
+        let text_look = |text: SharedString| {
+            div()
+                .w(px(text_width(&text)))
+                .flex_none()
+                .whitespace_nowrap()
+                .mt(metrics.top_for_baseline(baseline))
+                .font_family(theme.ui_font_family.clone())
+                .text_size(font_size)
+                .line_height(metrics.line_height())
+                .text_color(foreground)
+                .child(text)
+        };
+        let look = if off {
+            look.pl(px(LEFT_RIGHT_INDENT)).child(text_look(STATUS_OFF.into()))
+        } else if labels.is_empty() {
             look.items_center().justify_center().child(jolt_ui::icon(ok))
         } else {
             look.pl(px(LEFT_RIGHT_INDENT)).gap(px(INTER_GROUP_OFFSET)).children(labels.into_iter().map(|(severity, text)| {
-                let width = text_width(&text);
                 div()
                     .flex()
                     .flex_none()
                     .h_full()
                     .gap(px(ICON_TEXT_GAP))
                     .child(div().h_full().flex().items_center().child(icon_of(severity)))
-                    .child(
-                        div()
-                            .w(px(width))
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .mt(metrics.top_for_baseline(baseline))
-                            .font_family(theme.ui_font_family.clone())
-                            .text_size(font_size)
-                            .line_height(metrics.line_height())
-                            .text_color(foreground)
-                            .child(text),
-                    )
+                    .child(text_look(text))
             }))
         };
         let button = |id: &'static str, icon: &'static str, forward: bool, insets: (f32, f32), cx: &mut Context<Self>| {
@@ -359,16 +376,13 @@ impl Editor {
                 div().absolute().inset(STATUS_TOOLBAR_BORDER).rounded(colors.radius).bg(colors.background),
             )
             .child(
-                div()
-                    .id("traffic-light")
+                self.with_popup(div().id("traffic-light"), if navigation { px(0.) } else { STATUS_BUTTON_INSETS }, cx)
                     .group("traffic-light")
                     .flex_none()
                     .h_full()
                     .p(STATUS_BUTTON_INSETS)
                     .when(navigation, |d| d.pr_0())
-                    .child(look)
-                    // Its popup and its click, which shows the Problems view.
-                    .unported(),
+                    .child(look),
             )
             .when(navigation, |panel| {
                 panel.child(
@@ -383,12 +397,38 @@ impl Editor {
             .into_any_element()
     }
 
+    /// The widget's hover and click on `label`, whose right inset is `right`: its popup.
+    fn with_popup(&self, label: gpui::Stateful<gpui::Div>, right: Pixels, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let anchor = self.inspection.anchor.clone();
+        let (this, shown) = (cx.weak_entity(), self.shows_inspection_popup());
+        let watch = gpui::canvas(
+            move |bounds, _, _| anchor.set(Bounds::new(bounds.origin, bounds.size - gpui::size(right, px(0.)))),
+            move |_, _, window, _| {
+                if shown {
+                    // `cancelOnClickOutside`.
+                    window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Capture {
+                            this.update(cx, |this, cx| this.hide_inspection_popup(cx)).ok();
+                        }
+                    });
+                }
+            },
+        );
+        label
+            .relative()
+            .child(watch.absolute().top_0().left_0().size_full())
+            .on_hover(cx.listener(|this, inside: &bool, window, cx| this.on_inspection_hover(*inside, window, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.hide_inspection_popup(cx)))
+    }
+
     /// `GotoNextErrorHandler`: to the next or previous problem, the errors before anything milder
     /// (`isNextErrorActionGoesToErrorsFirst`), and round the text's end.
     pub(super) fn goto_diagnostic(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
         let len = self.document.len_chars();
-        let found = Severity::DESCENDING.into_iter().find_map(|least| {
+        let all = [Severity::WeakWarning];
+        let severities: &[Severity] = if InspectionWidget::get(cx).errors_first { &Severity::DESCENDING } else { &all };
+        let found = severities.iter().find_map(|&least| {
             let positions = self.diagnostics.iter().filter(|diagnostic| diagnostic.severity >= least).map(|diagnostic| {
                 let start = diagnostic.range.start.min(len);
                 (start, diagnostic.range.end.min(len))

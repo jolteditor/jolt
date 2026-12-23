@@ -1768,7 +1768,7 @@ impl GitLogView {
         let toggle = |id: &str, text: &str, on: bool| {
             let mut item = ListItem::new(id.to_owned(), text.to_owned());
             item.shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
-            if on { item.checked() } else { item }
+            item.toggle(on)
         };
         vec![
             // ActionsBundle `group.ChangesView.GroupBy.text`.

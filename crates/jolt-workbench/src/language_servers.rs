@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task, Window};
 use jolt_editor::{
     ActionProvider, ActionRequest, CompletionDetails, CompletionItem, CompletionList, CompletionProvider, ContextAction,
-    DocumentationProvider, HoverDocumentation, Severity,
+    DocumentationProvider, HighlightLevel, HoverDocumentation, Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
 use jolt_lsp::{Action, Client, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
@@ -46,6 +46,8 @@ const MESSAGES: &str = "LSP window/showMessage";
 /// The notifications about servers that aren't there, which have no counterpart in IntelliJ's LSP
 /// support: there, each language's plugin asks in its own way.
 const INSTALLATION: &str = "Language server installation";
+/// The project property with the files' levels.
+const HIGHLIGHT_LEVELS_KEY: &str = "highlighting.levels";
 
 /// A plugin's server.
 #[derive(Clone, Copy)]
@@ -93,6 +95,8 @@ pub(crate) struct LanguageServers {
     last_run: usize,
     /// The editors that have shown the servers' diagnostics.
     shown: HashSet<gpui::EntityId>,
+    /// The files' levels that aren't the default, by their paths from the project's folder.
+    levels: serde_json::Map<String, serde_json::Value>,
     events: async_channel::Sender<(usize, Event)>,
 }
 
@@ -125,6 +129,7 @@ impl LanguageServers {
         .detach();
         cx.observe(&editors, |this, _, cx| this.sync(cx)).detach();
         cx.on_release(|this, _| this.running.iter().for_each(|running| running.client.stop())).detach();
+        let levels = jolt_settings::ProjectProperties::get(&root, HIGHLIGHT_LEVELS_KEY);
         Self {
             root,
             window,
@@ -137,6 +142,7 @@ impl LanguageServers {
             crashes: HashMap::new(),
             last_run: 0,
             shown: HashSet::new(),
+            levels: levels.and_then(|levels| levels.as_object().cloned()).unwrap_or_default(),
             events,
         }
     }
@@ -208,8 +214,14 @@ impl LanguageServers {
                 path: file.clone(),
                 root: self.root.clone(),
             });
+            let (this, leveled) = (cx.weak_entity(), file.clone());
+            let level_handler: jolt_editor::LevelHandler =
+                Rc::new(move |level, cx| drop(this.update(cx, |this, cx| this.set_highlight_level(&leveled, level, cx))));
+            let level = self.highlight_level(&file);
             let completion = Rc::new(Suggestions { servers: cx.weak_entity(), path: file });
-            editor.update(cx, |editor, _| {
+            editor.update(cx, |editor, cx| {
+                editor.set_highlight_level(level, cx);
+                editor.set_level_handler(Some(level_handler));
                 editor.set_completion_provider(Some(completion));
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));
@@ -229,10 +241,35 @@ impl LanguageServers {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| &running.client)
     }
 
+    fn level_key(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
+    }
+
+    /// Which problems a file shows (`HighlightingSettingsPerFile`).
+    fn highlight_level(&self, path: &Path) -> HighlightLevel {
+        self.levels.get(&self.level_key(path)).and_then(|level| HighlightLevel::of_id(level.as_str()?)).unwrap_or_default()
+    }
+
+    fn set_highlight_level(&mut self, path: &Path, level: HighlightLevel, cx: &mut Context<Self>) {
+        let key = self.level_key(path);
+        if level == HighlightLevel::default() {
+            self.levels.remove(&key);
+        } else {
+            self.levels.insert(key, level.id().into());
+        }
+        jolt_settings::ProjectProperties::set(&self.root, HIGHLIGHT_LEVELS_KEY, self.levels.clone().into());
+        for editor in self.editors.read(cx).editors_of(path) {
+            editor.update(cx, |editor, cx| editor.set_highlight_level(level, cx));
+        }
+        self.show_diagnostics(path, cx);
+    }
+
     /// Shows what all the servers found in a file in its editors (`collectHighlightInfos`).
     fn show_diagnostics(&self, path: &Path, cx: &mut Context<Self>) {
         let found = self.running.iter().filter(|running| running.open.contains(path)).flat_map(|running| running.client.diagnostics(path));
-        let diagnostics: Vec<_> = found.map(crate::diagnostics::editor_diagnostic).collect();
+        let level = self.highlight_level(path);
+        let diagnostics: Vec<_> =
+            found.map(crate::diagnostics::editor_diagnostic).filter(|diagnostic| level.shows(diagnostic.severity)).collect();
         for editor in self.editors.read(cx).editors_of(path) {
             editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
         }

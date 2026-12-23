@@ -552,7 +552,7 @@ impl SearchBar {
         entries.push(ListEntry::Item(action(SELECT_ALL_MATCHES, cx).enabled(has_matches)));
         entries.push(ListEntry::Separator);
         let scroll = action(SCROLL_TO_RESULTS, cx);
-        entries.push(ListEntry::Item(if scroll_to_results(cx) { scroll.checked() } else { scroll }));
+        entries.push(ListEntry::Item(scroll.toggle(scroll_to_results(cx))));
         let button = self.more_button.get();
         let position = gpui::point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| this.more_action(&id, cx);
@@ -601,9 +601,7 @@ impl SearchBar {
         let mut in_selection = ListItem::new(IN_SELECTION, find_message("find.selection.only", cx));
         // `ToggleFindInSelectionAction.getShortcut`.
         in_selection.shortcut = ActionShortcuts::text(if self.replace_mode { "Replace" } else { IN_SELECTION }, cx).map(Into::into);
-        if self.in_selection(cx) {
-            in_selection = in_selection.checked();
-        }
+        let in_selection = in_selection.toggle(self.in_selection(cx));
         let mut entries = vec![ListEntry::Item(in_selection), ListEntry::Header(caption)];
         entries.extend(self.options.context.entries(cx));
         // `AbstractPopup.defaultPointUnderneathOf`, for an `ActionButton`.

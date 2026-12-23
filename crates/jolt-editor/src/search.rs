@@ -59,7 +59,7 @@ impl SearchContext {
     pub fn entries(self, cx: &gpui::App) -> Vec<ListEntry> {
         let entry = |context: Self| {
             let item = ListItem::new(format!("{context:?}"), context.name(cx));
-            ListEntry::Item(if context == self { item.checked() } else { item })
+            ListEntry::Item(item.toggle(context == self))
         };
         Self::ALL.into_iter().map(entry).collect()
     }

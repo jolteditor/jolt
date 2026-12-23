@@ -126,6 +126,18 @@ pub fn init(cx: &mut App) {
         shown: jolt_settings::AppProperties::get(SHOW_FIXES_KEY).and_then(|value| value.as_bool()).unwrap_or(true),
         save: |shown| jolt_settings::AppProperties::set(SHOW_FIXES_KEY, shown.into()),
     });
+    // `EditorSettingsExternalizable.SHOW_INSPECTION_WIDGET` and `DaemonCodeAnalyzerSettings`.
+    const COMPACT_KEY: &str = "inspection.widget.compact";
+    const ERRORS_FIRST_KEY: &str = "next.error.action.goes.to.errors.first";
+    let flag = |key, default| jolt_settings::AppProperties::get(key).and_then(|value| value.as_bool()).unwrap_or(default);
+    cx.set_global(jolt_editor::InspectionWidget {
+        compact: flag(COMPACT_KEY, false),
+        errors_first: flag(ERRORS_FIRST_KEY, true),
+        save: |setting| {
+            jolt_settings::AppProperties::set(COMPACT_KEY, setting.compact.into());
+            jolt_settings::AppProperties::set(ERRORS_FIRST_KEY, setting.errors_first.into());
+        },
+    });
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);

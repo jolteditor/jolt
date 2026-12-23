@@ -36,6 +36,7 @@ pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
+pub(crate) mod inspection_popup;
 mod line_ends;
 pub(crate) mod navigation;
 mod projection;
@@ -284,6 +285,10 @@ pub struct Editor {
     /// The key pressed now has hidden a hint.
     hint_hidden: bool,
     hover: hover_popup::HoverPopups,
+    inspection: inspection_popup::InspectionPopup,
+    /// Which problems the text shows, and who keeps that.
+    level: inspection_popup::HighlightLevel,
+    level_handler: Option<inspection_popup::LevelHandler>,
     completion: completion::Completion,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
@@ -956,6 +961,9 @@ impl Editor {
             hint: None,
             hint_hidden: false,
             hover: Default::default(),
+            inspection: Default::default(),
+            level: Default::default(),
+            level_handler: None,
             completion: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
@@ -3156,6 +3164,7 @@ impl Render for Editor {
             }
         }
         self.reveal_caret_column(window, cx);
+        self.update_inspection_popup(window, cx);
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);

@@ -1188,7 +1188,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Errors in the editor
 
-`editor/diagnostics.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
+`editor/diagnostics.rs`, `editor/inspection_popup.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
 `jolt-workbench`, `text_effect.rs`, `highlight_hover_popup.rs` and `documentation_pane.rs` in `jolt-ui`.
 
 - **Works:**
@@ -1196,6 +1196,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     unused code in gray, deprecated code struck through; an error at a line's end shows after it.
   - Marks in the error stripe, for the severities that the scheme gives a stripe color.
   - The widget's counts and its Previous and Next buttons; its icon alone while the caret is under it.
+  - The widget's popup when hovering it: the counts, which problems the file shows (None, Syntax, All
+    Problems, kept per file), and its menu: what F2 goes through, Compact View.
   - Next Highlighted Error (F2) and Previous Highlighted Error (⇧F2): errors first, round the end.
   - Problems follow edits at once, until the server answers; all of a file's editors show them.
   - The message in a popup: when hovering a problem, going to one, and by Error Description (⌃F1).
@@ -1204,7 +1206,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The server's documentation under the message, or on its own when hovering code without a problem:
     the definition, Markdown (headings, lists, quotes, tables, code, links) with colored code, scrolled
     with the wheel when it is long.
-- **Differs, on purpose:** a long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
+- **Differs, on purpose:** Syntax shows a server's errors only, where IntelliJ's LSP support shows
+  everything. A long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
   Documentation's code has tree-sitter's colors, so a long signature can be a few pixels wider.
   rust-analyzer's documentation has the symbol's path on a small gray line above its signature, where
   IntelliJ would show both in boxes.
@@ -1222,7 +1225,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Documentation's ⋮ menu (tool window, font size, showing on hover), its keys (arrows, Page Up and
     Down), Ctrl+wheel for the font size, links to other symbols, images; Quick Documentation (F1).
   - The setting "Show quick documentation on hover".
-  - The widget's popup (counts, highlighting level, Compact View) and its click (Problems view).
+  - The widget's click (Problems view), Configure Inspections in its menu; its popup has no
+    progress bars.
   - The stripe's tooltips, preview, clicks on a mark and context menu.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).
@@ -1231,9 +1235,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   errors, scrolling to a far one. The wave was also compared on the screen, as the inspection port's
   `vcapture` repeats its last row. With rust-analyzer: errors appear, move and go. The popup's place,
   size and pixels, dark and light; most ways it closes or stays; over the line near the screen's
-  bottom. Documentation: the same Markdown in both, dark and light, alone and under a message, long,
+  bottom. The widget's popup, its menu and levels, dark and light, and "OFF". Documentation: the same Markdown in both, dark and light, alone and under a message, long,
   scrolled, on the screen; then rust-analyzer's own.
-- **Not checked:** other color schemes (High contrast's bold lines, dotted lines), 1x screens, the
+- **Not checked:** the widget popup's shadow on the screen, and its submenu at the screen's edge; other
+  color schemes (High contrast's bold lines, dotted lines), 1x screens, the
   small icon's place against the reference, split editors; following a popup's link, closing it as
   another window takes the focus, its place at the screen's right edge.
 

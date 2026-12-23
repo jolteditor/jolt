@@ -293,7 +293,7 @@ impl PopupSettings {
 fn settings_entries(settings: PopupSettings) -> Vec<ListEntry> {
     let toggle = |id: &str, text: &str, on: bool| {
         let item = ListItem::new(id.to_owned(), text.to_owned());
-        ListEntry::Item(if on { item.checked() } else { item })
+        ListEntry::Item(item.toggle(on))
     };
     vec![
         toggle("git.branches.popup.filter.by.action", "Show Actions in Search Results", settings.filter_actions),
@@ -1611,6 +1611,7 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
+                toggle: matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked),
                 unported: item.unported,
                 submenu: item.id.as_ref() == TRACKED_BRANCH,
                 id: item.id,

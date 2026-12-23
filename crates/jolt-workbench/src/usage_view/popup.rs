@@ -818,7 +818,7 @@ impl ShowUsages {
     fn show_options(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let title = ActionTexts::text(SHORT_FILE_PATH, None, cx).unwrap_or_else(|| "Short File Path".into());
         let item = ListItem::new(SHORT_FILE_PATH, title);
-        let item = if self.settings.show_short_file_path { item.checked() } else { item };
+        let item = item.toggle(self.settings.show_short_file_path);
         let entries = vec![ListEntry::Header(message("show.options.action.group.text", &[], cx).into()), ListEntry::Item(item)];
         let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| this.toggle(&id, cx);
         ContextMenu::show_list(self, |this| &mut this.popup, None, entries, position, chosen, window, cx);

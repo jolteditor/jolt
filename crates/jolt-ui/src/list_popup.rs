@@ -105,6 +105,8 @@ pub struct ListItem {
     pub tooltip: Option<SharedString>,
     /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
     pub submenu: bool,
+    /// A toggle, on or off: the rows keep room for its check mark (`ActionStepBuilder.calcMaxIconSize`).
+    pub toggle: bool,
     /// Shown but not working yet (`crate::unported`): the row carries the unported mark.
     pub unported: bool,
     /// Whether the item shows while the popup's speed search holds a pattern, or only then.
@@ -135,6 +137,7 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
         .map(|entry| match entry {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
+                toggle: matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked),
                 unported: item.unported,
                 submenu: item.submenu.is_some(),
                 icon: match item.icon {
@@ -207,6 +210,7 @@ impl ListItem {
             indent: 0,
             tooltip: None,
             submenu: false,
+            toggle: false,
             search: SearchShow::Always,
         }
     }
@@ -240,6 +244,12 @@ impl ListItem {
     /// selected variant on the selected row.
     pub fn checked(self) -> Self {
         self.icon(CHECKMARK)
+    }
+
+    /// A toggle that is on or off.
+    pub fn toggle(self, on: bool) -> Self {
+        let item = Self { toggle: true, ..self };
+        if on { item.checked() } else { item }
     }
 
     pub fn column(mut self, column: impl Into<SharedString>) -> Self {
@@ -1158,8 +1168,10 @@ impl ListPopup {
             return if item.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
         }
         // An item with an icon only while selected keeps its room too (an `EmptyIcon`).
-        let any =
-            self.entries.iter().any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some() || item.selected_icon.is_some()));
+        let any = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ListEntry::Item(item) if item.icon.is_some() || item.selected_icon.is_some() || item.toggle));
         let slot = self.style.sized_icons.map_or(ICON_SIZE, |(slot, _)| slot);
         if let Some(renderer) = self.style.colored_renderer {
             let icon = if any || !renderer.icon_when_any { slot } else { 0. };
@@ -1647,14 +1659,19 @@ impl Render for ListPopup {
                             };
                             text(shortcut, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut_width, color)
                         }))
-                        // `myNextStepLabel`: the arrow at the content's end, which a row with a
-                        // next step puts twice the selection inset less the buttons separator's
-                        // width from its right (`customizeComponent`'s `expectedRightInset`).
+                        // `myNextStepLabel`: the arrow at the content's end. The row's right border is
+                        // the selection inset where the renderer has a shortcut label, whose own
+                        // border takes the rest, and else twice that less the buttons separator's
+                        // width (`customizeComponent`'s `expectedRightInset`).
                         .when(item.submenu, |row| {
+                            let border = match self.style.colored_renderer {
+                                Some(_) => 2. * SELECTION_INSET - BUTTON_SEPARATOR_WIDTH,
+                                None => SELECTION_INSET,
+                            };
                             row.child(
                                 div()
                                     .absolute()
-                                    .left(px(width - (2. * SELECTION_INSET - BUTTON_SEPARATOR_WIDTH) - ICON_SIZE))
+                                    .left(px(width - border - ICON_SIZE))
                                     .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
                                     .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
                             )
@@ -2028,6 +2045,21 @@ pub const STEP_X_PADDING: f32 = 2.;
 type ClosedHandler = Box<dyn FnOnce(&mut App)>;
 type ChainHandler = std::rc::Rc<dyn Fn(&PopupChain, usize, &ListPopupEvent, &mut App)>;
 
+/// `WizardPopup.show`: a step that would leave the screen moves onto it, and goes to its parent's left
+/// where it would then cover the parent.
+fn step_origin(mut step: gpui::Bounds<Pixels>, parent: gpui::Bounds<Pixels>, screen: gpui::Bounds<Pixels>) -> Point<Pixels> {
+    let padding = px(STEP_X_PADDING);
+    crate::help_tooltip::move_to_fit(&mut step, screen);
+    let inner = gpui::Bounds::new(
+        gpui::point(parent.origin.x + padding, parent.origin.y),
+        gpui::size(parent.size.width - 2. * padding, parent.size.height),
+    );
+    if inner.intersects(&step) {
+        step.origin.x = (parent.origin.x - step.size.width - padding).max(screen.origin.x);
+    }
+    step.origin
+}
+
 struct ChainState {
     /// Each step's popup and its window, the root first (`WizardPopup` and its children).
     steps: Vec<(gpui::Entity<ListPopup>, Option<gpui::WindowHandle<ListPopup>>)>,
@@ -2073,10 +2105,13 @@ impl PopupChain {
         self.close_steps(level + 1, cx);
         let Some((parent, Some(handle))) = self.0.borrow().steps.get(level).cloned() else { return };
         let Some(row_top) = parent.read(cx).selected_step_y(cx) else { return };
-        let Ok((bounds, size)) = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx))) else {
-            return;
-        };
-        let origin = gpui::point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + px(row_top));
+        let measured = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx)));
+        let Ok((bounds, size)) = measured else { return };
+        // The screen that the parent's center is on; a new window doesn't know its own.
+        let displays = cx.displays();
+        let screen = displays.iter().find(|display| display.bounds().contains(&bounds.center())).map(|display| display.visible_bounds());
+        let at = gpui::point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + px(row_top));
+        let origin = screen.map_or(at, |screen| step_origin(gpui::Bounds::new(at, size.map(px)), bounds, screen));
         popup.update(cx, |popup, _| popup.style.nested = true);
         self.open_window(popup, origin, size, cx);
     }
@@ -2225,5 +2260,20 @@ impl PopupChain {
     /// The popup of the step at `level`.
     pub fn step(&self, level: usize) -> Option<gpui::Entity<ListPopup>> {
         self.0.borrow().steps.get(level).map(|(popup, _)| popup.clone())
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_stays_on_the_screen_beside_its_parent() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
+        let screen = rect(0., 0., 1000., 800.);
+        let parent = rect(100., 100., 200., 300.);
+        assert_eq!(step_origin(rect(298., 150., 100., 60.), parent, screen), gpui::point(px(298.), px(150.)));
+        let parent = rect(700., 100., 250., 300.);
+        assert_eq!(step_origin(rect(948., 150., 100., 60.), parent, screen), gpui::point(px(598.), px(150.)));
     }
 }

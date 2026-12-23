@@ -27,6 +27,7 @@ pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, 
 pub use editor::context_actions::{ActionProvider, ActionRequest, ContextAction, ShowQuickFixes};
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
+pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
 pub use range_marker::{DocumentChange, apply_change};

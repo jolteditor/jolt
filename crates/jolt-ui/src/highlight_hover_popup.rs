@@ -385,10 +385,7 @@ impl HighlightHoverPopup {
     /// `SettingsActionGroup`'s popup, under its button. The focus stays
     /// where it is, and the keys come through [`ShownPopup::key`].
     fn show_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let toggle = |id: &'static str, text, on, enabled| {
-            let item = ListItem::new(id, text).enabled(enabled);
-            if on { item.checked() } else { item }
-        };
+        let toggle = |id: &'static str, text, on, enabled| ListItem::new(id, text).enabled(enabled).toggle(on);
         // Servers have no inspection descriptions.
         let description = toggle(SHOW_ERROR_DESCRIPTION, SHOW_DESCRIPTION, false, false);
         let entries = vec![
@@ -540,7 +537,7 @@ impl MouseMovementTracker {
 }
 
 /// `ScreenUtil.isMovementTowards`.
-fn is_movement_towards(previous: Option<Point<f32>>, location: Point<f32>, target: Bounds<f32>) -> bool {
+pub fn is_movement_towards(previous: Option<Point<f32>>, location: Point<f32>, target: Bounds<f32>) -> bool {
     let Some(previous) = previous.filter(|previous| *previous != location) else { return true };
     let (left, top) = (target.origin.x, target.origin.y);
     let (right, bottom) = (left + target.size.width, top + target.size.height);

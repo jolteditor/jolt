@@ -763,7 +763,7 @@ impl UsageView {
         let item = |id: &str, text: SharedString, on: bool| {
             let mut item = ListItem::new(id.to_owned(), text);
             item.shortcut = ActionShortcuts::text(id, cx);
-            if on { item.checked() } else { item }
+            item.toggle(on)
         };
         let mut flatten = item("UsageGrouping.FlattenModules", text("action.flatten.modules"), settings.flatten_modules);
         flatten.set_enabled(settings.module);
