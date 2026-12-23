@@ -485,8 +485,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// Where the caret goes after the last variable, with a template active.
+    pub(super) fn end_of_template(&self) -> Option<usize> {
+        self.templates.last().map(|template| template.place_of(None).start)
+    }
+
     /// `focusCurrentExpression`: selects what the variable says, with the list of what else there is to choose.
-    fn focus_variable(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn focus_variable(&mut self, cx: &mut Context<Self>) {
         let Some(template) = self.templates.last_mut() else { return };
         template.run = None;
         let (place, choices) = (template.current_place(), template.variables[template.current].clone());
@@ -505,9 +510,7 @@ impl Editor {
         let Some(template) = self.templates.last_mut() else { return };
         template.current += 1;
         if template.current == template.variables.len() {
-            let end = template.place_of(None);
-            self.templates.pop();
-            self.select_place(end, cx);
+            self.leave_template(cx);
         } else {
             self.focus_variable(cx);
         }
@@ -517,6 +520,13 @@ impl Editor {
     fn is_in_variable(&self) -> bool {
         let place = self.templates.last().map(Template::current_place);
         self.secondary.is_empty() && place.is_some_and(|place| (place.start..=place.end).contains(&self.caret_offset()))
+    }
+
+    /// `TemplateState.gotoEnd`.
+    pub(super) fn leave_template(&mut self, cx: &mut Context<Self>) {
+        if let Some(template) = self.templates.pop() {
+            self.select_place(template.place_of(None), cx);
+        }
     }
 
     /// The keys of a template (`NextTemplateVariable`, `PreviousTemplateVariable` and Escape); whether

@@ -88,6 +88,7 @@ impl Editor {
                         "MoveStatementDown",
                         "MoveElementLeft",
                         "MoveElementRight",
+                        "EditorCompleteStatement",
                     ];
                     match MORE.get(key as usize - 0xe000) {
                         Some(id) => id,

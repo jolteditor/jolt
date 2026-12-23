@@ -165,6 +165,7 @@ pub const ACTIONS: &[&str] = &[
     "MoveStatementDown",
     "MoveElementLeft",
     "MoveElementRight",
+    "EditorCompleteStatement",
     "EditorMatchBrace",
     "EditorCodeBlockStart",
     "EditorCodeBlockEnd",
@@ -3154,6 +3155,7 @@ impl Editor {
                 | "EditorToggleColumnMode"
                 | "EditorDeleteLine"
                 | "EditorStartNewLine"
+                | "EditorCompleteStatement"
         ) || base == "EditorDuplicate" && self.selection().is_none();
         if self.one_line && leaves_line {
             cx.propagate();
@@ -3264,6 +3266,9 @@ impl Editor {
         }
         if base == "EditorIndentSelection" {
             return;
+        }
+        if base == "EditorCompleteStatement" {
+            return self.complete_statement(window, cx);
         }
         if matches!(base, "MoveStatementUp" | "MoveStatementDown" | "MoveElementLeft" | "MoveElementRight") {
             if self.embedded.is_none() {

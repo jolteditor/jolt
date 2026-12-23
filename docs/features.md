@@ -616,6 +616,33 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Rust: no rule for a block's last expression: moving a statement below it leaves code that doesn't compile.
 - **Missing:** HTML and XML tags, YAML, CSS and the other languages (lines move).
 
+#### Completing statements
+
+- **Works:** Complete Current Statement (⌘⇧⏎) writes what is missing and puts the caret where the next thing goes, without a
+  server. In Rust, Go, Java, JavaScript, TypeScript, C, C++, C#, PHP, JSON and Python:
+  - Closes strings and brackets, ends the statement, and adds commas after list entries, fields, `match` arms and arguments
+    on lines of their own.
+  - Conditions, loops, functions, types, `else`, `case`, lambdas and closures get their parentheses and block. A statement
+    after a condition without braces is put in them (Java, C and the like).
+  - The caret goes into empty parentheses first, or to the missing part of a `for`.
+  - Nothing missing: a new line; after a `return` out of its block. In a comment the next line is one too.
+  - JavaScript and TypeScript: semicolons only where the file has them. Rust: none after a block's value.
+  - Python: colons, `self`, docstrings.
+  - With the suggestions open it chooses the selected one first; its arguments stay to be filled in.
+  - Several carets; one undo. Elsewhere it starts a new line.
+- **Checked:** with IntelliJ's own test files: 159 of 173 in Java, 82 of 87 in Python and all 5 in JSON give the same text but
+  for formatting. In the app against the reference: 56 of 74 cases in Java are the same; the others are below. Every line of 100 source
+  files completed whole and with its end cut off: Go comes back the same each time, Java but for 6 of 1,128, Rust but for 251 of 2,380
+  (mostly a `;` after a method call that goes on in the next line, or a block's value). The other languages by examples only.
+- **Differs:**
+  - Works on words and signs instead of the syntax tree, so code that IntelliJ takes apart stays whole: `return a` in a
+    `void` method, `a[1`, `if (a && (b || c`, a method without `)` before another one.
+  - No formatter: only what is added is indented.
+  - `finally`, `else` and `synchronized (a` get their block, which IntelliJ leaves out.
+  - `return switch` and `a ? b :` get a `;` too.
+  - The number of arguments a method takes isn't known, so missing `)` go to the end.
+- **Missing:** the next `@param` in a doc comment, Python's reST docstrings, Ruby, shell, CSS and the other languages.
+
 #### Indentation and saving
 
 - **Works:**
@@ -1538,7 +1565,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename, extract and inline by language servers; what else they offer is in ⌥⏎ |
 | [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
-| [Structural editing](#moving-statements-and-elements) | Actions that know the code: Move Statement, Move Element | Partial | By tree-sitter; Complete Current Statement and Surround With are missing |
+| Structural editing | Actions that know the code: [Move Statement, Move Element](#moving-statements-and-elements), [Complete Current Statement](#completing-statements) | Partial | By tree-sitter; Surround With and Unwrap are missing |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
 

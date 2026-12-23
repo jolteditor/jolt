@@ -821,6 +821,11 @@ impl Editor {
             self.choose_with(true, None, false, window, cx);
         } else if matches("EditorChooseLookupItem") {
             self.choose_with(false, None, false, window, cx);
+        } else if matches("EditorChooseLookupItemCompleteStatement") {
+            if self.completion.session.as_ref().is_none_or(|session| session.arranged.current().is_none()) {
+                return false;
+            }
+            self.choose_and_complete_statement(window, cx);
         } else if matches("EditorChooseLookupItemDot") {
             FeatureUsage::used(feature_usage::COMPLETION_CONTROL_DOT, cx);
             self.choose_with(false, Some("."), false, window, cx);

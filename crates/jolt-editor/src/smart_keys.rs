@@ -685,7 +685,7 @@ impl<'a> Code<'a> {
                 let open = self.bracket_at(previous).and_then(|index| opening_index(&self.brackets, index))?;
                 Some(self.statement_indent(self.brackets[open].0))
             }
-            ':' if colon_blocks => Some(self.deeper(&self.line_indent(previous))),
+            ':' if colon_blocks => Some(self.deeper(&self.statement_indent(previous))),
             _ if colon_blocks => {
                 let line = self.document.text(self.line_start(previous), previous + 1);
                 let word = line.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();

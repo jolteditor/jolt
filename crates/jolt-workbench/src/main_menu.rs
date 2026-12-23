@@ -139,6 +139,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "MoveLineDown"
         | "MoveStatementUp"
         | "MoveStatementDown"
+        | "EditorCompleteStatement"
         | "EditorJoinLines"
         | "EditorMatchBrace"
         | "EditorCodeBlockStart"

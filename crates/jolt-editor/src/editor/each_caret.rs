@@ -6,11 +6,14 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/CloneCaretActionHandler.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/DeleteLineAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveUpDown/BaseMoveHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/smartEnter/SmartEnterAction.java
 
 //! Actions that run for one caret after the other (`EditorActionHandler.ForEachCaret`).
 
 use super::*;
 use crate::line_actions::{self, Replacement};
+use crate::settings::SmartKeysSettings;
+use crate::statement_completion;
 use crate::statement_moving::{self, PARSE_BUDGET};
 
 /// The caret moves that every caret makes, with and without selecting.
@@ -313,6 +316,67 @@ impl Editor {
             self.put_carets(carets, primary);
             self.move_caret(self.caret, cx);
         }
+    }
+
+    /// Complete Current Statement (`SmartEnterAction`), at each caret.
+    pub(super) fn complete_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer {
+            return;
+        }
+        self.close_completion(cx);
+        self.leave_template(cx);
+        self.complete_statements(false, window, cx);
+    }
+
+    /// Chooses the selected suggestion and completes its statement (`processAfterCompletion`).
+    pub(super) fn choose_and_complete_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (steps, before, caret) = (self.undo.len(), (*self.document).clone(), (self.caret, self.anchor));
+        self.choose_completion(false, window, cx);
+        // What is still to be said stays so where only something after it is missing.
+        let template = self.end_of_template().map(|end| (end, std::mem::take(&mut self.templates)));
+        if let Some((end, _)) = &template {
+            self.anchor = None;
+            self.caret = self.position_of(*end);
+        }
+        let between = (*self.document).clone();
+        self.complete_statements(true, window, cx);
+        if let Some((end, templates)) = template
+            && between.rope().slice(..end) == self.document.rope().slice(..end.min(self.document.len_chars()))
+        {
+            self.templates = templates;
+            self.focus_variable(cx);
+        }
+        if self.secondary.is_empty() && self.undo.len() > steps + 1 {
+            let (range, _) = statement_completion::difference(&before, &self.document);
+            let changed = (range.start, before.len_chars() - range.end);
+            self.join_steps(steps, &before, changed, caret, (self.caret, self.anchor));
+        }
+    }
+
+    fn complete_statements(&mut self, is_chosen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.document.parse(Some(PARSE_BUDGET));
+        if self.embedded.is_some() || !statement_completion::is_supported(&self.document) {
+            if is_chosen {
+                return;
+            }
+            return self.perform_action(&PerformAction { id: "EditorStartNewLine".into() }, window, cx);
+        }
+        self.block_to_carets();
+        let settings = SmartKeysSettings::get(cx);
+        self.change_each_caret(
+            false,
+            |doc, caret, _| {
+                doc.parse(Some(PARSE_BUDGET));
+                let done = statement_completion::complete(doc, doc.char_index(caret.line, caret.column), is_chosen, settings)?;
+                let mut after = doc.clone();
+                after.replace(done.range.start, done.range.end, &done.text);
+                let (line, column) = after.position_of(done.caret);
+                let caret = Position { line, column };
+                Some(Replacement { start: done.range.start, end: done.range.end, text: done.text, caret, anchor: None })
+            },
+            |_, _, at| at,
+            cx,
+        );
     }
 
     /// Move Statement and Move Element, at each caret.
