@@ -193,18 +193,32 @@ impl Editor {
         if self.undo.len() <= renaming.steps {
             return;
         }
-        self.undo.truncate(renaming.steps);
         let (Some(first), Some(last)) = (renaming.places.first(), renaming.places.last()) else { return };
-        let (len_before, len) = (renaming.before.len_chars(), self.document.len_chars());
+        let changed = (first.start, self.document.len_chars() - last.end);
+        self.join_steps(renaming.steps, &renaming.before, changed, (renaming.caret_before, None), (self.caret, None));
+    }
+
+    /// Makes what was done since there were `steps` to undo, when the text was `before`, one step. It changed the text from
+    /// `changed.0` on, but for the last `changed.1` characters.
+    pub(super) fn join_steps(
+        &mut self,
+        steps: usize,
+        before: &Document,
+        changed: (usize, usize),
+        caret_before: (Position, Option<Position>),
+        after: (Position, Option<Position>),
+    ) {
+        let (start, rest) = changed;
+        self.undo.truncate(steps);
         self.undo.push(Edit {
             extra_before: Vec::new(),
             extra_after: Vec::new(),
-            start: first.start,
-            removed: renaming.before.text(first.start, len_before - (len - last.end)),
-            inserted: self.document.text(first.start, last.end),
-            caret_before: renaming.caret_before,
-            anchor_before: None,
-            after: Some((self.caret, None)),
+            start,
+            removed: before.text(start, before.len_chars() - rest),
+            inserted: self.document.text(start, self.document.len_chars() - rest),
+            caret_before: caret_before.0,
+            anchor_before: caret_before.1,
+            after: Some(after),
             typing: false,
             command: None,
             transparent: false,

@@ -140,7 +140,7 @@ impl Editor {
         {
             let before = &edits[..index];
             let delta: isize = before.iter().map(|(range, text)| text.chars().count() as isize - range.len() as isize).sum();
-            self.start_template(range.start.saturating_add_signed(delta), &super::snippet::Snippet::parse(snippet), cx);
+            self.start_template(range.start.saturating_add_signed(delta), &super::snippet::Snippet::parse(snippet, |_| None), cx);
         }
     }
 }

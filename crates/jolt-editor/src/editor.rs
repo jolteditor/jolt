@@ -463,6 +463,8 @@ pub struct Editor {
     braces: braces::Cache,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
+    /// What the next change of the text is made of, each with its start, its end and the new length, in order.
+    parts_changed: Option<Vec<(usize, usize, usize)>>,
     action_provider: Option<context_actions::ActionProvider>,
     navigation: navigation::Navigation,
     own_decorations: decorations::OwnDecorations,
@@ -1258,6 +1260,7 @@ impl Editor {
             strip_later: false,
             braces: Default::default(),
             templates: Vec::new(),
+            parts_changed: None,
             navigation: Default::default(),
             own_decorations: Default::default(),
             semantics: Default::default(),
@@ -2848,6 +2851,7 @@ impl Editor {
             self.move_caret(caret, cx);
             return;
         }
+        self.before_template_edit(start, end, typing, cx);
         let edit = Edit {
             extra_before: std::mem::take(&mut self.secondary),
             extra_after: vec![],
@@ -2885,6 +2889,7 @@ impl Editor {
         }
         self.redo.clear();
         self.repeat_name(cx);
+        self.after_template_edit(cx);
     }
 
     /// Inserts typed text in place of the range or the selection, at every caret.
@@ -3005,7 +3010,9 @@ impl Editor {
             return self.redo.push(edit);
         }
         let end = edit.start + edit.inserted.chars().count();
+        let templates = self.templates.clone();
         self.apply(edit.start, end, &edit.removed, Some((edit.caret_before, edit.anchor_before)), cx);
+        self.restore_templates(templates);
         self.secondary = edit.extra_before.clone();
         let more = edit.transparent;
         self.redo.push(edit);
@@ -3020,9 +3027,11 @@ impl Editor {
             return self.undo.push(edit);
         }
         let end = edit.start + edit.removed.chars().count();
+        let templates = self.templates.clone();
         self.apply(edit.start, end, &edit.inserted, edit.after, cx);
         self.secondary = edit.extra_after.clone();
         self.undo.push(edit);
+        self.restore_templates(templates);
         if self.redo.last().is_some_and(|edit| edit.transparent) {
             self.redo_edit(cx);
         }

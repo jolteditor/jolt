@@ -1,51 +1,65 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/lang-impl/src/com/intellij/codeInsight/template/impl/TemplateState.java
-// - platform/lang-impl/src/com/intellij/codeInsight/template/impl/EscapeHandler.java
+// - platform/lsp-impl/src/impl/util/LspSnippets.kt
+// - platform/analysis-impl/src/com/intellij/codeInsight/template/impl/TemplateState.java
+// - platform/analysis-impl/src/com/intellij/codeInsight/template/impl/TemplateSegments.java
+// - platform/lang-impl/src/com/intellij/codeInsight/template/impl/InteractiveTemplateStateProcessor.java
+// - platform/lang-impl/src/com/intellij/codeInsight/template/impl/editorActions/EscapeHandler.java
 
 //! Snippets of a language server (LSP's snippet syntax): their text, and going through their
 //! placeholders as through a live template's variables.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
+use super::context_actions::offset_after;
 use super::*;
 
-/// A snippet's text and its places to stop at, by number, `$0` last.
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct Snippet {
-    pub text: String,
-    pub stops: Vec<Range<usize>>,
+/// `LspSnippetPart`.
+#[derive(Clone, Debug, PartialEq)]
+enum Part {
+    Text(String),
+    /// `$1`, `${1:placeholder}` or `${1|a,b|}`.
+    TabStop {
+        index: usize,
+        placeholder: Vec<Part>,
+        choices: Vec<String>,
+    },
+    /// `$NAME` or `${NAME:default}`.
+    Variable {
+        name: String,
+        default: Option<Vec<Part>>,
+    },
 }
 
-impl Snippet {
-    pub fn parse(source: &str) -> Self {
-        let characters: Vec<char> = source.chars().collect();
-        let mut parser = Parser { source: &characters, at: 0, text: Vec::new(), stops: Vec::new() };
-        parser.run(false);
-        let mut stops = parser.stops;
-        if stops.iter().all(|(number, _)| *number != 0) {
-            stops.push((0, parser.text.len()..parser.text.len()));
-        }
-        // The final one last. Only the first place of a number is one to stop at.
-        stops.sort_by_key(|(number, _)| (*number == 0, *number));
-        stops.dedup_by_key(|(number, _)| *number);
-        Self { text: parser.text.into_iter().collect(), stops: stops.into_iter().map(|(_, range)| range).collect() }
-    }
-}
+/// A construct nested deeper than this is text (`MAX_NESTING`).
+const MAX_NESTING: usize = 100;
 
-/// A snippet's text, without its places to stop at.
-pub fn plain_text(source: &str) -> String {
-    Snippet::parse(source).text
-}
-
+/// `LspSnippetParser`: what does not parse is text, and a transformation is left out.
 struct Parser<'a> {
     source: &'a [char],
     at: usize,
-    text: Vec<char>,
-    stops: Vec<(usize, Range<usize>)>,
+    nesting: usize,
+}
+
+fn is_name_start(character: char) -> bool {
+    character == '_' || character.is_ascii_alphabetic()
+}
+
+fn push_text(parts: &mut Vec<Part>, text: &str) {
+    match parts.last_mut() {
+        Some(Part::Text(last)) => last.push_str(text),
+        _ if text.is_empty() => {}
+        _ => parts.push(Part::Text(text.to_owned())),
+    }
 }
 
 impl Parser<'_> {
+    fn parse(source: &str) -> Vec<Part> {
+        let source: Vec<char> = source.chars().collect();
+        Parser { source: &source, at: 0, nesting: 0 }.parts(false)
+    }
+
     fn peek(&self) -> Option<char> {
         self.source.get(self.at).copied()
     }
@@ -56,6 +70,15 @@ impl Parser<'_> {
         found
     }
 
+    /// A character after a backslash that is one of `characters`.
+    fn escaped(&mut self, characters: &str) -> Option<char> {
+        let next = *self.source.get(self.at + 1)?;
+        (self.peek() == Some('\\') && characters.contains(next)).then(|| {
+            self.at += 2;
+            next
+        })
+    }
+
     fn word(&mut self, is_part: impl Fn(char) -> bool) -> String {
         let start = self.at;
         while self.peek().is_some_and(&is_part) {
@@ -64,161 +87,452 @@ impl Parser<'_> {
         self.source[start..self.at].iter().collect()
     }
 
-    /// Reads up to the end, or to the brace that ends a placeholder.
-    fn run(&mut self, nested: bool) {
+    /// `parseAny`.
+    fn parts(&mut self, until_brace: bool) -> Vec<Part> {
+        let mut parts = Vec::new();
         while let Some(character) = self.peek() {
-            self.at += 1;
-            match character {
-                '\\' if matches!(self.peek(), Some('$' | '}' | '\\')) => {
-                    self.text.push(self.source[self.at]);
-                    self.at += 1;
-                }
-                '}' if nested => return,
-                '$' => {
-                    if !self.placeholder() {
-                        self.text.push('$');
-                    }
-                }
-                _ => self.text.push(character),
-            }
-        }
-    }
-
-    /// What follows a `$`; false if it is just that.
-    fn placeholder(&mut self) -> bool {
-        let start = self.at;
-        let braces = self.eat('{');
-        // A number ends where its digits do: `$0name` is a stop before "name".
-        let is_number = self.peek().is_some_and(|first| first.is_ascii_digit());
-        let name = self.word(|character| character.is_ascii_digit() || !is_number && (character.is_ascii_alphabetic() || character == '_'));
-        let number = name.parse::<usize>().ok();
-        if name.is_empty() || is_number && number.is_none() {
-            self.at = start;
-            return false;
-        }
-        let from = self.text.len();
-        if braces && !self.eat('}') {
-            if self.eat(':') {
-                self.run(true);
-            } else if self.eat('|') {
-                // The first of the choices.
-                let mut first = true;
-                while let Some(character) = self.peek() {
-                    self.at += 1;
-                    match character {
-                        '\\' if self.peek().is_some() => {
-                            if first {
-                                self.text.push(self.source[self.at]);
-                            }
-                            self.at += 1;
-                        }
-                        ',' => first = false,
-                        '|' if self.eat('}') => break,
-                        _ if first => self.text.push(character),
-                        _ => {}
+            if let Some(escaped) = self.escaped("$}\\") {
+                push_text(&mut parts, escaped.encode_utf8(&mut [0; 4]));
+            } else if character == '}' && until_brace {
+                break;
+            } else if character == '$' {
+                let start = self.at;
+                match self.dollar() {
+                    Some(construct) => construct.into_iter().for_each(|part| match part {
+                        Part::Text(text) => push_text(&mut parts, &text),
+                        part => parts.push(part),
+                    }),
+                    None => {
+                        self.at = start + 1;
+                        push_text(&mut parts, "$");
                     }
                 }
             } else {
-                // A transformation, which is left out.
-                self.word(|character| character != '}');
-                self.eat('}');
+                self.at += 1;
+                push_text(&mut parts, character.encode_utf8(&mut [0; 4]));
             }
         }
-        // Variables have no value here, so their default stays.
-        if let Some(number) = number {
-            self.stops.push((number, from..self.text.len()));
+        parts
+    }
+
+    /// What starts at a `$`, or none if it is just that.
+    fn dollar(&mut self) -> Option<Vec<Part>> {
+        let start = self.at;
+        self.at += 1;
+        let braces = self.eat('{');
+        let first = self.peek()?;
+        let bare = if first.is_ascii_digit() {
+            let index = self.word(|character| character.is_ascii_digit()).parse().unwrap_or(usize::MAX);
+            Part::TabStop { index, placeholder: Vec::new(), choices: Vec::new() }
+        } else if is_name_start(first) {
+            let name = self.word(|character| is_name_start(character) || character.is_ascii_digit());
+            Part::Variable { name, default: None }
+        } else {
+            return None;
+        };
+        if !braces || self.eat('}') {
+            return Some(vec![bare]);
         }
-        true
+        if self.eat(':') {
+            return self.content(start, bare);
+        }
+        if self.peek() == Some('/') {
+            return self.transform().then(|| vec![bare]);
+        }
+        match bare {
+            Part::TabStop { index, .. } if self.eat('|') => {
+                let choices = self.choices()?;
+                Some(vec![Part::TabStop { index, placeholder: vec![Part::Text(choices[0].clone())], choices }])
+            }
+            _ => None,
+        }
+    }
+
+    /// The content of `construct`, which began at `start`, up to its brace. Without one it is text and what follows.
+    fn content(&mut self, start: usize, mut construct: Part) -> Option<Vec<Part>> {
+        if self.nesting >= MAX_NESTING {
+            return None;
+        }
+        let opening: String = self.source[start..self.at].iter().collect();
+        self.nesting += 1;
+        let content = self.parts(true);
+        self.nesting -= 1;
+        if !self.eat('}') {
+            return Some([vec![Part::Text(opening)], content].concat());
+        }
+        match &mut construct {
+            Part::TabStop { placeholder, .. } => *placeholder = content,
+            Part::Variable { default, .. } => *default = Some(content),
+            Part::Text(_) => {}
+        }
+        Some(vec![construct])
+    }
+
+    /// What is after `${1|`.
+    fn choices(&mut self) -> Option<Vec<String>> {
+        let mut choices = vec![String::new()];
+        loop {
+            let last = choices.last_mut()?;
+            if let Some(escaped) = self.escaped(",|\\$}") {
+                last.push(escaped);
+                continue;
+            }
+            let character = self.peek()?;
+            self.at += 1;
+            match character {
+                ',' => choices.push(String::new()),
+                '|' => return self.eat('}').then_some(choices),
+                _ => last.push(character),
+            }
+        }
+    }
+
+    /// Skips `/regex/format/options}`; whether it is one. An entry of the format (`${1:+a/b}`) can have slashes.
+    fn transform(&mut self) -> bool {
+        let mut slashes = 0;
+        while slashes < 3 {
+            match self.peek() {
+                None => return false,
+                Some('\\') => self.at += 2,
+                Some('/') => {
+                    slashes += 1;
+                    self.at += 1;
+                }
+                Some('$') if slashes == 2 && self.source.get(self.at + 1) == Some(&'{') => {
+                    self.at = self.format_entry_end().unwrap_or(self.at + 1);
+                }
+                Some(_) => self.at += 1,
+            }
+        }
+        self.word(char::is_alphabetic);
+        self.eat('}')
+    }
+
+    fn format_entry_end(&self) -> Option<usize> {
+        let digits = self.source[self.at + 2..].iter().take_while(|character| character.is_ascii_digit()).count();
+        let mut at = self.at + 2 + digits;
+        match self.source.get(at)? {
+            _ if digits == 0 => return None,
+            '}' => return Some(at + 1),
+            ':' => at += 1,
+            _ => return None,
+        }
+        loop {
+            match self.source.get(at)? {
+                '\\' => at += 2,
+                '}' => return Some(at + 1),
+                '{' => return None,
+                _ => at += 1,
+            }
+        }
     }
 }
 
-/// A snippet whose places are being filled in (`TemplateState`).
-#[derive(Debug, PartialEq)]
-pub(super) struct Template {
+/// `LspSnippetTemplate`: a snippet's text, with the places its variables are at. The places of one variable say the same.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Snippet {
+    pub text: String,
+    /// In the text's order, none being the place where the caret ends.
+    segments: Vec<(Option<usize>, Range<usize>)>,
+    /// The variables in the order they are gone through, each with what there is to choose from.
+    variables: Vec<Vec<String>>,
+}
+
+impl Snippet {
+    /// `resolve` gives a variable's value, none for one that is unknown.
+    pub fn parse(source: &str, resolve: impl Fn(&str) -> Option<String>) -> Self {
+        let mut builder = Builder { resolve, segments: Vec::new(), numbered: BTreeMap::new(), unknown: Vec::new(), has_end: false };
+        builder.add(Parser::parse(source));
+        if !builder.has_end {
+            builder.segments.push(Segment::End);
+        }
+        // The numbers in order, then the unknown ones.
+        let numbers: Vec<usize> = builder.numbered.keys().copied().collect();
+        let mut snippet = Self::default();
+        let mut length = 0;
+        for segment in builder.segments {
+            let (variable, text) = match segment {
+                Segment::Text(text) => {
+                    length += text.chars().count();
+                    snippet.text.push_str(&text);
+                    continue;
+                }
+                Segment::Stop(number) => (numbers.iter().position(|known| *known == number), &builder.numbered[&number].0),
+                Segment::Unknown(index) => (Some(numbers.len() + index), &builder.unknown[index]),
+                Segment::End => (None, &String::new()),
+            };
+            let start = length;
+            length += text.chars().count();
+            snippet.text.push_str(text);
+            snippet.segments.push((variable, start..length));
+        }
+        snippet.variables = builder.numbered.into_values().map(|(_, choices)| choices).collect();
+        snippet.variables.extend(builder.unknown.iter().map(|_| Vec::new()));
+        snippet
+    }
+}
+
+/// A snippet's text, without its places to stop at.
+pub fn plain_text(source: &str) -> String {
+    Snippet::parse(source, |_| None).text
+}
+
+enum Segment {
+    Text(String),
+    Stop(usize),
+    Unknown(usize),
+    End,
+}
+
+struct Builder<F> {
+    resolve: F,
+    segments: Vec<Segment>,
+    /// Each number's text and choices.
+    numbered: BTreeMap<usize, (String, Vec<String>)>,
+    /// The names of variables without a value.
+    unknown: Vec<String>,
+    has_end: bool,
+}
+
+impl<F: Fn(&str) -> Option<String>> Builder<F> {
+    fn add(&mut self, parts: Vec<Part>) {
+        for part in parts {
+            match part {
+                Part::Text(text) => self.segments.push(Segment::Text(text)),
+                Part::TabStop { index: 0, placeholder, .. } => {
+                    self.segments.push(Segment::Text(self.flatten(&placeholder)));
+                    if !std::mem::replace(&mut self.has_end, true) {
+                        self.segments.push(Segment::End);
+                    }
+                }
+                Part::TabStop { index, placeholder, choices } => {
+                    if self.numbered.get(&index).is_none_or(|(text, choices)| text.is_empty() && choices.is_empty()) {
+                        self.numbered.insert(index, (self.flatten(&placeholder), choices));
+                    }
+                    self.segments.push(Segment::Stop(index));
+                }
+                Part::Variable { name, default } => match ((self.resolve)(&name), default) {
+                    (Some(value), _) if !value.is_empty() => self.segments.push(Segment::Text(value)),
+                    (_, Some(default)) => self.add(default),
+                    (None, None) => {
+                        let known = self.unknown.iter().position(|known| *known == name);
+                        let index = known.unwrap_or_else(|| {
+                            self.unknown.push(name);
+                            self.unknown.len() - 1
+                        });
+                        self.segments.push(Segment::Unknown(index));
+                    }
+                    (Some(_), None) => {}
+                },
+            }
+        }
+    }
+
+    /// The text of a placeholder: what is nested in it has no places of its own.
+    fn flatten(&self, parts: &[Part]) -> String {
+        let text = |part: &Part| match part {
+            Part::Text(text) => text.clone(),
+            Part::TabStop { placeholder, .. } => self.flatten(placeholder),
+            Part::Variable { name, default } => match ((self.resolve)(name), default) {
+                (Some(value), _) if !value.is_empty() => value,
+                (_, Some(default)) => self.flatten(default),
+                (value, None) => value.unwrap_or_else(|| name.clone()),
+            },
+        };
+        parts.iter().map(text).collect()
+    }
+}
+
+/// Where a template and its places are.
+#[derive(Clone, Debug, PartialEq)]
+struct Places {
     range: Range<usize>,
-    stops: Vec<Range<usize>>,
+    segments: Vec<Range<usize>>,
+}
+
+/// A snippet whose places are being filled in (`TemplateState`).
+#[derive(Clone)]
+pub(super) struct Template {
+    places: Places,
+    /// The variable at each place.
+    of: Vec<Option<usize>>,
+    variables: Vec<Vec<String>>,
+    /// The variable being typed.
     current: usize,
+    /// The place that is written now, if not the one typed in.
+    writing: Option<usize>,
+    /// Where all was with so many steps to undo.
+    known: BTreeMap<usize, Places>,
+    run: Option<Run>,
+}
+
+/// Changes of a variable that has several places, which are one step to undo.
+#[derive(Clone)]
+struct Run {
+    /// The steps to undo that were there before.
+    steps: usize,
+    before: Arc<Document>,
+    caret_before: Position,
+    anchor_before: Option<Position>,
+    /// What it changed: from here, and up to so many characters before the end.
+    first: usize,
+    rest: usize,
+    typing: bool,
+    /// Where it left the caret.
+    caret: Position,
 }
 
 impl Template {
-    /// Follows a change of the text; whether it is still in place.
-    fn changed(&mut self, start: usize, end: usize, inserted: usize) -> bool {
-        let current = self.stops[self.current].clone();
-        if start < current.start || end > current.end {
-            // Text before or after it leaves it as it is.
-            if start < self.range.end && end > self.range.start || start == end && self.range.start < start && start < self.range.end {
-                return false;
-            }
-            if end <= self.range.start {
-                let moved = |offset: usize| offset + inserted - (end - start);
-                self.range = moved(self.range.start)..moved(self.range.end);
-                self.stops.iter_mut().for_each(|stop| *stop = moved(stop.start)..moved(stop.end));
-            }
-            return true;
+    fn new(at: usize, snippet: &Snippet) -> Self {
+        let segments = snippet.segments.iter().map(|(_, range)| at + range.start..at + range.end).collect();
+        Self {
+            places: Places { range: at..at + snippet.text.chars().count(), segments },
+            of: snippet.segments.iter().map(|(variable, _)| *variable).collect(),
+            variables: snippet.variables.clone(),
+            current: 0,
+            writing: None,
+            known: BTreeMap::new(),
+            run: None,
         }
+    }
+
+    /// The place of a variable where it is typed: its first (`getVariableSegmentNumber`).
+    fn segment_of(&self, variable: Option<usize>) -> usize {
+        self.of.iter().position(|other| *other == variable).unwrap_or_default()
+    }
+
+    fn place_of(&self, variable: Option<usize>) -> Range<usize> {
+        self.places.segments[self.segment_of(variable)].clone()
+    }
+
+    fn current_place(&self) -> Range<usize> {
+        self.place_of(Some(self.current))
+    }
+
+    /// The other places of the variable being typed.
+    fn mirrors(&self) -> impl DoubleEndedIterator<Item = usize> {
+        let typed_in = self.segment_of(Some(self.current));
+        (0..self.of.len()).filter(move |index| *index != typed_in && self.of[*index] == Some(self.current))
+    }
+
+    /// Follows a change of the text; whether its places are still there. Text at the edges of the place being written is in
+    /// it, and those beside it make room.
+    fn changed(&mut self, start: usize, end: usize, inserted: usize) -> bool {
         let moved = |offset: usize| offset + inserted - (end - start);
-        self.range.end = moved(self.range.end);
-        for (index, stop) in self.stops.iter_mut().enumerate() {
-            if index == self.current {
-                stop.end = moved(stop.end);
-            } else if stop.start >= end {
-                *stop = moved(stop.start)..moved(stop.end);
-            } else if stop.end >= end {
-                // Around the current one.
-                stop.end = moved(stop.end);
+        let holds = |range: &Range<usize>| range.start <= start && end <= range.end;
+        let Places { range, segments } = &mut self.places;
+        let own = self.of.iter().position(|variable| *variable == Some(self.current));
+        let written = self.writing.or(own).filter(|index| holds(&segments[*index]));
+        let written = written.or_else(|| segments.iter().position(|segment| !segment.is_empty() && holds(segment)));
+        for (index, segment) in segments.iter_mut().enumerate() {
+            match written {
+                Some(written) if index == written => segment.end = moved(segment.end),
+                Some(written) if index > written => *segment = moved(segment.start)..moved(segment.end),
+                Some(_) => {}
+                None if segment.start >= end => *segment = moved(segment.start)..moved(segment.end),
+                None if segment.end <= start => {}
+                None => return false,
             }
+        }
+        if written.is_none() && end <= range.start {
+            *range = moved(range.start)..moved(range.end);
+        } else if holds(range) && (written.is_some() || start < range.end) {
+            range.end = moved(range.end);
         }
         true
     }
 }
 
 impl Editor {
-    /// Starts going through a snippet just inserted at `at`.
-    pub(super) fn start_template(&mut self, at: usize, snippet: &Snippet, cx: &mut Context<Self>) {
-        let place = |range: &Range<usize>| at + range.start..at + range.end;
-        let stops: Vec<_> = snippet.stops.iter().map(place).collect();
-        let Some(first) = stops.first().cloned() else { return };
-        let is_done = stops.len() == 1 && first.is_empty();
-        if !is_done {
-            let range = at..at + snippet.text.chars().count();
-            self.templates.push(Template { range, stops, current: 0 });
+    /// The values of the variables of a snippet that goes in place of `range` (`LspSnippetVariables`).
+    pub(super) fn snippet_variables(&self, range: Range<usize>) -> impl Fn(&str) -> Option<String> {
+        let start = self.position_of(range.start);
+        let end = self.position_of(range.end);
+        let line = self.document.line_slice(start.line, 0, start.column)
+            + &self.document.line_slice(end.line, end.column, self.document.line_len(end.line));
+        let path = self.document.path().map(std::path::Path::to_path_buf).unwrap_or_default();
+        move |name| {
+            let text = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+            Some(match name {
+                "TM_FILENAME" => text(path.file_name()),
+                "TM_FILENAME_BASE" => text(path.file_stem()),
+                "TM_DIRECTORY" => text(path.parent().map(|parent| parent.as_os_str())),
+                "TM_FILEPATH" => text(Some(path.as_os_str())),
+                "TM_LINE_INDEX" => start.line.to_string(),
+                "TM_LINE_NUMBER" => (start.line + 1).to_string(),
+                "TM_CURRENT_LINE" => line.clone(),
+                // That text is gone by then.
+                "TM_SELECTED_TEXT" | "TM_CURRENT_WORD" => String::new(),
+                _ => return None,
+            })
         }
-        self.select_stop(first, cx);
     }
 
-    fn select_stop(&mut self, stop: Range<usize>, cx: &mut Context<Self>) {
-        self.anchor = (!stop.is_empty()).then(|| self.position_of(stop.start));
-        self.move_caret(self.position_of(stop.end), cx);
+    /// Starts going through a snippet just inserted at `at`.
+    pub(super) fn start_template(&mut self, at: usize, snippet: &Snippet, cx: &mut Context<Self>) {
+        let mut template = Template::new(at, snippet);
+        if template.variables.is_empty() {
+            return self.select_place(template.place_of(None), cx);
+        }
+        template.known.insert(self.undo.len(), template.places.clone());
+        self.templates.push(template);
+        self.focus_variable(cx);
+    }
+
+    fn select_place(&mut self, place: Range<usize>, cx: &mut Context<Self>) {
+        self.anchor = (!place.is_empty()).then(|| self.position_of(place.start));
+        self.move_caret(self.position_of(place.end), cx);
         cx.notify();
+    }
+
+    /// `focusCurrentExpression`: selects what the variable says, with the list of what else there is to choose.
+    fn focus_variable(&mut self, cx: &mut Context<Self>) {
+        let Some(template) = self.templates.last_mut() else { return };
+        template.run = None;
+        let (place, choices) = (template.current_place(), template.variables[template.current].clone());
+        self.select_place(place.clone(), cx);
+        if !choices.is_empty() {
+            let this = cx.weak_entity();
+            let id = cx.entity_id();
+            cx.defer(move |cx| {
+                cx.with_window(id, |window, cx| this.update(cx, |this, cx| this.offer_choices(place, choices, window, cx)).ok());
+            });
+        }
+    }
+
+    /// `nextTab`.
+    fn next_variable(&mut self, cx: &mut Context<Self>) {
+        let Some(template) = self.templates.last_mut() else { return };
+        template.current += 1;
+        if template.current == template.variables.len() {
+            let end = template.place_of(None);
+            self.templates.pop();
+            self.select_place(end, cx);
+        } else {
+            self.focus_variable(cx);
+        }
+    }
+
+    /// `isCaretOutsideCurrentSegment`.
+    fn is_in_variable(&self) -> bool {
+        let place = self.templates.last().map(Template::current_place);
+        self.secondary.is_empty() && place.is_some_and(|place| (place.start..=place.end).contains(&self.caret_offset()))
     }
 
     /// The keys of a template (`NextTemplateVariable`, `PreviousTemplateVariable` and Escape); whether
     /// the action was one.
     pub(super) fn template_action(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let caret = self.caret_offset();
-        // Leaving it with the caret ends it at the next key, unlike in IntelliJ, where Tab would go back.
-        while self.templates.last().is_some_and(|template| !(template.range.start..=template.range.end).contains(&caret)) {
-            self.templates.pop();
-        }
+        let is_inside = self.is_in_variable();
         let Some(template) = self.templates.last_mut() else { return false };
         match id {
-            "EditorTab" | "EditorEnter" => {
-                template.current += 1;
-                let next = template.stops.get(template.current).cloned();
-                if template.current + 1 >= template.stops.len() {
-                    let end = template.range.end;
-                    self.templates.pop();
-                    self.select_stop(next.unwrap_or(end..end), cx);
-                } else if let Some(next) = next {
-                    self.select_stop(next, cx);
-                }
+            "EditorTab" | "EditorEnter" if is_inside => {
+                self.next_variable(cx);
                 true
             }
-            "EditorUnindentSelection" => {
+            "EditorUnindentSelection" if is_inside => {
                 if let Some(previous) = template.current.checked_sub(1) {
                     template.current = previous;
-                    let stop = template.stops[previous].clone();
-                    self.select_stop(stop, cx);
+                    self.focus_variable(cx);
                 }
                 true
             }
@@ -234,21 +548,119 @@ impl Editor {
         }
     }
 
+    /// `considerNextTabOnLookupItemSelected`: what was chosen from the list is all there is to say.
+    pub(super) fn leave_choice(&mut self, cx: &mut Context<Self>) {
+        let place = self.templates.last().map(Template::current_place);
+        if place.is_some_and(|place| !place.is_empty() && place.end == self.caret_offset()) {
+            self.next_variable(cx);
+        }
+    }
+
     pub(super) fn templates_changed(&mut self, start: usize, end: usize, inserted: usize) {
-        self.templates.retain_mut(|template| template.changed(start, end, inserted));
+        let parts = self.parts_changed.take().unwrap_or_else(|| vec![(start, end, inserted)]);
+        // From the last, as each leaves those before it where they are.
+        self.templates.retain_mut(|template| parts.iter().rev().all(|(start, end, inserted)| template.changed(*start, *end, *inserted)));
+    }
+
+    /// Before an edit: one made with the caret elsewhere ends the template (`myDocumentChangesTerminateTemplate`), as do
+    /// Backspace before its place and Delete after it.
+    pub(super) fn before_template_edit(&mut self, start: usize, end: usize, typing: bool, cx: &mut Context<Self>) {
+        let (caret, steps, inside) = (self.caret_offset(), self.undo.len(), self.is_in_variable());
+        let Some(template) = self.templates.last_mut() else { return };
+        let place = template.current_place();
+        let erases = self.anchor.is_none() && start < end && (end == caret && caret == place.start || start == caret && caret == place.end);
+        if !inside || erases {
+            self.templates.clear();
+            return cx.notify();
+        }
+        template.known.entry(steps).or_insert_with(|| template.places.clone());
+        if template.mirrors().next().is_none() {
+            return;
+        }
+        // `CommandProcessor` groups consecutive typing.
+        let goes_on = |run: &Run| typing && run.typing && start == end && steps == run.steps + 1 && run.caret == self.caret;
+        if !template.run.as_ref().is_some_and(goes_on) {
+            template.run = Some(Run {
+                steps,
+                before: self.document.clone(),
+                caret_before: self.caret,
+                anchor_before: self.anchor,
+                first: start,
+                rest: self.document.len_chars() - end,
+                typing,
+                caret: self.caret,
+            });
+        }
+        if let Some(last) = self.undo.last_mut() {
+            last.typing = false;
+        }
+    }
+
+    /// After an edit: the variable's other places say the same (`calcResults`).
+    pub(super) fn after_template_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(template) = self.templates.last() else { return };
+        let place = template.current_place();
+        let text = self.document.text(place.start, place.end);
+        let mirrors: Vec<_> = template.mirrors().map(|index| (index, template.places.segments[index].clone())).collect();
+        let edits: Vec<_> = mirrors.iter().map(|(_, place)| (place.clone(), text.clone())).collect();
+        if mirrors.iter().any(|(_, place)| self.document.text(place.start, place.end) != text) {
+            let caret = offset_after(self.char_index(self.caret), &edits);
+            let anchor = self.anchor.map(|anchor| offset_after(self.char_index(anchor), &edits));
+            self.without_scrolling(|this| {
+                for (index, place) in mirrors.iter().rev() {
+                    if let Some(template) = this.templates.last_mut() {
+                        template.writing = Some(*index);
+                    }
+                    this.apply(place.start, place.end, &text, None, cx);
+                }
+            });
+            self.caret = self.position_of(caret);
+            self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
+            let last = self.templates.last_mut().map(|template| {
+                template.writing = None;
+                let last = mirrors.last().map_or(place.end, |(index, _)| template.places.segments[*index].end);
+                (template.run.take(), last)
+            });
+            if let Some((Some(mut run), last)) = last {
+                run.first = run.first.min(place.start);
+                run.rest = run.rest.min(self.document.len_chars() - last);
+                run.caret = self.caret;
+                self.join_steps(
+                    run.steps,
+                    &run.before,
+                    (run.first, run.rest),
+                    (run.caret_before, run.anchor_before),
+                    (self.caret, self.anchor),
+                );
+                self.templates.last_mut().expect("just seen").run = Some(run);
+            }
+        }
+        let steps = self.undo.len();
+        for template in &mut self.templates {
+            template.known.split_off(&steps);
+            template.known.insert(steps, template.places.clone());
+        }
+    }
+
+    /// After a step was undone or done again: the templates are as they were at that step.
+    pub(super) fn restore_templates(&mut self, before: Vec<Template>) {
+        let steps = self.undo.len();
+        if before.iter().any(|template| template.known.contains_key(&steps)) {
+            self.templates = before;
+            self.templates.retain_mut(|template| {
+                let known = template.known.get(&steps).cloned();
+                known.map(|places| template.places = places).is_some()
+            });
+        }
     }
 
     /// The places to outline: the current one's and the others' (`LIVE_TEMPLATE_ATTRIBUTES` and
-    /// `LIVE_TEMPLATE_INACTIVE_SEGMENT`). The last place, where the caret ends, has none.
+    /// `LIVE_TEMPLATE_INACTIVE_SEGMENT`). The place where the caret ends has none, nor has one that says the same as another.
     pub(super) fn template_outlines(&self) -> Vec<(Range<usize>, &'static str)> {
         let renamed = self.renamed_place().map(|place| (place, "LIVE_TEMPLATE_ATTRIBUTES"));
         let Some(template) = self.templates.last() else { return renamed.into_iter().collect() };
-        let segments = template.stops[..template.stops.len() - 1].iter().enumerate();
-        segments
-            .map(|(index, stop)| {
-                (stop.clone(), if index == template.current { "LIVE_TEMPLATE_ATTRIBUTES" } else { "LIVE_TEMPLATE_INACTIVE_SEGMENT" })
-            })
-            .collect()
+        let key = |variable| if variable == template.current { "LIVE_TEMPLATE_ATTRIBUTES" } else { "LIVE_TEMPLATE_INACTIVE_SEGMENT" };
+        (0..template.variables.len()).map(|variable| (template.place_of(Some(variable)), key(variable))).collect()
     }
 }
 
@@ -256,34 +668,95 @@ impl Editor {
 mod tests {
     use super::*;
 
-    fn parsed(source: &str) -> (String, Vec<Range<usize>>) {
-        let Snippet { text, stops } = Snippet::parse(source);
-        (text, stops)
+    fn text(text: &str) -> Part {
+        Part::Text(text.into())
+    }
+
+    fn stop(index: usize, placeholder: &[Part]) -> Part {
+        Part::TabStop { index, placeholder: placeholder.to_vec(), choices: Vec::new() }
+    }
+
+    fn variable(name: &str, default: Option<&str>) -> Part {
+        Part::Variable { name: name.into(), default: default.map(|default| vec![text(default)]) }
+    }
+
+    /// The text with `[variable text]` at its places, `|` where the caret ends.
+    fn marked(source: &str, resolve: impl Fn(&str) -> Option<String>) -> String {
+        let snippet = Snippet::parse(source, resolve);
+        let characters: Vec<char> = snippet.text.chars().collect();
+        let (mut marked, mut at) = (String::new(), 0);
+        for (variable, range) in &snippet.segments {
+            marked.extend(&characters[at..range.start]);
+            let inside: String = characters[range.clone()].iter().collect();
+            marked += &variable.map_or("|".into(), |variable| format!("[{variable} {inside}]"));
+            at = range.end;
+        }
+        marked.extend(&characters[at..]);
+        marked
     }
 
     #[test]
-    fn snippets() {
-        assert_eq!(parsed("max(${1:a}, ${2:b})$0"), ("max(a, b)".into(), vec![4..5, 7..8, 9..9]));
-        assert_eq!(parsed("$0;$1"), (";".into(), vec![1..1, 0..0]));
-        assert_eq!(parsed("${1:Some($2)}"), ("Some()".into(), vec![0..6, 5..5, 6..6]));
-        assert_eq!(parsed(r"\$a \} { } $ $- ${"), ("$a } { } $ $- ${".into(), vec![16..16]));
-        assert_eq!(parsed("${1|one,two|} $1"), ("one ".into(), vec![0..3, 4..4]));
-        assert_eq!(parsed("${TM_NAME:x} $UNKNOWN."), ("x .".into(), vec![3..3]));
-        assert_eq!(parsed("${1/(.*)/x/}é$0"), ("é".into(), vec![0..0, 1..1]));
-        assert_eq!(parsed("let $0var_name = 1;"), ("let var_name = 1;".into(), vec![4..4]));
+    fn the_grammar() {
+        let parse = Parser::parse;
+        assert_eq!(parse("f($1, ${2})$0"), [text("f("), stop(1, &[]), text(", "), stop(2, &[]), text(")"), stop(0, &[])]);
+        let choices = vec!["a".to_owned(), "b,c".to_owned(), "d|".to_owned()];
+        assert_eq!(parse(r"${1|a,b\,c,d\||}"), [Part::TabStop { index: 1, placeholder: vec![text("a")], choices }]);
+        assert_eq!(
+            parse("$TM_FILENAME ${X:def} ${Y}"),
+            [variable("TM_FILENAME", None), text(" "), variable("X", Some("def")), text(" "), variable("Y", None)]
+        );
+        assert_eq!(parse("${1:foo(${2:bar})}"), [stop(1, &[text("foo("), stop(2, &[text("bar")]), text(")")])]);
+        assert_eq!(parse(r"a\$b\}c\\d"), [text(r"a$b}c\d")]);
+        assert_eq!(parse(r"\n"), [text(r"\n")]);
+        assert_eq!(parse("${1:open"), [text("${1:open")]);
+        assert_eq!(parse("cost $ 5 ${"), [text("cost $ 5 ${")]);
+        assert_eq!(parse(r"${1/(.*)/${1:/upcase}/g} ${TM_FILENAME/a\/b/c/}"), [stop(1, &[]), text(" "), variable("TM_FILENAME", None)]);
+        assert_eq!(parse("${1/(a)/${1:+x/y}/}!"), [stop(1, &[]), text("!")]);
+        assert_eq!(parse("}"), [text("}")]);
+        assert_eq!(parse("${1:a ${2:b} ${3:c"), [text("${1:a "), stop(2, &[text("b")]), text(" ${3:c")]);
+        let unclosed = "${1:".repeat(10_000);
+        assert_eq!(parse(&unclosed), [text(&unclosed)]);
+    }
+
+    #[test]
+    fn the_places() {
+        let unknown = |_: &str| None;
+        assert_eq!(marked("${2:b} ${1:a} $2 $0;", unknown), "[1 b] [0 a] [1 b] |;");
+        assert_eq!(marked("${1:foo(${2:bar})} ${3|x,y|}", unknown), "[0 foo(bar)] [1 x]|");
+        assert_eq!(marked("$1 ${1:a}", unknown), "[0 a] [0 a]|");
+        assert_eq!(marked("foo($0)", unknown), "foo(|)");
+        assert_eq!(marked("${0:x}", unknown), "x|");
+        assert_eq!(marked("let $0var_name = 1;", unknown), "let |var_name = 1;");
+        let known = |name: &str| match name {
+            "TM_FILENAME" => Some("é.kt".to_owned()),
+            "TM_SELECTED_TEXT" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(marked("$TM_FILENAME ${TM_SELECTED_TEXT:${1:sel}} $UNKNOWN $1", known), "é.kt [0 sel] [1 UNKNOWN] [0 sel]|");
+        assert_eq!(marked("${1:$TM_SELECTED_TEXT} ${2:${TM_SELECTED_TEXT:dflt}}", known), "[0 ] [1 dflt]|");
     }
 
     #[test]
     fn a_template_follows_the_text() {
-        // "f(a, b)"
-        let mut template = Template { range: 10..17, stops: vec![12..13, 15..16, 17..17], current: 0 };
+        // "f(a, b, a)", from 10.
+        let mut template = Template::new(10, &Snippet::parse("f(${1:a}, ${2:b}, $1)", |_| None));
+        let places = |template: &Template| template.places.segments.iter().map(|place| (place.start, place.end)).collect::<Vec<_>>();
         assert!(template.changed(12, 13, 3));
-        assert_eq!((template.range.clone(), template.stops.clone()), (10..19, vec![12..15, 17..18, 19..19]));
+        assert_eq!((template.places.range.clone(), places(&template)), (10..22, vec![(12, 15), (17, 18), (20, 21), (22, 22)]));
         assert!(template.changed(15, 15, 1));
-        assert_eq!(template.stops, [12..16, 18..19, 20..20]);
+        assert_eq!(places(&template), [(12, 16), (18, 19), (21, 22), (23, 23)]);
         assert!(template.changed(0, 0, 5));
-        assert_eq!(template.stops, [17..21, 23..24, 25..25]);
+        assert_eq!(places(&template), [(17, 21), (23, 24), (26, 27), (28, 28)]);
         assert!(template.changed(40, 41, 0));
-        assert!(!template.changed(22, 23, 0));
+        assert!(template.changed(22, 23, 0));
+        assert_eq!(places(&template), [(17, 21), (22, 23), (25, 26), (27, 27)]);
+        assert!(!template.changed(20, 22, 0));
+        // Places without text beside each other.
+        let mut template = Template::new(0, &Snippet::parse("$1$1$2", |_| None));
+        assert!(template.changed(0, 0, 1));
+        assert_eq!(places(&template), [(0, 1), (1, 1), (1, 1), (1, 1)]);
+        template.writing = Some(1);
+        assert!(template.changed(1, 1, 1));
+        assert_eq!(places(&template), [(0, 1), (1, 2), (2, 2), (2, 2)]);
     }
 }

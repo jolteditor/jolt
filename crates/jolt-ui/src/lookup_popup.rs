@@ -103,6 +103,8 @@ pub struct LookupContents {
     pub documents: bool,
     /// More may come.
     pub calculating: bool,
+    /// These are other texts for a place of a template (`InteractiveTemplateStateProcessor.runLookup`), not suggestions.
+    pub is_choice: bool,
 }
 
 /// The line that the list is for: where the text that is being completed starts, at the line's bottom,
@@ -274,11 +276,12 @@ impl Lookup {
         });
         let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).unwrap_or_default();
         // `completion.ad.press.0.to.insert.1.to.replace`; `Advertiser.Item` ends with two spaces.
-        let advertisement = format!(
-            "Press {} to insert, {} to replace  ",
-            shortcut("EditorChooseLookupItem", cx),
-            shortcut("EditorChooseLookupItemReplace", cx)
-        );
+        let keys = (shortcut("EditorChooseLookupItem", cx), shortcut("EditorChooseLookupItemReplace", cx));
+        let advertisement = match contents.is_choice {
+            // `popup.advertisement.press.or.to.replace`.
+            true => format!("Press {} or {} to replace  ", keys.0, keys.1),
+            false => format!("Press {} to insert, {} to replace  ", keys.0, keys.1),
+        };
         let host: Rc<RefCell<Option<Rc<PopupHost>>>> = Rc::default();
         let view = cx.new(|cx: &mut Context<LookupView>| {
             let scroll = UniformListScrollHandle::new();

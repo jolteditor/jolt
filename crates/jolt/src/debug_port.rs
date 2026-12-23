@@ -414,7 +414,7 @@ impl State {
                 "fixes" => return jolt_workbench::debug_fixes(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx),
                 // docs [FILE]: the Markdown in FILE is the documentation of everything in the selected editor.
                 "docs" => return jolt_workbench::debug_docs(window, args.first().copied(), cx),
-                // completion [FILE]: the list of suggestions, or those of FILE (LABEL|TAIL|TYPE|KIND lines) for the selected editor.
+                // completion [FILE]: the list of suggestions, or those of FILE (LABEL|TAIL|TYPE|KIND lines, with |SNIPPET for one) for the selected editor.
                 "completion" => return jolt_workbench::debug_completion(window, args.first().copied(), cx),
                 // targets [FILE] [implementations]: the list of places a name leads to, from FILE's TEXT|CONTAINER|LOCATION
                 // lines; without FILE, the text that is a link.

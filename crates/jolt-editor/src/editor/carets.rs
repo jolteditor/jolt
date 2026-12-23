@@ -172,12 +172,14 @@ impl Editor {
         let mut value = String::new();
         let mut offsets = vec![];
         let mut pos = first;
+        let mut parts = Vec::new();
         for Change { range: std::ops::Range { start: a, end: b }, text: s, caret, anchor } in changes {
             if a < cursor {
                 continue;
             }
             value.push_str(&self.document.text(cursor, a));
             value.push_str(&s);
+            parts.push((a, b, s.chars().count()));
             pos += a - cursor;
             offsets.extend(caret.map(|caret| (pos + anchor.unwrap_or(caret), pos + caret)));
             pos += s.chars().count();
@@ -195,7 +197,10 @@ impl Editor {
                 (position(anchor), position(caret))
             })
             .collect::<Vec<_>>();
-        self.replace_and_place(first..cursor, value, carets, typing, cx)
+        self.parts_changed = Some(parts);
+        let changed = self.replace_and_place(first..cursor, value, carets, typing, cx);
+        self.parts_changed = None;
+        changed
     }
 
     /// One undoable replacement, with the carets after it, each with its selection's other end before it.

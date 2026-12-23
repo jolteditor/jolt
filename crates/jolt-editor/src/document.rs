@@ -28,7 +28,7 @@ pub struct Document {
     /// The syntax tree, for a text in a known language (`set_language`).
     syntax: Option<Syntax>,
     /// The name of the file it was given (`set_language`).
-    name: Option<Arc<str>>,
+    path: Option<Arc<Path>>,
 }
 
 impl Document {
@@ -39,7 +39,7 @@ impl Document {
             rope: Rope::from_str(text),
             language_features: size <= INTELLISENSE_LIMIT,
             syntax: None,
-            name: None,
+            path: None,
         }
     }
 
@@ -145,7 +145,7 @@ impl Document {
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
     /// language features. Parses nothing yet.
     pub fn set_language(&mut self, path: &Path) {
-        self.name = path.file_name().map(|name| name.to_string_lossy().into());
+        self.path = Some(path.into());
         let language = Language::for_path(path).filter(|_| self.language_features);
         if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
             self.syntax = language.map(Syntax::new);
@@ -159,7 +159,12 @@ impl Document {
 
     /// The file's name, if it has one.
     pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+        self.path()?.file_name()?.to_str()
+    }
+
+    /// The file's path as it was given with its language.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     pub fn syntax(&self) -> Option<&Syntax> {

@@ -1127,16 +1127,17 @@ impl OccurrenceProvider for MadeUpUsages {
     }
 }
 
-/// Suggestions given as LABEL|TAIL|TYPE|KIND, for the debug port.
+/// Suggestions given as LABEL|TAIL|TYPE|KIND, and |SNIPPET for one, for the debug port.
 pub struct MadeUpSuggestions(pub Vec<String>);
 
 impl CompletionProvider for MadeUpSuggestions {
     fn suggest(&self, _: usize, _: bool, _: &mut App) -> Option<Task<CompletionList>> {
         let items = self.0.iter().map(|line| {
-            let mut parts = line.split('|').map(|part| gpui::SharedString::from(part.to_owned()));
+            let mut parts = line.splitn(5, '|').map(|part| gpui::SharedString::from(part.to_owned()));
             let mut next = || parts.next().unwrap_or_default();
             let (text, tail, type_text, kind) = (next(), next(), next(), next());
             let kind = serde_json::from_str::<CompletionItemKind>(&kind).ok();
+            let snippet = Some(next()).filter(|snippet| !snippet.is_empty());
             CompletionItem {
                 tail,
                 type_text,
@@ -1147,8 +1148,8 @@ impl CompletionProvider for MadeUpSuggestions {
                 sort_text: None,
                 before: None,
                 after: (0, 0),
-                insert: text.clone(),
-                is_snippet: false,
+                insert: snippet.clone().unwrap_or_else(|| text.clone()),
+                is_snippet: snippet.is_some(),
                 is_word: false,
                 details: Rc::new(|_| None),
                 text,

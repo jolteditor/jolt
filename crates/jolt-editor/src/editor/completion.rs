@@ -98,6 +98,8 @@ struct Session {
     /// `LookupFocusDegree.FOCUSED`, else `SEMI_FOCUSED`.
     focused: bool,
     touched: bool,
+    /// What to choose from is said by a template (`TemplateExpressionLookupElement`).
+    is_choice: bool,
     /// The documentation of what is selected shows: by itself, or asked for.
     documents: bool,
     caret: usize,
@@ -286,6 +288,19 @@ fn arrange(
     Arranged { items: shown, selected }
 }
 
+/// `LookupArranger.DefaultArranger` with a `PlainPrefixMatcher`: what has the typed text in it, in the given order but for
+/// what starts with it.
+fn arrange_choices(items: &[CompletionItem], typed: &str, before: &Arranged, touched: bool) -> Arranged {
+    let typed = typed.to_lowercase();
+    let mut found: Vec<(usize, String)> = items.iter().map(|item| item.text.to_lowercase()).enumerate().collect();
+    found.retain(|(_, text)| text.contains(&typed));
+    found.sort_by_key(|(index, text)| (items[*index].text.as_ref() != typed && *text != typed, !text.starts_with(&typed)));
+    let items: Vec<usize> = found.into_iter().map(|(index, _)| index).collect();
+    let current = before.current().filter(|_| touched);
+    let selected = current.and_then(|current| items.iter().position(|index| *index == current)).unwrap_or(0);
+    Arranged { items, selected }
+}
+
 /// What a typed character does while the list shows (`CharFilter.Result`).
 #[derive(Debug, PartialEq, Eq)]
 enum Typed {
@@ -331,6 +346,47 @@ impl Editor {
             }
             return;
         };
+        let settings = CompletionSettings::get(cx);
+        self.open_session(caret, explicit || settings.select_by_characters, window, cx);
+        if let Some(session) = &mut self.completion.session {
+            (session.explicit, session.request, session.documents) = (explicit, Some(request), settings.documentation);
+        }
+    }
+
+    /// The list of what else a template's place can say (`runLookup`), over which it is selected.
+    pub(super) fn offer_choices(&mut self, place: Range<usize>, choices: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_chars() != (place.start, place.end) {
+            return;
+        }
+        self.close_completion(cx);
+        self.open_session(place.start, true, window, cx);
+        let item = |text: String| {
+            let text = SharedString::from(text);
+            CompletionItem {
+                text: text.clone(),
+                tail: "".into(),
+                type_text: "".into(),
+                icon: None,
+                bold: false,
+                strikeout: false,
+                match_text: text.clone(),
+                sort_text: None,
+                before: Some(0),
+                after: (0, 0),
+                insert: text,
+                is_snippet: false,
+                is_word: false,
+                details: Rc::new(|_| None),
+            }
+        };
+        if let Some(session) = &mut self.completion.session {
+            session.is_choice = true;
+            session.list.items = choices.into_iter().map(item).collect();
+        }
+        self.show_completion(true, window, cx);
+    }
+
+    fn open_session(&mut self, caret: usize, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_hover(cx);
         let this = cx.weak_entity();
         let owner = window.window_handle();
@@ -358,12 +414,12 @@ impl Editor {
                 lookup.close(cx);
             }
         });
-        let settings = CompletionSettings::get(cx);
         self.completion.session = Some(Session {
-            explicit,
-            focused: explicit || settings.select_by_characters,
+            explicit: false,
+            focused,
             touched: false,
-            documents: settings.documentation,
+            is_choice: false,
+            documents: false,
             caret,
             asked_at: caret,
             list: CompletionList::default(),
@@ -372,7 +428,7 @@ impl Editor {
             details: HashMap::new(),
             documented: None,
             _documentation: None,
-            request: Some(request),
+            request: None,
             scroll: self.scroll,
             _closing: vec![keys, activation, moved, blur, release],
         });
@@ -459,13 +515,21 @@ impl Editor {
             Some(self.document.text(range.start, range.end))
         };
         let settings = CompletionSettings::get(cx);
-        let arranged =
-            arrange(&session.list.items, typed, &session.arranged, session.touched, again || session.lookup.is_none(), &settings);
+        let arranged = if session.is_choice {
+            let typed = session.list.items.first().and_then(typed).unwrap_or_default();
+            arrange_choices(&session.list.items, &typed, &session.arranged, session.touched)
+        } else {
+            arrange(&session.list.items, typed, &session.arranged, session.touched, again || session.lookup.is_none(), &settings)
+        };
         let is_new = session.lookup.is_none();
         let waiting = session.request.is_some();
         if arranged.items.is_empty() {
             if waiting {
                 return;
+            }
+            // `setStartCompletionWhenNothingMatches`.
+            if session.is_choice && settings.auto_popup {
+                return self.complete(false, window, cx);
             }
             // A new list for the text since the last one.
             let tell = session.explicit && is_new;
@@ -482,7 +546,7 @@ impl Editor {
             let item = &session.list.items[*index];
             !item.is_snippet && typed(item).is_some_and(|typed| typed == item.insert.as_ref())
         };
-        if !waiting && !session.explicit && !session.touched && arranged.items.iter().all(whole) {
+        if !waiting && !session.is_choice && !session.explicit && !session.touched && arranged.items.iter().all(whole) {
             return self.close_completion(cx);
         }
         // `shouldAutoComplete`.
@@ -529,6 +593,7 @@ impl Editor {
             by_name: settings.sort_by_name,
             documents: settings.documentation,
             calculating: waiting,
+            is_choice: session.is_choice,
         };
         let anchor = self.completion_anchor(start, window, cx);
         let session = self.completion.session.as_mut().expect("just seen");
@@ -614,7 +679,7 @@ impl Editor {
             LookupEvent::Selected(row) => self.select_completion(row, window, cx),
             LookupEvent::Chosen(row) => {
                 self.select_completion(row, window, cx);
-                self.choose_completion(false, window, cx);
+                self.choose_with(false, None, false, window, cx);
             }
             LookupEvent::SortByName(by_name) => {
                 let settings = CompletionSettings { sort_by_name: by_name, ..CompletionSettings::get(cx) };
@@ -679,12 +744,11 @@ impl Editor {
         }
         let matches = |id: &str| ActionKeystrokes::matches(id, key, cx);
         if matches("EditorChooseLookupItemReplace") {
-            self.choose_completion(true, window, cx);
+            self.choose_with(true, None, false, window, cx);
         } else if matches("EditorChooseLookupItem") {
-            self.choose_completion(false, window, cx);
+            self.choose_with(false, None, false, window, cx);
         } else if matches("EditorChooseLookupItemDot") {
-            self.choose_completion(false, window, cx);
-            self.type_text(".", window, cx);
+            self.choose_with(false, Some("."), false, window, cx);
         } else if matches("QuickJavaDoc") {
             self.document_now(window, cx);
         } else {
@@ -720,6 +784,10 @@ impl Editor {
             "EditorPageUp" => selected.saturating_sub(page - 1),
             "EditorPageDown" => (selected + page - 1).min(count - 1),
             "EditorEscape" => {
+                // `EscapeHandler` of a template.
+                if session.is_choice {
+                    self.anchor = None;
+                }
                 self.close_completion(cx);
                 return Handled::Yes;
             }
@@ -786,6 +854,8 @@ impl Editor {
                 };
                 if session.arranged.items.iter().any(matches) { Typed::AddToPrefix } else { Typed::Hide }
             }
+            // `LiveTemplateCharFilter`.
+            _ if session.is_choice && !CompletionSettings::get(cx).select_by_characters => Typed::Hide,
             '.' | ',' | ';' | '=' | ' ' | ':' | '(' if session.focused => Typed::SelectAndFinish,
             _ => Typed::Hide,
         }
@@ -819,10 +889,29 @@ impl Editor {
                 self.guard_completion(false);
                 return self.follow_completion(window, cx);
             }
-            Typed::SelectAndFinish => self.choose_completion(false, window, cx),
+            Typed::SelectAndFinish => return self.choose_with(false, Some(text), formats, window, cx),
             Typed::Hide => self.close_completion(cx),
         }
-        self.replace_typed(None, text, cx);
+        self.finish_typing(character, formats, window, cx);
+    }
+
+    /// Chooses the selected item, then types `text` after it. A template goes on once its place is said.
+    fn choose_with(&mut self, replace: bool, text: Option<&str>, formats: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let is_choice = self.completion.session.as_ref().is_some_and(|session| session.is_choice);
+        self.choose_completion(replace, window, cx);
+        if let Some(character) = text.and_then(|text| text.chars().next()) {
+            self.finish_typing(character, formats, window, cx);
+            // `handleCompletionChar`.
+            if is_choice && character != '.' {
+                self.leave_choice(cx);
+            }
+        } else if is_choice {
+            self.leave_choice(cx);
+        }
+    }
+
+    fn finish_typing(&mut self, character: char, formats: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_typed(None, character.encode_utf8(&mut [0; 4]), cx);
         if formats {
             self.format_typed(character, window, cx);
         }
@@ -866,8 +955,14 @@ impl Editor {
             lookup.close(cx);
         }
         let Some(typed) = typed else { return };
+        if session.is_choice {
+            // The text it is about is selected until something is typed.
+            let (start, end) = if self.anchor.is_some() { self.selected_chars() } else { (typed.start, caret) };
+            return self.edit(start, end, &item.insert, false, cx);
+        }
         let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
-        let snippet = if item.is_snippet { Snippet::parse(&item.insert) } else { Snippet::default() };
+        let snippet =
+            if item.is_snippet { Snippet::parse(&item.insert, self.snippet_variables(typed.start..end)) } else { Snippet::default() };
         let insert = if item.is_snippet { snippet.text.clone() } else { item.insert.to_string() };
         let main = typed.start..end.min(self.document.len_chars());
 
@@ -996,6 +1091,18 @@ mod tests {
         assert_eq!(texts(&items, &arranged(&items, "Wr")), ["Wrap"]);
         assert_eq!(texts(&items, &arranged(&items, "")), ["other", "Wrap", "into_wrap", "unwrap", "wrap"]);
         assert!(arranged(&items, "xyz").items.is_empty());
+    }
+
+    #[test]
+    fn choices_of_a_template() {
+        let items = [item("mut a", ""), item("Ab", ""), item("a", ""), item("b", "")];
+        let found = |typed: &str| texts(&items, &arrange_choices(&items, typed, &Arranged::default(), false));
+        assert_eq!(found(""), ["mut a", "Ab", "a", "b"]);
+        assert_eq!(found("a"), ["a", "Ab", "mut a"]);
+        assert_eq!(found("c"), [""; 0]);
+        let before = Arranged { items: vec![0, 1, 2, 3], selected: 3 };
+        assert_eq!(arrange_choices(&items, "b", &before, true), Arranged { items: vec![3, 1], selected: 0 });
+        assert_eq!(arrange_choices(&items, "a", &before, false).selected, 0);
     }
 
     #[test]

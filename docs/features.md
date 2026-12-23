@@ -1530,6 +1530,8 @@ What the language servers tell about a declaration, in a row of its own above it
     hand, `.`, `,`, `;`, `(` and the like insert it too.
   - What comes with an item: imports elsewhere in the file, in the same undo step; the server's command.
   - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape first drops the selection, then ends it.
+    Places with the same number say the same while typing, in one step to undo; a place with choices lists them; the
+    file's name, path, line and the like are filled in. Undo and Redo keep the snippet going.
   - At every caret where the same text is typed.
   - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
   - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
@@ -1548,16 +1550,18 @@ What the language servers tell about a declaration, in a row of its own above it
   - Suggestions without a server: file names, live templates, text of other strings.
   - Smart Type (⌃⇧Space).
   - "No suggestions" comes once the server has answered; IntelliJ shows an empty list meanwhile.
-  - Snippets: other places with the same number don't follow the first, a list of choices takes its
-    first, variables and transformations have no value; several carets get plain text.
+  - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
+    the names of variables, not their values.
   - Icons for colors.
 - **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
-  19 lists. Cyclic Expand Word: 240 runs with one other file open, its highlight and stripe mark.
+  19 lists. Snippets: 20 steps with repeated places, choices, variables, undo and leaving a place, and their pixels. Cyclic
+  Expand Word: 240 runs with one other file open, its highlight and stripe mark.
 - **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
   14 pixels further right, under the scroll bar. A word that starts with digits (`12ab`) replaces all
   that is typed of it; IntelliJ leaves the digits and inserts them again. The list moves along when the editor scrolls.
+  Typing in a snippet's earlier place keeps what was typed in later ones; IntelliJ puts their first texts back.
 - **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
   against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
 
