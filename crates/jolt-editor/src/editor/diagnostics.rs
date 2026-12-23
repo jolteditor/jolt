@@ -305,7 +305,7 @@ impl Editor {
             let (bounds, _) = self.painted.get();
             let caret = self.projection(cx).map_or(self.caret, |projection| projection.visual(self.caret));
             let y = f32::from(self.metrics(cx).line_height_px()) * caret.line as f32 - f32::from(self.scroll.y);
-            let text_left = if mirrored { f32::from(MIRRORED_TEXT_INSET) } else { gutter_width };
+            let text_left = if mirrored { f32::from(mirrored_text_inset(cx)) } else { gutter_width };
             let x = text_left + self.metrics(cx).space_width * caret.column as f32 - f32::from(self.scroll.x);
             let left = if mirrored { 0. } else { f32::from(bounds.size.width) - width };
             bounds.size.width > px(0.) && (0. ..height + 2. * (border + inset)).contains(&y) && (left..left + width).contains(&x)

@@ -26,21 +26,24 @@ use jolt_ui::animator::Animator;
 use jolt_ui::scrollbar::{self, ScrollRange, Style};
 use jolt_ui::{ActiveTheme, hsla};
 
-/// `getThickness()`: `Editor.scrollBarWidth` (14), the thin gap (2) and the least mark height (2).
-pub const WIDTH: Pixels = px(18.);
-/// The center of the wide marks column, where the thumb is centered.
-const CENTER: f32 = 11.;
+use crate::settings::CodeEditingSettings;
+
+/// `getThickness()`: `Editor.scrollBarWidth`, the thin gap and the least mark height.
+pub fn width(cx: &App) -> Pixels {
+    px(SCROLLBAR_WIDTH + THIN_GAP + min_mark_height(cx))
+}
+
+/// `maxStripeSize`.
+const MAX_STRIPE_SIZE: u32 = 4;
+
+/// `errorStripeMarkMinHeight` (`DaemonCodeAnalyzerSettings`): the least mark height, and the thin marks' width.
+pub(crate) fn min_mark_height(cx: &App) -> f32 {
+    CodeEditingSettings::get(cx).mark_height.min(MAX_STRIPE_SIZE) as f32
+}
+
 /// `min(width / 2, 7)` at rest and `maxMacThumbWidth` (10) fully expanded.
 const THUMB_WIDTH: f32 = 7.;
 const THUMB_WIDTH_MAX: f32 = 10.;
-/// `getMinimumThumbSize()`: twice the thickness.
-const MIN_THUMB: f32 = 36.;
-/// `getThumbOffset` on macOS: the least mark height and 2, which the legacy thumb leaves to the
-/// marks.
-const THUMB_OFFSET: f32 = MIN_MARK_HEIGHT + 2.;
-/// `errorStripeMarkMinHeight` (`DaemonCodeAnalyzerSettings`, 2): the least mark height, and the
-/// thin marks' width.
-pub(crate) const MIN_MARK_HEIGHT: f32 = 2.;
 /// `thinGap` and `SCROLLBAR_WIDTH`: the wide marks start past the thin column and its gap.
 const THIN_GAP: f32 = 2.;
 const SCROLLBAR_WIDTH: f32 = 14.;
@@ -411,15 +414,18 @@ impl Geometry {
         let content = f32::from(range.content);
         let extent = f32::from(range.viewport);
         let value = f32::from(range.offset);
+        let thickness = f32::from(bounds.size.width);
+        let min_mark = thickness - THIN_GAP - SCROLLBAR_WIDTH;
         let thumb = (content > 0.).then(|| {
-            let height = ((track_h * extent / content) as i32 as f32).max(MIN_THUMB);
+            // `getMinimumThumbSize()`: twice the thickness.
+            let height = ((track_h * extent / content) as i32 as f32).max(thickness * 2.);
             (height < track_h).then(|| {
                 let y = if value < content - extent {
                     (0.5 + (track_h - height) * value / (content - extent)) as i32 as f32
                 } else {
                     track_h - height
                 };
-                Bounds::new(point(bounds.origin.x, bounds.origin.y + px(y)), size(WIDTH, px(height)))
+                Bounds::new(point(bounds.origin.x, bounds.origin.y + px(y)), size(bounds.size.width, px(height)))
             })
         });
         let thumb = thumb.flatten();
@@ -429,14 +435,14 @@ impl Geometry {
                 // Mirrored, painted through a mirror transform (`paintThumb`).
                 Style::Overlay => {
                     let width = (THUMB_WIDTH + (expand * 7.) as i32 as f32).min(THUMB_WIDTH_MAX);
-                    let x = CENTER - (width as i32 / 2) as f32;
-                    (if mirrored { f32::from(WIDTH) - x - width } else { x }, width)
+                    let x = THIN_GAP + min_mark + SCROLLBAR_WIDTH / 2. - (width as i32 / 2) as f32;
+                    (if mirrored { thickness - x - width } else { x }, width)
                 }
-                // `doPaintThumb`: offset by the thin marks and gap (4), at most 12 wide, centered
+                // `doPaintThumb`: offset by the thin marks and 2 (`getThumbOffset`), at most 12 wide, centered
                 // in the 14 left, less the painter's margin.
                 // The offset is taken from the thumb's side away from the text: the left of a
                 // right stripe (`Alignment.RIGHT`), the right of a left one.
-                Style::Legacy => (if mirrored { 7. - THUMB_OFFSET } else { 7. }, 8.),
+                Style::Legacy => (if mirrored { 3. } else { min_mark + 2. + 3. }, 8.),
             };
             Bounds::new(point(bounds.origin.x + px(x), thumb.origin.y + px(2.)), size(px(width), thumb.size.height - px(4.)))
         });
@@ -583,18 +589,20 @@ fn mark_range(mark: &StripeMark, target: f32, source: f32) -> (f32, f32) {
     (start, to_y(mark.bottom).max(start))
 }
 
-/// `drawSpot`: each mark at least `MIN_MARK_HEIGHT` high;
+/// `drawSpot`: each mark at least as high as the thin marks are wide;
 /// wide marks past the thin column (at the left when mirrored), thin ones in it, stretched when
 /// short.
 fn paint_marks(marks: &[StripeMark], mirrored: bool, bounds: Bounds<Pixels>, range: ScrollRange, window: &mut Window) {
     let target = f32::from(bounds.size.height).max(0.);
     let source = f32::from(range.content);
+    let thickness = f32::from(bounds.size.width);
+    let min_mark = thickness - THIN_GAP - SCROLLBAR_WIDTH;
     // How far the marks of a layer reach: among those that start together the first shows (`PositionedStripe`).
     let mut reached: Vec<((bool, i32), f32)> = Vec::new();
     for mark in marks {
         let (mut start, mut end) = mark_range(mark, target, source);
-        if end - start < MIN_MARK_HEIGHT {
-            end = start + MIN_MARK_HEIGHT;
+        if end - start < min_mark {
+            end = start + min_mark;
         }
         let key = (mark.thin, mark.layer);
         match reached.iter_mut().find(|(known, _)| *known == key) {
@@ -607,9 +615,9 @@ fn paint_marks(marks: &[StripeMark], mirrored: bool, bounds: Bounds<Pixels>, ran
                 start -= 1.;
                 end += end - start - 1.;
             }
-            (if mirrored { f32::from(WIDTH) - MIN_MARK_HEIGHT } else { 0. }, MIN_MARK_HEIGHT)
+            (if mirrored { thickness - min_mark } else { 0. }, min_mark)
         } else {
-            (if mirrored { 0. } else { MIN_MARK_HEIGHT + THIN_GAP }, SCROLLBAR_WIDTH)
+            (if mirrored { 0. } else { min_mark + THIN_GAP }, SCROLLBAR_WIDTH)
         };
         window.paint_quad(gpui::fill(
             Bounds::new(point(bounds.origin.x + px(x), bounds.origin.y + px(start)), size(px(width), px(end - start))),
@@ -651,7 +659,7 @@ mod tests {
     }
 
     fn strip(height: f32) -> Bounds<Pixels> {
-        Bounds::new(point(px(0.), px(0.)), size(WIDTH, px(height)))
+        Bounds::new(point(px(0.), px(0.)), size(px(18.), px(height)))
     }
 
     #[test]

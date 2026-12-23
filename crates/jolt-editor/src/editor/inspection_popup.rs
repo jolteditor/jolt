@@ -111,11 +111,11 @@ pub struct InspectionWidget {
 impl gpui::Global for InspectionWidget {}
 
 impl InspectionWidget {
-    pub(super) fn get(cx: &App) -> Self {
+    pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or(Self { compact: false, errors_first: true, save: |_| {} })
     }
 
-    pub(super) fn change(cx: &mut App, change: impl FnOnce(&mut Self)) {
+    pub fn change(cx: &mut App, change: impl FnOnce(&mut Self)) {
         let mut setting = Self::get(cx);
         change(&mut setting);
         (setting.save)(&setting);

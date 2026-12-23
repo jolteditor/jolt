@@ -162,6 +162,48 @@ impl Default for ScrollSettings {
     }
 }
 
+/// The options of Editor | General | Code Editing that work (`CodeInsightSettings`, `EditorSettingsExternalizable`,
+/// `DaemonCodeAnalyzerSettings`), but for [`crate::InspectionWidget`]'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeEditingSettings {
+    /// `HIGHLIGHT_BRACES`; without it the scope isn't either.
+    pub matched_brace: bool,
+    /// `HIGHLIGHT_SCOPE`.
+    pub current_scope: bool,
+    /// `HIGHLIGHT_IDENTIFIER_UNDER_CARET`.
+    pub usages_at_caret: bool,
+    /// `SHOW_QUICK_DOC_ON_MOUSE_OVER_ELEMENT`.
+    pub documentation_on_hover: bool,
+    /// `ERROR_STRIPE_MARK_MIN_HEIGHT`, in pixels.
+    pub mark_height: u32,
+    /// `TOOLTIPS_DELAY_MS`.
+    pub tooltip_delay: u32,
+}
+
+impl CodeEditingSettings {
+    /// `EditorSettingsExternalizable.TOOLTIPS_DELAY_RANGE`.
+    pub const TOOLTIP_DELAYS: std::ops::RangeInclusive<u32> = 1..=5000;
+
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
+impl Default for CodeEditingSettings {
+    fn default() -> Self {
+        Self {
+            matched_brace: true,
+            current_scope: false,
+            usages_at_caret: true,
+            documentation_on_hover: true,
+            mark_height: 2,
+            tooltip_delay: 500,
+        }
+    }
+}
+
+impl Global for CodeEditingSettings {}
+
 /// The options of Editor | General that work (`EditorSettingsExternalizable`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneralSettings {

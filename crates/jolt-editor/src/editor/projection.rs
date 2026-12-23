@@ -339,7 +339,7 @@ impl Editor {
         }
         let width = if self.layout.soft {
             let space = self.metrics(cx).space_width;
-            let bar = if self.excerpt.is_some() { scrollbar::THICKNESS } else { error_stripe::WIDTH };
+            let bar = if self.excerpt.is_some() { scrollbar::THICKNESS } else { error_stripe::width(cx) };
             let area = self.view_width() - px(self.gutter(cx).width) - bar;
             (f32::from(area) / space).floor() as usize
         } else {

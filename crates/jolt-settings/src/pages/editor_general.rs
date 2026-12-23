@@ -62,7 +62,7 @@ fn offsets(settings: &mut GeneralSettings) -> [&mut u32; 4] {
     [&mut scrolling.vertical_offset, &mut scrolling.vertical_jump, &mut scrolling.horizontal_offset, &mut scrolling.horizontal_jump]
 }
 
-fn field(text: &str, cx: &mut App) -> Entity<TextField> {
+pub(super) fn field(text: &str, cx: &mut App) -> Entity<TextField> {
     cx.new(|cx| {
         let mut field = TextField::new(cx);
         field.set_text(text, cx);
@@ -70,7 +70,7 @@ fn field(text: &str, cx: &mut App) -> Entity<TextField> {
     })
 }
 
-fn combo<'a>(keys: impl IntoIterator<Item = &'a str>, selected: usize, cx: &mut App) -> Entity<ComboBox> {
+pub(super) fn combo<'a>(keys: impl IntoIterator<Item = &'a str>, selected: usize, cx: &mut App) -> Entity<ComboBox> {
     let items = keys.into_iter().map(|key| message(BUNDLE, key, cx)).collect();
     cx.new(|cx| ComboBox::new(items, selected, cx))
 }
@@ -197,7 +197,7 @@ impl EditorGeneralPage {
 }
 
 /// A check box, or a radio button, of an option that Jolt doesn't have yet, as IntelliJ has it by default.
-fn unported(key: &'static str, radio: bool, checked: bool, enabled: bool, window: &Window, cx: &mut App) -> Cell {
+pub(super) fn unported(key: &'static str, radio: bool, checked: bool, enabled: bool, window: &Window, cx: &mut App) -> Cell {
     let text = message(BUNDLE, key, cx);
     let text = if key == RICH_COPY { rich_copy(cx) } else { text };
     let width = CheckBox::width(&text, window, cx);

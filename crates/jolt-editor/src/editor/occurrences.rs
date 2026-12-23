@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use super::*;
+use crate::settings::CodeEditingSettings;
 
 /// `editor.highlight.selected.text.max.occurrences.threshold`: with more, none are highlighted.
 const MOST_OCCURRENCES: usize = 50;
@@ -30,6 +31,8 @@ struct Place {
     selection: Range<usize>,
     /// Nothing is looked for: a snippet is filled in, there are several carets or the find bar is open.
     busy: bool,
+    /// Whether usages are wanted (`CodeEditingSettings::usages_at_caret`).
+    usages: bool,
 }
 
 #[derive(Default)]
@@ -89,13 +92,14 @@ impl Editor {
         let busy = off || !self.templates.is_empty() || !self.secondary.is_empty() || self.search.is_some();
         // With the option off the selection plays no part.
         let selection = if off { self.caret_offset()..self.caret_offset() } else { start..end };
+        let usages = CodeEditingSettings::get(cx).usages_at_caret;
         let same_text = |place: &Place| place.text.is_instance(self.document.rope());
         let before = self.occurrences.place.as_ref();
-        if before.is_some_and(|place| same_text(place) && place.selection == selection && place.busy == busy) {
+        if before.is_some_and(|place| same_text(place) && place.selection == selection && (place.busy, place.usages) == (busy, usages)) {
             return;
         }
         let kept_text = before.is_some_and(same_text);
-        self.occurrences.place = Some(Place { text: self.document.rope().clone(), selection: selection.clone(), busy });
+        self.occurrences.place = Some(Place { text: self.document.rope().clone(), selection: selection.clone(), busy, usages });
         if !selection.is_empty() {
             self.set_occurrences(|found| std::mem::take(&mut found.used).len(), cx);
             return self.find_selected(selection, busy, kept_text, cx);
@@ -110,11 +114,14 @@ impl Editor {
         }
         // What is known of the text as it is holds for every place in it.
         let known = self.occurrences.used_in.as_ref().is_some_and(|text| text.is_instance(self.document.rope()));
-        if known && self.occurrences.used.iter().any(|(range, _)| range.contains(&start)) {
+        if known && usages && self.occurrences.used.iter().any(|(range, _)| range.contains(&start)) {
             self.occurrences.request = None;
             return;
         }
-        let Some(provider) = self.occurrences.provider.clone() else { return };
+        let Some(provider) = self.occurrences.provider.clone().filter(|_| usages) else {
+            self.occurrences.request = None;
+            return self.set_occurrences(|found| std::mem::take(&mut found.used).len(), cx);
+        };
         let text = self.document.rope().clone();
         self.occurrences.request = Some(cx.spawn(async move |this, cx| {
             // What is asked hears of the text's last change first.

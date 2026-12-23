@@ -17,9 +17,8 @@ use jolt_ui::popup_menu::ActionKeystrokes;
 
 use super::context_actions::{ContextAction, ShowQuickFixes};
 use super::*;
+use crate::settings::CodeEditingSettings;
 
-/// `EditorSettingsExternalizable.TOOLTIPS_DELAY_RANGE`'s initial value.
-const TOOLTIPS_DELAY: Duration = Duration::from_millis(500);
 /// How long the mouse rests before the documentation is asked for, within that delay.
 const REQUEST_DELAY: Duration = Duration::from_millis(100);
 /// How long a problem's message then waits for the documentation and its quick fix (`DEFAULT_UI_RESPONSE_TIMEOUT`).
@@ -142,7 +141,9 @@ impl Editor {
             .and_then(|event| self.offset_under(event.position, window, cx));
         let Some(offset) = offset else { return self.close_hover(cx) };
         let (problem, element) = (self.problem_at(offset), self.hovered_word(offset));
-        let provider = self.hover.provider.clone().filter(|_| element.is_some());
+        let settings = CodeEditingSettings::get(cx);
+        let provider = self.hover.provider.clone().filter(|_| element.is_some() && settings.documentation_on_hover);
+        let delay = Duration::from_millis(settings.tooltip_delay.into());
         if problem.is_none() && provider.is_none() {
             return self.close_hover(cx);
         }
@@ -164,10 +165,10 @@ impl Editor {
         }
         let task = cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
-            executor.timer(REQUEST_DELAY).await;
+            executor.timer(REQUEST_DELAY.min(delay)).await;
             let asked = cx.update(|_, cx| provider.and_then(|provider| provider(offset, cx))).ok().flatten();
             let fix = this.update(cx, |this, cx| this.first_fix(offset, cx)).ok().flatten();
-            executor.timer(TOOLTIPS_DELAY - REQUEST_DELAY).await;
+            executor.timer(delay.saturating_sub(REQUEST_DELAY)).await;
             let waiting = Instant::now();
             let documentation = match asked {
                 Some(asked) if problem.is_none() => asked.await,
@@ -220,7 +221,7 @@ impl Editor {
     pub(super) fn offset_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Option<usize> {
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
-        if !bounds.contains(&point) || point.x < self.text_left(bounds, &gutter) {
+        if !bounds.contains(&point) || point.x < self.text_left(bounds, &gutter, cx) {
             return None;
         }
         let metrics = self.metrics(cx);
@@ -243,7 +244,7 @@ impl Editor {
         let projection = self.projection(cx);
         let document = projection.as_ref().map_or(&self.document, |projection| &projection.doc);
         let (font, size) = self.font(cx);
-        let left = self.text_left(bounds, &self.gutter(cx)) - self.scroll.x;
+        let left = self.text_left(bounds, &self.gutter(cx), cx) - self.scroll.x;
         left + x_for_column(document, position.line, position.column, &metrics, font, size, window)
     }
 
@@ -270,7 +271,7 @@ impl Editor {
         let mut at = point(x.floor(), top + line_height);
         // `guessBestPopupLocation`: in the middle of a view that doesn't show the place.
         if !bounds.contains(&at) && !bounds.contains(&point(at.x, top)) {
-            let left = self.text_left(bounds, &self.gutter(cx));
+            let left = self.text_left(bounds, &self.gutter(cx), cx);
             at = point(left + (bounds.right() - left) / 3., bounds.origin.y + bounds.size.height / 2.);
         }
         let this = cx.weak_entity();

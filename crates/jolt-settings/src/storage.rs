@@ -13,7 +13,9 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
-use jolt_editor::{CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings, StripSpaces};
+use jolt_editor::{
+    CodeEditingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings, StripSpaces,
+};
 use jolt_ui::name_matcher::MatchingMode;
 
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
@@ -212,6 +214,9 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Object(general)) = options.get("editorGeneral") {
         cx.set_global(editor_general(general));
     }
+    if let Some(Value::Object(editing)) = options.get("codeEditing") {
+        cx.set_global(code_editing(editing));
+    }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
     }
@@ -277,6 +282,45 @@ fn general_numbers(settings: &mut GeneralSettings) -> [(&'static str, &mut u32);
         ("horizontalScrollOffset", &mut scrolling.horizontal_offset),
         ("horizontalScrollJump", &mut scrolling.horizontal_jump),
     ]
+}
+
+/// Editor | General | Code Editing's options from the file.
+fn code_editing(saved: &Map<String, Value>) -> CodeEditingSettings {
+    let mut settings = CodeEditingSettings::default();
+    for (key, option) in code_editing_flags(&mut settings) {
+        *option = saved.get(key).and_then(Value::as_bool).unwrap_or(*option);
+    }
+    for (key, option) in code_editing_numbers(&mut settings) {
+        *option = saved.get(key).and_then(Value::as_u64).and_then(|value| value.try_into().ok()).unwrap_or(*option);
+    }
+    settings
+}
+
+fn code_editing_json(mut settings: CodeEditingSettings) -> Map<String, Value> {
+    let mut saved: Map<_, _> =
+        code_editing_flags(&mut settings).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
+    saved.extend(code_editing_numbers(&mut settings).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))));
+    saved
+}
+
+fn code_editing_flags(settings: &mut CodeEditingSettings) -> [(&'static str, &mut bool); 4] {
+    [
+        ("matchedBrace", &mut settings.matched_brace),
+        ("currentScope", &mut settings.current_scope),
+        ("usagesAtCaret", &mut settings.usages_at_caret),
+        ("documentationOnHover", &mut settings.documentation_on_hover),
+    ]
+}
+
+fn code_editing_numbers(settings: &mut CodeEditingSettings) -> [(&'static str, &mut u32); 2] {
+    [("errorStripeMarkHeight", &mut settings.mark_height), ("tooltipDelay", &mut settings.tooltip_delay)]
+}
+
+#[test]
+fn code_editing_options_are_kept() {
+    let settings = CodeEditingSettings { current_scope: true, usages_at_caret: false, tooltip_delay: 90, ..Default::default() };
+    assert_eq!(code_editing(&code_editing_json(settings)), settings);
+    assert_eq!(code_editing(&Map::new()), CodeEditingSettings::default());
 }
 
 #[test]
@@ -476,6 +520,10 @@ pub fn save(cx: &App) {
     let general = GeneralSettings::get(cx);
     if general != GeneralSettings::default() {
         options.insert("editorGeneral".into(), Value::Object(editor_general_json(general)));
+    }
+    let editing = CodeEditingSettings::get(cx);
+    if editing != CodeEditingSettings::default() {
+        options.insert("codeEditing".into(), Value::Object(code_editing_json(editing)));
     }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));

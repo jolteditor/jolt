@@ -587,20 +587,21 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works:** in every language with colors; brackets in strings and comments don't count:
   - The bracket at the caret and its match are highlighted, also with only blanks between it and the caret, and
     the `<>` around types.
-  - The indent guide of a highlighted pair, and the one the caret is at, change color.
+  - The indent guide of a highlighted pair, and the one the caret is at, change color; with Current scope on, that of
+    the block around the caret too.
   - Match Brace goes to the other bracket, or to the one the caret is inside, for every caret.
   - Move Caret to Code Block Start and End, with and without selection, by `{}` or the indent guide at the caret.
 - **Differs:** a match more than 512K characters from the caret isn't looked for.
 - **Missing:**
   - The hint with the opening line when it is scrolled out of view.
   - The start and end tags of HTML and XML, and languages whose blocks are words.
-  - The options Matched brace (always on) and Current scope (always off).
   - In split editors each one shows its pair, not only the active one.
   - Moving to a block's edge isn't a step for Back.
 - **Checked:** against the reference, in Java: the three moves from each of 158 places and 7 odd texts (485 of 495
   match; in one invalid text `<>` isn't known to surround types; the others were at indent guides, which the
   reference hadn't made yet). Colors, light: only text smoothing differs, in Java and Python. Dark in Jolt only.
-- **Not checked:** block moves along an indent guide against the reference, folded and wrapped lines.
+- **Not checked:** block moves along an indent guide and Current scope's guide against the reference (it draws no
+  guides without a JDK), folded and wrapped lines.
 
 #### Usages at the caret
 
@@ -613,7 +614,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Editor Appearance page works.
   - Highlights that touch, from one line to the next, join into one shape. So do find matches.
 - **Missing:**
-  - The option Usages of element at caret (always on); its page, Editor > General > Code Editing, isn't there.
   - The places a function returns from at `return`, and the loop's ends at `break`, unless the server names them
     (rust-analyzer does).
   - Selected text is looked for with plain options, not those of the last search in a file.
@@ -799,8 +799,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
   - Editor > General: zooming with the wheel, dragging text, placing the caret past a line's end or in tabs, where word
     moves stop, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
-    A number field with something else in it doesn't show an error.
+    A number field with something else in it doesn't show an error, here and in Code Editing.
+  - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
+    servers hear of each change at once); marked on the page.
   - View > Active Editor items are disabled; no font zoom.
+- **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
+  (4 pixels at most, as in IntelliJ) have the same height and left edge.
+- **Not checked:** the Code Editing page in dark; the tooltip delay against the reference.
 
 ### Navigation and search
 
@@ -1418,7 +1423,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Selecting and copying the popup's text, its context menu, moving and resizing it.
   - Documentation's ⋮ menu (tool window, font size, showing on hover), its keys (arrows, Page Up and
     Down), Ctrl+wheel for the font size, links to other symbols, images; Quick Documentation (F1).
-  - The setting "Show quick documentation on hover".
   - Configure Inspections in the widget's menu; its popup has no progress bars.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).
@@ -1600,7 +1604,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 11 of 63 pages (Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 12 of 63 pages (Code Editing, Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   Default Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.

@@ -198,7 +198,7 @@ impl Editor {
     pub(super) fn reveal_caret_column(&mut self, window: &Window, cx: &App) {
         let (bounds, widest) = self.painted.get();
         let gutter = self.gutter(cx);
-        let width = bounds.size.width - self.beside_text(&gutter);
+        let width = bounds.size.width - self.beside_text(&gutter, cx);
         if !self.reveal_column || width <= px(0.) {
             return;
         }
@@ -209,7 +209,7 @@ impl Editor {
         let projection = self.projection(cx);
         let caret = projection.as_ref().map_or(self.caret, |view| view.visual(self.caret));
         let end = projection.as_ref().map_or(&self.document, |view| &view.doc).line_len(caret.line);
-        let start = self.text_left(bounds, &gutter) - self.scroll.x;
+        let start = self.text_left(bounds, &gutter, cx) - self.scroll.x;
         let x = |column| self.x_of(Position { column, ..caret }, window, cx) - start;
         // The line may be wider than those painted so far.
         self.painted.set((bounds, widest.max(x(end))));
@@ -242,8 +242,8 @@ impl Editor {
         }
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
-        let left = self.text_left(bounds, &gutter);
-        let right = left + bounds.size.width - self.beside_text(&gutter);
+        let left = self.text_left(bounds, &gutter, cx);
+        let right = left + bounds.size.width - self.beside_text(&gutter, cx);
         let mouse = event.position;
         let across = if mouse.x < left && self.scroll.x > px(0.) { mouse.x - left } else { (mouse.x - right).max(px(0.)) };
         let down = if mouse.y < bounds.top() && self.scroll.y > px(0.) {

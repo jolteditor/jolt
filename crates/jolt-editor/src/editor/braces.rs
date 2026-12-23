@@ -9,28 +9,36 @@
 
 use super::*;
 use crate::braces::{self, Highlighted};
+use crate::settings::CodeEditingSettings;
 
 /// The last answer, for the text and caret it was asked for.
-pub(super) type Cache = std::cell::RefCell<Option<(ropey::Rope, usize, bool, Rc<Highlighted>)>>;
+pub(super) type Cache = std::cell::RefCell<Option<(ropey::Rope, usize, [bool; 2], Rc<Highlighted>)>>;
 
 impl Editor {
     /// The brackets highlighted now (`BackgroundHighlightingUtil.needMatching`): none while something is selected or a
     /// snippet is filled in.
     pub(super) fn highlighted_braces(&self, cx: &App) -> Rc<Highlighted> {
         let kept = self.embedded.is_none() && !self.one_line && self.selection().is_none() && self.templates.is_empty();
-        if !kept || self.document.needs_parsing() {
+        let settings = CodeEditingSettings::get(cx);
+        if !kept || !settings.matched_brace || self.document.needs_parsing() {
             return Rc::default();
         }
-        let (caret, block) = (self.char_index(self.caret), EditorSettings::get(cx).block_caret);
+        let (caret, options) = (self.char_index(self.caret), [EditorSettings::get(cx).block_caret, settings.current_scope]);
         let mut cache = self.braces.borrow_mut();
-        if let Some((rope, at, was_block, found)) = &*cache
+        if let Some((rope, at, had, found)) = &*cache
             && rope.is_instance(self.document.rope())
-            && (*at, *was_block) == (caret, block)
+            && (*at, *had) == (caret, options)
         {
             return found.clone();
         }
-        let found = Rc::new(braces::highlighted(&self.document, caret, block));
-        *cache = Some((self.document.rope().clone(), caret, block, found.clone()));
+        let mut found = braces::highlighted(&self.document, caret, options[0]);
+        if settings.current_scope
+            && let Some(scope) = braces::scope(&self.document, caret, found.at)
+        {
+            found.pair = Some(scope);
+        }
+        let found = Rc::new(found);
+        *cache = Some((self.document.rope().clone(), caret, options, found.clone()));
         found
     }
 

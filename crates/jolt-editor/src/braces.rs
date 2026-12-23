@@ -23,8 +23,10 @@ const REACH: usize = 512 * 1024;
 pub(crate) struct Highlighted {
     /// The brackets, and whether they have a match.
     pub braces: Vec<(usize, bool)>,
-    /// A pair's brackets.
+    /// The brackets of the pair, or of the block around the caret, whose indent guide changes color.
     pub pair: Option<(usize, usize)>,
+    /// The bracket the pair was found by.
+    pub at: Option<usize>,
 }
 
 /// `BraceHighlightingAndNavigationContext`.
@@ -162,6 +164,7 @@ pub(crate) fn highlighted(document: &Document, caret: usize, block_caret: bool) 
     let Some(other) = braces.matching(brace, bracket) else { return result };
     result.braces.extend([(brace, true), (other, true)]);
     result.pair = Some((brace.min(other), brace.max(other)));
+    result.at = Some(brace);
     // The one before an opening bracket too, here always one without a match, or it would have been taken.
     if is_opening(bracket)
         && !(after || adjusted || block_caret)
@@ -172,6 +175,29 @@ pub(crate) fn highlighted(document: &Document, caret: usize, block_caret: bool) 
         result.braces.push((before, false));
     }
     result
+}
+
+/// `highlightScope`: the block around the bracket at the caret, or around the caret, unless a block's bracket is there.
+pub(crate) fn scope(document: &Document, caret: usize, bracket: Option<usize>) -> Option<(usize, usize)> {
+    let braces = Braces { document, caret };
+    let offset = bracket.unwrap_or(caret);
+    if offset >= document.len_chars() || matches!(braces.at(offset), Some('{' | '}')) {
+        return None;
+    }
+    let mut closed = 0;
+    let (start, _) = braces.from(offset, false).find(|(_, bracket)| match bracket {
+        '}' => {
+            closed += 1;
+            false
+        }
+        '{' if closed == 0 => true,
+        '{' => {
+            closed -= 1;
+            false
+        }
+        _ => false,
+    })?;
+    Some((start, braces.matching(start, '{')?))
 }
 
 /// Match Brace: past the bracket that matches the one at the caret, or to the one that opens what the caret is in.
@@ -230,6 +256,18 @@ mod tests {
         document.set_language(std::path::Path::new("a.rs"));
         document.parse(None);
         (document, caret)
+    }
+
+    #[test]
+    fn the_block_around_the_caret() {
+        let scope = |text| {
+            let (document, caret) = document(text);
+            scope(&document, caret, highlighted(&document, caret, false).at)
+        };
+        assert_eq!(scope("fn a() { b(|1); {} }"), Some((7, 18)));
+        assert_eq!(scope("fn a() { {} b|; }"), Some((7, 15)));
+        assert_eq!(scope("fn a() { {}| b; }"), None);
+        assert_eq!(scope("f|n a() { }"), None);
     }
 
     #[test]

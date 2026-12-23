@@ -127,15 +127,15 @@ impl Editor {
 
     /// `getNearestHighlighters`.
     fn stripe_highlighters_near(&self, y: f32, cx: &App) -> Vec<&StripeHighlighter> {
-        const NEAR: f32 = error_stripe::MIN_MARK_HEIGHT;
+        let near_mark = error_stripe::min_mark_height(cx);
         let line_height = f32::from(self.metrics(cx).line_height_px());
         let (first, last) =
-            (self.line_at_stripe(y - NEAR, cx) as f32 * line_height, self.line_at_stripe(y + NEAR, cx) as f32 * line_height);
+            (self.line_at_stripe(y - near_mark, cx) as f32 * line_height, self.line_at_stripe(y + near_mark, cx) as f32 * line_height);
         let stripe = self.stripe.read(cx);
         let near = |highlighter: &&StripeHighlighter| {
             let mark = &highlighter.mark;
             let (start, end) = stripe.mark_range(mark);
-            mark.top <= last && mark.bottom >= first && y >= start - NEAR * 2. && y <= end + NEAR * 2.
+            mark.top <= last && mark.bottom >= first && y >= start - near_mark * 2. && y <= end + near_mark * 2.
         };
         self.stripe_hover.highlighters.iter().filter(near).collect()
     }
@@ -325,7 +325,7 @@ impl Editor {
         let line_height = metrics.line_height as f32;
         let (bounds, _) = self.painted.get();
         // `EditorFragmentPreviewPanel.getPreferredSize`.
-        let width = f32::from(bounds.size.width - error_stripe::WIDTH) - (PREVIEW_BORDER * 2. + CONTENT_INSETS) - POINTER_LENGTH;
+        let width = f32::from(bounds.size.width - error_stripe::width(cx)) - (PREVIEW_BORDER * 2. + CONTENT_INSETS) - POINTER_LENGTH;
         let height = (2 * PREVIEW_LINES).min(last - first) as f32 * line_height;
         if width <= 0. || height <= 0. {
             return None;
@@ -339,7 +339,7 @@ impl Editor {
         self.scroll = scroll;
         frame.thumbnail = true;
         let shift = PREVIEW_BORDER + CONTENT_INSETS;
-        let text_left = f32::from(self.text_left(Bounds::default(), &gutter));
+        let text_left = f32::from(self.text_left(Bounds::default(), &gutter, cx));
 
         let theme = cx.theme();
         let background = jolt_ui::current_theme::editor::background(theme);

@@ -44,6 +44,7 @@ pub use search_bar::{
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
 pub use settings::{
-    CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings, SmartBackspace, SmartKeysSettings, StripSpaces,
+    CodeEditingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings, SmartBackspace,
+    SmartKeysSettings, StripSpaces,
 };
 pub use text_field::{EditorTextField, Outline};

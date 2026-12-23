@@ -90,7 +90,9 @@ const RIGHT_MARGIN: usize = 120;
 const CARET_WIDTH: f32 = 2.;
 /// The text's inset on the left when the vertical bar is there: the bar's width
 /// (`JBViewport.ViewBorder.addViewInsets`, an overlapping bar that isn't opaque).
-const MIRRORED_TEXT_INSET: Pixels = crate::error_stripe::WIDTH;
+fn mirrored_text_inset(cx: &App) -> Pixels {
+    error_stripe::width(cx)
+}
 /// `EditorCaretPainter.CARET_DIRECTION_MARK_SIZE`: the most the caret's ends round.
 const CARET_DIRECTION_MARK_SIZE: f32 = 3.;
 /// `editor.gutter.linenumber.font.size.delta`'s default.
@@ -697,6 +699,7 @@ struct Frame {
     diagnostics: Vec<diagnostics::PaintedDiagnostic>,
     /// The gutter at the right, painted mirrored.
     mirrored: bool,
+    mirrored_inset: Pixels,
     /// A diff editor's: its line numbers take `DIFF_LINE_NUMBERS_COLOR` on the changes.
     diff: bool,
     /// The lines and columns it scrolls past the text (`EditorKind::additional`).
@@ -919,7 +922,7 @@ impl Editor {
         let gutter = self.gutter(cx);
         let projection = self.projection(cx);
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
-        scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter), self.scroll, self.additional(cx)).0.max_offset()
+        scroll_ranges(doc, &metrics, bounds, widest, self.beside_text(&gutter, cx), self.scroll, self.additional(cx)).0.max_offset()
     }
 
     /// The highlighters' gutter icons on the lines in view (`paintIconRow`): from the icons area's
@@ -979,13 +982,13 @@ impl Editor {
 
     /// Where the text starts in the editor's bounds: past the gutter, or, mirrored, past the
     /// vertical bar's width.
-    fn text_left(&self, bounds: Bounds<Pixels>, gutter: &GutterLayout) -> Pixels {
-        bounds.origin.x + if self.mirrored { MIRRORED_TEXT_INSET } else { px(gutter.width) }
+    fn text_left(&self, bounds: Bounds<Pixels>, gutter: &GutterLayout, cx: &App) -> Pixels {
+        bounds.origin.x + if self.mirrored { mirrored_text_inset(cx) } else { px(gutter.width) }
     }
 
     /// The width beside the text: the gutter, and, mirrored, the vertical bar's width.
-    fn beside_text(&self, gutter: &GutterLayout) -> Pixels {
-        px(gutter.width) + if self.mirrored { MIRRORED_TEXT_INSET } else { px(0.) }
+    fn beside_text(&self, gutter: &GutterLayout, cx: &App) -> Pixels {
+        px(gutter.width) + if self.mirrored { mirrored_text_inset(cx) } else { px(0.) }
     }
 
     /// The document's whole text.
@@ -1446,7 +1449,7 @@ impl Editor {
             &metrics,
             bounds,
             widest,
-            self.beside_text(&gutter),
+            self.beside_text(&gutter, cx),
             self.scroll,
             self.additional(cx),
         );
@@ -2259,7 +2262,7 @@ impl Editor {
         let doc = projection.as_ref().map_or(&self.document, |p| &p.doc);
         let y = point.y - bounds.origin.y + self.scroll.y;
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(doc.line_count() - 1);
-        let x = point.x - self.text_left(bounds, &gutter) + self.scroll.x;
+        let x = point.x - self.text_left(bounds, &gutter, cx) + self.scroll.x;
         let (font, size) = self.font(cx);
         let mut column = column_for_x(doc, line, x, &metrics, font, size, window);
         if self.column_mode && column == self.document.line_len(line) {
@@ -3237,6 +3240,7 @@ impl Editor {
             line_status: self.line_status.clone(),
             marker_hover_y: self.marker_hover_y,
             mirrored: self.mirrored,
+            mirrored_inset: mirrored_text_inset(cx),
             diff: self.kind == EditorKind::Diff,
             additional: self.additional(cx),
             highlights: self.highlights.clone(),
@@ -3547,20 +3551,20 @@ impl Render for Editor {
                                 STATUS_PANEL_SIZE
                             })
                             .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
-                            .w(error_stripe::WIDTH)
+                            .w(error_stripe::width(cx))
                             .child(self.stripe.clone()),
                     )
                     .children(status_panel)
                     .child(
                         div()
                             .absolute()
-                            .left(if mirrored { if legacy { px(0.) } else { error_stripe::WIDTH } } else { px(gutter.width) })
+                            .left(if mirrored { if legacy { px(0.) } else { error_stripe::width(cx) } } else { px(gutter.width) })
                             .right(if mirrored {
                                 px(gutter.width)
                             } else if legacy {
                                 px(0.)
                             } else {
-                                error_stripe::WIDTH
+                                error_stripe::width(cx)
                             })
                             .bottom_0()
                             .h(scrollbar::THICKNESS)
@@ -3626,7 +3630,7 @@ impl Frame {
         let last = (((self.scroll.y + bounds.size.height) / line_height).ceil() as usize).min(self.document.line_count());
         let text_area = if self.mirrored {
             Bounds::from_corners(
-                point(bounds.origin.x + MIRRORED_TEXT_INSET, bounds.origin.y),
+                point(bounds.origin.x + self.mirrored_inset, bounds.origin.y),
                 point(bounds.right() - px(gutter.width), bounds.bottom()),
             )
         } else {
@@ -4778,7 +4782,7 @@ impl EntityInputHandler for Editor {
         let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
         let metrics = self.metrics(cx);
         let gutter = self.gutter(cx);
-        let x = self.text_left(element_bounds, &gutter) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
+        let x = self.text_left(element_bounds, &gutter, cx) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
         let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
         Some(Bounds::new(point(x, y), size(px(metrics.space_width), metrics.line_height_px())))
     }
