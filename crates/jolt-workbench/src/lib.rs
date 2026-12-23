@@ -36,6 +36,7 @@ pub mod main_menu;
 mod main_toolbar;
 mod merge_dialog;
 mod multiline_popup;
+mod navigation;
 mod new_branch_dialog;
 mod parallel;
 mod process_popup;
@@ -58,6 +59,7 @@ mod stash_dialog;
 mod status_bar;
 mod structure_chooser;
 mod tag_dialog;
+mod target_popup;
 mod tool_window;
 mod trusted_projects;
 mod unique_names;
@@ -332,6 +334,36 @@ pub fn debug_completion(window: &gpui::Window, file: Option<&str>, cx: &mut App)
     let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
     let provider = std::rc::Rc::new(language_servers::MadeUpSuggestions(lines.lines().map(str::to_owned).collect()));
     editor.update(cx, |editor, _| editor.set_completion_provider(Some(provider)));
+    Ok("ok".into())
+}
+
+/// For the debug port: the list of places a name leads to, at the caret of the selected editor, from
+/// `file`'s TEXT|CONTAINER|LOCATION lines; with `implementations` as Go to Implementation shows it.
+/// Without a file, the text that is a link now.
+pub fn debug_targets(window: &mut gpui::Window, file: Option<&str>, implementations: bool, cx: &mut App) -> Result<String, String> {
+    use target_popup::{TargetPresentation, TargetRows};
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    let Some(file) = file else {
+        let editor = editor.read(cx);
+        return Ok(editor.link().map_or("none".into(), |range| editor.document().text(range.start, range.end)));
+    };
+    let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+    let targets = lines.lines().map(|line| {
+        let mut parts = line.split('|').map(str::to_owned).map(|part| Some(part).filter(|part| !part.is_empty()));
+        let mut next = || parts.next().flatten();
+        let (text, container, location) = (next().unwrap_or_default(), next(), next());
+        let location_icon = location.as_ref().filter(|_| implementations).map(|_| "expui/nodes/module.svg");
+        TargetPresentation { icon: project_view::file_icon("a.txt"), text, container, location, location_icon }
+    });
+    let targets: Vec<_> = targets.collect();
+    let (title, rows) = match implementations {
+        true => (format!("Choose Implementation of name ({} found)", targets.len()), TargetRows::Implementations),
+        false => ("Choose Declaration".into(), TargetRows::Declarations),
+    };
+    area.update(cx, |area, cx| target_popup::show(area, &editor, title.into(), rows, &targets, |_, _, _, _| {}, window, cx));
     Ok("ok".into())
 }
 

@@ -228,6 +228,40 @@ impl fmt::Display for Shortcut {
     }
 }
 
+/// A mouse button pressed with modifiers (`MouseShortcut`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MouseShortcut {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+    /// 1 is the left button, 2 the middle one, 3 the right one.
+    pub button: u8,
+    pub clicks: u8,
+}
+
+impl MouseShortcut {
+    /// `KeymapUtil.parseMouseShortcut`; none for a press of a trackpad ("Force touch").
+    fn parse(text: &str) -> Option<Self> {
+        let mut shortcut = Self { ctrl: false, alt: false, shift: false, meta: false, button: 0, clicks: 1 };
+        for token in text.split_whitespace() {
+            match token {
+                "shift" => shortcut.shift = true,
+                "control" | "ctrl" => shortcut.ctrl = true,
+                "meta" => shortcut.meta = true,
+                "alt" => shortcut.alt = true,
+                "doubleClick" => shortcut.clicks = 2,
+                button => shortcut.button = button.strip_prefix("button")?.parse().ok()?,
+            }
+        }
+        (shortcut.button > 0).then_some(shortcut)
+    }
+
+    fn swap_control_and_meta(self) -> Self {
+        Self { ctrl: self.meta, meta: self.ctrl, ..self }
+    }
+}
+
 /// One keymap file, plus the shortcuts action descriptors add to it.
 #[derive(Clone, Debug, Default)]
 pub struct Keymap {
@@ -235,6 +269,7 @@ pub struct Keymap {
     pub parent: Option<String>,
     /// The keymap's own shortcuts. An action listed here replaces what the parent has for it.
     pub shortcuts: HashMap<String, Vec<Shortcut>>,
+    mouse: HashMap<String, Vec<MouseShortcut>>,
 }
 
 impl Keymap {
@@ -245,6 +280,7 @@ impl Keymap {
             name: root.attribute("name").unwrap_or_default().to_owned(),
             parent: root.attribute("parent").map(str::to_owned),
             shortcuts: HashMap::new(),
+            mouse: HashMap::new(),
         };
         // `KeymapImpl.readExternal` puts each action element's shortcuts: a later element for the
         // same action replaces an earlier one (the macOS keymap lists FindNext twice).
@@ -259,6 +295,9 @@ impl Keymap {
                 }
             }
             keymap.shortcuts.insert(id.to_owned(), shortcuts);
+            let mouse = action.children().filter(|node| node.has_tag_name("mouse-shortcut"));
+            let mouse = mouse.filter_map(|shortcut| MouseShortcut::parse(shortcut.attribute("keystroke")?)).collect();
+            keymap.mouse.insert(id.to_owned(), mouse);
         }
         Ok(keymap)
     }
@@ -274,6 +313,7 @@ impl Keymap {
 pub struct ResolvedKeymap {
     pub name: String,
     shortcuts: HashMap<String, Vec<Shortcut>>,
+    mouse: HashMap<String, Vec<MouseShortcut>>,
 }
 
 impl ResolvedKeymap {
@@ -284,25 +324,35 @@ impl ResolvedKeymap {
     /// Resolves the keymap called `name` from `keymaps`.
     pub fn resolve(name: &str, keymaps: &[Keymap]) -> Option<Self> {
         let keymap = keymaps.iter().find(|keymap| keymap.name == name)?;
-        let mut shortcuts = match &keymap.parent {
+        let (mut shortcuts, mut mouse) = match &keymap.parent {
             Some(parent) => {
                 let parent = Self::resolve(parent, keymaps)?;
                 let convert = keymap.is_mac() && !keymaps.iter().any(|k| k.name == parent.name && k.is_mac());
-                parent
+                let mouse = parent.mouse.into_iter().map(|(id, list)| {
+                    let list = if convert { list.into_iter().map(MouseShortcut::swap_control_and_meta).collect() } else { list };
+                    (id, list)
+                });
+                let mouse: HashMap<_, _> = mouse.collect();
+                let shortcuts: HashMap<_, _> = parent
                     .shortcuts
                     .into_iter()
                     .map(|(id, list)| {
                         let list = if convert { list.iter().map(Shortcut::swap_control_and_meta).collect() } else { list };
                         (id, list)
                     })
-                    .collect()
+                    .collect();
+                (shortcuts, mouse)
             }
-            None => HashMap::new(),
+            None => Default::default(),
         };
-        for (id, list) in &keymap.shortcuts {
-            shortcuts.insert(id.clone(), list.clone());
-        }
-        Some(Self { name: name.to_owned(), shortcuts })
+        shortcuts.extend(keymap.shortcuts.clone());
+        mouse.extend(keymap.mouse.clone());
+        Some(Self { name: name.to_owned(), shortcuts, mouse })
+    }
+
+    /// The actions a click performs (`Keymap.getActionIds`), in no particular order.
+    pub fn clicked(&self, shortcut: MouseShortcut) -> impl Iterator<Item = &str> {
+        self.mouse.iter().filter(move |(_, list)| list.contains(&shortcut)).map(|(id, _)| id.as_str())
     }
 
     pub fn shortcuts(&self, action_id: &str) -> &[Shortcut] {
@@ -393,6 +443,25 @@ mod tests {
         assert_eq!(Shortcut { first: typed, second: None }.typed_forms(), ["shift-cmd-[", "cmd-{"]);
         assert_eq!(KeyStroke::typed(false, false, true, false, "a").unwrap(), KeyStroke::parse("shift A").unwrap());
         assert_eq!(KeyStroke::typed(false, false, true, false, "shift"), None);
+    }
+
+    #[test]
+    fn mouse_shortcuts_convert_too() {
+        let parent = Keymap::parse(
+            r#"<keymap name="$default"><action id="Go"><mouse-shortcut keystroke="ctrl shift button1"/></action>
+               <action id="Look"><mouse-shortcut keystroke="ctrl button1"/></action></keymap>"#,
+        )
+        .unwrap();
+        let mac = Keymap::parse(
+            r#"<keymap name="Mac OS X 10.5+" parent="$default"><action id="Look"><mouse-shortcut keystroke="alt button2 doubleClick"/>
+               <mouse-shortcut keystroke="Force touch"/></action></keymap>"#,
+        )
+        .unwrap();
+        let resolved = ResolvedKeymap::resolve("Mac OS X 10.5+", &[parent, mac]).unwrap();
+        let clicked = |text| resolved.clicked(MouseShortcut::parse(text).unwrap()).collect::<Vec<_>>();
+        assert_eq!(clicked("meta shift button1"), ["Go"]);
+        assert_eq!(clicked("alt button2 doubleClick"), ["Look"]);
+        assert!(clicked("ctrl shift button1").is_empty() && clicked("meta button1").is_empty());
     }
 
     #[test]

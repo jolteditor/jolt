@@ -212,17 +212,24 @@ impl Editor {
 
     /// The problems as they are painted, the topmost first.
     pub(super) fn painted_diagnostics(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<PaintedDiagnostic> {
-        self.diagnostics
-            .iter()
-            .filter_map(|diagnostic| {
-                let range = diagnostic.highlighted(&self.document)?;
-                Some(PaintedDiagnostic {
-                    span: span((self.position_of(range.start), self.position_of(range.end))),
-                    after_end_of_line: range.is_empty(),
-                    attributes: diagnostic.attributes(cx.theme())?.clone(),
-                })
+        // The link (`EditorColors.REFERENCE_HYPERLINK_COLOR` in `HighlighterLayer.HYPERLINK`) is above
+        // the problems.
+        let link = self.link().and_then(|range| {
+            Some(PaintedDiagnostic {
+                span: span((self.position_of(range.start), self.position_of(range.end))),
+                after_end_of_line: false,
+                attributes: cx.theme().scheme_attributes("CTRL_CLICKABLE")?.clone(),
             })
-            .collect()
+        });
+        let problems = self.diagnostics.iter().filter_map(|diagnostic| {
+            let range = diagnostic.highlighted(&self.document)?;
+            Some(PaintedDiagnostic {
+                span: span((self.position_of(range.start), self.position_of(range.end))),
+                after_end_of_line: range.is_empty(),
+                attributes: diagnostic.attributes(cx.theme())?.clone(),
+            })
+        });
+        link.into_iter().chain(problems).collect()
     }
 
     /// The problems' marks: their first and last lines, colors and layers.

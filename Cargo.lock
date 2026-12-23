@@ -3268,6 +3268,7 @@ dependencies = [
  "jolt-ui",
  "log",
  "regex",
+ "ropey",
  "roxmltree",
  "rustix",
  "serde",

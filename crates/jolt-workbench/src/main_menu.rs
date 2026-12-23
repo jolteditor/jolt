@@ -143,6 +143,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "FindPrevWordAtCaret"
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
+        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" => {}
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
         "EditorDuplicate" => {

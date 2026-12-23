@@ -36,6 +36,7 @@ pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
+pub(crate) mod navigation;
 mod projection;
 mod snippet;
 use std::cell::Cell;
@@ -176,6 +177,10 @@ pub const ACTIONS: &[&str] = &[
     "ExpandCollapseToggleAction",
     "EditorToggleColumnMode",
     "ShowIntentionActions",
+    "GotoDeclaration",
+    "GotoDeclarationOnly",
+    "GotoTypeDeclaration",
+    "GotoImplementation",
     "CodeCompletion",
     "EditorLookupUp",
     "EditorLookupDown",
@@ -279,6 +284,7 @@ pub struct Editor {
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
+    navigation: navigation::Navigation,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -560,6 +566,8 @@ impl EditorThumbnail {
 #[derive(Clone)]
 struct Frame {
     thumbnail: bool,
+    /// Text under the mouse is a link: the mouse pointer is a hand all over the editor.
+    has_link: bool,
     line_height: Pixels,
     projection: Option<Rc<projection::Projection>>,
     secondary: Vec<Span>,
@@ -931,6 +939,7 @@ impl Editor {
             hover: Default::default(),
             completion: Default::default(),
             templates: Vec::new(),
+            navigation: Default::default(),
             action_provider: None,
             focus_handle,
             scroll: Point::default(),
@@ -1322,6 +1331,7 @@ impl Editor {
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let line_height = self.metrics(cx).line_height_px();
         self.hint = None;
+        self.close_link(cx);
         let delta = event.delta.pixel_delta(line_height);
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
@@ -2044,6 +2054,11 @@ impl Editor {
         self.show_hint(EditorHint::new(text, HintPosition::Above), self.caret_offset(), cx);
     }
 
+    /// `HintManager.showErrorHint`.
+    pub fn error_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_hint(EditorHint::new(text, HintPosition::Above).error(), self.caret_offset(), cx);
+    }
+
     /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
     pub(crate) fn show_hint(&mut self, hint: EditorHint, offset: usize, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
@@ -2161,6 +2176,7 @@ impl Editor {
             cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y), width: bounds.origin.x + bounds.size.width - x });
             return;
         }
+        self.press_link(event, window, cx);
         let position = self.position_at(event.position, window, cx);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
@@ -2186,7 +2202,9 @@ impl Editor {
                 self.drag = Some(Granularity::Line(position.line));
             }
             _ => {
-                self.set_caret(position, event.modifiers.shift, cx);
+                // `processMousePressed`: Shift with another key doesn't extend the selection.
+                let gpui::Modifiers { shift, control, alt, platform, .. } = event.modifiers;
+                self.set_caret(position, shift && !control && !alt && !platform, cx);
                 self.drag = Some(Granularity::Character);
             }
         }
@@ -2422,6 +2440,7 @@ impl Editor {
         // `updateExcluded`.
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
+        self.close_link(cx);
         self.templates_changed(start, end, change.inserted);
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {
@@ -2570,6 +2589,16 @@ impl Editor {
         if !matches!(base, "SelectNextOccurrence" | "SelectAllOccurrences" | "UnselectPreviousOccurrence" | "FindNext" | "FindPrevious") {
             self.whole_occurrence = false;
             self.wrap_occurrence = false;
+        }
+        if let Some(action) = navigation::NAVIGATION.into_iter().find(|action| *action == id) {
+            if self.embedded.is_some() || self.one_line {
+                return cx.propagate();
+            }
+            // `navigateToLookupItem`: a suggestion's declaration isn't known.
+            if self.completion_state().is_none() {
+                self.go(action, window, cx);
+            }
+            return;
         }
         if self.embedded.is_none() && self.view_action(base, cx) {
             return;
@@ -2913,6 +2942,7 @@ impl Editor {
             })
             .collect();
         Frame {
+            has_link: self.link().is_some(),
             thumbnail: false,
             line_height: metrics.line_height_px(),
             projection: projection.clone(),
@@ -3143,14 +3173,17 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_drag))
             .on_mouse_move(cx.listener(Self::on_hover_move))
+            .on_mouse_move(cx.listener(Self::on_link_move))
+            .on_modifiers_changed(cx.listener(Self::on_link_keys))
             .on_hover(cx.listener(Self::on_hover_change))
             .child(self.hover_watch(cx))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event, window, cx| {
                     if this.drag.take().is_some() {
                         cx.notify();
                     }
+                    this.release_link(event, window, cx);
                 }),
             )
             .on_mouse_move(move |_, _, cx| {
@@ -3326,9 +3359,10 @@ impl Frame {
         }
         let TextLayout { first, last, text, selection, selected_text } = layout;
         if !self.thumbnail {
-            window.set_cursor_style(gpui::CursorStyle::IBeam, &text);
+            let style = if self.has_link { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::IBeam };
+            window.set_cursor_style(style, &text);
         }
-        for hit in &selected_text {
+        for hit in selected_text.iter().filter(|_| !self.has_link) {
             window.set_cursor_style(gpui::CursorStyle::Arrow, hit);
         }
         let text_area = text.bounds;

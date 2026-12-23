@@ -403,6 +403,9 @@ impl State {
                 "docs" => return jolt_workbench::debug_docs(window, args.first().copied(), cx),
                 // completion [FILE]: the list of suggestions, or those of FILE (LABEL|TAIL|TYPE|KIND lines) for the selected editor.
                 "completion" => return jolt_workbench::debug_completion(window, args.first().copied(), cx),
+                // targets [FILE] [implementations]: the list of places a name leads to, from FILE's TEXT|CONTAINER|LOCATION
+                // lines; without FILE, the text that is a link.
+                "targets" => return jolt_workbench::debug_targets(window, args.first().copied(), args.get(1).is_some(), cx),
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

@@ -1,0 +1,155 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/CtrlMouseHandler.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/CtrlMouseData.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/actions/GotoDeclarationAction.kt
+// - platform/platform-impl/src/com/intellij/openapi/keymap/impl/IdeMouseEventDispatcher.java
+
+//! Going from a name to what it stands for: the actions, the link the text under the mouse becomes
+//! while the keys of such an action's mouse shortcut are down, and the click.
+
+use std::ops::Range;
+
+use gpui::{Modifiers, ModifiersChangedEvent, MouseUpEvent, Task};
+use jolt_ui::popup_menu::ActionClicks;
+
+use super::*;
+
+/// The actions that lead somewhere from a place in the text.
+pub const NAVIGATION: [&str; 4] = ["GotoDeclaration", "GotoDeclarationOnly", "GotoTypeDeclaration", "GotoImplementation"];
+
+/// Finds what the names in a text stand for.
+pub trait NavigationProvider {
+    /// The text at `offset` that `action` would lead away from (`getCtrlMouseData`), if it is
+    /// known that it leads anywhere. None if there is no one to ask.
+    fn link(&self, action: &'static str, offset: usize, cx: &mut App) -> Option<Task<Option<Range<usize>>>>;
+
+    /// Performs one of the [`NAVIGATION`] actions at `offset`.
+    fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
+}
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    provider: Option<Rc<dyn NavigationProvider>>,
+    link: Option<Link>,
+    /// The link being looked for.
+    pending: Option<(&'static str, usize, Task<()>)>,
+    /// The keys that were down when the mouse button was pressed over text.
+    pressed: Option<Modifiers>,
+}
+
+/// `CtrlMouseState`.
+struct Link {
+    action: &'static str,
+    range: Range<usize>,
+}
+
+/// `getCtrlMouseAction`: the one action that a click with these keys performs, if it leads somewhere.
+fn action_of(modifiers: Modifiers, cx: &App) -> Option<&'static str> {
+    if !modifiers.modified() {
+        return None;
+    }
+    let clicked = ActionClicks::actions(modifiers, MouseButton::Left, 1, cx);
+    let mut actions = NAVIGATION.into_iter().filter(|action| clicked.iter().any(|clicked| clicked == action));
+    actions.next().filter(|_| actions.next().is_none())
+}
+
+impl Editor {
+    pub fn set_navigation_provider(&mut self, provider: Option<Rc<dyn NavigationProvider>>) {
+        self.navigation = Navigation { provider, ..Navigation::default() };
+    }
+
+    /// The text shown as a link.
+    pub fn link(&self) -> Option<Range<usize>> {
+        self.navigation.link.as_ref().map(|link| link.range.clone())
+    }
+
+    pub(super) fn close_link(&mut self, cx: &mut Context<Self>) {
+        self.navigation.pending = None;
+        if self.navigation.link.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `CtrlMouseHandler2.mouseMoved`.
+    pub(super) fn on_link_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button.is_some() || self.navigation.provider.is_none() {
+            return;
+        }
+        let action = action_of(event.modifiers, cx);
+        let Some((action, offset)) = action.zip(self.offset_under(event.position, window, cx)) else { return self.close_link(cx) };
+        self.look_for_link(action, offset, cx);
+    }
+
+    /// `keyPressed` and `keyReleased`: other keys may make it another action's link.
+    pub(super) fn on_link_keys(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(link) = &self.navigation.link else { return };
+        match action_of(event.modifiers, cx) {
+            Some(action) if action == link.action => {}
+            Some(action) => {
+                let offset = link.range.start;
+                self.look_for_link(action, offset, cx);
+            }
+            None => self.close_link(cx),
+        }
+    }
+
+    fn look_for_link(&mut self, action: &'static str, offset: usize, cx: &mut Context<Self>) {
+        // `LspDefinitionCache`: what was found holds within its range.
+        if self.navigation.link.as_ref().is_some_and(|link| link.action == action && link.range.contains(&offset)) {
+            self.navigation.pending = None;
+            return;
+        }
+        if self.navigation.pending.as_ref().is_some_and(|(asked, at, _)| (*asked, *at) == (action, offset)) {
+            return;
+        }
+        let asked = self.navigation.provider.clone().and_then(|provider| provider.link(action, offset, cx));
+        let Some(asked) = asked else { return self.close_link(cx) };
+        let task = cx.spawn(async move |this, cx| {
+            let found = asked.await;
+            this.update(cx, |this, cx| {
+                this.navigation.pending = None;
+                let len = this.document.len_chars();
+                this.navigation.link = found.filter(|range| !range.is_empty() && range.end <= len).map(|range| Link { action, range });
+                cx.notify();
+            })
+            .ok();
+        });
+        self.navigation.pending = Some((action, offset, task));
+    }
+
+    pub(super) fn press_link(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
+        let single = event.click_count == 1 && self.embedded.is_none();
+        self.navigation.pressed = (single && self.offset_under(event.position, window, cx).is_some()).then_some(event.modifiers);
+    }
+
+    /// `IdeMouseEventDispatcher.dispatchMouseEvent`: the button's release performs the action of the
+    /// keys it was pressed with, unless the mouse was dragged.
+    pub(super) fn release_link(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = self.navigation.pressed.take();
+        self.close_link(cx);
+        if let Some(action) = pressed.filter(|_| self.selection().is_none()).and_then(|modifiers| action_of(modifiers, cx)) {
+            self.go(action, window, cx);
+        }
+    }
+
+    pub(super) fn go(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.navigation.provider.clone() {
+            Some(provider) => {
+                let (offset, editor) = (self.caret_offset(), cx.entity());
+                // It may open another file in this editor's place.
+                window.defer(cx, move |window, cx| provider.go(action, offset, editor, window, cx));
+            }
+            None => self.nowhere_to_go(action, cx),
+        }
+    }
+
+    /// What an action that leads nowhere says: `notifyNowhereToGo`, `GotoImplementationHandler.getNotFoundMessage`.
+    pub fn nowhere_to_go(&mut self, action: &str, cx: &mut Context<Self>) {
+        match action {
+            "GotoDeclaration" | "GotoDeclarationOnly" => self.information_hint("Cannot find declaration to go to", cx),
+            "GotoImplementation" => self.error_hint("No implementations found", cx),
+            _ => {}
+        }
+    }
+}

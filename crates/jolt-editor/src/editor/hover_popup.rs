@@ -203,7 +203,7 @@ impl Editor {
 
     /// The offset nearest to `point` if that is over text (`EditorMouseEvent.isOverText`: not past a
     /// line's end by more than half a column).
-    fn offset_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Option<usize> {
+    pub(super) fn offset_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Option<usize> {
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
         if !bounds.contains(&point) || point.x < self.text_left(bounds, &gutter) {

@@ -21,7 +21,7 @@ pub use action_tree::{Group, Node};
 pub use bundle::Bundles;
 pub use bundled_keymaps::{default_keymap_name, keymap_description_key, keymap_presentable_name};
 pub use group::{Anchor, Child, GroupChildren};
-pub use keymap::{KeyStroke, Keymap, ResolvedKeymap, Shortcut, java_hash, sort_as_hash_map};
+pub use keymap::{KeyStroke, Keymap, MouseShortcut, ResolvedKeymap, Shortcut, java_hash, sort_as_hash_map};
 pub use menu::{MenuEntry, strip_mnemonic};
 pub use registry::{ActionDef, ActionKind, ActionRegistry, KeymapOperation};
 pub use restrictions::ShortcutRestrictions;

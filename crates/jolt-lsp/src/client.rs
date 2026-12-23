@@ -807,6 +807,7 @@ fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Failure> {
 
 /// `createClientCapabilities`, for what Jolt has so far: servers act on what they read here.
 fn client_capabilities() -> ClientCapabilities {
+    let link_support = GotoCapability { dynamic_registration: Some(false), link_support: Some(true) };
     ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
             configuration: Some(true),
@@ -835,6 +836,10 @@ fn client_capabilities() -> ClientCapabilities {
                 data_support: Some(true),
             }),
             completion: Some(crate::completion::capabilities()),
+            definition: Some(link_support),
+            type_definition: Some(link_support),
+            implementation: Some(link_support),
+            references: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             hover: Some(HoverClientCapabilities {
                 dynamic_registration: Some(false),
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),

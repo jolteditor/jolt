@@ -26,6 +26,7 @@ jolt-settings.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
 regex.workspace = true
+ropey.workspace = true
 roxmltree.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

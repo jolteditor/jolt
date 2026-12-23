@@ -59,6 +59,16 @@ impl EditorArea {
         }
     }
 
+    /// Goes to a place that a language server tells (`LspDefinitionNavigationTarget.navigationRequest`).
+    pub(crate) fn navigate_to_target(&mut self, target: &jolt_lsp::Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember(cx);
+        self.open_at_path(target.path.clone(), OpenMode::Focus, window, cx);
+        if let Some(editor) = self.cached_editor(&target.path) {
+            let offset = jolt_lsp::to_offset(editor.read(cx).document().rope(), target.range.start).unwrap_or(0);
+            editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));
+        }
+    }
+
     /// `FileDocumentManager.getDocument`: the file's editor, made without a tab when it has none.
     /// `read` is the file's text if the caller has read it: a save then takes a later change on
     /// disk for the conflict it is.

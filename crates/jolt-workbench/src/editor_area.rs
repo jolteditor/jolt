@@ -251,7 +251,7 @@ pub struct EditorArea {
     /// The open change marker popup, a hint in the window (`LineStatusMarkerPopupService`'s
     /// `LightweightHint`, forced lightweight).
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
-    context_menu: ContextMenu,
+    pub(crate) context_menu: ContextMenu,
     /// Where each tab (its index and side) was painted, cut to the visible part.
     tab_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize), gpui::Bounds<Pixels>>>>,
     /// Find in Files, and its window.

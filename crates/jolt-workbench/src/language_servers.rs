@@ -202,11 +202,18 @@ impl LanguageServers {
             let this = cx.weak_entity();
             let actions: ActionProvider =
                 Rc::new(move |request, cx| this.update(cx, |this, cx| this.actions(&path, request, cx)).ok().flatten());
+            let navigation = Rc::new(crate::navigation::Navigator {
+                servers: cx.weak_entity(),
+                editors: self.editors.downgrade(),
+                path: file.clone(),
+                root: self.root.clone(),
+            });
             let completion = Rc::new(Suggestions { servers: cx.weak_entity(), path: file });
             editor.update(cx, |editor, _| {
                 editor.set_completion_provider(Some(completion));
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));
+                editor.set_navigation_provider(Some(navigation));
             });
         }
         for path in closed_files.iter().chain(&fresh) {
@@ -215,6 +222,11 @@ impl LanguageServers {
         for server in missing {
             self.locate(server, cx);
         }
+    }
+
+    /// The servers a file is open in.
+    pub(crate) fn clients_of(&self, path: &Path) -> impl Iterator<Item = &Client> {
+        self.running.iter().filter(move |running| running.open.contains(path)).map(|running| &running.client)
     }
 
     /// Shows what all the servers found in a file in its editors (`collectHighlightInfos`).

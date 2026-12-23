@@ -205,6 +205,21 @@ impl ActionShortcuts {
     }
 }
 
+/// The actions that a click of a mouse button with some keys down performs (`Keymap.getActionIds`).
+#[derive(Clone)]
+pub struct ActionClicks(pub ActionsOfClick);
+
+/// The actions by the keys, the button and the count of clicks.
+pub type ActionsOfClick = std::rc::Rc<dyn Fn(gpui::Modifiers, gpui::MouseButton, u8) -> Vec<String>>;
+
+impl gpui::Global for ActionClicks {}
+
+impl ActionClicks {
+    pub fn actions(modifiers: gpui::Modifiers, button: gpui::MouseButton, clicks: u8, cx: &App) -> Vec<String> {
+        cx.try_global::<Self>().map(|actions| (actions.0)(modifiers, button, clicks)).unwrap_or_default()
+    }
+}
+
 /// Each one-stroke shortcut of an action, in gpui's keystroke syntax.
 #[derive(Clone)]
 pub struct ActionKeystrokes(pub std::rc::Rc<dyn Fn(&str) -> Vec<String>>);

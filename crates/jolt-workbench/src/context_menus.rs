@@ -359,10 +359,8 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         "RenameElement" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.set_enabled(true),
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
-        "GotoDeclaration"
-        | "GotoImplementation"
-        | "GotoTypeDeclaration"
-        | "GotoSuperMethod"
+        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" => item.set_enabled(true),
+        "GotoSuperMethod"
         | "GotoRelated"
         | "Refactorings.QuickListPopupAction"
         | "SafeDelete"

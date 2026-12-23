@@ -46,7 +46,7 @@ pub fn preferred_width(extension: f32, window: &Window, cx: &App) -> f32 {
 
 /// The text field's default margins (`DarculaTextFieldUI.getDefaultMargins` for a field whose
 /// border is not a `DarculaTextBorderNew`: `SearchFieldWithExtension` empties it).
-fn margins() -> gpui::Edges<gpui::Pixels> {
+pub(crate) fn margins() -> gpui::Edges<gpui::Pixels> {
     gpui::Edges { top: px(2.), left: px(6.), bottom: px(2.), right: px(6.) }
 }
 

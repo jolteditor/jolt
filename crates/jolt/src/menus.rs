@@ -227,6 +227,18 @@ fn install(cx: &mut App) {
             .flat_map(|shortcut| shortcut.typed_forms())
             .collect()
     })));
+    let clicks = keymap_system.clone();
+    cx.set_global(jolt_ui::popup_menu::ActionClicks(std::rc::Rc::new(move |modifiers, button, clicked| {
+        let button = match button {
+            gpui::MouseButton::Left => 1,
+            gpui::MouseButton::Middle => 2,
+            gpui::MouseButton::Right => 3,
+            gpui::MouseButton::Navigate(_) => return Vec::new(),
+        };
+        let gpui::Modifiers { control: ctrl, alt, shift, platform: meta, .. } = modifiers;
+        let shortcut = jolt_actions::MouseShortcut { ctrl, alt, shift, meta, button, clicks: clicked };
+        clicks.keymap.clicked(shortcut).map(str::to_owned).collect()
+    })));
     let (texts, messages) = (popup_texts.clone(), popup_texts);
     cx.set_global(jolt_ui::popup_menu::ActionTexts {
         text: std::rc::Rc::new(move |id, place| {

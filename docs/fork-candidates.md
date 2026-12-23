@@ -1223,3 +1223,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   ignores the row's own insets, so the list is wider than its widest item.
 - **Jolt:** `Style::item_width` and `LookupView::bounds` in `crates/jolt-ui/src/lookup_popup.rs`.
 - **Fork:** as wide as the widest row.
+
+### A list of targets loses a pixel of its locations' place
+
+- **IntelliJ:** the room left in a row goes to its name and its spacer, each rounded down (`BoxLayout`), so
+  a location ends a pixel before the widest row's. The spacer is 14 wide instead of the 4 meant, from an
+  empty panel's `FlowLayout` gaps (`TargetPresentationRenderer`).
+- **Jolt:** `SPACER` and `location_end` in `crates/jolt-workbench/src/target_popup.rs`.
+- **Fork:** all locations end at the same place.
+
+### A list popup without a match grows
+
+- **IntelliJ:** a filtered list with no row left takes the room of 10 rows and of a horizontal scroll bar
+  that doesn't show (`ListWithFilter`, `AbstractPopup.calculateSizeForPack`).
+- **Jolt:** `ListPopup::pack_height` in `crates/jolt-ui/src/list_popup.rs`.
+- **Fork:** one row's height for "No matches found".

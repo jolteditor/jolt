@@ -1,0 +1,252 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/actions/GotoDeclarationOrUsageHandler2.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/actions/GotoDeclarationOnlyHandler2.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/actions/GotoTypeDeclarationHandler2.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/GotoImplementationHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/navigation/GotoTargetHandler.java
+// - platform/lsp-impl/src/impl/features/navigation/LspDefinitionSymbol.kt
+// - platform/lsp-impl/src/impl/features/navigation/LspGotoImplementation.kt
+
+//! Going from a name to its declaration, its type's, or its implementations, as the language
+//! servers know them.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Task, WeakEntity, Window};
+use jolt_editor::{Editor, NavigationProvider};
+use jolt_lsp::{Destination, Links, Reference, Target};
+use ropey::Rope;
+
+use crate::editor_area::EditorArea;
+use crate::language_servers::LanguageServers;
+use crate::target_popup::{self, TargetPresentation, TargetRows};
+
+/// The navigation of a file's editors.
+pub(crate) struct Navigator {
+    pub servers: WeakEntity<LanguageServers>,
+    pub editors: WeakEntity<EditorArea>,
+    pub path: PathBuf,
+    pub root: PathBuf,
+}
+
+fn destination(action: &str) -> Destination {
+    match action {
+        "GotoTypeDeclaration" => Destination::TypeDefinition,
+        "GotoImplementation" => Destination::Implementation,
+        _ => Destination::Definition,
+    }
+}
+
+impl Navigator {
+    /// What the servers know of `offset`, and the text they know it of.
+    fn ask(&self, action: &str, offset: usize, cx: &App) -> Option<(Rope, impl Future<Output = Vec<Links>> + Send + use<>)> {
+        let servers = self.servers.upgrade()?;
+        let mut text = None;
+        let mut asked = Vec::new();
+        for client in servers.read(cx).clients_of(&self.path) {
+            if let Some(links) = client.links(destination(action), &self.path, offset) {
+                text = text.or_else(|| client.text(&self.path));
+                asked.push(links);
+            }
+        }
+        Some((text?, futures::future::join_all(asked)))
+    }
+
+    fn reference(&self, action: &'static str, offset: usize, cx: &App) -> Option<Task<Option<Reference>>> {
+        let (text, asked) = self.ask(action, offset, cx)?;
+        let path = self.path.clone();
+        // `fallbackToShowUsagesOnSelfDefinition`.
+        let declarations = action == "GotoDeclaration";
+        Some(cx.background_spawn(async move { jolt_lsp::resolve(asked.await, &path, &text, offset, declarations) }))
+    }
+}
+
+/// Where the targets are shown to be: the text of each one's file, from its document or the disk.
+async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut AsyncApp) -> HashMap<PathBuf, Rope> {
+    let mut texts = HashMap::new();
+    let mut unread = Vec::new();
+    for target in targets {
+        if texts.contains_key(&target.path) || unread.contains(&target.path) {
+            continue;
+        }
+        let document = editors.update(cx, |editors, cx| {
+            let editor = editors.cached_editor(&target.path)?;
+            Some(editor.read(cx).document().rope().clone())
+        });
+        match document.ok().flatten() {
+            Some(text) => drop(texts.insert(target.path.clone(), text)),
+            None => unread.push(target.path.clone()),
+        }
+    }
+    let read = cx.background_spawn(async move {
+        let read = |path: PathBuf| {
+            let document = jolt_editor::document::decode(&std::fs::read(&path).ok()?)?;
+            Some((path, document.rope().clone()))
+        };
+        unread.into_iter().filter_map(read).collect::<Vec<_>>()
+    });
+    texts.extend(read.await);
+    texts
+}
+
+/// `computeDefinitionPresentation`.
+fn declaration(target: &Target, texts: &HashMap<PathBuf, Rope>) -> TargetPresentation {
+    let empty = Rope::new();
+    TargetPresentation {
+        icon: crate::project_view::file_icon(&target.path.to_string_lossy()),
+        text: target.presentable_text(texts.get(&target.path).unwrap_or(&empty)),
+        container: None,
+        location: Some(target.location_text()),
+        location_icon: None,
+    }
+}
+
+/// `GotoTargetHandler.computePresentation` of an `LspImplementationTargetElement`: its name, its
+/// file, and the module it is in.
+fn implementation(target: &Target, texts: &HashMap<PathBuf, Rope>, root: &Path) -> TargetPresentation {
+    let module = target.path.starts_with(root).then(|| root.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    TargetPresentation {
+        text: target.name(texts.get(&target.path).unwrap_or(&Rope::new())),
+        container: Some(target.path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+        location_icon: module.as_ref().map(|_| "expui/nodes/module.svg"),
+        location: module,
+        ..declaration(target, texts)
+    }
+}
+
+/// `createImplementationComparator`: those of the project first, then by what they show, then by place.
+fn sort_implementations(targets: &mut Vec<(Target, TargetPresentation)>, root: &Path) {
+    targets.sort_by_key(|(target, shown)| {
+        let parts = [Some(&shown.text), shown.container.as_ref(), shown.location.as_ref()];
+        let text = parts.into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" ");
+        let start = target.range.start;
+        (!target.path.starts_with(root), text, target.path.clone(), start.line, start.character)
+    });
+}
+
+impl NavigationProvider for Navigator {
+    fn link(&self, action: &'static str, offset: usize, cx: &mut App) -> Option<Task<Option<Range<usize>>>> {
+        // `LspImplementationDeclarationSearcher` finds nothing without the action performed.
+        if action == "GotoImplementation" {
+            return None;
+        }
+        let finds_usages = self.servers.upgrade()?.read(cx).clients_of(&self.path).any(|client| client.finds_usages());
+        let found = self.reference(action, offset, cx)?;
+        Some(cx.background_spawn(
+            async move { found.await.filter(|found| !found.targets.is_empty() || finds_usages).map(|found| found.range) },
+        ))
+    }
+
+    fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let implementations = action == "GotoImplementation";
+        let found: Option<Task<Option<Reference>>> = if implementations {
+            self.ask(action, offset, cx).map(|(_, asked)| {
+                cx.background_spawn(async move {
+                    let mut targets: Vec<Target> = Vec::new();
+                    for target in asked.await.into_iter().flat_map(Links::into_targets) {
+                        if !targets.contains(&target) {
+                            targets.push(target);
+                        }
+                    }
+                    Some(Reference { range: offset..offset, targets })
+                })
+            })
+        } else {
+            self.reference(action, offset, cx)
+        };
+        let Some(found) = found else { return editor.update(cx, |editor, cx| editor.nowhere_to_go(action, cx)) };
+        let state = |editor: &Entity<Editor>, cx: &App| {
+            let editor = editor.read(cx);
+            (editor.document().clone(), editor.caret_offset())
+        };
+        let before = state(&editor, cx);
+        let (editors, root) = (self.editors.clone(), self.root.clone());
+        window
+            .spawn(cx, async move |cx| {
+                let found = found.await;
+                let targets = found.map(|found| found.targets).unwrap_or_default();
+                let texts = if targets.len() > 1 { texts(&targets, &editors, cx).await } else { HashMap::new() };
+                let shown = targets.into_iter().map(|target| {
+                    let shown = if implementations { implementation(&target, &texts, &root) } else { declaration(&target, &texts) };
+                    (target, shown)
+                });
+                let mut shown: Vec<_> = shown.collect();
+                if implementations {
+                    sort_implementations(&mut shown, &root);
+                }
+                cx.update(|window, cx| {
+                    let now = state(&editor, cx);
+                    // The user has gone on meanwhile, which IntelliJ's modal progress prevents.
+                    if !Arc::ptr_eq(&now.0, &before.0) || now.1 != before.1 {
+                        return;
+                    }
+                    editors.update(cx, |editors, cx| choose(editors, action, &editor, shown, window, cx)).ok();
+                })
+                .ok();
+            })
+            .detach();
+    }
+}
+
+fn choose(
+    editors: &mut EditorArea,
+    action: &'static str,
+    editor: &Entity<Editor>,
+    targets: Vec<(Target, TargetPresentation)>,
+    window: &mut Window,
+    cx: &mut Context<EditorArea>,
+) {
+    let (targets, shown): (Vec<_>, Vec<_>) = targets.into_iter().unzip();
+    if let [] | [_] = &targets[..] {
+        return match targets.into_iter().next() {
+            Some(target) => editors.navigate_to_target(&target, window, cx),
+            None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, cx)),
+        };
+    }
+    let (title, rows) = match action {
+        "GotoImplementation" => {
+            let (rope, offset) = (editor.read(cx).document().rope().clone(), editor.read(cx).caret_offset());
+            let name = jolt_lsp::word_at(&rope, offset).unwrap_or_default();
+            (format!("Choose Implementation of {name} ({} found)", targets.len()), TargetRows::Implementations)
+        }
+        "GotoTypeDeclaration" => ("Choose Type".into(), TargetRows::Declarations),
+        _ => ("Choose Declaration".into(), TargetRows::Declarations),
+    };
+    let choose = move |editors: &mut EditorArea, index: usize, window: &mut Window, cx: &mut Context<EditorArea>| {
+        if let Some(target) = targets.get(index) {
+            editors.navigate_to_target(target, window, cx);
+        }
+    };
+    target_popup::show(editors, editor, title.into(), rows, &shown, choose, window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_lsp::types::{Position, Range};
+
+    fn target(path: &str, line: u32) -> Target {
+        Target { path: path.into(), range: Range::new(Position::new(line, 3), Position::new(line, 6)) }
+    }
+
+    #[test]
+    fn implementations_of_the_project_are_first() {
+        let root = Path::new("/work/app");
+        let texts = HashMap::from([(PathBuf::from("/work/app/b.rs"), Rope::from_str("fn two() {}\nfn one() {}\nfn one() {}"))]);
+        let targets = [target("/lib/a.rs", 0), target("/work/app/b.rs", 2), target("/work/app/b.rs", 0), target("/work/app/b.rs", 1)];
+        let mut shown: Vec<_> = targets.map(|target| (target.clone(), implementation(&target, &texts, root))).into();
+        sort_implementations(&mut shown, root);
+        let shown: Vec<_> = shown.iter().map(|(target, shown)| (shown.text.as_str(), target.range.start.line)).collect();
+        assert_eq!(shown, [("one", 1), ("one", 2), ("two", 0), ("a.rs", 0)]);
+    }
+
+    #[test]
+    fn declarations_show_their_place() {
+        let shown = declaration(&target("/work/a.rs", 0), &HashMap::from([(PathBuf::from("/work/a.rs"), Rope::from_str("fn one() {}"))]));
+        assert_eq!((shown.text.as_str(), shown.location.as_deref()), ("one", Some("a.rs:1:4")));
+    }
+}

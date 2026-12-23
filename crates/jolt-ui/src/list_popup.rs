@@ -303,6 +303,9 @@ pub struct ListStyle {
     pub colored_renderer: Option<ColoredRenderer>,
     /// Choosing an item leaves the popup open (a list whose items toggle).
     pub keep_open: bool,
+    /// A `PopupChooserBuilder`'s list, whose title has the empty icon of `ComponentPopupBuilder`'s
+    /// popups.
+    pub chooser: bool,
     /// A step of a popup that has a parent (`WizardPopup`'s child): Left closes it, as Escape does.
     pub nested: bool,
     /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
@@ -600,18 +603,35 @@ impl ListPopup {
             full.or(starts).filter(|&index| selectable(index)).or_else(|| (0..self.entries.len()).find(|&index| selectable(index)));
     }
 
-    /// The speed search's pattern changed: the popup keeps its size from before typing.
-    fn set_pattern(&mut self, pattern: String, window: &Window, cx: &mut Context<Self>) {
+    /// The speed search's pattern changed: the popup keeps its size from before typing, a
+    /// `PopupChooserBuilder`'s its width only (`ListWithFilter`'s `popup.pack(false, true)`).
+    fn set_pattern(&mut self, pattern: String, window: &mut Window, cx: &mut Context<Self>) {
         let size = self.size(window, cx);
         let Some(search) = &mut self.speed_search else { return };
         search.size.get_or_insert(size);
         search.pattern = pattern;
         self.refilter();
+        if self.style.chooser {
+            self.pack_height(window, cx);
+        }
         self.scroll.set_offset(Point::default());
         if let Some(selected) = self.selected {
             self.ensure_visible(selected, 0, cx);
         }
         cx.notify();
+    }
+
+    /// `AbstractPopup.pack(false, true)`.
+    fn pack_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(size) = self.speed_search.as_mut().and_then(|search| search.size.take()) else { return };
+        let natural = self.size(window, cx);
+        // `calculateSizeForPack`: room for a horizontal scroll bar when the content is wider.
+        let bar = if size.width < natural.width { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
+        let height = natural.height + self.pattern_height(cx) + bar;
+        if let Some(search) = &mut self.speed_search {
+            search.size = Some(gpui::size(size.width, height));
+        }
+        window.resize(self.size_for_window(window, cx).map(px));
     }
 
     /// `on_action` runs the keymap actions bound in the popup's `key_context`, returning whether
@@ -685,7 +705,7 @@ impl ListPopup {
     /// bottom inset.
     fn list_height(&self, cx: &App) -> f32 {
         let cells = self.cells(cx);
-        if cells.is_empty() && self.style.width.is_some() {
+        if cells.is_empty() && (self.style.width.is_some() || self.style.chooser) {
             return self.top_inset() + ROW_HEIGHT * NO_ROWS_COUNT + (ROW_HEIGHT / 2.).floor() + BOTTOM_INSET;
         }
         let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
@@ -956,6 +976,15 @@ impl ListPopup {
         gpui::size(size.width + border, size.height + border)
     }
 
+    /// The height of the field that shows the pattern, while there is one.
+    fn pattern_height(&self, cx: &App) -> f32 {
+        match self.pattern() {
+            Some(_) if self.style.chooser => CHOOSER_FIELD_HEIGHT,
+            Some(_) => search_geometry(cx).2,
+            None => 0.,
+        }
+    }
+
     /// The pattern the speed search holds, if any.
     fn pattern(&self) -> Option<&str> {
         self.speed_search.as_ref().map(|search| search.pattern.as_str()).filter(|pattern| !pattern.is_empty())
@@ -1020,7 +1049,7 @@ impl ListPopup {
 
     /// Handles a key, its own or one its owner keeps the focus for (`PopupDispatcher`); whether it
     /// took it.
-    pub fn key(&mut self, keystroke: &gpui::Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub fn key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.style.choosing_action.is_some_and(|id| crate::popup_menu::ActionKeystrokes::matches(id, keystroke, cx)) {
             if let Some(index) = self.selected {
                 self.choose(index, cx);
@@ -1153,7 +1182,9 @@ impl ListPopup {
     /// The popup's size: the widest of the title and the rows, the header, the rows and the
     /// bottom inset (`pack`).
     fn empty_text(&self) -> &'static str {
-        self.style.empty_text.unwrap_or(crate::status_text::NOTHING_TO_SHOW)
+        // `ListWithFilter`'s `message.noMatchesFound`.
+        let usual = if self.style.chooser { "No matches found" } else { crate::status_text::NOTHING_TO_SHOW };
+        self.style.empty_text.unwrap_or(usual)
     }
 
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
@@ -1199,7 +1230,7 @@ impl ListPopup {
                 ListEntry::Separator => None,
             })
             .fold(0., f32::max);
-        let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), false).preferred_width(window, cx));
+        let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), self.style.chooser).preferred_width(window, cx));
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
         let (filter, height) = if self.search.is_some() {
             {
@@ -1219,6 +1250,7 @@ impl ListPopup {
         let width = match self.style.width {
             // `JBViewport.getPreferredScrollableViewportSize` without a row.
             Some(_) if self.entries.is_empty() => NO_ROWS_WIDTH,
+            None if self.style.chooser && self.entries.is_empty() => NO_ROWS_WIDTH,
             // `JBList.getPreferredSize`: at least as wide as its empty text even so.
             Some(width) if self.scrolls() => width.max(empty_text) + f32::from(crate::scrollbar::THICKNESS),
             Some(width) => width.max(empty_text),
@@ -1250,34 +1282,44 @@ struct SpeedSearch {
     size: Option<gpui::Size<f32>>,
 }
 
+/// `ListWithFilter.mySearchField`: the field, and its border below.
+const CHOOSER_FIELD_HEIGHT: f32 = crate::search_field::FIELD_HEIGHT + 1.;
+
 /// `SpeedSearchUtil.getDefaultHardSeparators`.
 const SPEED_SEARCH_HARD_SEPARATORS: &str = "\u{1F}";
 
 /// The speed search's pattern field (`ListPopupImpl.mySpeedSearchPatternField`, a
 /// `SearchTextField` as `AbstractPopup.customizeSearchFieldLook` shows it): the search icon, the
-/// pattern and the clear icon, a line below, at the popup's top.
+/// pattern and the clear icon, a line below, at the popup's top. A `chooser`'s is
+/// `ListWithFilter.mySearchField`: a usual one without a border, as wide as the popup.
 fn render_pattern_field(
     pattern: String,
     nothing_found: bool,
+    chooser: bool,
     width: f32,
     popup: gpui::WeakEntity<ListPopup>,
     cx: &App,
 ) -> gpui::AnyElement {
     let theme = cx.theme();
-    let (outer, input, height) = search_geometry(cx);
-    let separator = theme.color_or("Popup.separatorColor", 0x33353B);
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let none = gpui::Edges::<Pixels>::default();
+    let (outer, input, height) = if chooser { (none, none, CHOOSER_FIELD_HEIGHT) } else { search_geometry(cx) };
+    let margins = if chooser { crate::search_field::margins() } else { none };
+    let field_height = if chooser { crate::search_field::FIELD_HEIGHT } else { metrics.height as f32 };
+    // `SideBorder`'s `JBColor.border()`.
+    let separator = if chooser { theme.color_or("Borders.color", 0x33353B) } else { theme.color_or("Popup.separatorColor", 0x33353B) };
+    // `ListWithFilter.noHits`: `LightColors.RED`.
+    let background = (chooser && nothing_found).then(|| theme.color_or("SearchField.errorBackground", 0x743A3A));
     // The text field inside the borders (an empty border and no margins, `TextFieldWithoutMargins`),
     // its extensions laid out as `TextFieldWithPopupHandlerUI.updateIconsLayout` lays them.
     let left = outer.left + input.left;
     let top = outer.top + input.top;
     let field_width = width - f32::from(left + outer.right + input.right);
-    let field_height = metrics.height as f32;
     let search = crate::field_extensions::Extension::search(false);
     let clear = crate::field_extensions::Extension::clear(true, move |window, cx| {
         popup.update(cx, |popup, cx| popup.set_pattern(String::new(), window, cx)).ok();
     });
-    let layout = crate::field_extensions::layout(field_width, field_height, 0., gpui::Edges::default(), &[search.clone(), clear.clone()]);
+    let layout = crate::field_extensions::layout(field_width, field_height, 0., margins, &[search.clone(), clear.clone()]);
     let holders: Vec<gpui::AnyElement> = [search, clear]
         .iter()
         .zip(layout.holders.iter().copied())
@@ -1291,23 +1333,31 @@ fn render_pattern_field(
         // The line below the field (`customLine` at the bottom), inside the outer border.
         .child(div().absolute().left(outer.left).right(outer.right).top(px(height) - outer.bottom - px(1.)).h(px(1.)).bg(separator))
         .child(
-            div().absolute().left(left).top(top).w(px(field_width)).h(px(field_height)).children(holders).child(
-                div()
-                    .absolute()
-                    .left(px(layout.text_left))
-                    .right(px(layout.text_right))
-                    .top(metrics.top_for_baseline(metrics.ascent))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    // `AbstractPopup.updateSpeedSearchColors`.
-                    .text_color(if nothing_found {
-                        theme.color_or("Label.errorForeground", 0xF0717A)
-                    } else {
-                        theme.color_or("TextField.foreground", 0xD1D3D9)
-                    })
-                    .child(pattern),
-            ),
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(px(field_width))
+                .h(px(field_height))
+                .when_some(background, |field, color| field.bg(color))
+                .children(holders)
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(layout.text_left))
+                        .right(px(layout.text_right))
+                        .top(metrics.top_for_baseline((field_height as i32 - metrics.height) / 2 + metrics.ascent))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        // `AbstractPopup.updateSpeedSearchColors`.
+                        .text_color(if nothing_found && !chooser {
+                            theme.color_or("Label.errorForeground", 0xF0717A)
+                        } else {
+                            theme.color_or("TextField.foreground", 0xD1D3D9)
+                        })
+                        .child(pattern),
+                ),
         )
         .into_any_element()
 }
@@ -1596,7 +1646,7 @@ impl Render for ListPopup {
                 }
             })
             .collect();
-        let header = self.title.clone().map(|title| TitlePanel::new(title, false).render(width, window, cx));
+        let header = self.title.clone().map(|title| TitlePanel::new(title, self.style.chooser).render(width, window, cx));
         let filter = self.search.clone().map(|field| {
             let (outer, input, height) = search_geometry(cx);
             let search = crate::field_extensions::Extension::search(false);
@@ -1618,7 +1668,10 @@ impl Render for ListPopup {
         });
         // The list's empty text (`JBList`'s `StatusText`), when nothing matches the pattern.
         let nothing = self.entries.is_empty().then(|| {
-            let taken = self.pattern().map_or(0., |_| search_geometry(cx).2);
+            let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
+            let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. };
+            let field = if self.search.is_some() { search_geometry(cx).2 } else { 0. };
+            let taken = self.pattern_height(cx) + header + ad + field;
             let owner = gpui::size(width, size.height - taken);
             crate::status_text::status_text(self.empty_text().into(), owner, true, window, cx)
         });
@@ -1647,7 +1700,14 @@ impl Render for ListPopup {
                     .when_some(header, |list, header| list.child(header))
                     .children(filter)
                     .children(self.pattern().map(|pattern| {
-                        render_pattern_field(pattern.to_owned(), self.entries.is_empty(), width, cx.entity().downgrade(), cx)
+                        render_pattern_field(
+                            pattern.to_owned(),
+                            self.entries.is_empty(),
+                            self.style.chooser,
+                            width,
+                            cx.entity().downgrade(),
+                            cx,
+                        )
                     }))
                     .child(self.list_pane(rows, cx).children(nothing))
                     .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),

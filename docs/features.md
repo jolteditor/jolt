@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Todo |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations |
 | Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
 | Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
@@ -679,7 +679,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Bookmarks](#bookmarks) | Line and file bookmarks | Partial |
 | [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
 | File structure | Structure popup and tool window | Todo (LSP document symbols) |
-| Go to declaration, symbol and usages | Code navigation | Todo (through LSP) |
+| [Go to declaration](#go-to-declaration) | Going from a name to its declaration, type or implementations | Partial |
+| Find usages, go to symbol | Code navigation | Todo (through LSP) |
 
 #### Search Everywhere
 
@@ -760,6 +761,27 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:** opens from the status bar's caret position.
 - **Missing:** IntelliJ's dialog (it is an input popup), relative `+N`/`-N`.
+
+#### Go to Declaration
+
+- **Works**, with a language server that answers:
+  - Go to Declaration (⌘B, ⌘-click), Type Declaration (⇧⌘B, ⇧⌘-click) and Implementation (⌥⌘B, ⌥⌘-click), and
+    from the menus. Also into files outside the project, such as the standard library. Back returns.
+  - The link under the mouse while the modifier is held, and the hand cursor.
+  - Several targets: a list with IntelliJ's rows, sorted as it sorts them, with speed search.
+  - Nothing found: IntelliJ's hints ("Cannot find declaration to go to", "No implementations found").
+  - The keymap's mouse shortcuts, so another keymap's clicks work.
+- **Missing:**
+  - Usages when the caret is on the declaration itself; nothing happens there yet.
+  - The implementations list: its button to the Find tool window, and moving it by its title.
+  - Links inside files outside the project: they aren't opened in the server.
+  - Mouse shortcuts on the Keymap page; the "Force touch" shortcut.
+  - Files that only the server has (`workspace/textDocumentContent`), document links, Go to Super Method.
+- **Checked:** with rust-analyzer: each action by key and by click, one, two and no targets, the standard
+  library, Back. Against the reference, dark and light: both lists, their speed search with and without a
+  match, the error hint, the link's colors.
+- **Not checked:** the lists' focused colors against the reference (it can't take the focus in the
+  background); their shadows on screen; Windows and Linux.
 
 #### Find in Files
 
@@ -1363,7 +1385,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server, except completion, documentation and quick fixes: navigation and so on.
+  - Everything that asks a server, except completion, documentation, quick fixes and going to a declaration: usages, renaming, formatting and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the
