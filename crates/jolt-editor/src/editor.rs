@@ -36,8 +36,10 @@ pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
+mod line_ends;
 pub(crate) mod navigation;
 mod projection;
+mod scrolling;
 mod snippet;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -97,8 +99,6 @@ const SMALL_STATUS_ICON: Pixels = px(16.);
 const STATUS_ICON_SIZE: Pixels = px(18.);
 const STATUS_TOOLBAR_BORDER: Pixels = px(2.);
 const STATUS_BUTTON_INSETS: Pixels = px(2.);
-/// `EditorSettingsExternalizable.VERTICAL_SCROLL_OFFSET`: lines kept visible around the caret.
-const VERTICAL_SCROLL_OFFSET: i32 = 1;
 /// Lines longer than this are shaped only where they are visible, treating each character as
 /// one column; a minified file's single line can be megabytes long.
 const LONG_LINE: usize = 4096;
@@ -305,6 +305,9 @@ pub struct Editor {
     preferred_column: Option<usize>,
     /// A mouse selection in progress, and what it extends by.
     drag: Option<Granularity>,
+    drag_scroll: scrolling::DragScroll,
+    /// The view is to scroll sideways to the caret with the next frame.
+    reveal_column: bool,
     /// Text being composed by an input method, as character indexes.
     marked: Option<(usize, usize)>,
     expansion: Vec<((usize, usize), Position, Option<Position>)>,
@@ -969,6 +972,8 @@ impl Editor {
             anchor: None,
             preferred_column: None,
             drag: None,
+            drag_scroll: Default::default(),
+            reveal_column: false,
             marked: None,
             expansion: vec![],
             undo: Vec::new(),
@@ -1057,6 +1062,7 @@ impl Editor {
     /// Scrolls to `position`, kept within the scrollable range (`ScrollingModel.scrollVertically`
     /// and `scrollHorizontally`).
     pub fn set_scroll_position(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.reveal_column = false;
         if self.scroll != position {
             self.scroll = position;
             self.clamp_scroll(cx);
@@ -1314,19 +1320,6 @@ impl Editor {
         self.restart_blink(cx);
     }
 
-    /// Scrolls just enough to show the caret line.
-    fn scroll_to_caret(&mut self, cx: &App) {
-        let line_height = self.metrics(cx).line_height_px();
-        let (bounds, _) = self.painted.get();
-        let top = line_height * self.projection(cx).map_or(self.caret, |p| p.visual(self.caret)).line as f32;
-        if top < self.scroll.y {
-            self.scroll.y = top;
-        } else if top + line_height > self.scroll.y + bounds.size.height && bounds.size.height > px(0.) {
-            self.scroll.y = top + line_height - bounds.size.height;
-        }
-        self.clamp_scroll(cx);
-    }
-
     fn clamp_scroll(&mut self, cx: &App) {
         let metrics = self.metrics(cx);
         let (bounds, widest) = self.painted.get();
@@ -1350,6 +1343,7 @@ impl Editor {
         self.hint = None;
         self.close_link(cx);
         let delta = event.delta.pixel_delta(line_height);
+        self.reveal_column = false;
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
         self.clamp_scroll(cx);
@@ -1807,20 +1801,6 @@ impl Editor {
         self.scroll_to_center(self.caret, cx);
     }
 
-    /// `ScrollPositionCalculatorImpl.getVerticalOffset` for `ScrollType.CENTER`: `position`'s line a
-    /// third of the way down the view, or centered when the view is too short for that.
-    fn scroll_to_center(&mut self, position: Position, cx: &App) {
-        let line_height = self.metrics(cx).line_height;
-        let (bounds, _) = self.painted.get();
-        let height = f32::from(bounds.size.height) as i32;
-        let y = line_height * self.projection(cx).map_or(position, |p| p.visual(position)).line as i32;
-        let one_third = y - height / 3;
-        let top_bound = y - VERTICAL_SCROLL_OFFSET * line_height;
-        let center = if one_third < top_bound { one_third } else { y - (height - line_height).max(0) / 2 };
-        self.scroll.y = px(center as f32);
-        self.clamp_scroll(cx);
-    }
-
     /// Replaces the current match and moves to the next one.
     /// An error for a malformed replacement.
     pub fn replace_current(&mut self, replace: &str, cx: &mut Context<Self>) -> Result<(), String> {
@@ -2182,7 +2162,7 @@ impl Editor {
                 |block| block.contains(&self.document, target),
             ) {
                 self.preferred_column = None;
-                self.set_caret(target, false, cx);
+                self.without_scrolling(|this| this.set_caret(target, false, cx));
             }
             cx.emit(EditorEvent::ContentPopup { position });
         }
@@ -2221,31 +2201,28 @@ impl Editor {
             2 => {
                 let (start, end) = self.word_at(position);
                 self.anchor = Some(start);
-                self.move_caret(end, cx);
+                self.without_scrolling(|this| this.move_caret(end, cx));
                 self.drag = Some(Granularity::Word(start, end));
             }
             3 => {
                 let (start, end) = self.line_range(position.line);
                 self.anchor = Some(start);
-                self.move_caret(end, cx);
+                self.without_scrolling(|this| this.move_caret(end, cx));
                 self.drag = Some(Granularity::Line(position.line));
             }
             _ => {
                 // `processMousePressed`: Shift with another key doesn't extend the selection.
                 let gpui::Modifiers { shift, control, alt, platform, .. } = event.modifiers;
-                self.set_caret(position, shift && !control && !alt && !platform, cx);
+                let extend = shift && !control && !alt && !platform;
+                self.without_scrolling(|this| this.set_caret(position, extend, cx));
                 self.drag = Some(Granularity::Character);
             }
         }
     }
 
-    fn on_mouse_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Extends the selection being dragged to `position`.
+    fn select_to(&mut self, position: Position, cx: &mut Context<Self>) {
         let Some(granularity) = self.drag else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.drag = None;
-            return;
-        }
-        let position = self.position_at(event.position, window, cx);
         match granularity {
             Granularity::Character => {
                 self.anchor.get_or_insert(self.caret);
@@ -2609,9 +2586,10 @@ impl Editor {
             cx.propagate();
             return;
         }
+        // `calcVisualLineIncrement`: the line a page's height away.
         let page = {
             let (bounds, _) = self.painted.get();
-            ((bounds.size.height / self.metrics(cx).line_height_px()).floor() as usize).max(1)
+            ((bounds.size.height / self.metrics(cx).line_height_px()).ceil() as usize).max(1)
         };
         let Position { line, column } = self.caret;
         let last_line = self.document.line_count() - 1;
@@ -2742,8 +2720,12 @@ impl Editor {
         if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
             && let Some(view) = self.projection(cx)
         {
+            let paged = base.contains("Page");
+            if paged {
+                self.scroll_page(base.ends_with("Down"), cx);
+            }
             let mut p = view.visual(self.caret);
-            let distance = if base.contains("Page") { page } else { 1 };
+            let distance = if paged { page } else { 1 };
             p.line =
                 if base.ends_with("Up") { p.line.saturating_sub(distance) } else { (p.line + distance).min(view.doc.line_count() - 1) };
             p.column = self.preferred_column.unwrap_or(p.column);
@@ -2792,23 +2774,30 @@ impl Editor {
                 return self.set_caret_keeping_column(target, extend, cx);
             }
             "EditorPageUp" => {
+                self.scroll_page(false, cx);
                 let target = vertical(self, line.saturating_sub(page));
                 return self.set_caret_keeping_column(target, extend, cx);
             }
             "EditorPageDown" => {
+                self.scroll_page(true, cx);
                 let target = vertical(self, (line + page).min(last_line));
                 return self.set_caret_keeping_column(target, extend, cx);
             }
-            "EditorLineStart" => Position { line, column: 0 },
-            "EditorLineEnd" => Position { line, column: self.document.line_len(line) },
+            "EditorLineStart" => self.line_start(self.caret, cx),
+            "EditorLineEnd" => self.line_end(self.caret),
             "EditorTextStart" => Position::default(),
-            "EditorTextEnd" => Position { line: last_line, column: self.document.line_len(last_line) },
+            // `moveCaretToTextEnd`: `ScrollType.CENTER`.
+            "EditorTextEnd" => {
+                self.set_caret(Position { line: last_line, column: self.document.line_len(last_line) }, extend, cx);
+                return self.scroll_caret_to_center(cx);
+            }
             "EditorNextWord" => self.next_word(self.caret),
             "EditorPreviousWord" => self.previous_word(self.caret),
             "$SelectAll" => {
                 self.anchor = Some(Position::default());
                 let end = Position { line: last_line, column: self.document.line_len(last_line) };
-                self.move_caret(end, cx);
+                // `SelectAllAction` leaves the caret and so the view where they are.
+                self.without_scrolling(|this| this.move_caret(end, cx));
                 return;
             }
             "$Copy" | "CopyAsPlainText" => {
@@ -3166,6 +3155,7 @@ impl Render for Editor {
                 });
             }
         }
+        self.reveal_caret_column(window, cx);
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);
@@ -3200,7 +3190,6 @@ impl Render for Editor {
             .when(!self.renderer_mode, |main| main.key_context("Editor").on_action(cx.listener(Self::perform)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_drag))
             .on_mouse_move(cx.listener(Self::on_hover_move))
             .on_mouse_move(cx.listener(Self::on_link_move))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
@@ -3209,7 +3198,7 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    if this.drag.take().is_some() {
+                    if this.end_drag() {
                         cx.notify();
                     }
                     this.release_link(event, window, cx);
@@ -3333,7 +3322,7 @@ impl Frame {
                 let layout = self.layout(bounds, gutter, dragging, window);
                 (self, layout)
             },
-            move |bounds, (frame, layout), window, cx| frame.paint(bounds, gutter, layout, window, cx),
+            move |bounds, (frame, layout), window, cx| frame.paint(bounds, gutter, layout, dragging, window, cx),
         )
         .size_full()
     }
@@ -3381,10 +3370,28 @@ impl Frame {
         layout
     }
 
-    fn paint(self, bounds: Bounds<Pixels>, gutter: GutterLayout, layout: TextLayout, window: &mut Window, cx: &mut App) {
+    fn paint(self, bounds: Bounds<Pixels>, gutter: GutterLayout, layout: TextLayout, dragging: bool, window: &mut Window, cx: &mut App) {
         // Typed text and input methods reach the editor through its input handler.
         if !self.thumbnail {
             window.handle_input(&self.focus_handle, ElementInputHandler::new(bounds, self.entity.clone()), cx);
+        }
+        // A selection is dragged on outside the editor too.
+        if dragging {
+            let editor = self.entity.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    editor.update(cx, |editor, cx| editor.on_mouse_drag(event, window, cx));
+                }
+            });
+            let editor = self.entity.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
+                    editor.update(cx, |editor, cx| {
+                        editor.end_drag();
+                        cx.notify();
+                    });
+                }
+            });
         }
         let TextLayout { first, last, text, selection, selected_text } = layout;
         if !self.thumbnail {

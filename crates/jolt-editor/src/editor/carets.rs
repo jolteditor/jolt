@@ -276,21 +276,23 @@ impl Editor {
             | "EditorToggleCase"
             | "EditorDuplicate" => self.many_edit(id, "", cx),
             "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorLineStart" | "EditorLineEnd" if !extend => {
-                for (a, b) in &mut self.secondary {
+                let mut carets = std::mem::take(&mut self.secondary);
+                for (a, b) in &mut carets {
                     let mut p = if id == "EditorLeft" { *a } else { *b };
                     match id {
                         "EditorLeft" if a == b => p.column = p.column.saturating_sub(1),
                         "EditorRight" if a == b => p.column += 1,
                         "EditorUp" => p.line = p.line.saturating_sub(1),
                         "EditorDown" => p.line = (p.line + 1).min(self.document.line_count() - 1),
-                        "EditorLineStart" => p.column = 0,
-                        "EditorLineEnd" => p.column = self.document.line_len(p.line),
+                        "EditorLineStart" => p = self.line_start(p, cx),
+                        "EditorLineEnd" => p = self.line_end(p),
                         _ => {}
                     }
                     p.column = p.column.min(self.document.line_len(p.line));
                     *a = p;
                     *b = p;
                 }
+                self.secondary = carets;
                 return false;
             }
             "$Undo" | "$Redo" | "CompareClipboard" | "PasteMultiple" => return false,

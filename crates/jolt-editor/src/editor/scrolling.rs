@@ -1,0 +1,306 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/ScrollPositionCalculatorImpl.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (processMouseDragged, ScrollingTimer)
+// - platform/ide-core-impl/src/com/intellij/openapi/editor/ex/EditorSettingsExternalizable.java (the scroll offsets)
+
+//! Scrolling to the caret, and while a selection is dragged past the text's edge.
+
+use super::*;
+
+/// `EditorSettingsExternalizable.VERTICAL_SCROLL_OFFSET`: lines kept visible around the caret.
+const VERTICAL_SCROLL_OFFSET: usize = 1;
+/// `HORIZONTAL_SCROLL_OFFSET`: columns kept visible on the caret's sides.
+const HORIZONTAL_SCROLL_OFFSET: i32 = 3;
+/// `editor.scrolling.animation.interval.ms`.
+const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(100);
+/// `ScrollingTimer.CYCLE_SIZE`.
+const CYCLE_SIZE: i32 = 20;
+
+/// `getVerticalOffset`, a view's top for a line whose top is `y`.
+#[derive(Clone, Copy)]
+struct Vertical {
+    y: i32,
+    line_height: i32,
+    /// The top of the first line to keep visible with it, and the bottom of the last.
+    bounds: (i32, i32),
+    height: i32,
+}
+
+impl Vertical {
+    /// `ScrollType.CENTER`: a third of the way down the view, or centered when the view is too
+    /// short for that.
+    fn center(self) -> i32 {
+        let one_third = self.y - self.height / 3;
+        if one_third < self.bounds.0 { one_third } else { self.y - (self.height - self.line_height).max(0) / 2 }
+    }
+
+    /// `ScrollType.RELATIVE`, with no scroll jump: just far enough.
+    fn relative(self, top: i32) -> i32 {
+        let (first, last) = self.bounds;
+        if last - first > self.height {
+            self.center()
+        } else if top + self.height < last {
+            last - self.height
+        } else {
+            top.min(first)
+        }
+    }
+
+    /// `ScrollType.CENTER_DOWN`, or `CENTER_UP`: centered unless it is in view past the center.
+    fn toward(self, top: i32, down: bool) -> i32 {
+        let center = self.center();
+        let hidden = top > self.bounds.0 || top + self.height < self.bounds.1;
+        if hidden || if down { top < center } else { top > center } { center } else { top }
+    }
+}
+
+/// `getHorizontalOffset`, with no scroll jump: a view's left, for the caret at `x`.
+fn horizontal_offset(x: i32, left: i32, width: i32, space: i32) -> i32 {
+    let margin = HORIZONTAL_SCROLL_OFFSET * space;
+    if 2 * margin > width {
+        x - width / 2
+    } else if x + margin > left + width {
+        x + margin - width
+    } else {
+        left.min(x - margin)
+    }
+}
+
+/// `ScrollingTimer` for one direction: how many ticks a step takes, and how far it goes.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Steps {
+    cycles: i32,
+    step: i32,
+    passed: i32,
+}
+
+impl Steps {
+    /// Steps for the mouse `distance` past the edge: more often, then farther.
+    fn set(&mut self, distance: i32) {
+        self.step = if distance == 0 { 0 } else { distance.signum() + distance / CYCLE_SIZE };
+        if distance != 0 {
+            self.cycles = CYCLE_SIZE / distance.abs() + 1;
+        }
+    }
+
+    fn tick(&mut self) -> i32 {
+        self.passed += 1;
+        if self.passed < self.cycles {
+            return 0;
+        }
+        self.passed = 0;
+        self.step
+    }
+}
+
+/// A selection dragged past the text's edge.
+#[derive(Default)]
+pub(super) struct DragScroll {
+    across: Steps,
+    down: Steps,
+    timer: Option<gpui::Task<()>>,
+}
+
+impl Editor {
+    fn vertical(&self, position: Position, cx: &App) -> Vertical {
+        let line_height = self.metrics(cx).line_height;
+        let projection = self.projection(cx);
+        let visual = |p: Position| projection.as_ref().map_or(p, |view| view.visual(p)).line;
+        let line = visual(position);
+        // `addVerticalOffsetToPosition`: counted from the whole line's ends when it is wrapped.
+        let (first, last) = match projection.as_ref().filter(|_| self.soft_wraps()) {
+            Some(view) => {
+                let end = self.document.line_len(position.line);
+                let above = visual(Position { column: 0, ..position }).saturating_sub(VERTICAL_SCROLL_OFFSET);
+                let above = view.logical(Position { line: above, column: 0 });
+                (visual(Position { column: 0, ..above }), visual(Position { column: end, ..position }) + VERTICAL_SCROLL_OFFSET)
+            }
+            None => (line.saturating_sub(VERTICAL_SCROLL_OFFSET), line + VERTICAL_SCROLL_OFFSET),
+        };
+        Vertical {
+            y: line as i32 * line_height,
+            line_height,
+            bounds: (first as i32 * line_height, (last as i32 + 1) * line_height),
+            height: f32::from(self.painted.get().0.size.height) as i32,
+        }
+    }
+
+    /// `scrollToCaret(ScrollType.RELATIVE)`: scrolls just enough to show the caret and what is
+    /// around it. Sideways it does so with the next frame, which can measure the line.
+    pub(super) fn scroll_to_caret(&mut self, cx: &App) {
+        self.reveal_column = true;
+        if self.painted.get().0.size.height > px(0.) {
+            self.scroll.y = px(self.vertical(self.caret, cx).relative(f32::from(self.scroll.y) as i32) as f32);
+        }
+        self.clamp_scroll(cx);
+    }
+
+    /// `ScrollType.CENTER`.
+    pub(super) fn scroll_to_center(&mut self, position: Position, cx: &App) {
+        self.reveal_column |= position == self.caret;
+        self.scroll.y = px(self.vertical(position, cx).center() as f32);
+        self.clamp_scroll(cx);
+    }
+
+    /// `ScrollType.CENTER_DOWN`, or `CENTER_UP`.
+    pub(super) fn scroll_toward(&mut self, position: Position, down: bool, cx: &App) {
+        self.reveal_column |= position == self.caret;
+        self.scroll.y = px(self.vertical(position, cx).toward(f32::from(self.scroll.y) as i32, down) as f32);
+        self.clamp_scroll(cx);
+    }
+
+    /// The whole lines in view up or down (`moveCaretPageUp`, `moveCaretPageDown`), before the
+    /// caret moves.
+    pub(super) fn scroll_page(&mut self, down: bool, cx: &App) {
+        let line = self.metrics(cx).line_height_px();
+        let page = line * (self.painted.get().0.size.height / line).floor();
+        let y = self.scroll.y + if down { page } else { -page };
+        // `adjustYToVisualLineBase`.
+        self.scroll.y = line * (y / line).floor();
+        self.clamp_scroll(cx);
+    }
+
+    /// Scrolls sideways to the caret, if it was scrolled to since the last frame.
+    pub(super) fn reveal_caret_column(&mut self, window: &Window, cx: &App) {
+        let (bounds, widest) = self.painted.get();
+        let gutter = self.gutter(cx);
+        let width = bounds.size.width - self.beside_text(&gutter);
+        if !self.reveal_column || width <= px(0.) {
+            return;
+        }
+        self.reveal_column = false;
+        if self.soft_wraps() {
+            return;
+        }
+        let projection = self.projection(cx);
+        let caret = projection.as_ref().map_or(self.caret, |view| view.visual(self.caret));
+        let end = projection.as_ref().map_or(&self.document, |view| &view.doc).line_len(caret.line);
+        let start = self.text_left(bounds, &gutter) - self.scroll.x;
+        let x = |column| self.x_of(Position { column, ..caret }, window, cx) - start;
+        // The line may be wider than those painted so far.
+        self.painted.set((bounds, widest.max(x(end))));
+        let space = crate::gutter::string_width(self.metrics(cx).space_width) as i32;
+        let left = f32::from(self.scroll.x);
+        let offset = horizontal_offset(f32::from(x(caret.column)) as i32, left as i32, f32::from(width) as i32, space);
+        if offset != left as i32 {
+            self.scroll.x = px(offset as f32);
+            self.clamp_scroll(cx);
+        }
+    }
+
+    /// Moves the caret as the mouse does, which doesn't scroll to it.
+    pub(super) fn without_scrolling(&mut self, moved: impl FnOnce(&mut Self)) {
+        let before = (self.scroll, self.reveal_column);
+        moved(self);
+        (self.scroll, self.reveal_column) = before;
+    }
+
+    /// `processMouseDragged`: selects up to the mouse, or while it is past an edge that the view can
+    /// scroll over, scrolls that way.
+    pub(super) fn on_mouse_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_none() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.end_drag();
+            return;
+        }
+        let (bounds, _) = self.painted.get();
+        let gutter = self.gutter(cx);
+        let left = self.text_left(bounds, &gutter);
+        let right = left + bounds.size.width - self.beside_text(&gutter);
+        let mouse = event.position;
+        let across = if mouse.x < left && self.scroll.x > px(0.) { mouse.x - left } else { (mouse.x - right).max(px(0.)) };
+        let down = if mouse.y < bounds.top() && self.scroll.y > px(0.) {
+            mouse.y - bounds.top()
+        } else if self.scroll.y < self.max_scroll_y(cx) {
+            (mouse.y - bounds.bottom()).max(px(0.))
+        } else {
+            px(0.)
+        };
+        let (across, down) = (f32::from(across) as i32, f32::from(down) as i32);
+        if across == 0 && down == 0 {
+            self.drag_scroll.timer = None;
+            let position = self.position_at(mouse, window, cx);
+            self.without_scrolling(|this| this.select_to(position, cx));
+            return;
+        }
+        self.drag_scroll.across.set(across);
+        self.drag_scroll.down.set(down);
+        if self.drag_scroll.timer.is_none() {
+            self.drag_scroll.timer = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(DRAG_SCROLL_INTERVAL).await;
+                    if this.update(cx, |this, cx| this.drag_tick(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn drag_tick(&mut self, cx: &mut Context<Self>) {
+        let (across, down) = (self.drag_scroll.across.tick(), self.drag_scroll.down.tick());
+        let projection = self.projection(cx);
+        let document = projection.as_ref().map_or(&self.document, |view| &view.doc);
+        let caret = projection.as_ref().map_or(self.caret, |view| view.visual(self.caret));
+        let moved = |from: usize, by: i32| from.saturating_add_signed(by as isize);
+        let line = moved(caret.line, down).min(document.line_count().saturating_sub(1));
+        let position = Position { line, column: moved(caret.column, across).min(document.line_len(line)) };
+        let position = projection.as_ref().map_or(position, |view| view.logical(position));
+        self.select_to(position, cx);
+    }
+
+    pub(super) fn end_drag(&mut self) -> bool {
+        self.drag_scroll.timer = None;
+        self.drag.take().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolls_just_enough_down_and_up() {
+        // Ten lines of 20 in view, with one line kept around the caret's.
+        let line = |line: i32| Vertical { y: line * 20, line_height: 20, bounds: ((line - 1).max(0) * 20, (line + 2) * 20), height: 200 };
+        assert_eq!(line(8).relative(0), 0);
+        assert_eq!(line(9).relative(0), 20);
+        assert_eq!(line(5).relative(100), 80);
+        assert_eq!(line(0).relative(100), 0);
+        assert_eq!(line(30).center(), 600 - 66);
+        // Too short for three lines: the line is centered.
+        assert_eq!(Vertical { height: 40, ..line(5) }.relative(0), 100 - 10);
+    }
+
+    #[test]
+    fn scrolls_toward_the_center_only_when_hidden_or_before_it() {
+        let line = Vertical { y: 600, line_height: 20, bounds: (580, 640), height: 200 };
+        assert_eq!(line.toward(0, true), 534);
+        assert_eq!(line.toward(560, true), 560);
+        assert_eq!(line.toward(560, false), 534);
+    }
+
+    #[test]
+    fn scrolls_sideways_with_three_columns_around_the_caret() {
+        assert_eq!(horizontal_offset(100, 0, 400, 8), 0);
+        assert_eq!(horizontal_offset(376, 0, 400, 8), 0);
+        assert_eq!(horizontal_offset(377, 0, 400, 8), 1);
+        assert_eq!(horizontal_offset(100, 200, 400, 8), 76);
+        assert_eq!(horizontal_offset(100, 0, 40, 8), 80);
+    }
+
+    #[test]
+    fn a_drag_scrolls_faster_farther_from_the_edge() {
+        let mut steps = Steps::default();
+        steps.set(5);
+        assert_eq!((steps.cycles, steps.step), (5, 1));
+        assert_eq!((0..5).map(|_| steps.tick()).collect::<Vec<_>>(), [0, 0, 0, 0, 1]);
+        steps.set(-45);
+        assert_eq!((steps.cycles, steps.step), (1, -3));
+        steps.set(0);
+        assert_eq!(steps.step, 0);
+    }
+}

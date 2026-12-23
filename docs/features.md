@@ -514,10 +514,17 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Text editing
 
-- **Works:** plain text editing.
+- **Works:**
+  - Plain text editing.
+  - The view follows the caret both ways, keeping a line above and below it and three columns beside it.
+  - Home goes to the text, then the line's start; End skips trailing spaces first (Smart Home).
+  - Page Up and Down scroll a page, then move the caret; the end of the text is centered; Select All
+    leaves the view.
+  - Dragging a selection past an edge scrolls, faster farther away; clicks never scroll.
+- **Checked:** against the reference: the caret's place and the view after each of these keys, in a file with
+  long lines. Dragging only in Jolt.
 - **Missing:**
-  - Smart Home (to the first non-blank character first).
-  - The view doesn't scroll sideways after the caret when it goes past the right edge.
+  - End on a wrapped line goes to the whole line's end, not the row's first.
   - Tab size is fixed at 4 and Tab always inserts spaces.
   - Trailing spaces are never stripped on save.
   - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
@@ -665,7 +672,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, highlight selection
     occurrences, end highlighting at text end, letter spacing.
-  - No Editor > General page (Smart Home, soft wrap masks, trailing spaces, virtual space).
+  - No Editor > General page (turning Smart Home off, soft wrap masks, trailing spaces, virtual space).
   - View > Active Editor items are disabled; no font zoom.
 
 ### Navigation and search

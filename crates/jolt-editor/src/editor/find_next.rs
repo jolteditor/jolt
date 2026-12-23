@@ -4,7 +4,6 @@
 // - platform/lang-impl/src/com/intellij/find/impl/FindManagerImpl.java (findWasPerformed, getFindNextModel)
 // - platform/lang-impl/src/com/intellij/ide/actions/SearchAgainAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/SearchBackAction.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/ScrollPositionCalculatorImpl.kt (CENTER_UP, CENTER_DOWN)
 
 use super::*;
 
@@ -161,20 +160,5 @@ impl Editor {
         }
         self.scroll_to_caret(cx);
         self.show_hint(EditorHint::new(text, position), offset, cx);
-    }
-
-    /// `ScrollPositionCalculatorImpl.getVerticalOffset` for `ScrollType.CENTER_DOWN`, or `CENTER_UP`:
-    /// centers `position`'s line unless it is in view past the center.
-    pub(super) fn scroll_toward(&mut self, position: Position, down: bool, cx: &App) {
-        let line_height = self.metrics(cx).line_height;
-        let (before, height) = (self.scroll.y, f32::from(self.painted.get().0.size.height) as i32);
-        let y = line_height * self.projection(cx).map_or(position, |p| p.visual(position)).line as i32;
-        let margin = VERTICAL_SCROLL_OFFSET * line_height;
-        self.scroll_to_center(position, cx);
-        let (top, center) = (f32::from(before) as i32, f32::from(self.scroll.y) as i32);
-        let hidden = top > (y - margin).max(0) || top + height < y + margin + line_height;
-        if !hidden && if down { top >= center } else { top <= center } {
-            self.scroll.y = before;
-        }
     }
 }
