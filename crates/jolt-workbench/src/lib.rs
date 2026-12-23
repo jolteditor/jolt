@@ -20,6 +20,7 @@ mod diagnostics;
 mod dialogs;
 mod diff_viewer;
 mod diff_window;
+mod documentation_popup;
 mod editor_actions;
 mod editor_area;
 mod file_structure_popup;
@@ -587,12 +588,22 @@ pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Re
     let provider = match file {
         None => None,
         Some(file) => {
+            // The milliseconds after which it comes may follow.
+            let (file, delay) = file.split_once('|').unwrap_or((file, "0"));
+            let delay = std::time::Duration::from_millis(delay.parse().map_err(|_| "expected milliseconds")?);
             let value = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
             let contents = HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value });
             let documentation = language_servers::shown_documentation(jolt_lsp::Documentation::new(contents));
-            let provider: jolt_editor::DocumentationProvider = std::rc::Rc::new(move |offset, _| {
-                let documentation = documentation.clone();
-                Some(gpui::Task::ready(Some(jolt_editor::HoverDocumentation { range: offset..offset, documentation })))
+            let provider: jolt_editor::DocumentationProvider = std::rc::Rc::new(move |offset, cx| {
+                let found = jolt_editor::HoverDocumentation { range: offset..offset, documentation: documentation.clone() };
+                if delay.is_zero() {
+                    return Some(gpui::Task::ready(Some(found)));
+                }
+                let timer = cx.background_executor().timer(delay);
+                Some(cx.spawn(async move |_| {
+                    timer.await;
+                    Some(found)
+                }))
             });
             Some(provider)
         }

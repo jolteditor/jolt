@@ -41,8 +41,9 @@ fn main() {
         menus::init(cx);
         sync_vcs_settings(cx);
         cx.observe_global::<jolt_settings::GitOptions>(sync_vcs_settings).detach();
-        // The list of suggestions has its order in its own menu.
+        // The list of suggestions has its order in its own menu, and the documentation's when it shows.
         cx.observe_global::<jolt_editor::CompletionSettings>(|cx| jolt_settings::save(cx)).detach();
+        cx.observe_global::<jolt_editor::CodeEditingSettings>(|cx| jolt_settings::save(cx)).detach();
 
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() && !jolt_workbench::is_opening(cx) {

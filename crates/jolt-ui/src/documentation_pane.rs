@@ -25,6 +25,8 @@ use gpui::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::list_popup::{ListEntry, ListItem};
+use crate::popup_menu::{ActionShortcuts, ActionTexts};
 use crate::scrollbar::{self, Scrollbar};
 use crate::text_metrics::{java_string_width, java_text_width};
 use crate::unported::Unported as _;
@@ -491,7 +493,7 @@ impl Layout<'_> {
         let lines = self.lines(&text, width);
         for line in &lines {
             let baseline = y + line.top + line.ascent;
-            for piece in &line.pieces {
+            for piece in line.pieces.iter().filter(|piece| piece.text != "\t") {
                 let (run, span) = (&text.runs[piece.run], &spans[piece.run]);
                 let size = run.size.unwrap_or(text.size);
                 let metrics = crate::FontMetrics::new(&piece.font.family, size, piece.font.weight, self.cx);
@@ -820,6 +822,66 @@ impl DocumentationPane {
 /// What a click on a link does.
 pub type OpenLink = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
+/// Opens the menu of the button in the corner, which is at a place in the window.
+pub type OpenMenu = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
+
+/// Whether a link leads out of the documentation (`BrowserUtil.isAbsoluteURL`, and mail).
+pub fn is_absolute(link: &str) -> bool {
+    ["http:", "https:", "mailto:", "ftp:"].iter().any(|scheme| link.starts_with(scheme))
+}
+
+const SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move";
+const DO_NOT_SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move.off";
+const RESTORE_SIZE: &str = "javadoc.restore.size";
+
+/// What the menu of a popup with documentation can do.
+pub enum MenuChoice {
+    ShowOnHover(bool),
+    RestoreSize,
+}
+
+impl MenuChoice {
+    pub fn of(id: &str) -> Option<Self> {
+        match id {
+            SHOW_ON_HOVER => Some(Self::ShowOnHover(true)),
+            DO_NOT_SHOW_ON_HOVER => Some(Self::ShowOnHover(false)),
+            RESTORE_SIZE => Some(Self::RestoreSize),
+            _ => None,
+        }
+    }
+}
+
+/// The menu (`gearActions` of `DocumentationPopupUI`), for a popup that the user may have resized.
+pub fn menu(shows_on_hover: bool, resized: bool, cx: &App) -> Vec<ListEntry> {
+    let code_insight = |key: &str| ActionTexts::message("messages.CodeInsightBundle", key, &[], cx).unwrap_or_default();
+    let action = |id: &'static str, message: &str| {
+        let text = ActionTexts::message("messages.ActionsBundle", &format!("action.{message}.text"), &[], cx).unwrap_or_default();
+        ListItem::new(id, crate::mnemonic::without_marker(&crate::mnemonic::replace_mnemonic_ampersand(&text)))
+    };
+    let shortcut = |item: ListItem, id: &str| ListItem { shortcut: ActionShortcuts::text(id, cx), ..item };
+    let open = ListItem::new("OpenInToolWindow", code_insight("action.Documentation.OpenInToolWindow.text"));
+    let on_hover = if shows_on_hover { DO_NOT_SHOW_ON_HOVER } else { SHOW_ON_HOVER };
+    let mut entries = vec![
+        ListEntry::Item(shortcut(open, "QuickJavaDoc").unported()),
+        ListEntry::Item(action("ToggleShowInPopup", "Documentation.ToggleShowInPopup").toggle(true).unported()),
+        ListEntry::Item(ListItem::new(on_hover, code_insight(SHOW_ON_HOVER)).toggle(shows_on_hover)),
+        ListEntry::Item(ListItem::new("AdjustFontSize", code_insight("javadoc.adjust.font.size")).unported()),
+    ];
+    if resized {
+        entries.push(ListEntry::Item(ListItem::new(RESTORE_SIZE, code_insight(RESTORE_SIZE))));
+    }
+    // There is nowhere to go: links open in the browser.
+    entries.push(ListEntry::Separator);
+    for (id, icon) in [("Back", "AllIcons.Actions.Back"), ("Forward", "AllIcons.Actions.Forward")] {
+        let item = shortcut(action(id, &format!("Documentation.{id}")), id).enabled(false);
+        entries.push(ListEntry::Item(match jolt_icons::action_icon(icon) {
+            Some(icon) => item.icon(icon),
+            None => item,
+        }));
+    }
+    entries
+}
+
 /// How far a pane is scrolled.
 pub struct PaneScroll {
     handle: ScrollHandle,
@@ -832,10 +894,19 @@ impl PaneScroll {
         let bar = scrollbar::for_handle(&handle, cx);
         Self { handle, bar }
     }
+
+    /// Scrolls down, or up by less than nothing, no further than there is text.
+    pub fn scroll_by(&self, distance: f32) {
+        let offset = self.handle.offset();
+        let bottom = f32::from(self.handle.max_offset().y);
+        let y = (distance - f32::from(offset.y)).clamp(0., bottom.max(0.));
+        self.handle.set_offset(point(offset.x, px(-y)));
+    }
 }
 
 impl PlacedPane {
-    pub fn render(&self, scroll: &PaneScroll, open: &OpenLink, cx: &App) -> gpui::Div {
+    /// Without `menu` the button in the corner has nothing to open.
+    pub fn render(&self, scroll: &PaneScroll, open: &OpenLink, menu: Option<&OpenMenu>, cx: &App) -> gpui::Div {
         let shown = -f32::from(scroll.handle.offset().y);
         let shown = shown - self.height..shown + 2. * self.height;
         let visible = |(_, (area, _)): &(usize, &(Bounds<f32>, Paint))| area.bottom() > shown.start && area.top() < shown.end;
@@ -862,6 +933,8 @@ impl PlacedPane {
                 Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(LINK_ICON_SIZE))), link),
                 Paint::Text { text, font, color, size, baseline, strikethrough, link } => {
                     let text = wrapped_text::text_at(text.clone(), font.clone(), *color, *size, area.left(), *baseline, cx);
+                    // `DocumentationWindowMoveListener`: a drag from the text doesn't move the window.
+                    let text = text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
                     linked(text.when(*strikethrough, |text| text.line_through()), link)
                 }
             }
@@ -869,6 +942,15 @@ impl PlacedPane {
         let view = div().id("documentation").size_full().overflow_y_scroll().track_scroll(&scroll.handle).child(text);
         // Its menu: the documentation tool window, the font size and other settings.
         let more = ActionButton::new("documentation-more", "expui/general/moreVertical.svg").size(px(MORE_BUTTON.1));
+        let more = match menu.cloned() {
+            Some(open) => more.on_click_bounds(move |bounds, window, cx| {
+                // The button is wider than what is drawn of it.
+                let inset = px((MORE_BUTTON.0 - MORE_BUTTON.1) / 2.);
+                let left = point(bounds.left() - inset, bounds.top());
+                open(Bounds::new(left, size(px(MORE_BUTTON.0), bounds.size.height)), window, cx)
+            }),
+            None => more,
+        };
         let more = div()
             .absolute()
             .right(px(MORE_BUTTON_MARGIN.0))
@@ -878,8 +960,8 @@ impl PlacedPane {
             .flex()
             .justify_center()
             .bg(self.background)
-            .child(more)
-            .unported();
+            .child(more);
+        let more = if menu.is_some() { more.into_any_element() } else { more.unported().into_any_element() };
         scrollbar::vertical_pane_over_corner(view, &scroll.handle, &scroll.bar, px(MORE_BUTTON.1 + MORE_BUTTON_MARGIN.1 + BAR_GAP), cx)
             .w(px(self.width))
             .h(px(self.height))

@@ -250,6 +250,13 @@ impl CodeEditingSettings {
     }
 }
 
+impl CodeEditingSettings {
+    /// `ToggleShowDocsOnHoverAction`.
+    pub fn show_documentation_on_hover(shown: bool, cx: &mut App) {
+        cx.set_global(Self { documentation_on_hover: shown, ..Self::get(cx) });
+    }
+}
+
 impl Default for CodeEditingSettings {
     fn default() -> Self {
         Self {

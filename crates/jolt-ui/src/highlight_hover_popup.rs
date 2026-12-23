@@ -19,7 +19,7 @@ use gpui::{
     SharedString, Styled, Window, WindowHandle, div, point, px, size,
 };
 
-use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, OpenLink, PaneScroll, PlacedPane};
+use crate::documentation_pane::{self, CodeSpan, Documentation, DocumentationPane, MenuChoice, OpenLink, OpenMenu, PaneScroll, PlacedPane};
 use crate::html::{self, HtmlStyle};
 use crate::hyperlink_label::HyperlinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
@@ -107,6 +107,7 @@ pub struct HighlightHoverPopup {
     documentation: Option<(PlacedPane, PaneScroll)>,
     has_fix: bool,
     shows_fix: bool,
+    documents_on_hover: bool,
     /// The menu of its button while it shows.
     menu: Option<(Entity<ListPopup>, PopupWindow)>,
     on_event: OnEvent,
@@ -125,6 +126,8 @@ pub struct Contents<'a> {
     pub shows_fix: bool,
     /// Documentation, and what colors its code.
     pub documentation: Option<(&'a Documentation, Highlight)>,
+    /// Whether documentation shows for what the mouse is over.
+    pub documents_on_hover: bool,
 }
 
 /// What the user did in the popup.
@@ -138,6 +141,8 @@ pub enum PopupEvent {
     ShowActions,
     /// Shows quick fixes from now on, or doesn't.
     ShowFixes(bool),
+    /// Shows documentation for what the mouse is over from now on, or doesn't.
+    ShowOnHover(bool),
 }
 
 pub type OnEvent = Rc<dyn Fn(PopupEvent, &mut App)>;
@@ -357,7 +362,7 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         window_background: gpui::WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    let (has_fix, shows_fix) = (contents.fix.is_some(), contents.shows_fix);
+    let (has_fix, shows_fix, documents_on_hover) = (contents.fix.is_some(), contents.shows_fix, contents.documents_on_hover);
     let slot = Rc::new(RefCell::new(Slot { window: None, closed: false }));
     let task = cx.open_window(options, move |window, cx| {
         popup_window::configure(window, PopupCornerType::RoundedWindow, popup_window::root_border(cx), cx);
@@ -365,7 +370,7 @@ pub fn show(contents: &Contents, place: Place, on_event: OnEvent, parent: &mut W
         let documentation = pane.map(|pane| (pane, PaneScroll::new(cx)));
         cx.new(|cx| {
             cx.on_release(|this: &mut HighlightHoverPopup, cx| this.close_menu(cx)).detach();
-            HighlightHoverPopup { message, documentation, has_fix, shows_fix, menu: None, on_event }
+            HighlightHoverPopup { message, documentation, has_fix, shows_fix, documents_on_hover, menu: None, on_event }
         })
     });
     let shown = slot.clone();
@@ -398,16 +403,39 @@ impl HighlightHoverPopup {
             ListEntry::Item(toggle(SHOW_FIXES, SHOW_FIXES, self.shows_fix, self.has_fix)),
             ListEntry::Item(ListItem { shortcut: ActionShortcuts::text(SHOW_ERROR_DESCRIPTION, cx), ..description }),
         ];
+        let shows_fix = self.shows_fix;
+        self.show_list(entries, at, move |id| (id == SHOW_FIXES).then_some(PopupEvent::ShowFixes(!shows_fix)), window, cx);
+    }
+
+    /// The menu of the documentation, under its button.
+    fn show_documentation_menu(&mut self, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = documentation_pane::menu(self.documents_on_hover, false, cx);
+        let event = |id: &str| match MenuChoice::of(id)? {
+            MenuChoice::ShowOnHover(shown) => Some(PopupEvent::ShowOnHover(shown)),
+            MenuChoice::RestoreSize => None,
+        };
+        self.show_list(entries, point(button.left() + px(2.), button.bottom()), event, window, cx);
+    }
+
+    /// Shows `entries`, and tells of the `event` of what is chosen.
+    fn show_list(
+        &mut self,
+        entries: Vec<ListEntry>,
+        at: Point<Pixels>,
+        event: impl Fn(&str) -> Option<PopupEvent> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let list = cx.new(|cx| ListPopup::new(None, entries, cx));
         let this = cx.weak_entity();
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
             let update = this.update(cx, |this, cx| {
                 this.menu = None;
                 cx.notify();
-                (chosen.as_deref() == Some(SHOW_FIXES)).then(|| (this.on_event.clone(), !this.shows_fix))
+                Some((this.on_event.clone(), event(chosen.as_deref()?)?))
             });
-            if let Ok(Some((on_event, shows))) = update {
-                on_event(PopupEvent::ShowFixes(shows), cx);
+            if let Ok(Some((on_event, event))) = update {
+                on_event(event, cx);
             }
         };
         let shown = PopupWindow::open_unfocused(list.clone(), window.bounds().origin + at, window, on_close, cx);
@@ -488,8 +516,8 @@ impl Render for HighlightHoverPopup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on_event = self.on_event.clone();
         let open_in_browser: OpenLink = Rc::new(move |link, _, cx| {
-            // `BrowserUtil.isAbsoluteURL`'s and mail's; the others lead to places in the documentation.
-            if ["http:", "https:", "mailto:", "ftp:"].iter().any(|scheme| link.starts_with(scheme)) {
+            // The others lead to places in the documentation.
+            if documentation_pane::is_absolute(link) {
                 cx.open_url(link);
                 on_event(PopupEvent::LinkOpened, cx);
             }
@@ -497,7 +525,10 @@ impl Render for HighlightHoverPopup {
         let message = self.message.as_ref().map(|message| self.render_message(message, &open_in_browser, cx));
         let separator = cx.theme().color_or("ToolTip.separatorColor", if cx.theme().is_dark() { 0x545658 } else { 0xD1D1D1 });
         let line = (message.is_some() && self.documentation.is_some()).then(|| div().w_full().h(px(JOINT_BORDER)).bg(separator));
-        let documentation = self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, cx));
+        let this = cx.weak_entity();
+        let menu: OpenMenu =
+            Rc::new(move |button, window, cx| drop(this.update(cx, |this, cx| this.show_documentation_menu(button, window, cx))));
+        let documentation = self.documentation.as_ref().map(|(pane, scroll)| pane.render(scroll, &open_in_browser, Some(&menu), cx));
         let content = div().relative().size_full().flex().flex_col().children(message).children(line).children(documentation);
         let on_event = self.on_event.clone();
         let this = cx.weak_entity();

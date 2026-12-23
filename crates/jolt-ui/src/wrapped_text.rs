@@ -17,6 +17,10 @@ use crate::text_metrics::{FontMetrics, TextSource, java_string_width};
 /// The text of a run that is an icon.
 pub const ICON: &str = "\u{FFFC}";
 
+/// How far apart the tab stops are (`ParagraphView.nextTabStop`). A tab is a piece of its own.
+const TAB_STOP: f32 = 72.;
+const TAB: &str = "\t";
+
 /// A span of text in one font and color.
 #[derive(Clone)]
 pub struct Run {
@@ -92,6 +96,8 @@ pub fn layout_spaced(
 ) -> Vec<Line> {
     let measure = |text: &str, run: &Run| match run.icon {
         Some(width) => width,
+        // It goes to the next stop, wherever it is.
+        None if text == TAB => 0.,
         None => f32::from(java_string_width(text, &run.font, run.size.unwrap_or(size), window)),
     };
     // Break opportunities as the JDK's line `BreakIterator` finds them; a newline breaks the line.
@@ -112,6 +118,13 @@ pub fn layout_spaced(
                 flush_part(&mut part, &mut unit);
                 unit.breaks = true;
                 units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
+                (before, previous) = (None, None);
+                continue;
+            }
+            if ch == '\t' {
+                flush_part(&mut part, &mut unit);
+                units.push(std::mem::replace(&mut unit, Unit { parts: Vec::new(), width: 0., breaks: false }));
+                units.push(Unit { parts: vec![UnitPart { run: index, text: TAB.into() }], width: 0., breaks: false });
                 (before, previous) = (None, None);
                 continue;
             }
@@ -154,8 +167,14 @@ pub fn layout_spaced(
     };
     let place = |part: &UnitPart, text: String, x: &mut f32, pieces: &mut Vec<Piece>| {
         let run = &runs[part.run];
+        if text == TAB {
+            let width = ((*x / TAB_STOP).floor() + 1.) * TAB_STOP - *x;
+            pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: *x, width, run: part.run });
+            *x += width;
+            return;
+        }
         // A run's text on a line is one view (`GlyphView`), measured as a whole.
-        if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run) {
+        if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run && last.text != TAB) {
             last.text = format!("{}{text}", last.text).into();
             last.width = measure(&last.text, run) + 2. * run.padding.0;
             *x = last.x + last.width;
@@ -174,7 +193,7 @@ pub fn layout_spaced(
     // How far a unit goes on a line. The part that continues a run's text is measured together with
     // it, as `place` does: widths rounded one by one can add up to more than the whole's.
     let end = |unit: &Unit, x: f32, pieces: &[Piece]| {
-        let joined = pieces.last().zip(unit.parts.first()).filter(|(last, part)| last.run == part.run);
+        let joined = pieces.last().zip(unit.parts.first()).filter(|(last, part)| last.run == part.run && last.text != TAB);
         let more = joined.map_or(0., |(last, part)| {
             let run = &runs[part.run];
             measure(&format!("{}{}", last.text, part.text), run) - measure(&last.text, run) - measure(&part.text, run)

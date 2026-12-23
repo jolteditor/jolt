@@ -77,7 +77,7 @@ pub(super) fn looks(spans: Vec<jolt_syntax::Span>, scheme: &jolt_theme::EditorCo
 }
 
 /// The colors of some code shown outside an editor, in a language that a text names.
-pub(super) fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan> {
+pub fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan> {
     let Some(language) = language.and_then(jolt_syntax::Language::named) else { return Vec::new() };
     let (syntax, rope) = (jolt_syntax::Syntax::new(language), ropey::Rope::from_str(code));
     if !syntax.parse(&rope, None) {

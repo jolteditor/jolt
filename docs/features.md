@@ -1652,6 +1652,26 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     name, a keyword; 2,000 uses of a name; with gopls: each of the three, and undo; the file open in two editors side by side.
 - **Not checked:** dark themes, a name on a wrapped or folded line.
 
+#### Quick Documentation
+
+`documentation_popup.rs` in `jolt-workbench`, ported from `DocumentationManager` and `DocumentationPopupUI`.
+
+- **Works:**
+  - F1, ⌃J and View | Quick Documentation: the server's documentation of what is at the caret, in a popup under its line, or
+    over it where there is no room. It says so if there is none, or if the server is slow.
+  - Dragging it beside its text moves it, dragging its edges resizes it. The size is kept; Restore Size forgets it.
+  - ↑, ↓, Page Up, Page Down, Home and End scroll it; Escape and a click elsewhere close it.
+  - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Restore Size.
+- **Missing:** opening the tool window (F1 again, and Show Documentation Popup First), the rest of the ⋮ menu, the middle
+  mouse button with ⌃, documentation in Search Everywhere.
+- **Differs:**
+  - Home and End go to the very top and bottom. IntelliJ goes to the first and last line of text.
+  - Code with tabs can be 2 px narrower.
+- **Checked** against the reference, light: the pixels and sizes of a short, a long and an empty one and one with tabs, one
+  made narrower, the menu with and without Restore Size and its place, each key, where a drag moves it. With gopls.
+  Dark: the short one. A slow answer, made up: "Fetching Documentation…", then the documentation.
+- **Not checked:** its edges on the screen.
+
 #### Errors in the editor
 
 `editor/diagnostics.rs`, `editor/inspection_popup.rs`, `editor/stripe_hover.rs` and `editor/hover_popup.rs` in `jolt-editor`, `diagnostics.rs` in
@@ -1693,8 +1713,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     - A mismatched type as a table, "Required type" and "Provided".
     - An inspection's description (Show Inspection Description in the ⋮ menu is disabled).
   - Selecting and copying the popup's text, its context menu, moving and resizing it.
-  - Documentation's ⋮ menu (tool window, font size, showing on hover), its keys (arrows, Page Up and
-    Down), Ctrl+wheel for the font size, links to other symbols, images; Quick Documentation (F1).
+  - Documentation: the tool window, the font size (also by Ctrl+wheel), links to other symbols with Back and Forward,
+    images, selecting and copying text. The ⋮ menu beside completion's list does nothing.
   - Configure Inspections in the widget's menu; its popup has no progress bars.
   - A hint when there is nothing to go to; the pale counts while a server is working.
   - Typos (IntelliJ's spelling checker).

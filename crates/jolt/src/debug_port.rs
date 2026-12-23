@@ -29,7 +29,7 @@
 //! - `nswindow`: the native window's class, level and whether it hides while the application is
 //!   inactive.
 //! - `diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]`: shows made-up problems in the selected editor.
-//! - `docs [FILE]`: makes the Markdown in FILE the documentation of everything in the selected editor.
+//! - `docs [FILE[|MS]]`: makes the Markdown in FILE the documentation of everything in the selected editor, after MS.
 //! - `progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]`: starts or changes a made-up background
 //!   task, ends it, or lists the project's tasks.
 //! - `buttons`: the frames of the macOS window buttons (close, minimize, zoom) in window points

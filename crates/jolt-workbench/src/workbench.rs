@@ -110,6 +110,8 @@ pub struct Workbench {
     stripe_press: Option<gpui::Point<Pixels>>,
     /// The popup a main toolbar button opened.
     toolbar_popup: Option<jolt_ui::list_popup::PopupWindow>,
+    /// Waits for documentation to show.
+    quick_documentation: Option<gpui::Task<()>>,
     /// Double Shift, which opens Search Everywhere.
     double_shift: crate::search_everywhere::DoubleShift,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
@@ -572,6 +574,7 @@ impl Workbench {
             island_bounds: Default::default(),
             stripe_press: None,
             toolbar_popup: None,
+            quick_documentation: None,
             double_shift: Default::default(),
             hovered_tool_window: None,
             main_window: window.window_handle(),
@@ -827,7 +830,13 @@ impl Workbench {
         self.toolbar_popup = Some(popup);
     }
 
-    /// Search Everywhere on `tab`, what it chooses happening in this window.
+    /// `ShowQuickDocInfoAction` at the selected editor's caret.
+    fn show_documentation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editors = self.editors.read(cx);
+        let Some(editor) = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path))) else { return };
+        self.quick_documentation = crate::documentation_popup::show(&editor, self.root.clone(), window, cx);
+    }
+
     /// `ViewStructureAction` for the selected editor.
     fn show_file_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return };
@@ -2656,6 +2665,7 @@ impl Workbench {
             "GotoSymbol" => self.show_search_everywhere("SymbolSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
+            crate::documentation_popup::ACTION => self.show_documentation(window, cx),
             // `TextSearchAction`: on its Text tab.
             "TextSearchAction" => self.show_search_everywhere("TextSearchContributor", window, cx),
             // `GotoActionAction`: Search Everywhere on its Actions tab.

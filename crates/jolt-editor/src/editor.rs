@@ -44,7 +44,7 @@ pub(crate) mod find_next;
 pub(crate) mod folding;
 pub(crate) mod font_size;
 mod glide;
-mod highlighting;
+pub(crate) mod highlighting;
 pub(crate) mod hover_popup;
 pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
@@ -330,6 +330,8 @@ pub struct EditMenuState {
     pub refactorings: [bool; renaming::REFACTORINGS.len()],
     /// Whether it is known what the file declares.
     pub structure: bool,
+    /// Whether there is anyone to ask for documentation.
+    pub documentation: bool,
     pub in_search_field: bool,
 }
 
@@ -2312,6 +2314,7 @@ impl Editor {
             comments: crate::comments::available(&self.document),
             refactorings: renaming::REFACTORINGS.map(|action| self.can_refactor(action, cx)),
             structure: self.navigation.has_structure(cx),
+            documentation: self.documentation_provider().is_some(),
         })
     }
 

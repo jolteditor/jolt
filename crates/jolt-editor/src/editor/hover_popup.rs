@@ -193,6 +193,11 @@ impl Editor {
         self.hover.provider = provider;
     }
 
+    /// What finds documentation here.
+    pub fn documentation_provider(&self) -> Option<DocumentationProvider> {
+        self.hover.provider.clone()
+    }
+
     /// The word at `offset`, or the character that isn't a space.
     fn hovered_word(&self, offset: usize) -> Option<Range<usize>> {
         let position = self.position_of(offset);
@@ -310,6 +315,7 @@ impl Editor {
             message: problem.as_ref().map(|problem| problem.1.as_ref()),
             fix: shown_fix.as_ref(),
             shows_fix: ShowQuickFixes::get(cx),
+            documents_on_hover: CodeEditingSettings::get(cx).documentation_on_hover,
             documentation: documentation
                 .as_ref()
                 .map(|found| (&found.documentation, highlighting::code_spans as highlight_hover_popup::Highlight)),
@@ -392,6 +398,7 @@ impl Editor {
                 }
             }
             PopupEvent::LinkOpened => self.close_hover(cx),
+            PopupEvent::ShowOnHover(shown) => CodeEditingSettings::show_documentation_on_hover(shown, cx),
             PopupEvent::RunFix => self.run_first_fix(window, cx),
             PopupEvent::ShowActions => self.show_actions_of_problem(window, cx),
             PopupEvent::ShowFixes(shown) => {

@@ -38,6 +38,7 @@ pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::Excerpt;
 pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};
 pub use editor::font_size::FontSizeToReset;
+pub use editor::highlighting::code_spans;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{InlayHint, InlayHintProvider};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};

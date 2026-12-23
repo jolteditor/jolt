@@ -772,11 +772,11 @@ impl Render for BesideLookup {
         let border = popup_window::default_content_border(cx);
         self.pane.height = f32::from(window.viewport_size().height) - 2. * popup_window::border_inset(border);
         let open: OpenLink = Rc::new(|link, _, cx| {
-            if ["http:", "https:", "mailto:", "ftp:"].iter().any(|scheme| link.starts_with(scheme)) {
+            if documentation_pane::is_absolute(link) {
                 cx.open_url(link);
             }
         });
-        let content = self.pane.render(&self.scroll, &open, cx);
+        let content = self.pane.render(&self.scroll, &open, None, cx);
         div().size_full().child(popup_window::bordered(border, content))
     }
 }
