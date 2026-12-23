@@ -179,6 +179,12 @@ impl NavigationProvider for Navigator {
         self.servers.upgrade().is_some_and(|servers| servers.read(cx).clients_of(&self.path).any(Client::finds_file_symbols))
     }
 
+    fn hierarchies(&self, cx: &App) -> (bool, bool) {
+        let Some(servers) = self.servers.upgrade() else { return (false, false) };
+        let has = |types: bool| servers.read(cx).clients_of(&self.path).any(|client| client.has_hierarchy(types));
+        (has(false), has(true))
+    }
+
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
         if jolt_editor::USAGES.contains(&action) {
             let usages = LanguageUsages::at_caret(self.servers.clone(), &self.path, &editor, cx).filter(|usages| usages.can_run(cx));

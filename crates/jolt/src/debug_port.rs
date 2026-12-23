@@ -475,6 +475,8 @@ impl State {
                 }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
+                // hierarchy: the Hierarchy tool window's tabs, and what the selected one lists.
+                "hierarchy" => return jolt_workbench::debug_hierarchy(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.
                 // occurrences [START,END,WRITTEN;…]: the highlighted usages, or shows these.
                 "occurrences" => {

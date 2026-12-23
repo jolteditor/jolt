@@ -389,6 +389,42 @@ pub struct AutoScrollToSource<T> {
 }
 impl<T: TreeId> EventEmitter<AutoScrollToSource<T>> for Tree<T> {}
 
+/// `ide.autoscroll.to.source.delay`.
+const AUTO_SCROLL_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// `AutoScrollToSourceHandler.install`: while `is_on`, a click on a row shows its source at once, and a row
+/// selected otherwise does so after a delay, if the tree still has the focus.
+pub fn auto_scroll_to_source<V: 'static, T: TreeId>(
+    tree: &Entity<Tree<T>>,
+    is_on: impl Fn(&V, &App) -> bool + 'static,
+    scroll: impl Fn(&mut V, &T, &mut Context<V>) + 'static,
+    window: &Window,
+    cx: &mut Context<V>,
+) {
+    let mut waiting: Option<gpui::Task<()>> = None;
+    let scroll = std::rc::Rc::new(scroll);
+    cx.subscribe_in(tree, window, move |this, tree, request: &AutoScrollToSource<T>, window, cx| {
+        drop(waiting.take());
+        if !is_on(this, cx) {
+            return;
+        }
+        if request.clicked {
+            return scroll(this, &request.id, cx);
+        }
+        let (id, tree, scroll) = (request.id.clone(), tree.clone(), scroll.clone());
+        waiting = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(AUTO_SCROLL_DELAY).await;
+            this.update_in(cx, |this, window, cx| {
+                if tree.read(cx).selected() == Some(&id) && tree.read(cx).is_focused(window) {
+                    scroll(this, &id, cx);
+                }
+            })
+            .ok();
+        }));
+    })
+    .detach();
+}
+
 impl<T: TreeId> Focusable for Tree<T> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()

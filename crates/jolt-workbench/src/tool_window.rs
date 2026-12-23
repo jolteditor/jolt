@@ -89,6 +89,9 @@ pub const PROJECT: &str = "Project";
 /// `ToolWindowId.FIND`.
 pub const FIND: &str = "Find";
 
+/// `ToolWindowId.HIERARCHY`.
+pub const HIERARCHY: &str = "Hierarchy";
+
 /// `ToolWindowId.PROBLEMS_VIEW`.
 pub const PROBLEMS: &str = "Problems View";
 
@@ -97,7 +100,7 @@ pub const STRUCTURE: &str = "Structure";
 
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | PROBLEMS | STRUCTURE)
+    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | HIERARCHY | PROBLEMS | STRUCTURE)
 }
 
 /// The default New UI layout (`addPlatformDefaultsV2`), limited to the tool windows that ship
@@ -118,6 +121,10 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new("Bookmarks", "Bookmarks", "expui/toolwindows/bookmarks@20x20.svg", Left)
             .off_stripe("expui/toolwindows/bookmarks.svg"),
         ToolWindowInfo::new(FIND, "Find", "expui/toolwindows/find@20x20.svg", Bottom).off_stripe("expui/toolwindows/find.svg"),
+        // `HierarchyBrowserManager` registers it.
+        ToolWindowInfo::new(HIERARCHY, "Hierarchy", "expui/toolwindows/hierarchy@20x20.svg", Right)
+            .off_stripe("expui/toolwindows/hierarchy.svg")
+            .top_toolbar(),
         ToolWindowInfo::new("Run", "Run", "expui/toolwindows/run@20x20.svg", Bottom).off_stripe("expui/toolwindows/run.svg"),
         ToolWindowInfo::new("Debug", "Debug", "expui/toolwindows/debug@20x20.svg", Bottom).off_stripe("expui/toolwindows/debug.svg"),
         ToolWindowInfo::new("TODO", "TODO", "expui/toolwindows/todo@20x20.svg", Bottom).off_stripe("expui/toolwindows/todo.svg"),

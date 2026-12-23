@@ -76,8 +76,13 @@ impl EditorArea {
 
     /// Goes to a place that a language server tells (`LspDefinitionNavigationTarget.navigationRequest`).
     pub(crate) fn navigate_to_target(&mut self, target: &jolt_lsp::Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_to_place(target, true, window, cx);
+    }
+
+    /// The same, with the focus or without.
+    pub(crate) fn navigate_to_place(&mut self, target: &jolt_lsp::Target, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);
-        self.open_at_path(target.path.clone(), OpenMode::Focus, window, cx);
+        self.open_at_path(target.path.clone(), if focus { OpenMode::Focus } else { OpenMode::Select }, window, cx);
         if let Some(editor) = self.cached_editor(&target.path) {
             let offset = jolt_lsp::to_offset(editor.read(cx).document().rope(), target.range.start).unwrap_or(0);
             editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));

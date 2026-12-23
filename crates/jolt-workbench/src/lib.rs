@@ -14,6 +14,7 @@ mod clipboard_diff;
 mod code_lens;
 mod commit_details;
 mod commit_view;
+mod contents;
 mod context_menus;
 mod date_filter_dialog;
 mod diagnostics;
@@ -30,6 +31,7 @@ mod find_files;
 mod folding;
 mod git_operations;
 mod git_options;
+mod hierarchy_view;
 mod inlay_hints;
 mod intention_preview;
 mod island;
@@ -452,6 +454,16 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: 
         }
         serde_json::json!(text.into_iter().collect::<String>()).to_string()
     }))
+}
+
+/// For the debug port: the Hierarchy tool window's tabs, and what the selected one lists.
+pub fn debug_hierarchy(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    use contents::ContentManager as _;
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let views = workbench.read(cx).hierarchy_views.read(cx).contents();
+    let tabs: Vec<_> = views.tabs.iter().map(|tab| serde_json::json!([tab.title.as_ref(), tab.pinned])).collect();
+    let shown = views.selected().map(|tab| tab.view.read(cx).describe(cx));
+    Ok(serde_json::json!({ "tabs": tabs, "selected": views.selected, "shown": shown }).to_string())
 }
 
 /// For the debug port: the usages and occurrences highlighted in the selected editor, or shows `made_up`'s START,END,WRITTEN

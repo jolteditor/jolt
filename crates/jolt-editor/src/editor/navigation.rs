@@ -32,6 +32,11 @@ pub trait NavigationProvider {
         false
     }
 
+    /// Whether it knows hierarchies of calls, and of types.
+    fn hierarchies(&self, _: &App) -> (bool, bool) {
+        (false, false)
+    }
+
     /// Performs one of the [`NAVIGATION`] or [`USAGES`] actions at `offset`.
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
 }
@@ -51,6 +56,10 @@ pub(super) struct Navigation {
 impl Navigation {
     pub(super) fn has_structure(&self, cx: &App) -> bool {
         self.provider.as_ref().is_some_and(|provider| provider.has_structure(cx))
+    }
+
+    pub(super) fn hierarchies(&self, cx: &App) -> (bool, bool) {
+        self.provider.as_ref().map(|provider| provider.hierarchies(cx)).unwrap_or_default()
     }
 }
 

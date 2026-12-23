@@ -1369,6 +1369,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Badge::combined_bounds` and `IconRow` in `crates/jolt-ui/src/icon.rs`.
 - **Fork:** put the dot in the last icon's corner, or give each server's icon its own dot.
 
+### A language server's hierarchy has no name in its tab
+
+- **IntelliJ:** the tab says "Callers of " and nothing more, the element made for the caret's place having no name
+  (`LspFakePsiElement`, `HierarchyBrowserBaseEx.getContentDisplayName`).
+- **Jolt:** names it by the server's answer (`HierarchyView::title` in `crates/jolt-workbench/src/hierarchy_view.rs`).
+- **Fork:** done already; nothing to keep.
+
 ### The caret goes through a folded region's placeholder
 
 - **IntelliJ:** Left and Right move through each character of the placeholder, though the caret's place in the text stays at

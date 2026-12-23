@@ -34,7 +34,7 @@ use crate::analysis_ignore::Cancel;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
 use jolt_ui::input_popup::InputMessage;
-use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, present};
+use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
 
 /// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
 /// it.
@@ -312,6 +312,48 @@ pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &Ap
         "PasteGroup" => {
             present_project_view(item, context, &[], &git_group);
             item.set_enabled(false);
+            true
+        }
+        _ => present_project_view(item, context, &[], &git_group),
+    })
+}
+
+/// The Hierarchy tool window's popup menu for an item of the file `context` is about (`CallHierarchyPopupMenu` and
+/// `TypeHierarchyPopupMenu`): `kind` says what the item is, and `other` that the hierarchy isn't its own.
+pub(crate) fn hierarchy_menu(context: &FileContext, relation: jolt_lsp::Relation, kind: &str, other: bool, cx: &App) -> Vec<MenuEntry> {
+    use jolt_lsp::Relation;
+    let (group, place) = if relation.is_of_types() {
+        ("TypeHierarchyPopupMenu", "TypeHierarchyViewPopup")
+    } else {
+        ("CallHierarchyPopupMenu", "CallHierarchyViewPopup")
+    };
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", place, cx);
+    let base = ActionTexts::message("messages.IdeBundle", "action.base.on.this.0", &[kind], cx).unwrap_or_default();
+    present(ActionGroups::entries_at(group, place, cx), &|item| match item.id.as_ref() {
+        "EditSource" => {
+            item.set_enabled(true);
+            true
+        }
+        "TypeHierarchyBase.BaseOnThisType" | "CallHierarchy.BaseOnThisMethod" => {
+            item.text = base.clone();
+            item.set_enabled(other);
+            true
+        }
+        // A server knows no view of both.
+        "TypeHierarchy.Class" => false,
+        id @ ("TypeHierarchy.Subtypes" | "TypeHierarchy.Supertypes") => {
+            let shown = relation == if id == "TypeHierarchy.Subtypes" { Relation::Subtypes } else { Relation::Supertypes };
+            item.set_enabled(true);
+            item.icon = if shown { MenuIcon::Checked } else { MenuIcon::Unchecked };
+            true
+        }
+        "FindUsages" | "$Delete" | "ReformatCode" | "OptimizeImports" => {
+            item.enabled = false;
+            true
+        }
+        "RefactoringMenu" => {
+            item.text = "Refactor".into();
+            item.enabled = false;
             true
         }
         _ => present_project_view(item, context, &[], &git_group),

@@ -337,6 +337,8 @@ pub struct EditMenuState {
     pub refactorings: renaming::Refactorings,
     /// Whether it is known what the file declares.
     pub structure: bool,
+    /// Whether there is a hierarchy of calls, and of types.
+    pub hierarchies: (bool, bool),
     /// Whether there is anyone to ask for documentation.
     pub documentation: bool,
     pub in_search_field: bool,
@@ -2335,6 +2337,7 @@ impl Editor {
             comments: crate::comments::available(&self.document),
             refactorings: self.refactorings(cx),
             structure: self.navigation.has_structure(cx),
+            hierarchies: self.navigation.hierarchies(cx),
             documentation: self.documentation_provider().is_some(),
         })
     }

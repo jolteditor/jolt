@@ -4,10 +4,8 @@
 // - platform/usageView-impl/src/com/intellij/usages/impl/SearchForUsagesRunnable.java
 // - platform/usageView-impl/src/com/intellij/usages/impl/UsageLimitUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/ToolWindowManagerNotifications.kt
-// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/TabContentLayout.java
 
-//! The Find tool window in the frame: its tabs in the header, their menus, and what its views ask
-//! of the frame.
+//! The Find tool window in the frame: its options, and what its views ask of the frame.
 
 use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::tool_window_balloon::{BalloonLink, MessageType};
@@ -54,9 +52,7 @@ impl Workbench {
     ) {
         match event {
             UsageViewsEvent::Show(activate) => {
-                if let Some(tool) = self.tool_windows.iter_mut().find(|tool| tool.id == layout::FIND) {
-                    tool.on_stripe = true;
-                }
+                self.set_on_stripe(layout::FIND, true);
                 if *activate {
                     self.show_tool_window(layout::FIND, window, cx);
                 } else {
@@ -66,9 +62,7 @@ impl Workbench {
             // `setAvailable(false)`: without a tab it leaves the stripe too.
             UsageViewsEvent::Hide => {
                 self.hide_tool_window(layout::FIND, window, cx);
-                if let Some(tool) = self.tool_windows.iter_mut().find(|tool| tool.id == layout::FIND) {
-                    tool.on_stripe = false;
-                }
+                self.set_on_stripe(layout::FIND, false);
             }
             UsageViewsEvent::Notify { search, nothing, skipped } => self.notify_by_find_balloon(search, *nothing, *skipped, cx),
             UsageViewsEvent::View(view, event) => self.usage_view_event(view.clone(), event.clone(), window, cx),
@@ -178,11 +172,11 @@ impl Workbench {
                 prefix: format!("{} ", message(USAGES, "message.occurrences.in.project.configuration.files.are.skipped", &[], cx)).into(),
                 text: message(USAGES, "message.include.them", &[], cx),
                 suffix: Default::default(),
-                run: std::rc::Rc::new(move |_, cx| {
+                run: std::rc::Rc::new(move |window, cx| {
                     let mut request = request.clone();
                     request.project_files = true;
                     let new_tab = crate::find_files::opens_new_tab(cx);
-                    views.update(cx, |views, cx| views.find(UsageSearch::Find(request), new_tab, cx)).ok();
+                    views.update(cx, |views, cx| views.find(UsageSearch::Find(request), new_tab, window, cx)).ok();
                 }),
             });
         }
@@ -200,121 +194,8 @@ impl Workbench {
         });
     }
 
-    /// The header's tabs, one for each search.
-    pub(super) fn usage_tabs(&self, active: bool, cx: &Context<Self>) -> gpui::Div {
-        let views = self.usage_views.read(cx);
-        let (count, selected) = (views.tabs().len(), views.selected_index());
-        let tab = |(index, tab): (usize, &crate::usage_view::contents::UsageTab)| {
-            let (click, close) = (self.usage_views.downgrade(), self.usage_views.downgrade());
-            let pinned = tab.pinned;
-            div()
-                .flex_none()
-                .h_full()
-                .flex()
-                .items_center()
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.tool_options(layout::FIND, ToolMenu::Tab(index), event.position, window, cx)
-                    }),
-                )
-                .child(
-                    ContentTab::new(("usage-tab", index), tab.title.clone())
-                        .selected(index == selected)
-                        .active(active)
-                        .multiple(count > 1)
-                        .closeable(pinned, move |_, _, cx| {
-                            close.update(cx, |views, cx| if pinned { views.toggle_pinned(index, cx) } else { views.close(index, cx) }).ok();
-                        })
-                        .on_click(move |event, window, cx| {
-                            // `ContentTabLabel`: Alt closes the others.
-                            let others = event.modifiers().alt;
-                            click
-                                .update(cx, |views, cx| {
-                                    views.select(index, cx);
-                                    if others {
-                                        views.close_others(index, cx);
-                                    }
-                                    if let Some(handle) = views.focus_handle(cx) {
-                                        handle.focus(window, cx);
-                                    }
-                                })
-                                .ok();
-                        }),
-                )
-                .into_any_element()
-        };
-        let tabs = views.tabs().iter().enumerate().map(tab).collect();
-        self.usage_tab_strip.render(tabs, Some(selected), cx)
-    }
-
-    /// `TabContentLayout.showMorePopup`: the tabs that don't fit, by their whole titles.
-    pub(super) fn show_hidden_usage_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupWindow};
-        let views = self.usage_views.read(cx);
-        let hidden = self.usage_tab_strip.hidden();
-        let tabs = hidden.into_iter().filter_map(|index| Some((index, views.tabs().get(index)?)));
-        let entries = tabs.map(|(index, tab)| ListEntry::Item(ListItem::new(index.to_string(), tab.title.clone()))).collect();
-        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_speed_search());
-        let origin = window.bounds().origin + self.usage_tab_strip.popup_origin();
-        let (views, main) = (self.usage_views.downgrade(), window.window_handle());
-        let chosen = move |id: Option<SharedString>, cx: &mut App| {
-            let Some(index) = id.and_then(|id| id.parse().ok()) else { return };
-            main.update(cx, |_, window, cx| {
-                views
-                    .update(cx, |views, cx| {
-                        views.select(index, cx);
-                        if let Some(handle) = views.focus_handle(cx) {
-                            handle.focus(window, cx);
-                        }
-                    })
-                    .ok();
-            })
-            .ok();
-        };
-        self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, chosen, cx));
-    }
-
-    /// A tab's own actions (`ContentManagerImpl`, `TabbedContentAction`, `PinToolwindowTabAction`).
-    pub(super) fn usage_tab_entries(&self, index: usize, cx: &App) -> Vec<MenuEntry> {
-        let views = self.usage_views.read(cx);
-        let several = views.tabs().len() > 1;
-        let pinned = views.tabs().get(index).is_some_and(|tab| tab.pinned);
-        let item = |id: &str, text: SharedString, shortcut: Option<&str>, enabled: bool| {
-            let mut item = MenuItem::new(format!("usage-tab:{index}:{id}"), text);
-            item.shortcut = shortcut.and_then(|id| ActionShortcuts::text(id, cx));
-            item.set_enabled(enabled);
-            MenuEntry::Item(item)
-        };
-        let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
-        let pin = message(IDE, if pinned { "action.unpin.tab" } else { "action.pin.tab" }, &[], cx).replace('_', "");
-        vec![
-            item("close", message(IDE, "window.tabs.close.tab", &[], cx), Some("CloseActiveTab"), true),
-            item("close-all", text("TW.CloseAllTabs"), None, true),
-            item("close-others", text("TW.CloseOtherTabs"), None, several),
-            MenuEntry::Separator,
-            item("pin", pin.into(), None, true),
-            MenuEntry::Separator,
-            item("next", message(IDE, "action.text.select.next.tab", &[], cx), Some("NextTab"), several),
-            item("previous", message(IDE, "action.text.select.previous.tab", &[], cx), Some("PreviousTab"), several),
-            MenuEntry::Separator,
-        ]
-    }
-
-    /// Runs a choice of the tabs' menu or the gear's View Options; false for another one.
+    /// Runs a choice of the gear's View Options; false for another one.
     pub(super) fn usage_option_chosen(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if let Some((index, action)) = id.strip_prefix("usage-tab:").and_then(|rest| rest.split_once(':')) {
-            let Ok(index) = index.parse::<usize>() else { return false };
-            self.usage_views.update(cx, |views, cx| match action {
-                "close" => views.close(index, cx),
-                "close-all" => views.close_all(cx),
-                "close-others" => views.close_others(index, cx),
-                "pin" => views.toggle_pinned(index, cx),
-                step => views.select_beside(step == "next", cx),
-            });
-            return true;
-        }
         match id {
             "UsageView.AutoScroll" => ViewSettings::update(cx, |settings| settings.auto_scroll_to_source = !settings.auto_scroll_to_source),
             "UsageView.Sort" => ViewSettings::update(cx, |settings| settings.sort_alphabetically = !settings.sort_alphabetically),

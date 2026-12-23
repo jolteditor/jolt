@@ -166,6 +166,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
         crate::file_structure_popup::ACTION => item.enabled = editor.structure,
+        "CallHierarchy" => item.enabled = editor.hierarchies.0,
+        "TypeHierarchy" => item.enabled = editor.hierarchies.1,
         crate::documentation_popup::ACTION => item.enabled = editor.documentation,
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
@@ -254,6 +256,7 @@ mod tests {
             can_fill: false,
             refactorings: Default::default(),
             structure: false,
+            hierarchies: (false, false),
             documentation: false,
             comments: (true, false),
             in_search_field: false,

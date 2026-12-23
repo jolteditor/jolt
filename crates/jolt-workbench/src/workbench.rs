@@ -56,10 +56,14 @@ use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
+use crate::contents::ContentManager as _;
+use crate::hierarchy_view::HierarchyViews;
 use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
+mod content_tabs;
 mod docking;
+mod hierarchy;
 mod problems;
 mod stripe_drag;
 mod transfers;
@@ -126,7 +130,7 @@ pub struct Workbench {
     tool_window_balloon: Entity<ToolWindowBalloon>,
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
-    usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
+    pub(crate) hierarchy_views: Entity<HierarchyViews>,
     problems_view: Entity<crate::problems_view::ProblemsView>,
     structure_view: Entity<crate::structure_view::StructureView>,
     problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
@@ -297,9 +301,12 @@ impl Workbench {
         editors.update(cx, |editors, cx| editors.set_exclusions(exclusions, cx));
         // `AnalysisIgnoreDefaultsListener`.
         cx.observe_global::<jolt_settings::default_exclusions::DefaultExclusions>(|this, cx| this.exclusions_changed(cx)).detach();
-        let usage_views = cx.new(|_| UsageViews::new(root.clone(), editors.downgrade()));
+        let usage_views = cx.new(|cx| UsageViews::new(root.clone(), editors.downgrade(), cx));
         cx.observe(&usage_views, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&usage_views, window, Self::usage_views_event).detach();
+        let hierarchy_views = cx.new(|cx| HierarchyViews::new(&root, cx));
+        cx.observe(&hierarchy_views, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&hierarchy_views, window, Self::hierarchy_views_event).detach();
         let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
@@ -471,7 +478,7 @@ impl Workbench {
             }
             crate::editor_area::EditorAreaEvent::ShowUsages(search) => {
                 let new_tab = crate::find_files::opens_new_tab(cx);
-                this.usage_views.update(cx, |views, cx| views.find(search.clone(), new_tab, cx));
+                this.usage_views.update(cx, |views, cx| views.find(search.clone(), new_tab, window, cx));
             }
             crate::editor_area::EditorAreaEvent::DocumentChanged(path, editor, change) => {
                 let views: Vec<_> = this.usage_views.read(cx).views().cloned().collect();
@@ -582,7 +589,7 @@ impl Workbench {
             notifications,
             tool_window_balloon,
             usage_views,
-            usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
+            hierarchy_views,
             problems_view,
             structure_view,
             problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
@@ -906,7 +913,7 @@ impl Workbench {
             Choice::FindInFiles(query) => self.editors.update(cx, |editors, cx| editors.find_text(query, window, cx)),
             // `UsageViewPresentation.isOpenInNewTab` is on.
             Choice::ShowResults(results) => {
-                self.usage_views.update(cx, |views, cx| views.find(crate::usage_view::UsageSearch::Everywhere(results), true, cx))
+                self.usage_views.update(cx, |views, cx| views.find(crate::usage_view::UsageSearch::Everywhere(results), true, window, cx))
             }
             Choice::Options(model) => self.editors.update(cx, |editors, _| editors.take_find_options(&model)),
         }
@@ -2053,7 +2060,9 @@ impl Workbench {
         // A content tab's actions (`initContentActionGroup`): the Log tab can't close, and is
         // the only one.
         if let (layout::FIND, ToolMenu::Tab(index)) = (tool, kind) {
-            items.extend(self.usage_tab_entries(index, cx));
+            items.extend(content_tabs::entries(self.usage_views.read(cx), index, cx));
+        } else if let (layout::HIERARCHY, ToolMenu::Tab(index)) = (tool, kind) {
+            items.extend(content_tabs::entries(self.hierarchy_views.read(cx), index, cx));
         } else if matches!(kind, ToolMenu::Tab(_)) {
             for (id, text) in [("TW.CloseAllTabs", "Close All Tabs"), ("TW.CloseOtherTabs", "Close Other Tabs")] {
                 let mut item = MenuItem::new(id, text);
@@ -2137,7 +2146,8 @@ impl Workbench {
         // `ToggleContentUiTypeAction`, for a tool window that has had several tabs.
         let several = match tool {
             layout::PROBLEMS => true,
-            layout::FIND => self.usage_views.read(cx).tabs().len() > 1,
+            layout::FIND => self.usage_views.read(cx).contents().tabs.len() > 1,
+            layout::HIERARCHY => self.hierarchy_views.read(cx).contents().tabs.len() > 1,
             _ => false,
         };
         if several {
@@ -2222,6 +2232,11 @@ impl Workbench {
             ("Right Bottom", Anchor::Right, true),
             ("Right Top", Anchor::Right, false),
         ];
+        if content_tabs::chosen(&self.usage_views, id, tool == layout::FIND, cx)
+            || content_tabs::chosen(&self.hierarchy_views, id, tool == layout::HIERARCHY, cx)
+        {
+            return;
+        }
         if tool == layout::FIND && self.usage_option_chosen(id, cx) {
             return;
         }
@@ -2666,6 +2681,7 @@ impl Workbench {
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
+            "CallHierarchy" | "TypeHierarchy" => return self.browse_hierarchy(id == "TypeHierarchy", window, cx),
             crate::refactor_this::ACTION => {
                 let editors = self.editors.read(cx);
                 let editor = editors.active_path().and_then(|path| editors.cached_editor(&self.root.join(path)));
@@ -3506,6 +3522,8 @@ impl Workbench {
             Some(self.commit_view.focus_handle(cx))
         } else if id == layout::FIND {
             self.usage_views.read(cx).focus_handle(cx)
+        } else if id == layout::HIERARCHY {
+            self.hierarchy_views.read(cx).focus_handle(cx)
         } else if id == layout::PROBLEMS {
             Some(self.problems_view.focus_handle(cx))
         } else if id == layout::STRUCTURE {
@@ -3798,8 +3816,9 @@ impl Workbench {
             .tool_windows
             .iter()
             .filter(|tw| !tw.on_stripe && self.available(tw))
-            // The Find tool window isn't available before it has a tab.
-            .filter(|tw| tw.id != layout::FIND || !self.usage_views.read(cx).tabs().is_empty())
+            // These aren't available before they have a tab.
+            .filter(|tw| tw.id != layout::FIND || !self.usage_views.read(cx).contents().tabs.is_empty())
+            .filter(|tw| tw.id != layout::HIERARCHY || !self.hierarchy_views.read(cx).contents().tabs.is_empty())
             .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx)))
             .collect();
         // `comparingMnemonic`: the ⌘ digit's, then the id ignoring case.
@@ -4100,7 +4119,10 @@ impl Workbench {
                                     .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
                             )
                     })
-                    .when(id == layout::FIND, |header| header.child(self.usage_tabs(active, cx)))
+                    .when(id == layout::FIND, |header| header.child(self.content_tabs(layout::FIND, &self.usage_views, active, cx)))
+                    .when(id == layout::HIERARCHY, |header| {
+                        header.child(self.content_tabs(layout::HIERARCHY, &self.hierarchy_views, active, cx))
+                    })
                     .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx))),
             )
             // The header toolbar shows while the tool window is active or under the mouse. Swing
@@ -4179,14 +4201,8 @@ impl Workbench {
                                 })),
                         )
                     })
-                    // `TabListAction`, while tabs don't fit.
-                    .when(id == layout::FIND && !self.usage_tab_strip.hidden().is_empty(), |toolbar| {
-                        toolbar.child(
-                            ActionButton::new("usage-tab-list", general::CHEVRON_DOWN_LARGE)
-                                .action("TabList", Some(TOOLWINDOW_TITLE))
-                                .on_click(cx.listener(|this, _, window, cx| this.show_hidden_usage_tabs(window, cx))),
-                        )
-                    })
+                    .children((id == layout::FIND).then(|| self.hidden_tabs_button(id, &self.usage_views, cx)).flatten())
+                    .children((id == layout::HIERARCHY).then(|| self.hidden_tabs_button(id, &self.hierarchy_views, cx)).flatten())
                     .when(id == layout::PROBLEMS && !self.problems_tab_strip.hidden().is_empty(), |toolbar| {
                         toolbar.child(
                             ActionButton::new("problems-tab-list", general::CHEVRON_DOWN_LARGE)
@@ -4242,6 +4258,8 @@ impl Workbench {
             self.commit_view.clone().into_any_element()
         } else if id == layout::FIND {
             self.usage_views.clone().into_any_element()
+        } else if id == layout::HIERARCHY {
+            self.hierarchy_views.clone().into_any_element()
         } else if id == layout::PROBLEMS {
             self.problems_view.clone().into_any_element()
         } else if id == layout::STRUCTURE {
@@ -4772,6 +4790,11 @@ impl Render for Workbench {
                 {
                     return this.usage_views.update(cx, |views, cx| views.select_beside(step == "NextTab", cx));
                 }
+                if let step @ ("NextTab" | "PreviousTab") = action.id.as_ref()
+                    && this.is_active(layout::HIERARCHY, window, cx)
+                {
+                    return this.hierarchy_views.update(cx, |views, cx| views.select_beside(step == "NextTab", cx));
+                }
                 if matches!(action.id.as_ref(), "NextTab" | "PreviousTab") && this.is_active(layout::PROBLEMS, window, cx) {
                     return this.select_other_problems_tab(window, cx);
                 }
@@ -4779,7 +4802,14 @@ impl Render for Workbench {
                 // shown last that steps through occurrences.
                 if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
                     && this.tool_windows.iter().any(|tw| tw.id == layout::FIND && tw.visible)
-                    && let Some(view) = this.usage_views.read(cx).selected().cloned()
+                    && let Some(view) = this.usage_views.read(cx).contents().selected().map(|tab| tab.view.clone())
+                    && view.update(cx, |view, cx| view.perform(&action.id, window, cx))
+                {
+                    return;
+                }
+                if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
+                    && this.tool_windows.iter().any(|tw| tw.id == layout::HIERARCHY && tw.visible)
+                    && let Some(view) = this.hierarchy_views.read(cx).contents().selected().map(|tab| tab.view.clone())
                     && view.update(cx, |view, cx| view.perform(&action.id, window, cx))
                 {
                     return;
@@ -5497,10 +5527,10 @@ impl Workbench {
                         .map(|[x, y, w, h]| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))));
                 }
             }
-            // The Find tool window isn't available before it has a tab, whether it was shown or not.
-            if let Some(find) = self.tool_windows.iter_mut().find(|t| t.id == layout::FIND) {
-                find.visible = false;
-                find.on_stripe = false;
+            // These aren't available before they have a tab, whether they were shown or not.
+            for tool in self.tool_windows.iter_mut().filter(|t| matches!(t.id, layout::FIND | layout::HIERARCHY)) {
+                tool.visible = false;
+                tool.on_stripe = false;
             }
             // `WindowInfo.order`: the stripes' order as saved, those it doesn't list after.
             let position = |id: &str| rows.iter().position(|row| row[0] == id).unwrap_or(usize::MAX);

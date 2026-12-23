@@ -126,28 +126,13 @@ impl ProjectView {
             });
             tree
         });
-        cx.subscribe_in(&tree, window, |this, _, request: &jolt_ui::tree::AutoScrollToSource<PathBuf>, window, cx| {
-            this.navigation = None;
-            if !this.single_files && !Self::preview_enabled(cx) {
-                return;
-            }
-            let path = request.id.clone();
-            if request.clicked {
-                this.scroll_to_source(path, cx);
-            } else {
-                // AutoScrollToSourceHandler.getOrCreateAutoScrollAlarm, ide.autoscroll.to.source.delay.
-                this.navigation = Some(cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-                    this.update_in(cx, |this, window, cx| {
-                        if this.focus_handle(cx).contains_focused(window, cx) && this.selected(cx) == Some(path.as_path()) {
-                            this.scroll_to_source(path, cx);
-                        }
-                    })
-                    .ok();
-                }));
-            }
-        })
-        .detach();
+        jolt_ui::tree::auto_scroll_to_source(
+            &tree,
+            |this: &Self, cx| this.single_files || Self::preview_enabled(cx),
+            |this, path, cx| this.scroll_to_source(path.clone(), cx),
+            window,
+            cx,
+        );
         cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, cx| {
             cx.emit(jolt_ui::tree::TreeDrop(event.0.clone(), event.1.clone()))
         })

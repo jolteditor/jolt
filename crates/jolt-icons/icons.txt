@@ -245,3 +245,7 @@ platform/icons/src/expui/json/object.svg
 platform/icons/src/expui/gutter/fold.svg
 platform/icons/src/expui/gutter/foldBottom.svg
 platform/icons/src/expui/gutter/unfold.svg
+platform/icons/src/expui/hierarchy/subtypes.svg
+platform/icons/src/expui/hierarchy/supertypes.svg
+platform/icons/src/expui/toolwindows/hierarchy.svg
+platform/icons/src/expui/toolwindows/hierarchy@20x20.svg

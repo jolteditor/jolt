@@ -23,7 +23,7 @@ use jolt_settings::ProjectProperties;
 use jolt_ui::PerformAction;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::speed_search::SpeedSearchHost as _;
-use jolt_ui::tree::{AutoScrollToSource, Tree, TreeEvent, TreeLayout, TreeNode};
+use jolt_ui::tree::{Tree, TreeEvent, TreeLayout, TreeNode};
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::LanguageServers;
@@ -38,8 +38,6 @@ const REBUILD_TIME: Duration = Duration::from_millis(100);
 const UPDATE_DELAY: Duration = Duration::from_millis(200);
 /// The delay of `scrollToSelectedElement`.
 const FROM_SOURCE_DELAY: Duration = Duration::from_millis(1000);
-/// `ide.autoscroll.to.source.delay`.
-const TO_SOURCE_DELAY: Duration = Duration::from_millis(100);
 
 pub(crate) enum StructureViewEvent {
     /// Go to a place in a file, with the focus or without.
@@ -114,7 +112,6 @@ pub(crate) struct StructureView {
     tree: Entity<Tree<Key>>,
     update: Option<Task<()>>,
     from_source: Option<Task<()>>,
-    to_source: Option<Task<()>>,
     /// The caret is moving because of a click here (`myAutoscrollFeedback`).
     feedback: bool,
     focus_handle: FocusHandle,
@@ -164,28 +161,7 @@ impl StructureView {
             _ => {}
         })
         .detach();
-        // `AutoScrollToSourceHandler`.
-        cx.subscribe_in(&tree, window, |this, _, request: &AutoScrollToSource<Key>, window, cx| {
-            this.to_source = None;
-            if !this.scrolls_to_source() {
-                return;
-            }
-            let key = request.id.clone();
-            if request.clicked {
-                return this.scroll_to_source(&key, cx);
-            }
-            this.to_source = Some(cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(TO_SOURCE_DELAY).await;
-                this.update_in(cx, |this, window, cx| {
-                    let selected = this.tree.read(cx).selected() == Some(&key);
-                    if selected && this.focus_handle(cx).contains_focused(window, cx) {
-                        this.scroll_to_source(&key, cx);
-                    }
-                })
-                .ok();
-            }));
-        })
-        .detach();
+        jolt_ui::tree::auto_scroll_to_source(&tree, |this: &Self, _| this.scrolls_to_source(), Self::scroll_to_source, window, cx);
         // A server that starts or ends knows the file's structure, or no longer.
         cx.observe(&servers, |this, _, cx| {
             if this.visible && this.client(cx).is_some() != this.path.is_some() {
@@ -205,7 +181,6 @@ impl StructureView {
             tree,
             update: None,
             from_source: None,
-            to_source: None,
             feedback: false,
             focus_handle: cx.focus_handle(),
         }
@@ -362,7 +337,6 @@ impl StructureView {
     }
 
     fn open(&mut self, key: &Key, focus: bool, cx: &mut Context<Self>) {
-        self.to_source = None;
         let start = self.listed.borrow().symbol(key).map(|symbol| symbol.start);
         if let (Some(path), Some(offset)) = (self.path.clone(), start) {
             cx.emit(StructureViewEvent::Open { path, offset, focus });

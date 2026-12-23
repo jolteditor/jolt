@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Code lenses | Folding |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Implementations | Yes |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting whole files; what calls a function and what it calls. rust-analyzer can't reformat a selection, organize imports or tell the hierarchy of types | Types and parameter names | Implementations | Yes |
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
@@ -1016,6 +1016,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | [File structure](#file-structure) | Structure popup and tool window | Partial |
 | [Go to declaration](#go-to-declaration) | Going from a name to its declaration, type or implementations | Partial |
 | [Find Usages](#find-usages) | A name's usages in the Find tool window | Partial |
+| [Hierarchies](#hierarchies) | Callers and callees, supertypes and subtypes | Partial |
 | [Go to symbol](#search-everywhere) | Classes and symbols by name | Partial: in Search Everywhere |
 
 #### File structure
@@ -1180,6 +1181,28 @@ What the language servers tell about a declaration, in a row of its own above it
   implementations in the tool window. Against the reference, dark: the hint; dark and light: the
   implementations list with its button.
 - **Not checked:** many usages in a large project; other servers; Windows and Linux.
+
+#### Hierarchies
+
+- **Works**, with a language server that answers (rust-analyzer: calls only; gopls and ty: both):
+  - Call Hierarchy (⌃⌥H) and Type Hierarchy (⌃H, Navigate menu) at the caret, in the Hierarchy tool window
+    (`hierarchy_view.rs`). Callers or callees, supertypes or subtypes, asked for level by level on expanding.
+  - The toolbar: the two views, sorting, Refresh (keeps what is expanded and selected), Autoscroll to Source, Expand
+    All, Collapse All, pinning and closing the tab. A new hierarchy takes the selected tab's place unless it is pinned.
+  - Enter and double click go to the source, a caller's to its first call; next and previous occurrence; speed search.
+  - The popup menu: Base on This, the other view, and the file's own actions.
+- **Missing:**
+  - Method Hierarchy, the class view of both directions, scopes: servers don't have them.
+  - Export to Text File. Find Usages and refactorings from the tree. Dragging an item out.
+  - Refresh asks at the place the root was at: after lines were added above it, it can miss.
+  - Hidden hierarchies are kept as they are, rather than built again when shown.
+- **Differs:**
+  - A caller's calls are counted, and it leads to the first, as in IntelliJ's Java hierarchies; its language server
+    ones lead to the caller's name. The tab is named after the item, which those leave out. They have no popup menu.
+  - Expand All stops after 1,000 items and at recursion, which IntelliJ's doesn't.
+- **Checked:** Rust and Go: every button, the keys, tabs and the popup menu. Against the reference's Java call
+  hierarchy, light: the header, toolbar and rows line up.
+- **Not checked:** Python's answers; floating; the other sides of the frame.
 
 #### Show Usages
 
@@ -2022,7 +2045,6 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for call and type hierarchies.
   - Downloading a server: Download opens its page in the browser.
   - Settings for servers, servers of one's own. Without them a server's row in the widget's popup does
     nothing, and has no settings button.

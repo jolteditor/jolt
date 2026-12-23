@@ -170,6 +170,8 @@ struct Shared {
     next_id: i64,
     pending: HashMap<i64, Callback>,
     capabilities: ServerCapabilities,
+    /// `typeHierarchyProvider`, which `ServerCapabilities` lacks.
+    type_hierarchy: bool,
     /// `serverInfo.version`.
     version: Option<String>,
     documents: HashMap<PathBuf, OpenDocument>,
@@ -203,6 +205,7 @@ impl Client {
             next_id: 0,
             pending: HashMap::new(),
             capabilities: ServerCapabilities::default(),
+            type_hierarchy: false,
             version: None,
             documents: HashMap::new(),
             published: HashMap::new(),
@@ -227,6 +230,10 @@ impl Client {
     /// What the server can do; nothing before it runs.
     pub fn capabilities(&self) -> ServerCapabilities {
         self.lock().capabilities.clone()
+    }
+
+    pub(crate) fn has_type_hierarchy(&self) -> bool {
+        self.lock().type_hierarchy
     }
 
     /// The server's version, if it says so once it runs.
@@ -523,7 +530,11 @@ impl Client {
         let this = self.clone();
         // On the reader's thread, so that the server's next messages find it running.
         let initialized = Box::new(move |result: Result<Value, Failure>| {
+            let type_hierarchy = result
+                .as_ref()
+                .is_ok_and(|result| !matches!(result["capabilities"]["typeHierarchyProvider"], Value::Null | Value::Bool(false)));
             let result = result.and_then(from_value::<InitializeResult>);
+            this.lock().type_hierarchy = type_hierarchy;
             drop(sender.send(result.map(|result| this.initialized(result, start.elapsed()))));
         });
         self.lock().request(request::Initialize::METHOD, to_value(self.initialize_params()), initialized);
@@ -987,6 +998,8 @@ fn client_capabilities() -> ClientCapabilities {
             inlay_hint: Some(crate::inlay_hints::capabilities()),
             code_lens: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             folding_range: Some(crate::folding_ranges::capabilities()),
+            call_hierarchy: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
+            type_hierarchy: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             on_type_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),

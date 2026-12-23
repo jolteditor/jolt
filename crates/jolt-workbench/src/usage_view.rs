@@ -35,7 +35,7 @@ use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
-use jolt_ui::tree::{AutoScrollToSource, CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeRow};
+use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeRow};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction, action_toolbar::ActionToolbar, splitter::Splitter};
 
 use crate::editor_area::EditorArea;
@@ -148,7 +148,7 @@ fn find_message(key: &str, args: &[&str], cx: &App) -> SharedString {
 }
 
 impl UsageView {
-    pub fn new(root: PathBuf, search: UsageSearch, area: WeakEntity<EditorArea>, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, search: UsageSearch, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.weak_entity();
         let layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
         let tree = cx.new(|cx| {
@@ -176,13 +176,13 @@ impl UsageView {
             _ => {}
         })
         .detach();
-        // `AutoScrollToSourceHandler`, while the setting is on.
-        cx.subscribe(&tree, |this, _, request: &AutoScrollToSource<NodeId>, cx| {
-            if this.settings.auto_scroll_to_source {
-                this.open(request.id, false, cx);
-            }
-        })
-        .detach();
+        jolt_ui::tree::auto_scroll_to_source(
+            &tree,
+            |this: &Self, _| this.settings.auto_scroll_to_source,
+            |this, id, cx| this.open(*id, false, cx),
+            window,
+            cx,
+        );
         cx.observe_global::<ViewSettings>(|this, cx| this.settings_changed(cx)).detach();
         Self {
             model: UsageModel::new(root.clone(), search.found_text(cx), search.targets()),
