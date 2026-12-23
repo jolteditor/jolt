@@ -33,6 +33,7 @@ mod carets;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
+pub(crate) mod excerpt;
 pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
@@ -386,6 +387,9 @@ pub struct Editor {
     renderer_mode: bool,
     /// `EditorSettings.isLineMarkerAreaShown` is off.
     line_markers_hidden: bool,
+    /// The part of a file shown by itself, if it is one, and its scroll bar, a plain one that hides.
+    excerpt: Option<excerpt::Excerpt>,
+    excerpt_bar: Option<Entity<Scrollbar>>,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -588,6 +592,7 @@ impl EditorThumbnail {
 #[derive(Clone)]
 struct Frame {
     thumbnail: bool,
+    excerpt: Option<excerpt::Excerpt>,
     /// Text under the mouse is a link: the mouse pointer is a hand all over the editor.
     has_link: bool,
     line_height: Pixels,
@@ -738,6 +743,9 @@ impl Editor {
 
     /// The gutter's layout with the editor's annotations.
     fn gutter(&self, cx: &App) -> GutterLayout {
+        if let Some(excerpt) = &self.excerpt {
+            return excerpt.gutter(cx);
+        }
         let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
         let file_editor = self.kind == EditorKind::MainEditor;
         let start = if file_editor { crate::gutter::ICONS_AREA_WIDTH } else { 0. };
@@ -1031,6 +1039,8 @@ impl Editor {
             viewer: false,
             renderer_mode: false,
             line_markers_hidden: false,
+            excerpt: None,
+            excerpt_bar: None,
             inspected: true,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -2974,7 +2984,10 @@ impl Editor {
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
         let span = |(a, b)| (pos(a), pos(b));
-        let colors = Colors::new(theme);
+        let mut colors = Colors::new(theme);
+        if self.excerpt.is_some() {
+            (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
+        }
         let outlined = self.template_outlines().into_iter();
         let templates = outlined
             .filter_map(|(range, key)| {
@@ -2985,6 +2998,7 @@ impl Editor {
         Frame {
             has_link: self.link().is_some(),
             thumbnail: false,
+            excerpt: self.excerpt,
             line_height: metrics.line_height_px(),
             projection: projection.clone(),
             embedded: self.embedded.clone(),
@@ -3001,7 +3015,7 @@ impl Editor {
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
-            vertical_range: self.stripe.read(cx).range(),
+            vertical_range: self.excerpt_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
@@ -3200,7 +3214,7 @@ impl Render for Editor {
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);
-        let (stripe, horizontal) = (self.stripe.clone(), self.horizontal.clone());
+        let (stripe, horizontal, excerpt_bar) = (self.stripe.clone(), self.horizontal.clone(), self.excerpt_bar.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         let status_colors = diagnostics::StatusColors {
@@ -3252,6 +3266,9 @@ impl Render for Editor {
             .on_mouse_move(move |_, _, cx| {
                 stripe.update(cx, |stripe, cx| stripe.pane_mouse_moved(cx));
                 horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+                if let Some(bar) = &excerpt_bar {
+                    bar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
+                }
             })
             // In the legacy style the horizontal bar is opaque and takes its height from the view.
             .child(
@@ -3288,7 +3305,8 @@ impl Render for Editor {
             )
             .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
-            .when(embedded.is_none(), |main| {
+            .children(self.excerpt_bar.as_ref().map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
+            .when(embedded.is_none() && self.excerpt.is_none(), |main| {
                 main
                     // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
                     // text below the status panel; the horizontal bar from the gutter to the stripe over
@@ -3466,7 +3484,8 @@ impl Frame {
         let line_height = self.line_height;
         let embedded = self.embedded.is_some();
         let settings = EditorSettings::get(cx);
-        let line_numbers = settings.line_numbers && !embedded;
+        let line_numbers = self.excerpt.map_or(settings.line_numbers && !embedded, |excerpt| excerpt.first_line.is_some());
+        let first_number = self.excerpt.and_then(|excerpt| excerpt.first_line);
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let text_x = text_area.origin.x - self.scroll.x;
 
@@ -3640,6 +3659,7 @@ impl Frame {
         for line in (first..last).filter(|_| line_numbers) {
             let Some(number) = self.projection.as_ref().map_or(Some(line), |p| p.number(line)) else { continue };
             let text: SharedString = match settings.numeration {
+                _ if first_number.is_some() => number + first_number.unwrap_or(0) + 1,
                 1 => number.abs_diff(caret_logical),
                 2 if number != caret_logical => number.abs_diff(caret_logical),
                 _ => number + 1,
@@ -4295,21 +4315,21 @@ fn gutter_layout(document: &Document, embedded: bool, annotations: Annotations, 
     if embedded {
         return GutterLayout::none();
     }
+    if EditorSettings::get(cx).line_numbers {
+        GutterLayout::with_icons_area(line_number_width(document.line_count(), cx), annotations, icons, file_editor)
+    } else {
+        GutterLayout::without_line_numbers(annotations, icons, file_editor)
+    }
+}
+
+/// `calcLineNumbersAreaWidth`.
+fn line_number_width(number: usize, cx: &App) -> f32 {
     let theme = cx.theme();
     let size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
     let text_system = cx.text_system();
     let id = text_system.resolve_font(&theme.editor_font());
-    let advance: f32 = document
-        .line_count()
-        .to_string()
-        .chars()
-        .map(|ch| text_system.advance(id, size, ch).map(|a| f32::from(a.width)).unwrap_or(0.))
-        .sum();
-    if EditorSettings::get(cx).line_numbers {
-        GutterLayout::with_icons_area(string_width(advance), annotations, icons, file_editor)
-    } else {
-        GutterLayout::without_line_numbers(annotations, icons, file_editor)
-    }
+    let digits = number.to_string();
+    string_width(digits.chars().map(|ch| text_system.advance(id, size, ch).map(|a| f32::from(a.width)).unwrap_or(0.)).sum())
 }
 
 /// The columns laid out of a line with `len` characters: all, or the visible ones of a long line.

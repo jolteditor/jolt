@@ -3,6 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ui/WindowRoundedCornersManager.java
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java (show)
 // - platform/platform-impl/src/com/intellij/ui/PopupBorder.java
+// - platform/lang-impl/src/com/intellij/ui/popup/PopupPositionManager.java (PositionAdjuster)
 
 //! A heavyweight popup's window (`AbstractPopup.show` on a `HeavyWeightWindow`): borderless,
 //! with the system's shadow, its corners rounded by the runtime
@@ -106,6 +107,36 @@ pub fn fitted(origin: Point<Pixels>, size: Size<f32>, parent: &Window, cx: &App)
     let mut bounds = Bounds::new(origin, size.map(|side| px(side + taken_over_border(cx))));
     crate::help_tooltip::move_to_fit(&mut bounds, display.visible_bounds());
     bounds.origin
+}
+
+/// `PositionAdjuster.DEFAULT_GAP`.
+const BESIDE_GAP: Pixels = px(5.);
+
+/// Where a popup `size` large goes beside another (`PositionAdjuster.adjustBounds` for `RIGHT`, then
+/// `LEFT`): to its right, else to its left, else cut to the wider side.
+pub fn beside(other: Bounds<Pixels>, size: Size<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let crop = |bounds: Bounds<Pixels>, to: Bounds<Pixels>| {
+        let cut = bounds.intersect(&to);
+        Bounds::new(cut.origin, cut.size.map(|side| side.max(px(0.))))
+    };
+    let right = Bounds::new(point(other.right() + BESIDE_GAP, other.top()), size);
+    let left = Bounds::new(point(other.left() - BESIDE_GAP - size.width, other.top()), size);
+    for bounds in [right, left] {
+        if screen.contains(&bounds.origin) && bounds.right() <= screen.right() && bounds.bottom() <= screen.bottom() {
+            return bounds;
+        }
+    }
+    let to_the_right = crop(Bounds::new(right.origin, screen.size), screen);
+    let to_the_left = crop(
+        Bounds::new(point(screen.left(), other.top()), gpui::size(other.left() - screen.left() - BESIDE_GAP, screen.size.height)),
+        screen,
+    );
+    let area = |bounds: &Bounds<Pixels>| (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if area(&to_the_left) >= area(&to_the_right) {
+        crop(Bounds::new(point(to_the_left.right() - size.width, to_the_left.top()), size), to_the_left)
+    } else {
+        crop(Bounds::new(to_the_right.origin, size), to_the_right)
+    }
 }
 
 /// The window of a popup the user moves and resizes by its content (`setMovable`, `setResizable`;
@@ -307,5 +338,24 @@ impl PopupHost {
         if let Some(window) = window {
             cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_popup_goes_beside_another() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
+        let screen = rect(0., 30., 1000., 700.);
+        let placed = |other, w: f32, h: f32| beside(other, gpui::size(px(w), px(h)), screen);
+        assert_eq!(placed(rect(100., 200., 200., 100.), 300., 50.), rect(305., 200., 300., 50.));
+        assert_eq!(placed(rect(700., 200., 200., 100.), 300., 50.), rect(395., 200., 300., 50.));
+        // Too wide for both: cut at the wider side.
+        assert_eq!(placed(rect(500., 200., 200., 100.), 600., 50.), rect(0., 200., 495., 50.));
+        assert_eq!(placed(rect(100., 200., 200., 100.), 900., 50.), rect(305., 200., 695., 50.));
+        // Too tall: it stays at the other's top.
+        assert_eq!(placed(rect(100., 700., 200., 20.), 300., 50.), rect(305., 700., 300., 30.));
     }
 }

@@ -212,6 +212,11 @@ impl State {
                 self.target = number(0).map_or(0, |index| index as usize);
                 return "ok".into();
             }
+            // displays: the screens' visible parts; none while they sleep.
+            "displays" => {
+                let shown = cx.displays().iter().map(|display| format!("{:?}", display.visible_bounds())).collect::<Vec<_>>();
+                return format!("{} displays {}", shown.len(), shown.join(" "));
+            }
             _ => {}
         }
         let Some(window) = cx.windows().get(self.target).or(cx.windows().first()).copied() else {
@@ -398,7 +403,7 @@ impl State {
                 // selected editor, as the reference's `diagnose` does.
                 "diagnose" => return jolt_workbench::debug_diagnose(window, &args.join(" "), cx),
                 // fixes [E:TEXT ;; W:TEXT ;; O:TEXT | loading]: what can be done everywhere in the selected editor.
-                "fixes" => return jolt_workbench::debug_fixes(window, &args.join(" "), cx),
+                "fixes" => return jolt_workbench::debug_fixes(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx),
                 // docs [FILE]: the Markdown in FILE is the documentation of everything in the selected editor.
                 "docs" => return jolt_workbench::debug_docs(window, args.first().copied(), cx),
                 // completion [FILE]: the list of suggestions, or those of FILE (LABEL|TAIL|TYPE|KIND lines) for the selected editor.

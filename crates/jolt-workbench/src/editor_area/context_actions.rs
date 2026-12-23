@@ -10,9 +10,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use jolt_editor::{ContextAction, Severity};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle};
+use jolt_ui::popup_menu::ActionKeystrokes;
 
 use super::*;
+use crate::intention_preview::{IntentionPreview, advertisement};
 
 const SCRATCH: &str = "Create new scratch file from selection";
 
@@ -53,6 +55,7 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let file = path.clone();
         if let Some(text) = editor.read(cx).selected_text() {
             let (this, editor) = (cx.weak_entity(), editor.clone());
             let run = move |window: &mut Window, cx: &mut App| {
@@ -65,7 +68,7 @@ impl EditorArea {
                 });
                 shown.ok();
             };
-            actions.push(ContextAction { text: SCRATCH.into(), fixes: None, run: Rc::new(run) });
+            actions.push(ContextAction { text: SCRATCH.into(), fixes: None, run: Rc::new(run), changed: None });
         }
         if actions.is_empty() {
             return editor.update(cx, |editor, cx| {
@@ -81,8 +84,27 @@ impl EditorArea {
                 (editor.popup_position(cx), Some(editor.popup_line_top(cx).into()))
             }
         };
-        let style = ListStyle { speed_search: true, choosing_action: Some("ShowIntentionActions"), above, ..ListStyle::default() };
-        let entries = entries(&actions);
+        let style = ListStyle { choosing_action: Some("ShowIntentionActions"), ..ListStyle::default() };
+        let preview: Rc<std::cell::RefCell<Option<Entity<IntentionPreview>>>> = Rc::default();
+        let (selected, toggled) = (preview.clone(), preview.clone());
+        let popup = cx.new(|cx| {
+            let list = ListPopup::new(None, entries(&actions), cx).with_style(style).with_speed_search().with_ad_text(advertisement(cx));
+            let list = list.with_on_select(move |_, cx| {
+                if let Some(preview) = selected.borrow().clone() {
+                    preview.update(cx, |preview, cx| preview.update(cx));
+                }
+            });
+            list.with_on_key(move |keystroke, cx| {
+                let toggles = ActionKeystrokes::matches("QuickJavaDoc", keystroke, cx);
+                if let Some(preview) = toggled.borrow().clone().filter(|_| toggles) {
+                    // It reads the list.
+                    cx.defer(move |cx| preview.update(cx, |preview, cx| preview.toggle(cx)));
+                }
+                toggles
+            })
+        });
+        let list = popup.clone();
+        let (document, shown) = (editor.read(cx).document().clone(), actions.clone());
         let choose = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(action) = id.parse::<usize>().ok().and_then(|index| actions.get(index)) {
                 let run = action.run.clone();
@@ -90,9 +112,15 @@ impl EditorArea {
                 window.defer(cx, move |window, cx| run(window, cx));
             }
         };
-        ContextMenu::show_list_styled(self, |this| &mut this.context_menu, entries, position, style, choose, window, cx);
+        ContextMenu::show_popup(self, |this| &mut this.context_menu, popup, position, above, choose, window, cx);
+        *preview.borrow_mut() = Some(cx.new(|cx| IntentionPreview::new(file, document, shown, list, cx)));
         let editor = editor.downgrade();
-        self.context_menu.on_close(move |cx| _ = editor.update(cx, |editor, cx| editor.actions_closed(cx)));
+        self.context_menu.on_close(move |cx| {
+            editor.update(cx, |editor, cx| editor.actions_closed(cx)).ok();
+            if let Some(preview) = preview.take() {
+                preview.update(cx, |preview, cx| preview.close(cx));
+            }
+        });
     }
 }
 
@@ -124,7 +152,7 @@ mod tests {
 
     #[test]
     fn fixes_are_a_group_with_icons() {
-        let action = |fixes| ContextAction { text: "Do".into(), fixes, run: Rc::new(|_, _| {}) };
+        let action = |fixes| ContextAction { text: "Do".into(), fixes, run: Rc::new(|_, _| {}), changed: None };
         let shown = |actions: &[Option<Severity>]| -> Vec<Option<String>> {
             let actions: Vec<_> = actions.iter().copied().map(action).collect();
             let entries = entries(&actions).into_iter().map(|entry| match entry {

@@ -430,6 +430,10 @@ pub struct ListPopup {
     selected: Option<usize>,
     /// Told of each item the selection moves to (`addListSelectionListener`).
     on_select: Option<std::rc::Rc<dyn Fn(&SharedString, &mut App)>>,
+    /// Takes a key before the list does (`WizardPopup.registerAction`).
+    on_key: Option<std::rc::Rc<dyn Fn(&gpui::Keystroke, &mut App) -> bool>>,
+    /// Where its window is on the screen.
+    screen_bounds: Option<gpui::Bounds<Pixels>>,
     /// Told of a click on an item's icon, which then isn't chosen (as the Branch filter's stars
     /// toggle a favorite, `handleSelect` with `isIconAt`).
     on_icon_click: Option<IconClickHandler>,
@@ -478,6 +482,8 @@ impl ListPopup {
             entries,
             selected,
             on_select: None,
+            on_key: None,
+            screen_bounds: None,
             on_icon_click: None,
             ad_text: None,
             on_action: None,
@@ -629,7 +635,11 @@ impl ListPopup {
         let Some(search) = &mut self.speed_search else { return };
         search.size.get_or_insert(size);
         search.pattern = pattern;
+        let selected = self.selected_id();
         self.refilter();
+        if self.selected_id() != selected {
+            self.tell_selected(cx);
+        }
         if self.style.chooser {
             self.pack_height(window, cx);
         }
@@ -686,6 +696,24 @@ impl ListPopup {
     pub fn with_on_select(mut self, on_select: impl Fn(&SharedString, &mut App) + 'static) -> Self {
         self.on_select = Some(std::rc::Rc::new(on_select));
         self
+    }
+
+    /// `on_key` gets each key first, and says whether it took it (`WizardPopup.registerAction`).
+    pub fn with_on_key(mut self, on_key: impl Fn(&gpui::Keystroke, &mut App) -> bool + 'static) -> Self {
+        self.on_key = Some(std::rc::Rc::new(on_key));
+        self
+    }
+
+    pub fn selected_id(&self) -> Option<SharedString> {
+        match self.entries.get(self.selected?)? {
+            ListEntry::Item(item) => Some(item.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Where its window is on the screen, once it has one.
+    pub fn screen_bounds(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.screen_bounds
     }
 
     /// `ListPopupStep.getDefaultOptionIndex`: the item selected at first, scrolled to
@@ -957,11 +985,14 @@ impl ListPopup {
             return;
         }
         self.selected = Some(index);
-        if let (Some(on_select), Some(ListEntry::Item(item))) = (self.on_select.clone(), self.entries.get(index)) {
-            let id = item.id.clone();
+        self.tell_selected(cx);
+        cx.notify();
+    }
+
+    fn tell_selected(&self, cx: &mut Context<Self>) {
+        if let (Some(on_select), Some(id)) = (self.on_select.clone(), self.selected_id()) {
             cx.defer(move |cx| on_select(&id, cx));
         }
-        cx.notify();
     }
 
     /// `ActionStepBuilder.appendAction`'s number for the item at `index`: 1 to 9 for the first
@@ -1085,6 +1116,9 @@ impl ListPopup {
     /// Handles a key, its own or one its owner keeps the focus for (`PopupDispatcher`); whether it
     /// took it.
     pub fn key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.on_key.clone().is_some_and(|on_key| on_key(keystroke, cx)) {
+            return true;
+        }
         if self.style.choosing_action.is_some_and(|id| crate::popup_menu::ActionKeystrokes::matches(id, keystroke, cx)) {
             if let Some(index) = self.selected {
                 self.choose(index, cx);
@@ -1950,8 +1984,10 @@ impl PopupWindow {
         let size = popup.read(cx).size_for_window(parent, cx);
         let origin = crate::popup_window::fitted(origin, size, parent, cx);
         let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
+        let bounds = gpui::Bounds::new(origin, size.map(px));
+        popup.update(cx, |popup, _| popup.screen_bounds = Some(bounds));
         let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus,
             kind: gpui::WindowKind::PopUp,

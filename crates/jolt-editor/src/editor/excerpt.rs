@@ -1,0 +1,77 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewEditorsPanel.kt (createEditor)
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorSizeManager.java (getPreferredSize)
+
+//! An editor that shows a few lines of a file by themselves, wrapped to its width, with the numbers they
+//! have in the file.
+
+use super::*;
+use crate::markup::RangeHighlighter;
+
+/// `additionalColumnsCount` of `IntentionPreviewEditorsPanel.createEditor`.
+const COLUMNS_AFTER_TEXT: f32 = 4.;
+
+/// Which lines of a file they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Excerpt {
+    /// The first one, from 0; without it, no numbers show.
+    pub first_line: Option<usize>,
+    /// The largest number to have room for (`getMaxLineNumber`).
+    pub largest_number: usize,
+}
+
+impl Excerpt {
+    pub(super) fn gutter(&self, cx: &App) -> GutterLayout {
+        match self.first_line {
+            Some(_) => GutterLayout::with_icons_area(line_number_width(self.largest_number, cx), Annotations::default(), 0., false)
+                .without_line_markers(),
+            None => GutterLayout::none(),
+        }
+    }
+
+    /// The height of its lines.
+    pub fn line_height(cx: &App) -> f32 {
+        Editor::editor_metrics(cx).line_height as f32
+    }
+
+    /// The width that shows `document` without wrapping it.
+    pub fn width(&self, document: &Document, cx: &App) -> f32 {
+        let columns = |line: usize| {
+            document.line(line).chars().fold(0, |column, c| column + if c == '\t' { TAB_SIZE - column % TAB_SIZE } else { 1 })
+        };
+        let longest = (0..document.line_count()).map(columns).max().unwrap_or(0);
+        let space = Editor::editor_metrics(cx).space_width;
+        let text = ((longest as f32 * space).floor() + COLUMNS_AFTER_TEXT * space).floor();
+        self.gutter(cx).width + text + f32::from(scrollbar::THICKNESS)
+    }
+
+    /// The height of `document` in an editor `width` wide.
+    pub fn height(&self, document: &Document, width: f32, cx: &App) -> f32 {
+        let metrics = Editor::editor_metrics(cx);
+        let area = width - self.gutter(cx).width - f32::from(scrollbar::THICKNESS);
+        let columns = (area / metrics.space_width).floor().max(1.) as usize;
+        (projection::wrapped_lines(document, columns) as i32 * metrics.line_height) as f32
+    }
+
+    /// An editor for it.
+    pub fn editor(self, document: Arc<Document>, marks: Vec<RangeHighlighter>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
+        let mut editor = Editor::new(document, window, cx);
+        editor.set_kind(EditorKind::Preview, cx);
+        editor.set_renderer_mode(cx);
+        editor.excerpt = Some(self);
+        let this = cx.weak_entity();
+        let scroll_to = move |offset, _: &mut Window, cx: &mut App| {
+            this.update(cx, |editor, cx| {
+                editor.scroll.y = offset;
+                editor.clamp_scroll(cx);
+                cx.notify();
+            })
+            .ok();
+        };
+        editor.excerpt_bar = Some(cx.new(|_| Scrollbar::new(Axis::Vertical, true, scroll_to)));
+        editor.set_soft_wraps(true, cx);
+        editor.set_highlighters(marks, cx);
+        editor
+    }
+}

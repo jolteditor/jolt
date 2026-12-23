@@ -174,6 +174,23 @@ impl Client {
         }
     }
 
+    /// What `action` would make of the text of an open file; none if it doesn't change it
+    /// (`LspIntentionAction.generatePreview`, which leaves out what it does to other files).
+    pub fn changed_text(&self, action: Action, path: &Path) -> impl Future<Output = Option<String>> + Send + use<> {
+        let (text, path) = (self.text(path), path.to_owned());
+        let resolved = self.resolve_action(action);
+        async move {
+            let text = text?;
+            let of_file = |change| match change {
+                FileChange::Edit { path: changed, edits, .. } if changed == path => edits,
+                _ => Vec::new(),
+            };
+            let edits: Vec<_> = resolved.await.ok()?.0.into_iter().flat_map(of_file).collect();
+            let edits = text_edits(&text, &edits).filter(|edits| !edits.is_empty())?;
+            Some(edited(&text, &edits))
+        }
+    }
+
     /// Whether the server runs this command. Others are for editors made for that server.
     fn can_execute(&self, command: &str) -> bool {
         self.capabilities().execute_command_provider.is_some_and(|provider| provider.commands.iter().any(|known| known == command))
@@ -261,6 +278,19 @@ pub fn text_edits(text: &Rope, edits: &[TextEdit]) -> Option<Vec<(Range<usize>, 
     found.is_sorted_by(|(first, _), (second, _)| first.end <= second.start).then_some(found)
 }
 
+/// `text` after `edits`, which are in order.
+fn edited(text: &Rope, edits: &[(Range<usize>, String)]) -> String {
+    let mut result = String::with_capacity(text.len_bytes());
+    let mut from = 0;
+    for (range, new) in edits {
+        result.extend(text.slice(from..range.start).chunks());
+        result.push_str(new);
+        from = range.end;
+    }
+    result.extend(text.slice(from..).chunks());
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +304,7 @@ mod tests {
     fn edits_are_put_in_order() {
         let text = Rope::from_str("ab\ncd\n");
         let edits = [edit((1, 0), (1, 1), "x\r\ny"), edit((0, 0), (0, 0), "1"), edit((0, 0), (0, 0), "2")];
+        assert_eq!(edited(&text, &text_edits(&text, &edits).unwrap()), "12ab\nx\nyd\n");
         assert_eq!(text_edits(&text, &edits).unwrap(), [(0..0, "1".into()), (0..0, "2".into()), (3..4, "x\ny".into())]);
         assert_eq!(text_edits(&text, &[edit((0, 0), (0, 2), ""), edit((0, 1), (1, 0), "")]), None);
         assert_eq!(text_edits(&text, &[edit((7, 0), (7, 1), "")]), None);

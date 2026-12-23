@@ -1156,12 +1156,28 @@ impl ContextMenu {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        use crate::list_popup::{ListPopup, ListPopupEvent};
         let popup = cx.new(|cx| {
-            let list = ListPopup::new(title, entries, cx).with_style(style);
+            let list = crate::list_popup::ListPopup::new(title, entries, cx).with_style(style);
             let list = if style.speed_search { list.with_speed_search() } else { list };
             if let Some(hint) = style.search_hint { list.searchable(hint, cx) } else { list }
         });
+        Self::show_popup(view, menu, popup, position, style.above, on_choose, window, cx);
+    }
+
+    /// Shows a list popup made elsewhere, with its bottom at `above` where it doesn't fit below
+    /// `position`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_popup<V: 'static>(
+        view: &mut V,
+        menu: fn(&mut V) -> &mut ContextMenu,
+        popup: gpui::Entity<crate::list_popup::ListPopup>,
+        position: Point<Pixels>,
+        above: Option<f32>,
+        on_choose: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        use crate::list_popup::ListPopupEvent;
         let subscription = Self::subscribe(&popup, window, cx, move |view, event, window, cx| {
             let chosen = match event {
                 ListPopupEvent::Chosen(id) => Some(id.clone()),
@@ -1186,7 +1202,7 @@ impl ContextMenu {
         let mut bounds = gpui::Bounds::new(window.bounds().origin + position, size);
         if let Some(display) = window.display(cx) {
             let screen = display.visible_bounds();
-            if let Some(bottom) = style.above.filter(|_| bounds.bottom() > screen.bottom()) {
+            if let Some(bottom) = above.filter(|_| bounds.bottom() > screen.bottom()) {
                 bounds.origin.y = window.bounds().origin.y + px(bottom) - bounds.size.height;
             }
         }

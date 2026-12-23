@@ -297,6 +297,7 @@ impl LanguageServers {
     fn actions(&self, path: &Path, request: ActionRequest, cx: &mut Context<Self>) -> Option<Task<Vec<ContextAction>>> {
         let mut fixes = Vec::new();
         let mut others = Vec::new();
+        let clients: HashMap<usize, Client> = self.running.iter().map(|running| (running.run, running.client.clone())).collect();
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             let (client, run) = (&running.client, running.run);
             let severity = |diagnostic: &_| crate::diagnostics::editor_diagnostic(Clone::clone(diagnostic)).severity;
@@ -333,10 +334,17 @@ impl LanguageServers {
                         continue;
                     }
                     let (this, path, text) = (this.clone(), path.clone(), action.title.clone().into());
+                    let changed = clients.get(&run).cloned().map(|client| {
+                        let (action, path) = (action.clone(), path.clone());
+                        Rc::new(move |cx: &mut App| {
+                            let changed = (client.version(&path) == version).then(|| client.changed_text(action.clone(), &path));
+                            cx.background_spawn(async move { changed?.await })
+                        }) as jolt_editor::ChangedText
+                    });
                     let run = Rc::new(move |window: &mut Window, cx: &mut App| {
                         this.update(cx, |this, cx| this.run_action(run, action.clone(), &path, version, window, cx)).ok();
                     });
-                    found.push(ContextAction { text, fixes, run });
+                    found.push(ContextAction { text, fixes, run, changed });
                 }
             };
             for (run, severity, asked) in fixes {

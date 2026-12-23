@@ -24,6 +24,7 @@ mod file_type;
 mod find_files;
 mod git_operations;
 mod git_options;
+mod intention_preview;
 mod island;
 mod language_servers;
 mod line_status_popup;
@@ -305,6 +306,10 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     let mut actions = Vec::new();
     for item in spec.split(" ;; ").filter(|item| !item.trim().is_empty() && *item != "loading") {
         let (kind, text) = item.split_once(':').ok_or("expected KIND:TEXT")?;
+        let text = text.replace("\\n", "\n");
+        let mut parts = text.split(" => ");
+        let text = parts.next().unwrap_or_default();
+        let replacements: Vec<_> = parts.map(str::to_owned).collect();
         let fixes = match kind {
             "E" => Some(Severity::Error),
             "W" => Some(Severity::Warning),
@@ -315,7 +320,15 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
         let run = std::rc::Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
             editor.update(cx, |editor, cx| editor.information_hint(done.clone(), cx)).ok();
         });
-        actions.push(ContextAction { text: text.to_owned().into(), fixes, run });
+        let editor = editors.first().ok_or("no editor")?.downgrade();
+        let changed = (!replacements.is_empty()).then(|| {
+            std::rc::Rc::new(move |cx: &mut App| {
+                let text = editor.read_with(cx, |editor, _| editor.document().contents()).unwrap_or_default();
+                let change = |text: String, pair: &[String]| text.replacen(&pair[0], pair.get(1).map_or("", String::as_str), 1);
+                Task::ready(Some(replacements.chunks(2).fold(text, change)))
+            }) as jolt_editor::ChangedText
+        });
+        actions.push(ContextAction { text: text.to_owned().into(), fixes, run, changed });
     }
     let loading = spec == "loading";
     let provider: ActionProvider = std::rc::Rc::new(move |request, cx| {

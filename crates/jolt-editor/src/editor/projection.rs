@@ -182,6 +182,11 @@ fn wrap_offsets(doc: &Document, width: usize, folds: &Map) -> Vec<Range<usize>> 
     breaks
 }
 
+/// How many lines `doc` has when wrapped at `width` columns.
+pub(super) fn wrapped_lines(doc: &Document, width: usize) -> usize {
+    doc.line_count() + wrap_offsets(doc, width, &Map::default()).len()
+}
+
 impl Projection {
     fn build(source: Arc<Document>, width: usize, regions: &[(Range<usize>, bool)]) -> Self {
         let mut folds = Map::default();
@@ -241,7 +246,8 @@ impl Editor {
         }
         let width = if self.layout.soft {
             let space = self.metrics(cx).space_width;
-            let area = self.view_width() - px(self.gutter(cx).width) - error_stripe::WIDTH;
+            let bar = if self.excerpt.is_some() { scrollbar::THICKNESS } else { error_stripe::WIDTH };
+            let area = self.view_width() - px(self.gutter(cx).width) - bar;
             (f32::from(area) / space).floor() as usize
         } else {
             0

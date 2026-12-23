@@ -79,6 +79,19 @@ impl Default for EditorAppearanceOptions {
 
 impl Global for EditorAppearanceOptions {}
 
+/// `EditorSettingsExternalizable.isShowIntentionPreview`.
+pub fn shows_intention_preview(cx: &App) -> bool {
+    cx.try_global::<EditorAppearanceOptions>().is_none_or(|options| options.intention_preview)
+}
+
+/// `setShowIntentionPreview`, kept for the next start.
+pub fn set_shows_intention_preview(shows: bool, cx: &mut App) {
+    let mut options = cx.try_global::<EditorAppearanceOptions>().cloned().unwrap_or_default();
+    options.intention_preview = shows;
+    cx.set_global(options);
+    crate::save(cx);
+}
+
 macro_rules! json_fields {
     ($($field:ident),*) => {
         impl EditorAppearanceOptions {
@@ -226,7 +239,7 @@ impl EditorAppearancePage {
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         // Saved but not applied yet, marked as unported.
-        let unapplied = ["smooth-blink", "smooth-caret", "method-separators", "occurrences", "intention-preview"].contains(&id);
+        let unapplied = ["smooth-blink", "smooth-caret", "method-separators", "occurrences"].contains(&id);
         let check = CheckBox::new(id, text.clone(), checked).enabled(enabled).unported_when(unapplied).on_toggle(move |checked, _, cx| {
             page.update(cx, |page, cx| {
                 set(page, checked);

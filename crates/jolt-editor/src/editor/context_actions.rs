@@ -20,7 +20,11 @@ pub struct ContextAction {
     /// The severity of the problem that it fixes, if it fixes one.
     pub fixes: Option<Severity>,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub changed: Option<ChangedText>,
 }
+
+/// Finds what an action would make of the file's text, if it changes it.
+pub type ChangedText = Rc<dyn Fn(&mut App) -> gpui::Task<Option<String>>>;
 
 /// Which actions to find.
 #[derive(Clone, Debug, PartialEq)]

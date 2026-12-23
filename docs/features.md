@@ -1152,8 +1152,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Quick fixes and context actions
 
-`code_actions.rs` in `jolt-lsp`, `editor/context_actions.rs`, `editor/light_bulb.rs` and
-`editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs` and `language_servers.rs` in `jolt-workbench`.
+`code_actions.rs` in `jolt-lsp`, `editor/context_actions.rs`, `editor/light_bulb.rs`, `editor/excerpt.rs`
+and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, `intention_preview.rs` and `language_servers.rs` in `jolt-workbench`.
 
 - **Works:**
   - A problem's popup shows its first fix as a link (⌥⇧⏎) and "More actions..." (⌥⏎), or
@@ -1164,6 +1164,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The light bulb, 0.8 s after the caret stops where something can be done: red for an error's fixes. In
     the caret's line if there is room, else over it. Hovering shows its border, arrow and tooltip, a click
     the list; keys hide it. "Show intention bulb" in Settings turns it off.
+  - Beside the list, a preview of what the selected action does to the file: the changed lines with their
+    numbers, the changed words marked. F1 or a setting turns it on and off.
   - The changes: text in open and closed files, new files, the server's own commands and the edits they
     ask for (`workspace/applyEdit`). All or none are made, only in the project, and not if the text has
     changed meanwhile. A file's changes are one undo step.
@@ -1175,20 +1177,22 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A fix takes its problem away at once, where the compiler would only after a save; undo brings it back.
   - A failure shows a hint; IntelliJ does nothing.
 - **Missing:**
-  - The preview beside the list ("Press F1 to toggle preview").
   - Renaming and deleting files, snippets (placeholders to fill in after a fix).
   - Undoing a change of several files at once; undo doesn't remove a new file.
   - Files changed without a tab stay unsaved until Save All, as with Replace in Files.
   - Rust's new compiler problems before a save (see [Languages](#languages)).
   - A compiler's suggestion whose old place is past the end of the shortened text.
+  - The preview says nothing of other files that an action changes, as in IntelliJ.
   - An action's submenu (settings of an intention, assigning a shortcut), actions for the whole file.
 - **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
   against the reference with the same made-up fixes: the same places, sizes and pixels but for text
   smoothing, dark, and the row in light. With rust-analyzer: importing, generating a function, making
   a module's file, undo.
-  The bulb: its places, hovered, with its list, by a click and by ⌥⏎.
-- **Not checked:** the bulb with folded or wrapped lines and while scrolling; the list in light against the reference, a fix too long for the popup, a list near the
-  screen's bottom, a server's command, changes of several files, Windows and Linux.
+  The bulb: its places, hovered, with its list, by a click and by ⌥⏎. The preview, dark and light: words
+  and lines changed, added and removed, several places, a long one scrolled, F1 with and without one.
+- **Not checked:** the bulb with folded or wrapped lines and while scrolling; the preview cut at the
+  screen's edges and to the list's left, wrapped lines in it (the screen was asleep); the list in light
+  against the reference, a fix too long for the popup, a list near the screen's bottom, a server's command, changes of several files, Windows and Linux.
 
 #### Errors in the editor
 
@@ -1388,7 +1392,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
-  - Editor Appearance: the preview for intention actions does nothing yet; rendered documentation, focus on the
+  - Editor Appearance: rendered documentation, focus on the
     current declaration and the inlays' settings are left out.
   - System Settings: only the idle time, saving when switching applications and syncing when switching
     back work. "How it works" does nothing; a number out of range shows no error.

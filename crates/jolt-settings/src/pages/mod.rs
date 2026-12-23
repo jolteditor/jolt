@@ -17,7 +17,7 @@ use crate::SettingsDialog;
 
 pub use appearance::{AppearanceOptions, AppearancePage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
-pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage};
+pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
 pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
