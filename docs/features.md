@@ -1461,13 +1461,19 @@ What the language servers tell about a declaration, in a row of its own above it
     again), speed search over both, opening in a tab, a right split (⇧Enter, the row's icon) or a new window (⇧F4),
     several files at once, Delete closing a file or hiding a tool window, F2 to the next file with errors.
   - The Switcher (⌃Tab): goes when Control is let go; a tool window's key opens it.
+  - Recent Locations (⇧⌘E): each place with the lines around it, Show edited only (⇧⌘E again), typing filters by file,
+    symbol and code, several places at once, Delete taking places out of the history; its size and place are kept.
 - **Checked:** the caret after 14 mixed jumps in a file, against the reference; Recent Files light and dark, searching,
-  with and without matches, hovered, selected in each list, and the Switcher: size, place and pixels.
-- **Differs:** Next Method follows IntelliJ's rule for Java in every language.
+  with and without matches, hovered, selected in each list, and the Switcher: size, place and pixels. Recent Locations
+  light and dark, searching, with and without matches, and edited only: size, place and pixels.
+- **Differs:**
+  - Next Method follows IntelliJ's rule for Java in every language.
+  - In Recent Locations the dark line number is the last match's or the first line's; IntelliJ's stays where the last
+    search left it.
 - **Missing:**
-  - Recent Locations is a plain list: no code snippets or changed-only filter.
+  - Recent Locations tells what a place is in only for files open in a language server.
   - Hierarchy isn't among the Switcher's tool windows, having no stripe button until it is used.
-- **Not checked:** the wave under files with errors; the window's edges on screen; Windows and Linux keys.
+- **Not checked:** the wave under files with errors; the windows' edges on screen; Windows and Linux keys.
 
 #### Bookmarks
 

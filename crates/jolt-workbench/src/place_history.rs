@@ -13,15 +13,30 @@ const QUEUE_LIMIT: usize = 150;
 const MIN_CHANGE_DISTANCE: usize = 4;
 
 /// A caret's place in a file (`HistoryPlaceInfo`). It is a line and a column, which later edits don't move.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Place {
     pub path: PathBuf,
     pub line: usize,
     pub column: usize,
+    /// When it was noted, in seconds (`getTimeStamp`).
+    #[serde(default)]
+    pub time: Option<i64>,
+}
+
+/// Whatever the time.
+impl PartialEq for Place {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.path, self.line, self.column) == (&other.path, other.line, other.column)
+    }
 }
 
 impl Place {
-    fn is_same(&self, other: &Place) -> bool {
+    /// The place, noted now.
+    pub fn new(path: PathBuf, line: usize, column: usize) -> Self {
+        Self { path, line, column, time: Some(chrono::Local::now().timestamp()) }
+    }
+
+    pub fn is_same(&self, other: &Place) -> bool {
         self.path == other.path && self.line.abs_diff(other.line) < MIN_CHANGE_DISTANCE
     }
 }
@@ -68,8 +83,19 @@ impl PlaceHistory {
         self.back.iter().rev()
     }
 
-    pub fn forward_places(&self) -> impl Iterator<Item = &Place> {
-        self.forward.iter().rev()
+    /// The places edited, the last one first.
+    pub fn change_places(&self) -> impl Iterator<Item = &Place> {
+        self.changes.iter().rev()
+    }
+
+    /// Takes away the places that count as `place` (`RecentLocationsDataModel.removeItems`).
+    pub fn remove(&mut self, place: &Place, changed: bool) {
+        if changed {
+            self.index -= self.changes[..self.index].iter().filter(|other| other.is_same(place)).count();
+            self.changes.retain(|other| !other.is_same(place));
+        } else {
+            self.back.retain(|other| !other.is_same(place));
+        }
     }
 
     /// Takes the places Back goes to, the last one first.
@@ -156,7 +182,7 @@ mod tests {
     use super::*;
 
     fn at(line: usize) -> Place {
-        Place { path: "a.rs".into(), line, column: 0 }
+        Place { path: "a.rs".into(), line, column: 0, time: None }
     }
 
     #[test]
@@ -175,6 +201,21 @@ mod tests {
         assert_eq!(history.go_back(Some(at(100))), Some(at(50)));
         history.left(at(50));
         assert!(!history.is_forward_available());
+    }
+
+    #[test]
+    fn places_are_removed_with_their_like() {
+        let mut history = PlaceHistory::default();
+        for line in [10, 40, 11, 80] {
+            history.left(at(line));
+            history.changed(at(line));
+        }
+        history.go_to_change(false, None);
+        history.remove(&at(10), false);
+        assert_eq!(history.back_places().cloned().collect::<Vec<_>>(), [at(80), at(40)]);
+        history.remove(&at(10), true);
+        assert_eq!(history.change_places().cloned().collect::<Vec<_>>(), [at(80), at(40)]);
+        assert_eq!(history.index, 1);
     }
 
     #[test]

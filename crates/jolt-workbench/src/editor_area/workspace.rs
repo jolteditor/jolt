@@ -1,7 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt
-// - platform/platform-impl/src/com/intellij/ide/actions/RecentLocationsAction.java
 // - platform/bookmarks/src/com/intellij/ide/bookmark/actions/ToggleBookmarkAction.kt
 // - platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt
 
@@ -12,7 +11,8 @@ use serde_json::{Value, json};
 type Location = (PathBuf, usize);
 const KEY: &str = "editor.workspace";
 const RECENT_FILES: usize = 50;
-const RECENT_LOCATIONS: usize = 25;
+/// The places kept for the next start.
+const KEPT_PLACES: usize = 25;
 
 #[derive(Default)]
 pub(super) struct History {
@@ -70,7 +70,7 @@ impl EditorArea {
             json!({
                 "tabs":tabs, "active":active, "layout":self.groups.layout, "next":self.groups.next,
                 "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "bookmarks":self.history.bookmarks,
-                "back":self.places.back_places().take(RECENT_LOCATIONS).collect::<Vec<_>>(),
+                "back":self.places.back_places().take(KEPT_PLACES).collect::<Vec<_>>(),
                 "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
             }),
         );
@@ -270,15 +270,6 @@ impl EditorArea {
                     self.toggle_bookmark(loc, cx);
                 }
                 return true;
-            }
-            "RecentLocations" => {
-                for place in self.places.back_places().chain(self.places.forward_places()).take(RECENT_LOCATIONS) {
-                    let target = (place.path.clone(), Some(place.line));
-                    if place.path.is_file() && !targets.contains(&target) {
-                        targets.push(target);
-                    }
-                }
-                "Recent Locations"
             }
             "ShowBookmarks" | "GotoNextBookmark" | "GotoPreviousBookmark" | "GotoNextBookmarkInEditor" | "GotoPreviousBookmarkInEditor" => {
                 let mut marks = self.history.bookmarks.clone();

@@ -123,39 +123,39 @@ impl Fragment {
 /// by its `TextLayout` width (`SimpleColoredComponent.doPaintText`). Empty fragments take
 /// no room.
 pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx: &App) -> gpui::Div {
+    fragments_sized(texts, cx.theme().ui_font_size, window, cx)
+}
+
+/// `fragments` in a component whose font is `font_size` large.
+fn fragments_sized(texts: impl IntoIterator<Item = Fragment>, font_size: gpui::Pixels, window: &Window, cx: &App) -> gpui::Div {
     let theme = cx.theme();
     let base = crate::fonts::ui_font(&theme.ui_font_family);
     let mut x = 0.;
-    let mut row = div().relative().h_full();
+    let mut row = div().relative().h_full().text_size(font_size);
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
         let font = fragment.font(&base);
-        let size = fragment.size(theme.ui_font_size);
+        let size = fragment.size(font_size);
         let width = crate::text_metrics::java_text_width(&fragment.text, &font, size, window);
         // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
         // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
         let underline = fragment.underline.then(|| {
-            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
-            let (offset, thickness) = FontMetrics::underline(
-                &theme.ui_font_family,
-                theme.ui_font_size,
-                fragment.weight,
-                metrics.descent as f32,
-                window.scale_factor(),
-            );
+            let metrics = FontMetrics::new(&theme.ui_font_family, font_size, fragment.weight, cx);
+            let (offset, thickness) =
+                FontMetrics::underline(&theme.ui_font_family, font_size, fragment.weight, metrics.descent as f32, window.scale_factor());
             let baseline = metrics.exact_ascent();
             div().absolute().left(px(x)).top(px(baseline + offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter2D.STRIKE_THROUGH`, not over a search match.
         let strikeout = (fragment.strikeout && !fragment.search_match).then(|| {
-            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
-            let (offset, thickness) = metrics.strikeout(&theme.ui_font_family, theme.ui_font_size, window.scale_factor());
+            let metrics = FontMetrics::new(&theme.ui_font_family, font_size, fragment.weight, cx);
+            let (offset, thickness) = metrics.strikeout(&theme.ui_font_family, font_size, window.scale_factor());
             div().absolute().left(px(x)).top(px(metrics.exact_ascent() - offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline.
         let wave = fragment.wave.map(|color| {
             let family = theme.ui_font_family.clone();
-            let font = FontMetrics::new(&family, theme.ui_font_size, fragment.weight, cx);
-            let (font_size, baseline) = (theme.ui_font_size, font.exact_ascent() + 1.);
+            let font = FontMetrics::new(&family, font_size, fragment.weight, cx);
+            let baseline = font.exact_ascent() + 1.;
             let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
                 let descent = font.descent.max(2) as f32;
                 let metrics = crate::text_effect::Metrics { family: &family, font_size, font, descent };
@@ -179,7 +179,7 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
                 div()
                     .absolute()
                     .when(fragment.smaller, |d| {
-                        let base = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, fragment.weight, cx);
+                        let base = FontMetrics::new(&theme.ui_font_family, font_size, fragment.weight, cx);
                         let small = FontMetrics::new(&theme.ui_font_family, size, fragment.weight, cx);
                         d.text_size(size).line_height(small.line_height()).top(px(base.exact_ascent() - small.exact_ascent()))
                     })
@@ -201,13 +201,17 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
 
 /// The width the fragments take.
 pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
+    fragments_width_sized(texts, cx.theme().ui_font_size, window, cx)
+}
+
+fn fragments_width_sized(texts: &[Fragment], font_size: gpui::Pixels, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
     let base = crate::fonts::ui_font(&theme.ui_font_family);
     texts
         .iter()
         .map(|fragment| {
             let font = fragment.font(&base);
-            crate::text_metrics::java_text_width(&fragment.text, &font, fragment.size(theme.ui_font_size), window)
+            crate::text_metrics::java_text_width(&fragment.text, &font, fragment.size(font_size), window)
         })
         .sum()
 }
@@ -232,6 +236,10 @@ pub struct ColoredCell {
     icon_gap: f32,
     /// The component's border's insets at the sides, which only the text keeps clear of.
     border: f32,
+    /// The component's border above and below, which only a search match's highlight covers.
+    insets: (f32, f32),
+    /// `setFont`: the font's size, when not the label font's.
+    font_size: Option<gpui::Pixels>,
 }
 
 impl ColoredCell {
@@ -246,7 +254,25 @@ impl ColoredCell {
             ipad: (IPAD_LEFT, IPAD_LEFT),
             icon_gap: ICON_TEXT_GAP,
             border: 0.,
+            insets: (0., 0.),
+            font_size: None,
         }
+    }
+
+    /// `setBorder` with an empty one `top` above and `bottom` below, in the cell's height.
+    pub fn insets(mut self, top: f32, bottom: f32) -> Self {
+        self.insets = (top, bottom);
+        self
+    }
+
+    /// `setFont`: the label font in another size.
+    pub fn font_size(mut self, size: gpui::Pixels) -> Self {
+        self.font_size = Some(size);
+        self
+    }
+
+    fn size(&self, cx: &App) -> gpui::Pixels {
+        self.font_size.unwrap_or(cx.theme().ui_font_size)
     }
 
     /// `setIpad`: the room at the left and the right.
@@ -373,18 +399,21 @@ impl ColoredCell {
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        (self.text_left() + fragments_width(&self.fragments, window, cx) + TEXT_BORDER + self.ipad.1 + self.border).ceil()
+        (self.text_left() + fragments_width_sized(&self.fragments, self.size(cx), window, cx) + TEXT_BORDER + self.ipad.1 + self.border)
+            .ceil()
     }
 }
 
 impl RenderOnce for ColoredCell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(self.height as i32);
+        let font_size = self.size(cx);
+        let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
+        let (top, inner) = (self.insets.0, self.height - self.insets.0 - self.insets.1);
+        let baseline = top as i32 + metrics.colored_component_baseline(inner as i32);
         let text_x = self.text_left();
         let icon_x = self.ipad.0 + self.icon_slot.map_or(0., |slot| ((slot - ICON_SIZE) / 2.).trunc());
-        let icon_y = ((self.height as i32 - ICON_SIZE as i32) / 2) as f32;
+        let icon_y = top + ((inner as i32 - ICON_SIZE as i32) / 2) as f32;
         // `doPaintText` draws the plain fragments first, then in a second pass each search match's
         // highlight and its text over it (`JBColor(Gray._50, Gray._0)`), the highlight covering
         // the edges of the glyphs around it. Each pass lays every fragment out, the other pass's
@@ -394,7 +423,7 @@ impl RenderOnce for ColoredCell {
         let mut highlights = Vec::new();
         let mut x = text_x;
         for fragment in &self.fragments {
-            let width = fragments_width(std::slice::from_ref(fragment), window, cx);
+            let width = fragments_width_sized(std::slice::from_ref(fragment), font_size, window, cx);
             if fragment.search_match {
                 highlights.extend(search_match(x, x + width, self.height as i32, window.scale_factor(), cx));
             }
@@ -430,9 +459,9 @@ impl RenderOnce for ColoredCell {
                     .chain(self.icon_layer.map(icon))
                     .map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)),
             )
-            .child(place(fragments(first_pass, window, cx)))
+            .child(place(fragments_sized(first_pass, font_size, window, cx)))
             .children(highlights)
-            .children(second_pass.map(|second| place(fragments(second, window, cx))))
+            .children(second_pass.map(|second| place(fragments_sized(second, font_size, window, cx))))
     }
 }
 

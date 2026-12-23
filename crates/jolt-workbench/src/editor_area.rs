@@ -699,7 +699,7 @@ impl EditorArea {
                     if std::mem::replace(&mut line, caret.line) != caret.line
                         && let Some(path) = this.path_of(&editor)
                     {
-                        this.places.moved(&crate::place_history::Place { path, line: caret.line, column: caret.column });
+                        this.places.moved(&crate::place_history::Place::new(path, caret.line, caret.column));
                     }
                     cx.notify()
                 })
@@ -1241,7 +1241,7 @@ impl EditorArea {
             move |this, value, _, cx| {
                 let Some((line, col)) = parse(&value) else { return };
                 let caret = editor.read(cx).caret();
-                this.places.left(crate::place_history::Place { path: path.clone(), line: caret.line, column: caret.column });
+                this.places.left(crate::place_history::Place::new(path.clone(), caret.line, caret.column));
                 editor.update(cx, |ed, cx| {
                     let doc = ed.document();
                     let offset = doc.char_index(line.min(doc.line_count() - 1), col);

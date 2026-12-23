@@ -52,7 +52,6 @@
 //! # Not ported
 //!
 //! - `TypoTolerantMatcher` and `FixingLayoutTypoTolerantMatcher` (`MatcherBuilder.typoTolerant`).
-//! - `AllOccurrencesMatcher` (`MatcherBuilder.allOccurrences`).
 //! - `PinyinMatcher`. `MatcherBuilder.build` adds it as a fallback for patterns of lowercase Latin
 //!   letters, to match Chinese names by the pinyin initials of their ideographs. It needs a table
 //!   of the pinyin of each ideograph, and it changes a result only for names with CJK ideographs.
@@ -115,12 +114,19 @@ pub struct MatcherBuilder {
     separators: String,
     matching_mode: MatchingMode,
     prefer_start: bool,
+    all_occurrences: bool,
 }
 
 impl MatcherBuilder {
     /// `NameUtil.buildMatcher(pattern)`: a matcher that ignores case and has no hard separators.
     pub fn new(pattern: &str) -> Self {
-        Self { pattern: pattern.to_owned(), separators: String::new(), matching_mode: MatchingMode::IgnoreCase, prefer_start: false }
+        Self {
+            pattern: pattern.to_owned(),
+            separators: String::new(),
+            matching_mode: MatchingMode::IgnoreCase,
+            prefer_start: false,
+            all_occurrences: false,
+        }
     }
 
     /// `withMatchingMode`.
@@ -143,6 +149,13 @@ impl MatcherBuilder {
         self
     }
 
+    /// `allOccurrences`: the fragments are those of every match in the name, not only the first
+    /// (`AllOccurrencesMatcher`).
+    pub fn all_occurrences(mut self) -> Self {
+        self.all_occurrences = true;
+        self
+    }
+
     /// `build`: a `FixingLayoutMatcher`. It matches with the pattern, and when that finds nothing,
     /// with the pattern converted from the Russian keyboard layout to the Latin one, if the
     /// pattern's letters are all non-Latin. IntelliJ converts with `KeyboardLayoutUtil`: with the
@@ -152,7 +165,7 @@ impl MatcherBuilder {
     /// IntelliJ also wraps the matcher in a `PinyinMatcher`, which isn't ported.
     pub fn build(&self) -> MinusculeMatcher {
         let matcher = MinusculeMatcher::fixing_layout(&self.pattern, self.matching_mode, &self.separators);
-        MinusculeMatcher { prefer_start: self.prefer_start, ..matcher }
+        MinusculeMatcher { prefer_start: self.prefer_start, all_occurrences: self.all_occurrences, ..matcher }
     }
 }
 
@@ -167,6 +180,8 @@ pub struct MinusculeMatcher {
     fallback: Option<MinusculeMatcherImpl>,
     /// Whether `PreferStartMatchMatcherWrapper` is around it.
     prefer_start: bool,
+    /// Whether it is an `AllOccurrencesMatcher`.
+    all_occurrences: bool,
 }
 
 /// `PreferStartMatchMatcherWrapper.START_MATCH_WEIGHT`.
@@ -176,7 +191,8 @@ impl MinusculeMatcher {
     /// `MinusculeMatcherImpl(pattern, matchingMode, hardSeparators)`: the matcher alone, without
     /// the keyboard layout fallback that [`build_matcher`] adds.
     pub fn new(pattern: &str, matching_mode: MatchingMode, hard_separators: &str) -> Self {
-        Self { main: MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators), fallback: None, prefer_start: false }
+        let main = MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators);
+        Self { main, fallback: None, prefer_start: false, all_occurrences: false }
     }
 
     /// `FixingLayoutMatcher(pattern, matchingMode, hardSeparators, PlatformKeyboardLayoutConverter)`.
@@ -185,7 +201,8 @@ impl MinusculeMatcher {
         let fallback = fix_layout(pattern)
             .filter(|fixed| fixed != pattern)
             .map(|fixed| MinusculeMatcherImpl::new(&fixed, matching_mode, hard_separators));
-        Self { main: MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators), fallback, prefer_start: false }
+        let main = MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators);
+        Self { main, fallback, prefer_start: false, all_occurrences: false }
     }
 
     /// `pattern`: the pattern, less a trailing `"* "`.
@@ -207,8 +224,20 @@ impl MinusculeMatcher {
         self.match_units(&units).map(|fragments| to_char_ranges(&units, fragments))
     }
 
-    /// `MatcherWithFallback.match`: the fallback's fragments when the pattern's own are none.
+    /// `AllOccurrencesMatcher.match`: the matches after one another, or only the first.
     fn match_units(&self, name: &[u16]) -> Option<Vec<Range<usize>>> {
+        let mut all = self.match_once(name)?;
+        while self.all_occurrences
+            && let Some(offset) = all.last().map(|last| last.end)
+            && let Some(more) = self.match_once(&name[offset..]).filter(|more| !more.is_empty())
+        {
+            all.extend(more.into_iter().map(|range| range.start + offset..range.end + offset));
+        }
+        Some(all)
+    }
+
+    /// `MatcherWithFallback.match`: the fallback's fragments when the pattern's own are none.
+    fn match_once(&self, name: &[u16]) -> Option<Vec<Range<usize>>> {
         let main = self.main.match_name(name);
         match &self.fallback {
             Some(fallback) if main.as_ref().is_none_or(Vec::is_empty) => fallback.match_name(name),
@@ -1342,9 +1371,21 @@ const COMMON_LETTERS_AND_DIGITS: &[(u32, u32)] = &[
 #[cfg(test)]
 mod tests {
     // NameUtilMatchingTest. Its matchers are `FixingLayoutMatcher`s with the Russian layout, as
-    // `MatcherBuilder::build` makes them. `testMatchingAllOccurrences` isn't ported, as
-    // `AllOccurrencesMatcher` isn't.
+    // `MatcherBuilder::build` makes them.
     use super::*;
+
+    /// `testMatchingAllOccurrences`, and `AllOccurrencesMatcherTest`.
+    #[test]
+    fn all_occurrences() {
+        let matches = |pattern: &str, name: &str| MatcherBuilder::new(pattern).all_occurrences().build().matching_fragments(name);
+        assert_eq!(matches("*e", "some text"), Some(vec![3..4, 6..7]));
+        assert_eq!(matches("*fooBar", "fooBarFooBar"), Some(vec![0..6, 6..12]));
+        assert_eq!(matches("*fooBar", "fooBarFooBuzzBar"), Some(vec![0..6, 6..9, 13..16]));
+        assert_eq!(matches("*fooBar", "fooBarBuzzFoo"), Some(vec![0..6]));
+        assert_eq!(matches("*foo", "fooFooFOO"), Some(vec![0..3, 3..6, 6..9]));
+        assert_eq!(matches("*foo", "bar"), None);
+        assert_eq!(matches("", "bar"), Some(vec![]));
+    }
 
     #[test]
     fn preferring_start_matches_adds_its_weight() {

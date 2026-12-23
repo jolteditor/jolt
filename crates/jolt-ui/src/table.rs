@@ -591,6 +591,7 @@ impl Table {
             row_height: self.effective_height(cx),
             rows: self.row_count,
             inset: self.look.list_inset,
+            ends: None,
         }
     }
 

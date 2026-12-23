@@ -258,8 +258,8 @@ impl ListSelection {
 }
 
 /// A table's rows in its viewport: the view's position (how far it is scrolled), the viewport's
-/// height, and the rows, all of one height.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// height, and the rows, all of one height or each of its own.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Viewport {
     pub offset: f32,
     pub height: f32,
@@ -267,6 +267,9 @@ pub struct Viewport {
     pub rows: usize,
     /// A list's insets above its first row and below its last (`JList.getInsets`), none for a table.
     pub inset: f32,
+    /// Where each row ends from the first one's top, for rows not of one height (a list's without
+    /// `fixedCellHeight`).
+    pub ends: Option<std::rc::Rc<[f32]>>,
 }
 
 /// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond a row moved to.
@@ -279,7 +282,11 @@ impl Viewport {
             return None;
         }
         // `JList.locationToIndex`: the closest row, so the insets count as the rows next to them.
-        let row = ((y - self.inset).max(0.) / self.row_height).floor() as usize;
+        let y = (y - self.inset).max(0.);
+        let row = match &self.ends {
+            Some(ends) => ends.partition_point(|&end| end <= y),
+            None => (y / self.row_height).floor() as usize,
+        };
         let row = if self.inset > 0. { row.min(self.rows.saturating_sub(1)) } else { row };
         (row < self.rows).then_some(row)
     }
@@ -309,7 +316,12 @@ impl Viewport {
     /// `JTable.getCellRect`'s top: a row past the last is at the table's bottom, before the first
     /// at its top.
     fn row_top(&self, row: isize) -> f32 {
-        self.inset + row.clamp(0, self.rows as isize) as f32 * self.row_height
+        let row = row.clamp(0, self.rows as isize) as usize;
+        self.inset
+            + match &self.ends {
+                Some(ends) => row.checked_sub(1).map_or(0., |before| ends[before]),
+                None => row as f32 * self.row_height,
+            }
     }
 
     /// `JBViewport.scrollRectToVisible` for the rows from `top` to `bottom` (the union of their
@@ -318,7 +330,7 @@ impl Viewport {
     pub fn scroll_rows_to_visible(&mut self, top: isize, bottom: isize) {
         let rect = |row: isize| {
             let y = self.row_top(row);
-            (y, y + if (0..self.rows as isize).contains(&row) { self.row_height } else { 0. })
+            (y, if (0..self.rows as isize).contains(&row) { self.row_top(row + 1) } else { y })
         };
         let ((top_start, top_end), (bottom_start, bottom_end)) = (rect(top), rect(bottom));
         let (start, end) = (top_start.min(bottom_start), top_end.max(bottom_end));
@@ -334,7 +346,7 @@ impl Viewport {
         } else {
             extent - size - at
         };
-        let limit = (self.rows as f32 * self.row_height + 2. * self.inset - self.height).max(0.);
+        let limit = (self.row_top(self.rows as isize) + self.inset - self.height).max(0.);
         self.offset = (self.offset - adjustment).clamp(0., limit);
     }
 
@@ -386,6 +398,53 @@ pub fn perform(action: &str, selection: &mut ListSelection, viewport: &mut Viewp
         _ => return false,
     }
     true
+}
+
+/// What a key does in a list (`ScrollingUtil.installActions`, `BasicListUI`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyMove {
+    /// To the row before (-1) or after (1), from an end on at the other.
+    Cyclic(isize),
+    /// An action of `perform`.
+    Action(&'static str),
+}
+
+impl KeyMove {
+    /// What `stroke` does. Shift extends the selection where `multiple` rows can be selected.
+    pub fn of(stroke: &gpui::Keystroke, multiple: bool, cx: &gpui::App) -> Option<Self> {
+        // `ListMoveUpAction` and the others have the editor's shortcuts, Ctrl+N on macOS too.
+        let editor = [("EditorUp", "up"), ("EditorDown", "down"), ("EditorPageUp", "pageup"), ("EditorPageDown", "pagedown")];
+        let shortcut = editor.into_iter().find(|(id, _)| crate::popup_menu::ActionKeystrokes::matches(id, stroke, cx));
+        let gpui::Modifiers { shift, control, alt, platform, .. } = stroke.modifiers;
+        let (key, shift) = match shortcut {
+            Some((_, key)) => (key, false),
+            None if multiple && !shift && stroke.key == "a" && stroke.modifiers.secondary(cx) => return Some(Self::Action("selectAll")),
+            None if alt || platform || control => return None,
+            None => (stroke.key.as_str(), shift),
+        };
+        Some(match (key, shift) {
+            ("up", false) => Self::Cyclic(-1),
+            ("down", false) => Self::Cyclic(1),
+            ("home", false) => Self::Action("selectFirstRow"),
+            ("end", false) => Self::Action("selectLastRow"),
+            ("pageup", false) => Self::Action("scrollUp"),
+            ("pagedown", false) => Self::Action("scrollDown"),
+            ("up", true) if multiple => Self::Action("selectPreviousRowExtendSelection"),
+            ("down", true) if multiple => Self::Action("selectNextRowExtendSelection"),
+            ("home", true) if multiple => Self::Action("selectFirstRowExtendSelection"),
+            ("end", true) if multiple => Self::Action("selectLastRowExtendSelection"),
+            ("pageup", true) if multiple => Self::Action("scrollUpExtendSelection"),
+            ("pagedown", true) if multiple => Self::Action("scrollDownExtendSelection"),
+            _ => return None,
+        })
+    }
+
+    pub fn apply(self, selection: &mut ListSelection, viewport: &mut Viewport) {
+        match self {
+            Self::Cyclic(direction) => move_cyclic(selection, viewport, direction),
+            Self::Action(action) => _ = perform(action, selection, viewport),
+        }
+    }
 }
 
 /// `ScrollingUtil._move` without cycling (`installActions(table, false)`): the row next to the
@@ -509,7 +568,21 @@ mod tests {
 
     fn viewport(offset: f32, rows: usize) -> Viewport {
         // 10 rows of 26 pixels show in part or whole in a 250-pixel viewport.
-        Viewport { offset, height: 250., row_height: 26., rows, inset: 0. }
+        Viewport { offset, height: 250., row_height: 26., rows, inset: 0., ends: None }
+    }
+
+    #[test]
+    fn rows_of_different_heights_scroll_into_view() {
+        let ends = Some([100., 250., 300., 500.].into());
+        let mut view = Viewport { offset: 0., height: 200., row_height: 1., rows: 4, inset: 4., ends };
+        assert_eq!(view.visible_rows(), Some((0, 1)));
+        view.scroll_rows_to_visible(2, 2);
+        assert_eq!(view.offset, 104.);
+        view.scroll_rows_to_visible(3, 3);
+        assert_eq!(view.offset, 304.);
+        assert_eq!(view.visible_rows(), Some((3, 3)));
+        view.scroll_rows_to_visible(0, 0);
+        assert_eq!(view.offset, 4.);
     }
 
     #[test]
@@ -565,7 +638,7 @@ mod tests {
     #[test]
     fn keys_match_the_reference() {
         let mut selection = ListSelection::single(0);
-        let mut view = Viewport { offset: 0., height: 246., row_height: 26., rows: 66, inset: 0. };
+        let mut view = Viewport { offset: 0., height: 246., row_height: 26., rows: 66, inset: 0., ends: None };
         for _ in 0..7 {
             perform("selectNextRow", &mut selection, &mut view);
         }

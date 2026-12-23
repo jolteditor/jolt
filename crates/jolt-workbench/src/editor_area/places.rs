@@ -12,6 +12,8 @@ use super::*;
 use crate::place_history::Place;
 use jolt_editor::line_status::{self, LineStatusRange};
 
+/// `UISettingsState.recentLocationsLimit`.
+const RECENT_LOCATIONS: usize = 25;
 /// How often to see whether the view has stopped.
 const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
@@ -32,7 +34,7 @@ impl EditorArea {
     pub(super) fn place(&self, cx: &App) -> Option<Place> {
         let (path, editor) = self.active_editor()?;
         let caret = editor.read(cx).caret();
-        Some(Place { path, line: caret.line, column: caret.column })
+        Some(Place::new(path, caret.line, caret.column))
     }
 
     /// Notes where the caret is, before it goes elsewhere.
@@ -45,7 +47,7 @@ impl EditorArea {
     /// Notes that the caret of `editor` went away from `from` (`includeCurrentCommandAsNavigation`).
     pub(super) fn left(&mut self, editor: &Entity<Editor>, from: jolt_editor::Position) {
         if let Some(path) = self.path_of(editor) {
-            self.places.left(Place { path, line: from.line, column: from.column });
+            self.places.left(Place::new(path, from.line, from.column));
         }
     }
 
@@ -54,6 +56,36 @@ impl EditorArea {
         self.history.edited(path);
         if let Some(place) = self.place(cx).filter(|place| place.path == path) {
             self.places.changed(place);
+        }
+    }
+
+    /// The places the caret was at, or those edited, the last one first (`createPlaceLinePairs`).
+    pub(crate) fn recent_places(&self, edited: bool) -> Vec<Place> {
+        let mut found: Vec<Place> = Vec::new();
+        let places: &mut dyn Iterator<Item = &Place> =
+            if edited { &mut self.places.change_places() } else { &mut self.places.back_places() };
+        for place in places {
+            if found.len() == RECENT_LOCATIONS {
+                break;
+            }
+            if !found.iter().any(|other| other.is_same(place)) && place.path.is_file() {
+                found.push(place.clone());
+            }
+        }
+        found
+    }
+
+    pub(crate) fn remove_places(&mut self, edited: bool, places: &[Place]) {
+        for place in places {
+            self.places.remove(place, edited);
+        }
+    }
+
+    /// `gotoPlaceInfo` for each of `places`.
+    pub(crate) fn go_to_places(&mut self, places: Vec<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        for place in places {
+            self.remember(cx);
+            self.show_history_place(place, window, cx);
         }
     }
 

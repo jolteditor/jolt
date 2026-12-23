@@ -1533,6 +1533,7 @@ impl GitLogView {
             row_height: ROW_HEIGHT,
             rows: self.commits.len(),
             inset: 0.,
+            ends: None,
         }
     }
 
@@ -4263,7 +4264,7 @@ fn name_in_standard_form(name: &str) -> String {
     }
 }
 
-fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
+pub(crate) fn pretty_date(time: i64, now: &chrono::DateTime<Local>) -> String {
     let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };
     let elapsed = now.timestamp() - time;
     let clock = date.format(TIME_FORMAT).to_string();

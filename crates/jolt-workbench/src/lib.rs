@@ -61,6 +61,7 @@ mod push_dialog;
 mod push_operation;
 mod rebase_dialog;
 mod rebase_process;
+mod recent_locations;
 mod ref_dialog;
 mod refactor_this;
 mod refactoring;
@@ -161,6 +162,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
     jolt_ui::speed_search::bind_keys(switcher::KEY_CONTEXT, cx);
+    jolt_ui::speed_search::bind_keys(recent_locations::KEY_CONTEXT, cx);
     jolt_ui::table::bind_keys(cx);
     jolt_ui::text_field::bind_keys(cx);
     find_files::load_settings(cx);

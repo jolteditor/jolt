@@ -1399,6 +1399,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`assign_mnemonics` in `crates/jolt-workbench/src/switcher.rs`).
 - **Fork:** leave those keys out.
 
+### Backspace in Recent Locations forgets a place
+
+- **IntelliJ:** Delete and Backspace take the selected places out of the history even while something is typed, which also ends
+  the search (`RecentLocationsAction.showPopup` registers both on the list): correcting a typo loses a place.
+- **Jolt:** the same (`RecentLocations::key` in `crates/jolt-workbench/src/recent_locations.rs`).
+- **Fork:** let Backspace edit the text while there is some.
+
+### Recent Locations' texts don't follow what it shows
+
+- **IntelliJ:** the count in the header isn't updated by a search, and "No matches found" shows without a search too, as
+  `ListWithFilter` replaces the list's own "No recent locations found".
+- **Jolt:** the same (`RecentLocations::render_header`, `render_list`).
+- **Fork:** count what is shown, and use the list's own text.
+
 ### Recent Files' tool window list only gets wider
 
 - **IntelliJ:** the pane keeps the widest width it had (`SwitcherScrollPane.getPreferredSize`), and an empty list asks for 256

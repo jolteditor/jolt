@@ -3,6 +3,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewEditorsPanel.kt (createEditor)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorSizeManager.java (getPreferredSize)
 // - platform/platform-impl/src/com/intellij/ui/EditorTextField.java
+// - platform/platform-impl/src/com/intellij/ui/EditorTextFieldCellRenderer.java
 
 //! An editor that shows a few lines of a file by themselves, wrapped to its width, with the numbers they
 //! have in the file; or by themselves without numbers, not wrapped.
@@ -67,7 +68,14 @@ impl Excerpt {
     /// A text field of several lines that can only be read (`EditorTextField` with `setRendererMode`).
     pub fn field(document: Arc<Document>, marks: Vec<RangeHighlighter>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
         let mut editor = Self { first_line: None, largest_number: 0 }.editor(document, marks, window, cx);
-        editor.set_soft_wraps(false, cx);
+        editor.set_up_as_field(cx);
+        editor
+    }
+
+    /// The editor of a list's row (`render_snippet`), as `EditorTextFieldCellRenderer.createEditor` makes it.
+    pub fn snippet(self, document: Arc<Document>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
+        let mut editor = self.editor(document, Vec::new(), window, cx);
+        editor.set_up_as_field(cx);
         editor
     }
 
@@ -98,5 +106,42 @@ impl Excerpt {
         editor.set_soft_wraps(true, cx);
         editor.set_highlighters(marks, cx);
         editor
+    }
+}
+
+/// How a list's row shows its lines of a file.
+pub struct SnippetLook<'a> {
+    /// The row's.
+    pub background: Hsla,
+    /// The text's, where it isn't the file's.
+    pub foreground: Option<Hsla>,
+    /// The matches of what was typed, in characters, which are selected.
+    pub matches: &'a [std::ops::Range<usize>],
+}
+
+impl Editor {
+    /// `EditorTextField.setupTextFieldEditor`.
+    fn set_up_as_field(&mut self, cx: &mut Context<Self>) {
+        self.own_decorations.indent_guides = Some(false);
+        self.set_soft_wraps(false, cx);
+    }
+
+    /// Its lines in a list's row (`EditorTextFieldCellRenderer.SimpleWithGutterRendererComponent`),
+    /// where the pointer doesn't reach them.
+    pub fn render_snippet(&mut self, look: SnippetLook, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let gutter = self.gutter(cx);
+        let mut frame = self.frame(window, cx);
+        let colors = Colors::new(cx.theme());
+        frame.thumbnail = true;
+        frame.colors.gutter_background = look.background;
+        frame.colors.line_number_on_caret_row = colors.line_number_on_caret_row;
+        frame.colors.text = look.foreground.unwrap_or(colors.text);
+        let mut selections: Vec<Span> =
+            look.matches.iter().map(|range| (self.position_of(range.start), self.position_of(range.end))).collect();
+        frame.selection = selections.pop();
+        frame.secondary = selections;
+        // `setCaretsAndSelections` leaves the caret at the last one's end.
+        frame.caret = frame.selection.map_or(Position::default(), |(_, end)| end);
+        frame.canvas(gutter, true).into_any_element()
     }
 }

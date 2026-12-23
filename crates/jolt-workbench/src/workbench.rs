@@ -133,6 +133,7 @@ pub struct Workbench {
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
     /// Recent Files or the Switcher, while it shows.
     switcher: Option<Entity<crate::switcher::Switcher>>,
+    recent_locations: Option<Entity<crate::recent_locations::RecentLocations>>,
     problems_view: Entity<crate::problems_view::ProblemsView>,
     structure_view: Entity<crate::structure_view::StructureView>,
     problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
@@ -595,6 +596,7 @@ impl Workbench {
             usage_views,
             hierarchy_views,
             switcher: None,
+            recent_locations: None,
             problems_view,
             structure_view,
             problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
@@ -902,6 +904,28 @@ impl Workbench {
         self.switcher = Some(popup);
     }
 
+    fn show_recent_locations(&mut self, only_edited: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::recent_locations::{self, RecentLocationsEvent};
+        if self.recent_locations.is_some() {
+            return;
+        }
+        let (area, servers) = (self.editors.downgrade(), self.language_servers.downgrade());
+        let popup = recent_locations::show(self.root.clone(), area, servers, only_edited, window, cx);
+        cx.subscribe_in(&popup, window, |this, _, event, window, cx| match event {
+            RecentLocationsEvent::Closed => {
+                // Kept until what was chosen, which it tells next, has arrived.
+                let popup = this.recent_locations.take();
+                cx.defer(move |_| drop(popup));
+            }
+            RecentLocationsEvent::Go(places) => {
+                let places = places.clone();
+                this.editors.update(cx, |editors, cx| editors.go_to_places(places, window, cx));
+            }
+        })
+        .detach();
+        self.recent_locations = Some(popup);
+    }
+
     fn switcher_chose(&mut self, event: &crate::switcher::SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
         use crate::switcher::SwitcherEvent;
         match event {
@@ -923,9 +947,7 @@ impl Workbench {
             SwitcherEvent::CloseFile(path, edited) => {
                 self.editors.update(cx, |editors, cx| editors.close_recent(path, *edited, window, cx));
             }
-            SwitcherEvent::Locations(_) => {
-                self.editors.update(cx, |editors, cx| editors.navigation_action("RecentLocations", window, cx));
-            }
+            SwitcherEvent::Locations(edited) => self.show_recent_locations(*edited, window, cx),
             SwitcherEvent::FindFile(text) => {
                 self.search_everywhere_for("FileSearchEverywhereContributor", Some(text.clone()), window, cx);
             }
@@ -2771,6 +2793,7 @@ impl Workbench {
             "GotoSymbol" => self.show_search_everywhere("SymbolSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
+            "RecentLocations" => self.show_recent_locations(false, window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
             "CallHierarchy" | "TypeHierarchy" => return self.browse_hierarchy(id == "TypeHierarchy", window, cx),

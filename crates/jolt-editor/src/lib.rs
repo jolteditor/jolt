@@ -36,7 +36,7 @@ pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, 
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::decorations::Decorations;
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
-pub use editor::excerpt::Excerpt;
+pub use editor::excerpt::{Excerpt, SnippetLook};
 pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};
 pub use editor::font_size::FontSizeToReset;
 pub use editor::highlighting::code_spans;

@@ -120,8 +120,14 @@ impl Editor {
         }
     }
 
+    /// Colors the text with `spans`, which are of a larger text this one was taken from.
+    pub fn set_colors(&mut self, spans: Vec<Span>, cx: &mut Context<Self>) {
+        self.semantics.names = Rc::new(spans);
+        cx.notify();
+    }
+
     /// The colors of some of the text, by syntax and by meaning.
-    pub(super) fn colored(&self, range: Range<usize>) -> Vec<Span> {
+    pub fn colored(&self, range: Range<usize>) -> Vec<Span> {
         merged(self.document.highlights(range.clone()), &self.semantics.names, range)
     }
 

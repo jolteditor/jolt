@@ -29,7 +29,7 @@ use gpui::{
 };
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
-use jolt_ui::list_selection::{self, ListSelection, Viewport};
+use jolt_ui::list_selection::{self, KeyMove, ListSelection, Viewport};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts};
 use jolt_ui::popup_window::{self, PopupCornerType};
 use jolt_ui::scrollbar::{self, Scrollbar};
@@ -443,6 +443,7 @@ impl Switcher {
             row_height: Self::row_height(cx),
             rows: list.shown.len(),
             inset: LIST_INSET,
+            ends: None,
         }
     }
 
@@ -652,49 +653,34 @@ impl Switcher {
 
     /// The lists' own keys (`ScrollingUtil.installActions`, `SwitcherListFocusAction`).
     fn move_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
-        // `ListMoveUpAction` and the others have the editor's shortcuts, Ctrl+N on macOS too.
-        let editor = [("EditorUp", "up"), ("EditorDown", "down"), ("EditorPageUp", "pageup"), ("EditorPageDown", "pagedown")];
-        let plain = editor.into_iter().find(|(id, _)| ActionKeystrokes::matches(id, stroke, cx)).map(|(_, key)| key);
-        let stroke = &plain.map_or(stroke.clone(), |key| Keystroke { modifiers: Modifiers::default(), key: key.into(), key_char: None });
         let Modifiers { shift, control, alt, platform, .. } = stroke.modifiers;
-        if alt || platform || control {
-            return false;
+        let bare = !(alt || platform || control);
+        match (stroke.key.as_str(), shift) {
+            ("left", false) if bare => self.focus_list(Side::Tools, cx),
+            ("right", false) if bare => self.focus_list(Side::Files, cx),
+            ("tab", _) if bare => self.focus_list(if self.side == Side::Files { Side::Tools } else { Side::Files }, cx),
+            _ => {
+                let Some(step) = KeyMove::of(stroke, self.recent, cx) else { return false };
+                if self.search.is_active() {
+                    let key = match step {
+                        KeyMove::Cyclic(-1) => Some("up"),
+                        KeyMove::Cyclic(_) => Some("down"),
+                        KeyMove::Action("selectFirstRow") => Some("home"),
+                        KeyMove::Action("selectLastRow") => Some("end"),
+                        KeyMove::Action("scrollUp" | "scrollDown") => {
+                            self.hide_search(cx);
+                            self.follow_search(cx);
+                            None
+                        }
+                        KeyMove::Action(_) => None,
+                    };
+                    if let Some(key) = key {
+                        return self.search_navigate(key, cx);
+                    }
+                }
+                self.change(self.side, cx, |selection, viewport| step.apply(selection, viewport));
+            }
         }
-        let searches = self.search.is_active();
-        let action = match (stroke.key.as_str(), shift) {
-            ("left", false) => {
-                self.focus_list(Side::Tools, cx);
-                return true;
-            }
-            ("right", false) => {
-                self.focus_list(Side::Files, cx);
-                return true;
-            }
-            ("tab", _) => {
-                self.focus_list(if self.side == Side::Files { Side::Tools } else { Side::Files }, cx);
-                return true;
-            }
-            (key @ ("up" | "down" | "home" | "end"), false) if searches => return self.search_navigate(key, cx),
-            (key @ ("up" | "down"), false) => {
-                let direction = if key == "up" { -1 } else { 1 };
-                self.change(self.side, cx, |selection, viewport| list_selection::move_cyclic(selection, viewport, direction));
-                return true;
-            }
-            ("home", false) => "selectFirstRow",
-            ("end", false) => "selectLastRow",
-            ("pageup", false) => "scrollUp",
-            ("pagedown", false) => "scrollDown",
-            ("up", true) if self.recent => "selectPreviousRowExtendSelection",
-            ("down", true) if self.recent => "selectNextRowExtendSelection",
-            ("pageup", true) if self.recent => "scrollUpExtendSelection",
-            ("pagedown", true) if self.recent => "scrollDownExtendSelection",
-            _ => return false,
-        };
-        if matches!(stroke.key.as_str(), "pageup" | "pagedown") {
-            self.hide_search(cx);
-            self.follow_search(cx);
-        }
-        self.change(self.side, cx, |selection, viewport| _ = list_selection::perform(action, selection, viewport));
         true
     }
 

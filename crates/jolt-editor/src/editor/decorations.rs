@@ -25,7 +25,7 @@ pub(super) struct OwnDecorations {
     whitespaces: Option<bool>,
     line_numbers: Option<bool>,
     gutter_icons: Option<bool>,
-    indent_guides: Option<bool>,
+    pub(super) indent_guides: Option<bool>,
 }
 
 impl Editor {

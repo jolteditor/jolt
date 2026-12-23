@@ -617,7 +617,7 @@ impl ListPopup {
         let matcher = holding.then(|| {
             crate::name_matcher::MatcherBuilder::new(&format!("*{}", search.pattern))
                 .with_matching_mode(crate::name_matcher::MatchingMode::IgnoreCase)
-                .with_separators(SPEED_SEARCH_HARD_SEPARATORS)
+                .with_separators(crate::speed_search::HARD_SEPARATORS)
                 .build()
         });
         let upper = search.pattern.to_uppercase();
@@ -1475,9 +1475,6 @@ struct SpeedSearch {
 
 /// `ListWithFilter.mySearchField`: the field, and its border below.
 const CHOOSER_FIELD_HEIGHT: f32 = crate::search_field::FIELD_HEIGHT + 1.;
-
-/// `SpeedSearchUtil.getDefaultHardSeparators`.
-const SPEED_SEARCH_HARD_SEPARATORS: &str = "\u{1F}";
 
 /// The speed search's pattern field (`ListPopupImpl.mySpeedSearchPatternField`, a
 /// `SearchTextField` as `AbstractPopup.customizeSearchFieldLook` shows it): the search icon, the

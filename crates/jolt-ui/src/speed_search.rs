@@ -69,13 +69,21 @@ pub struct Comparator {
     pub camel_case: bool,
     /// `hardSeparators`: a lowercase letter of the pattern doesn't match across them.
     pub separators: &'static str,
+    /// Whether every match in the text is one (`MatcherBuilder.allOccurrences`), not only the first.
+    pub all_occurrences: bool,
 }
+
+/// `SpeedSearchUtil.getDefaultHardSeparators`.
+pub const HARD_SEPARATORS: &str = "\u{1F}";
 
 impl Comparator {
     /// `TreeSpeedSearch`'s: `new SpeedSearchComparator(false, true)`.
-    pub const TREE: Self = Self { from_beginning: false, camel_case: true, separators: "" };
+    pub const TREE: Self = Self { from_beginning: false, camel_case: true, separators: "", all_occurrences: false };
     /// `new SpeedSearchComparator(false)`, `SpeedSearchBase`'s own.
-    pub const DEFAULT: Self = Self { from_beginning: false, camel_case: false, separators: "" };
+    pub const DEFAULT: Self = Self { from_beginning: false, camel_case: false, separators: "", all_occurrences: false };
+
+    /// `ListWithFilter`'s with `highlightAllOccurrences` (`SpeedSearch.createNewMatcher`).
+    pub const LIST_FILTER: Self = Self { from_beginning: false, camel_case: false, separators: HARD_SEPARATORS, all_occurrences: true };
 
     /// `obtainMatcher`: `NameUtil.buildMatcher` (case ignored, no hard separators) for the pattern.
     pub fn matcher(&self, pattern: &str) -> MinusculeMatcher {
@@ -86,7 +94,8 @@ impl Comparator {
         if !self.from_beginning && !pattern.starts_with('*') {
             pattern = format!("*{pattern}");
         }
-        crate::name_matcher::MatcherBuilder::new(&pattern).with_separators(self.separators).build()
+        let builder = crate::name_matcher::MatcherBuilder::new(&pattern).with_separators(self.separators);
+        if self.all_occurrences { builder.all_occurrences() } else { builder }.build()
     }
 }
 

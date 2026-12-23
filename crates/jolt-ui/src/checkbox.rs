@@ -60,6 +60,8 @@ pub struct CheckBox {
     more_lines: Vec<SharedString>,
     /// The part of the text in bold (`<b>` in `<html>` text).
     bold: Option<std::ops::Range<usize>>,
+    /// Text after the label in a color of its own (`<font color>` in `<html>` text).
+    note: Option<(SharedString, gpui::Hsla)>,
     on_toggle: Option<ToggleHandler>,
 }
 
@@ -89,6 +91,7 @@ impl CheckBox {
             radio: false,
             more_lines: Vec::new(),
             bold: None,
+            note: None,
             on_toggle: None,
         }
     }
@@ -107,6 +110,12 @@ impl CheckBox {
     /// Shows `range` of the text in bold (`<html>` text with `<b>`).
     pub fn bold(mut self, range: std::ops::Range<usize>) -> Self {
         self.bold = Some(range);
+        self
+    }
+
+    /// Adds `text` in `color` after the label (`<html>` text with `<font color>`).
+    pub fn note(mut self, text: impl Into<SharedString>, color: gpui::Hsla) -> Self {
+        self.note = Some((text.into(), color));
         self
     }
 
@@ -198,8 +207,13 @@ impl CheckBox {
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
         let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled && self.focusable, window, cx);
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
-        let pieces = Self::pieces(&self.label, self.bold.clone(), window, cx);
-        let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |(_, _, x, width)| x + width);
+        let mut pieces: Vec<_> = Self::pieces(&self.label, self.bold.clone(), window, cx).into_iter().map(|piece| (piece, None)).collect();
+        if let Some((text, color)) = &self.note {
+            let start = pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
+            let note = Self::pieces(text, None, window, cx).into_iter();
+            pieces.extend(note.map(|(text, weight, x, width)| ((text, weight, start + x, width), Some(*color))));
+        }
+        let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
         let theme = cx.theme();
         let icon = icon_path(self.radio, self.checked, self.enabled, focused);
         let color =
@@ -234,7 +248,7 @@ impl CheckBox {
             .h(px(Self::height(lines, cx)))
             .child(div().absolute().left_0().top(px(icon_top)).child(crate::icon(icon).size(px(ICON_SIZE))))
             .children(more)
-            .children(pieces.into_iter().map(|(text, weight, x, _)| {
+            .children(pieces.into_iter().map(|((text, weight, x, _), own_color)| {
                 div()
                     .absolute()
                     .left(px(ICON_SIZE + TEXT_GAP + x))
@@ -243,7 +257,7 @@ impl CheckBox {
                     .line_height(metrics.line_height())
                     .font(gpui::Font { weight, ..crate::fonts::ui_font(&theme.ui_font_family) })
                     .text_size(theme.ui_font_size)
-                    .text_color(color)
+                    .text_color(own_color.unwrap_or(color))
                     .whitespace_nowrap()
                     .child(text)
             }));
