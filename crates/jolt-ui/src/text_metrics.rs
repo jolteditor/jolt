@@ -141,6 +141,14 @@ impl TextSource for gpui::App {
     }
 }
 
+/// The place between characters closest to `x`. `closest_index_for_x` takes the whole last character for the line's end.
+pub fn closest_index(line: &gpui::LineLayout, x: Pixels) -> usize {
+    match line.runs.iter().rev().find_map(|run| run.glyphs.last()) {
+        Some(last) if x >= last.position.x && x < (last.position.x + line.width) / 2. => last.index,
+        _ => line.closest_index_for_x(x),
+    }
+}
+
 /// `FontMetrics.stringWidth` with the metrics IntelliJ's UI uses. With integer metrics
 /// (`FRACTIONALMETRICS_OFF`, a default screen at 1x on macOS) each glyph's advance is rounded to
 /// whole pixels, then summed: Inter's "9888 results" at 13 is 8+8+8+8+4+5+8+7+8+3+5+7 = 79, where

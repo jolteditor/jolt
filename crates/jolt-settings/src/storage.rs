@@ -262,13 +262,14 @@ fn editor_general_json(mut settings: GeneralSettings) -> serde_json::Map<String,
     saved
 }
 
-fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 10] {
+fn general_flags(settings: &mut GeneralSettings) -> [(&'static str, &mut bool); 11] {
     [
         ("softWraps", &mut settings.soft_wraps),
         ("wrapAtIndent", &mut settings.wrap_at_indent),
         ("allWrapSigns", &mut settings.all_wrap_signs),
         ("wheelZooms", &mut settings.wheel_zooms),
         ("wheelZoomsAll", &mut settings.wheel_zooms_all),
+        ("dragText", &mut settings.drag_text),
         ("pageAtBottom", &mut settings.page_at_bottom),
         ("refrainFromScrolling", &mut settings.scrolling.refrain),
         ("keepSpacesOnCaretLine", &mut settings.on_save.keep_spaces_on_caret_line),

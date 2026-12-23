@@ -252,17 +252,8 @@ impl Editor {
                 self.preferred_column = None;
                 self.set_caret(oldest, false, cx);
             }
-            "$Copy" | "CopyAsPlainText" | "$Cut" => {
-                jolt_ui::clipboard::write(self.multi_text(), cx);
-                if id == "$Cut" {
-                    self.many_edit(id, "", cx)
-                }
-            }
-            "$Paste" | "EditorPasteSimple" => {
-                if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.many_edit(id, &s, cx)
-                }
-            }
+            "$Copy" | "CopyAsPlainText" | "$Cut" => self.copy(id == "$Cut", cx),
+            "$Paste" | "EditorPasteSimple" => self.paste(id == "EditorPasteSimple", cx),
             "$Delete"
             | "EditorDelete"
             | "EditorBackSpace"

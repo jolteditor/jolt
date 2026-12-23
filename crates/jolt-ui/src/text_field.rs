@@ -365,7 +365,7 @@ impl TextField {
         let line = layout.lines.iter().rposition(|(start, _)| *start <= byte).unwrap_or(0);
         let x = self.magic_x.unwrap_or_else(|| layout.lines[line].1.x_for_index(byte - layout.lines[line].0));
         let next = if down { line + 1 } else { line.wrapping_sub(1) };
-        let target = layout.lines.get(next).map(|(start, shaped)| start + shaped.closest_index_for_x(x));
+        let target = layout.lines.get(next).map(|(start, shaped)| start + crate::text_metrics::closest_index(shaped, x));
         let target = target.map_or(self.caret, |byte| self.text[..byte.min(self.text.len())].chars().count());
         self.move_to(target, extend, cx);
         self.magic_x = Some(x);
@@ -795,7 +795,7 @@ impl TextField {
         let Some(layout) = &self.layout else { return self.caret };
         let row = ((position.y - layout.bounds.origin.y - self.insets.0 + self.scroll_y) / layout.line_height).floor().max(0.) as usize;
         let (start, shaped) = &layout.lines[row.min(layout.lines.len() - 1)];
-        let byte = start + shaped.closest_index_for_x(position.x - layout.bounds.origin.x + self.scroll_x);
+        let byte = start + crate::text_metrics::closest_index(shaped, position.x - layout.bounds.origin.x + self.scroll_x);
         self.text[..byte.min(self.text.len())].chars().count()
     }
 

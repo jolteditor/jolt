@@ -525,21 +525,40 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Page Up and Down scroll a page, then move the caret; the end of the text is centered; Select All
     leaves the view.
   - Dragging a selection past an edge scrolls, faster farther away; clicks never scroll.
+  - Copy or Cut with nothing selected takes the caret's line; Paste then puts it above the caret's line.
+  - Paste indents the lines to where they go: in code by the indentation the first line should have, in plain text
+    below the caret. On a comment line they go on as comments. In a string they are escaped, and split over
+    several where the language joins them; copying from a string unescapes.
+  - Each caret pastes what the same caret copied, else a line each.
+  - Dragging the selected text moves it, or copies it with ⌘ (Ctrl elsewhere): within an editor, to another one of the
+    window, and between the halves of a split. An outline follows the pointer and the caret shows the place; Escape cancels.
+    Can be turned off.
   - Cut to Line End (⌃K) and the other kill ring actions; cuts in a row join in the clipboard.
   - Delete to Line Start and End, Transpose, Start New Line Before, Hungry Backspace, paragraph moves, Select
     Line, Swap Selection Boundaries, Convert Indents, Fill Paragraph, Unique Lines, Duplicate Entire Lines.
   - Scroll to Center, Top, Bottom, and by a line or column; moving the caret with the view; the page's first and last line.
 - **Checked:** against the reference: the caret's place and the view after each of these keys, in a file with
   long lines. Dragging only in Jolt.
+- **Checked:** pasting against the reference: 90 pastes in plain text (15 differ, as below) and 200 in Java (31 differ:
+  the formatter's double indentation of arguments, statements where only members can be, and the caret after
+  replacing a selection by whole lines). Undo gives the text back in all of them.
+- **Checked:** dropping against the reference, 112 drops and their undo: the same but for the caret after a drop on the
+  dragged text itself. The press, outline, Escape and splits only in Jolt, as its drags can't be driven.
 - **Checked:** the text actions against the reference: 38 places in Java each, Fill Paragraph in plain text.
 - **Checked:** the scrolling actions against the reference: 25 in a row, with the same scroll and caret after each.
-- **Not checked:** these with several carets.
+- **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference.
 - **Differs:**
+  - Pasted code keeps its own shape below the first line; IntelliJ's formatter indents each line anew.
+  - Lines copied with several carets and nothing selected go above the caret's line as they are; IntelliJ indents all
+    but the first by the caret's column.
+  - After Copy with nothing selected the caret is at the line's start; in IntelliJ it stays.
   - Start New Line Before leaves a blank line as it is; IntelliJ fills it with the indentation.
   - Unique Lines keeps the right lines selected, and the caret in its line.
   - Cut to Line End at the text's end leaves the clipboard alone.
 - **Missing:**
   - Fill Paragraph in Markdown, Python and other code.
+  - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
+  - Rich text on the clipboard; Java's text blocks and JSON, YAML, Markdown and Python's own paste rules.
   - Overwrite mode (Insert), Sticky Selection, Toggle Center View, focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
@@ -564,6 +583,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Tab, Indent and Unindent use the file's own style: its width, and tabs or spaces; at every caret and selection.
   - Saving strips trailing spaces from the lines changed since the last save. Those before the caret stay until it
     has left the line. Undo takes the typing and the stripping back in one step.
+  - Font size of one editor or all: Increase, Decrease and Reset (⌃⇧. and ⌃⇧, for all), and ⌘+wheel (Ctrl elsewhere) once
+    Settings > Editor > General allows it, which keeps the line under the pointer in place. The gutter grows with it; a
+    balloon tells the size, with a link to reset it and a button to the setting.
   - Options on Settings > Editor > General: every line, or none; removing blank lines at the end; ending with a line
     break. Also there: scroll offsets and jumps, minimizing scrolling, and a page of space below the text.
   - Markdown keeps its trailing spaces, as they can be line breaks.
@@ -598,7 +620,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Deleting to a word's end or start at `""` takes the two quotes, not the comma beside them.
   - Array contents in Java go in by one level, not two.
 - **Missing:**
-  - Reformat block on `}`, reformat on paste, documentation comment stubs, adding carets with a double Option
+  - Reformat block on `}`, the choices for reformatting on paste, documentation comment stubs, adding carets with a double Option
     (marked on the page).
   - A typed `{` or `(` on its own line isn't indented; a quote typed over a selected quote doesn't replace both.
   - End on a blank line at several carets.
@@ -855,7 +877,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
-  - Editor > General: dragging text, placing the caret past a line's end or in tabs, where word
+  - Editor > General: placing the caret past a line's end or in tabs, where word
     moves stop, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
     A number field with something else in it doesn't show an error, here and in Code Editing.
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
@@ -864,6 +886,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
+- **Checked:** the font size's gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
+    balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
+    sideways, gutter icons and change markers when zoomed.
 - **Not checked:** the Code Editing page in dark; the tooltip delay against the reference.
 
 ### Navigation and search
@@ -1320,9 +1345,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape ends it.
   - At every caret where the same text is typed.
   - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
-  - Font size of one editor or all: Increase, Decrease and Reset (⌃⇧. and ⌃⇧, for all), and ⌘+wheel (Ctrl elsewhere) once
-    Settings > Editor > General allows it, which keeps the line under the pointer in place. The gutter grows with it; a
-    balloon tells the size, with a link to reset it and a button to the setting.
   - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
     open files. The word it came from is highlighted until the next key.
   - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
@@ -1346,9 +1368,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
   19 lists. Cyclic Expand Word: 240 runs with one other file open, its highlight and stripe mark.
-  - Font size: gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
-    balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
-    sideways, gutter icons and change markers when zoomed.
 - **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
   14 pixels further right, under the scroll bar. A word that starts with digits (`12ab`) replaces all
   that is typed of it; IntelliJ leaves the digits and inserts them again. The list moves along when the editor scrolls.

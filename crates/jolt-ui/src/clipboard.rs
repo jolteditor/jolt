@@ -40,8 +40,78 @@ impl History {
 }
 
 pub fn write(text: String, cx: &mut App) {
-    cx.default_global::<History>().remember(&text);
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    put(ClipboardItem::new_string(text), cx);
+}
+
+/// What an editor says about the text it copies.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Copied {
+    /// Whole lines, copied with nothing selected (`CopyPasteOptions.isCopiedFromEmptySelection`).
+    pub lines: bool,
+    /// The characters each caret copied (`CaretStateTransferableData`).
+    pub carets: Vec<(usize, usize)>,
+    /// How the string it was copied from has it, if the text was unescaped (`RawText`).
+    pub raw: Option<String>,
+}
+
+impl Copied {
+    /// As the clipboard's metadata: `copied lines 0-3 4-6`, then the raw text on lines of its own.
+    fn to_metadata(&self) -> String {
+        let carets = self.carets.iter().map(|(start, end)| format!(" {start}-{end}"));
+        let raw = self.raw.as_ref().map(|raw| format!("\n{raw}")).unwrap_or_default();
+        format!("copied {}{}{raw}", if self.lines { "lines" } else { "text" }, carets.collect::<String>())
+    }
+
+    fn from_metadata(text: &str) -> Option<Self> {
+        let (text, raw) = text.split_once('\n').map_or((text, None), |(text, raw)| (text, Some(raw.to_owned())));
+        let mut parts = text.strip_prefix("copied ")?.split(' ');
+        let lines = parts.next()? == "lines";
+        let carets = parts.map(|part| part.split_once('-').and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?))));
+        Some(Self { lines, carets: carets.collect::<Option<_>>()?, raw })
+    }
+}
+
+#[test]
+fn what_was_copied_survives_the_clipboard() {
+    let copied = Copied { lines: true, carets: vec![(0, 3), (4, 6)], raw: Some("a\nb".into()) };
+    assert_eq!(Copied::from_metadata(&copied.to_metadata()), Some(copied));
+    assert_eq!(Copied::from_metadata("{}"), None);
+}
+
+pub fn write_copied(text: String, copied: Copied, cx: &mut App) {
+    put(ClipboardItem::new_string_with_metadata(text, copied.to_metadata()), cx);
+}
+
+/// The clipboard of a test, which leaves the system's alone.
+struct Private(Option<ClipboardItem>);
+impl Global for Private {}
+
+/// Keeps what is copied from now on inside the application, for tests of it.
+pub fn keep_private(text: Option<String>, cx: &mut App) {
+    cx.set_global(Private(text.map(ClipboardItem::new_string)));
+}
+
+fn put(item: ClipboardItem, cx: &mut App) {
+    cx.default_global::<History>().remember(&item.text().unwrap_or_default());
+    match cx.has_global::<Private>() {
+        true => cx.global_mut::<Private>().0 = Some(item),
+        false => cx.write_to_clipboard(item),
+    }
+}
+
+fn item(cx: &App) -> Option<ClipboardItem> {
+    cx.try_global::<Private>().map_or_else(|| cx.read_from_clipboard(), |private| private.0.clone())
+}
+
+pub fn read(cx: &App) -> Option<String> {
+    item(cx)?.text()
+}
+
+/// What was said of the text by [`write_copied`], if an editor copied it.
+pub fn copied(cx: &App) -> Option<Copied> {
+    let item = item(cx)?;
+    let [gpui::ClipboardEntry::String(text)] = item.entries() else { return None };
+    Copied::from_metadata(text.metadata.as_deref()?)
 }
 
 /// `addNewContentToStack` with what joined the newest entry, which it replaces.
@@ -56,7 +126,7 @@ pub fn write_joined(newest: Option<&str>, text: String, cx: &mut App) {
 }
 
 pub fn entries(cx: &mut App) -> Vec<SharedString> {
-    if let Some(value) = cx.read_from_clipboard().and_then(|i| i.text()) {
+    if let Some(value) = read(cx) {
         cx.default_global::<History>().remember(&value);
     }
     cx.default_global::<History>().0.clone()

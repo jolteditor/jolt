@@ -180,7 +180,7 @@ impl Editor {
         if range.is_empty() {
             return;
         }
-        let last = self.kill.take().filter(|kill| cx.read_from_clipboard().and_then(|item| item.text()).as_ref() == Some(&kill.text));
+        let last = self.kill.take().filter(|kill| jolt_ui::clipboard::read(cx).as_ref() == Some(&kill.text));
         let text = self.document.text(range.start, range.end).replace("\r\n", "\n");
         // `KillRingSaveAction` doesn't call what it removes cut.
         let next = Kill { range: range.clone(), cut: remove && self.selection().is_none(), text };

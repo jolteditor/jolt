@@ -98,7 +98,7 @@ fn rectangle(doc: &Document, start: Place, end: Place) -> Vec<Span> {
 
 impl Editor {
     /// The place under the mouse, which may be past the line's end (`xyToLogicalPosition`).
-    fn place_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Place {
+    pub(super) fn place_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Place {
         let metrics = self.metrics(cx);
         let (bounds, _) = self.painted.get();
         let projection = self.projection(cx);

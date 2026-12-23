@@ -417,6 +417,16 @@ impl State {
                 // a server found.
                 "usages" => return jolt_workbench::debug_usages(window, args.first().ok_or("expected FILE")?, cx),
                 // typing {"text": "a|b", "keys": "(\\n"}: types keys at the bar in a text and gives the text.
+                // clipboard [JSON STRING]: from now on copies go to a clipboard of this instance only, which holds the
+                // text; cliplines: as copied with nothing selected.
+                "clipboard" | "cliplines" => {
+                    let text = line.split_once(' ').and_then(|(_, text)| serde_json::from_str::<String>(text).ok());
+                    jolt_ui::clipboard::keep_private(text.clone(), cx);
+                    if command == "cliplines" {
+                        let copied = jolt_ui::clipboard::Copied { lines: true, ..Default::default() };
+                        jolt_ui::clipboard::write_copied(text.unwrap_or_default(), copied, cx);
+                    }
+                }
                 "typing" => {
                     let request: serde_json::Value = line
                         .split_once(' ')

@@ -17,6 +17,7 @@ mod line_joining;
 pub mod line_status;
 pub mod markup;
 pub mod metrics;
+mod pasting;
 mod range_marker;
 pub mod replacement;
 pub mod search;

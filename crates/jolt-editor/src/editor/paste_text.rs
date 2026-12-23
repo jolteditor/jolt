@@ -1,0 +1,199 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/CopyAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/CutAction.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/PasteHandler.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorCopyPasteHelperImpl.java
+
+//! Copying and pasting at every caret.
+
+use std::ops::Range;
+
+use jolt_ui::clipboard;
+
+use super::carets::Change;
+use super::*;
+use crate::smart_keys::{Code, Edit as SmartEdit};
+use crate::{SmartKeysSettings, pasting};
+
+/// `ClipboardTextPerCaretSplitter`: the text each of `count` carets pastes, by what each caret copied or else the lines.
+fn text_per_caret(text: &str, copied: Option<&[(usize, usize)]>, count: usize) -> Vec<String> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let parts: Vec<String> = match copied {
+        Some([_]) => vec![text; count],
+        Some(copied) => copied.iter().map(|(start, end)| text.chars().skip(*start).take(end - start).collect()).collect(),
+        None => {
+            let lines: Vec<_> = text.split('\n').map(str::to_owned).collect();
+            if lines.len() == 1 || lines.len() == 2 && lines[1].is_empty() { vec![lines[0].clone(); count] } else { lines }
+        }
+    };
+    parts.into_iter().chain(std::iter::repeat(String::new())).take(count).collect()
+}
+
+impl Editor {
+    /// `prepareSelectionToCopy`: with nothing selected, the lines of the carets are. Whether nothing was.
+    fn select_lines_to_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret) {
+            return false;
+        }
+        let column = self.preferred_column;
+        // The caret stays in its line.
+        let lines = |this: &Self, caret: Position| {
+            let (start, end) = this.line_range(caret.line);
+            (end, start)
+        };
+        for index in 0..self.secondary.len() {
+            self.secondary[index] = lines(self, self.secondary[index].1);
+        }
+        let (anchor, caret) = lines(self, self.caret);
+        self.without_scrolling(|this| this.set_caret(caret, false, cx));
+        self.anchor = (anchor != caret).then_some(anchor);
+        self.merge_carets();
+        self.preferred_column = column;
+        cx.notify();
+        true
+    }
+
+    pub(super) fn copy(&mut self, cuts: bool, cx: &mut Context<Self>) {
+        let lines = self.select_lines_to_copy(cx);
+        // `getSelectedTextForClipboard`.
+        let (mut text, mut carets, mut length, mut raw) = (String::new(), Vec::new(), 0, None);
+        self.document.parse(Some(highlighting::PARSE_BUDGET));
+        let single = self.secondary.is_empty();
+        for (start, end) in self.ranges() {
+            if !carets.is_empty() {
+                text.push('\n');
+                length += 1;
+            }
+            let mut part = self.document.text(self.char_index(start), self.char_index(end));
+            if lines && !part.ends_with('\n') {
+                part.push('\n');
+            }
+            // `StringLiteralCopyPasteProcessor`: what is in a string comes out as what it stands for.
+            if single && !lines && part.contains('\\') {
+                let range = self.char_index(start)..self.char_index(end);
+                let code = Code::new(&self.document, range.clone(), SmartKeysSettings::get(cx));
+                if let Some(unescaped) = code.string_text(&range).and_then(|_| pasting::unescape(&part)) {
+                    raw = Some(std::mem::replace(&mut part, unescaped));
+                }
+            }
+            let from = length;
+            length += part.chars().count();
+            carets.push((from, length));
+            text += &part;
+        }
+        // `getSelectionTransferable` gives nothing for no text.
+        if text.is_empty() {
+            return;
+        }
+        clipboard::write_copied(text, clipboard::Copied { lines, carets, raw }, cx);
+        if !cuts {
+            return;
+        }
+        if self.secondary.is_empty() {
+            let (start, end) = self.selected_chars();
+            self.edit(start, end, "", false, cx);
+        } else {
+            self.many_edit("$Cut", "", cx);
+        }
+    }
+
+    /// What pasting `text` over a range does.
+    pub(super) fn pasted(&self, range: Range<usize>, text: &str, raw: Option<&str>, cx: &App) -> SmartEdit {
+        self.document.parse(Some(highlighting::PARSE_BUDGET));
+        pasting::paste(&self.document, range, text, raw, SmartKeysSettings::get(cx))
+    }
+
+    pub(super) fn paste(&mut self, simple: bool, cx: &mut Context<Self>) {
+        let Some(text) = clipboard::read(cx) else { return };
+        let selects = self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret);
+        // `ENTIRE_LINE_ABOVE_CARET`.
+        let copied = clipboard::copied(cx);
+        let lines = copied.as_ref().is_some_and(|copied| copied.lines) && !selects && !self.one_line;
+        if !self.secondary.is_empty() {
+            let carets = copied.map(|copied| copied.carets).filter(|carets| !carets.is_empty());
+            let parts = text_per_caret(&text, carets.as_deref(), self.secondary.len() + 1);
+            return if lines { self.paste_lines_at_carets(parts, cx) } else { self.paste_at_carets(parts, cx) };
+        }
+        let (start, end) = self.selected_chars();
+        let edit = if simple && !lines || self.one_line {
+            SmartEdit::new(start..end, text.clone(), text.chars().count())
+        } else if lines {
+            self.document.parse(Some(highlighting::PARSE_BUDGET));
+            pasting::paste_line(&self.document, start, &text, SmartKeysSettings::get(cx))
+        } else {
+            self.pasted(start..end, &text, copied.as_ref().and_then(|copied| copied.raw.as_deref()), cx)
+        };
+        let change = Change { range: edit.range, text: edit.text, caret: Some(edit.caret), anchor: None };
+        // `SmartEdit::caret` may be past the text, in what follows it.
+        let caret = change.range.start + edit.caret;
+        if !self.replace_at_carets(vec![Change { caret: Some(change.text.chars().count()), ..change }], false, cx) {
+            self.anchor = None;
+        }
+        self.without_scrolling(|this| this.set_caret(this.position_of(caret), false, cx));
+        if let Some(edit) = self.undo.last_mut() {
+            edit.after = Some((self.caret, None));
+        }
+        self.scroll_to_caret(cx);
+    }
+
+    fn paste_at_carets(&mut self, parts: Vec<String>, cx: &mut Context<Self>) {
+        let ranges = self.ranges().into_iter().zip(parts);
+        let changes = ranges.map(|((start, end), text)| {
+            let caret = Some(text.chars().count());
+            Change { range: self.char_index(start)..self.char_index(end), text, caret, anchor: None }
+        });
+        self.replace_at_carets(changes.collect(), false, cx);
+    }
+
+    /// Each caret's text above the line it is on.
+    fn paste_lines_at_carets(&mut self, parts: Vec<String>, cx: &mut Context<Self>) {
+        let carets = self.ranges();
+        let mut changes: Vec<Change> = Vec::new();
+        let mut line = None;
+        for (index, (at, _)) in carets.iter().enumerate() {
+            let part = parts[index].strip_suffix('\n').unwrap_or(&parts[index]);
+            let start = self.document.char_index(at.line, 0);
+            if line == Some(at.line) {
+                let above = changes.len() - 1;
+                changes[above].text += &format!("{part}\n");
+            } else {
+                changes.push(Change { range: start..start, text: format!("{part}\n"), caret: None, anchor: None });
+            }
+            line = Some(at.line);
+        }
+        // The carets stay where they are in their lines.
+        let placed = carets
+            .iter()
+            .map(|(at, _)| {
+                let start = self.document.char_index(at.line, 0);
+                let above = changes.iter().filter(|change| change.range.start <= start);
+                let line = at.line + above.map(|change| change.text.matches('\n').count()).sum::<usize>();
+                (Position { line, ..*at }, Position { line, ..*at })
+            })
+            .collect();
+        let (first, last) = (changes[0].range.start, changes[changes.len() - 1].range.start);
+        let mut value = String::new();
+        let mut from = first;
+        for change in changes {
+            value += &self.document.text(from, change.range.start);
+            value += &change.text;
+            from = change.range.start;
+        }
+        self.replace_and_place(first..last, value, placed, false, cx);
+        self.scroll_to_caret(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_per_caret;
+
+    #[test]
+    fn carets_share_the_text() {
+        assert_eq!(text_per_caret("a\nb", None, 3), ["a", "b", ""]);
+        assert_eq!(text_per_caret("a\n", None, 2), ["a", "a"]);
+        assert_eq!(text_per_caret("a\nb\nc", Some(&[(0, 3), (4, 5)]), 2), ["a\nb", "c"]);
+        assert_eq!(text_per_caret("a\nb", Some(&[(0, 3)]), 2), ["a\nb", "a\nb"]);
+    }
+}

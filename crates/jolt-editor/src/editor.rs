@@ -35,6 +35,7 @@ mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
+mod drag_text;
 mod each_caret;
 pub(crate) mod excerpt;
 mod expand_word;
@@ -50,6 +51,7 @@ pub(crate) mod navigation;
 pub(crate) mod occurrences;
 mod on_save;
 pub(crate) mod parameter_info;
+mod paste_text;
 mod projection;
 mod scrolling;
 mod smart_typing;
@@ -316,6 +318,8 @@ pub enum EditorEvent {
     /// A mouse button went down in the editor (`EditorMouseListener.mousePressed`), before
     /// anything it does.
     MousePressed,
+    /// Text dragged over the editor gave it the focus.
+    DragFocused,
     /// The find bar's search, for the Find tool window (`FindUtil.findAllAndShow`).
     FindAll(String, crate::search::SearchOptions),
     /// A page of the Settings dialog, by its id.
@@ -479,6 +483,10 @@ pub struct Editor {
     font_size: Option<Pixels>,
     /// How far the wheel has turned without changing the font's size yet.
     wheel_turn: f32,
+    /// A press on the selected text.
+    kept: Option<drag_text::Kept>,
+    /// Where dragged text would go, for the caret to show there.
+    drop_caret: Option<Position>,
     /// The screen's scale when it was last painted.
     device_scale: Cell<f32>,
     /// The field font keeps the scheme's line spacing (an `EditorTextField` inheriting its font).
@@ -1209,6 +1217,8 @@ impl Editor {
             field_font: None,
             font_size: None,
             wheel_turn: 0.,
+            kept: None,
+            drop_caret: None,
             device_scale: Cell::new(window.scale_factor()),
             field_font_spaced: false,
             one_line: false,
@@ -2439,6 +2449,9 @@ impl Editor {
         }
         self.secondary.clear();
         self.preferred_column = None;
+        if self.keep_selection(event, position, window, cx) {
+            return;
+        }
         // Words and lines are selected with the left button only.
         match if event.button == MouseButton::Left { event.click_count } else { 1 } {
             // A double click selects the word (`SelectWordUtil`), a triple click the line with its
@@ -3024,7 +3037,7 @@ impl Editor {
                     return;
                 }
                 "$Paste" | "EditorPasteSimple" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    if let Some(text) = jolt_ui::clipboard::read(cx) {
                         self.replace_lines(block.replace(&self.document, &text, false, false), cx);
                     }
                     return;
@@ -3198,31 +3211,9 @@ impl Editor {
                 self.without_scrolling(|this| this.move_caret(end, cx));
                 return;
             }
-            "$Copy" | "CopyAsPlainText" => {
-                // Without a selection IntelliJ copies the caret's line with its break.
-                let (start, end) = selection.unwrap_or_else(|| self.line_range(line));
-                let text =
-                    self.document.text(self.document.char_index(start.line, start.column), self.document.char_index(end.line, end.column));
-                jolt_ui::clipboard::write(text, cx);
-                return;
-            }
-            "$Cut" => {
-                let (start, end) = match selection {
-                    Some((start, end)) => (start, end),
-                    None => self.line_range(line),
-                };
-                let (start, end) = (self.char_index(start), self.char_index(end));
-                jolt_ui::clipboard::write(self.document.text(start, end), cx);
-                self.edit(start, end, "", false, cx);
-                return;
-            }
-            "$Paste" | "EditorPasteSimple" => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let (start, end) = self.selected_chars();
-                    self.edit(start, end, &text, false, cx);
-                }
-                return;
-            }
+            "$Copy" | "CopyAsPlainText" => return self.copy(false, cx),
+            "$Cut" => return self.copy(true, cx),
+            "$Paste" | "EditorPasteSimple" => return self.paste(id == "EditorPasteSimple", cx),
             "$Undo" => {
                 self.undo(cx);
                 return;
@@ -3396,7 +3387,10 @@ impl Editor {
             embedded: self.embedded.clone(),
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
-            caret: self.shown_caret(projection.as_deref()),
+            caret: match self.drop_caret {
+                Some(at) => projection.as_ref().map_or(at, |view| view.visual(at)),
+                None => self.shown_caret(projection.as_deref()),
+            },
             caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
@@ -3634,7 +3628,7 @@ impl Render for Editor {
             radius: frame.colors.status_button_radius,
         };
         let embedded = self.embedded.clone();
-        let dragging = self.drag.is_some();
+        let dragging = self.drag.is_some() || self.kept.is_some();
         let mirrored = self.mirrored;
         // A diff editor's inspection widget shows no toolbar (its analyzer status has none).
         let small_status = self.kind == EditorKind::Diff;
@@ -3881,13 +3875,20 @@ impl Frame {
             let editor = self.entity.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == gpui::DispatchPhase::Capture {
-                    editor.update(cx, |editor, cx| editor.on_mouse_drag(event, window, cx));
+                    editor.update(cx, |editor, cx| {
+                        if !editor.drag_kept(event, window, cx) {
+                            editor.on_mouse_drag(event, window, cx);
+                        }
+                    });
                 }
             });
             let editor = self.entity.clone();
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
                 if phase == gpui::DispatchPhase::Capture {
                     editor.update(cx, |editor, cx| {
+                        if event.button == MouseButton::Left && editor.release_kept(cx) {
+                            return;
+                        }
                         if editor.press.as_ref().is_none_or(|press| press.button() == event.button) {
                             editor.end_drag();
                             cx.notify();
@@ -3903,6 +3904,23 @@ impl Frame {
         }
         for hit in selected_text.iter().filter(|_| !self.has_link) {
             window.set_cursor_style(gpui::CursorStyle::Arrow, hit);
+        }
+        if !self.thumbnail && self.embedded.is_none() {
+            if let Some(style) = drag_text::cursor(window, cx) {
+                window.set_window_cursor_style(style);
+            }
+            let (editor, hit) = (self.entity.clone(), text.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && hit.is_hovered(window) {
+                    editor.update(cx, |editor, cx| editor.text_dragged_over(event, window, cx));
+                }
+            });
+            let (editor, hit) = (self.entity.clone(), text.clone());
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && hit.is_hovered(window) {
+                    editor.update(cx, |editor, cx| editor.drop_text(event, window, cx));
+                }
+            });
         }
         let text_area = text.bounds;
         let line_height = self.line_height;
@@ -4858,7 +4876,7 @@ impl DisplayLine {
 
     /// The column nearest to `x`, from the line start.
     fn column_for_x(&self, x: Pixels, shaped: &ShapedLine) -> usize {
-        let index = shaped.closest_index_for_x(x - self.x);
+        let index = jolt_ui::text_metrics::closest_index(shaped, x - self.x);
         let next = self.starts.partition_point(|&start| start < index);
         let column = match next {
             0 => 0,

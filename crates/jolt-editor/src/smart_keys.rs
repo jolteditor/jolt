@@ -45,7 +45,7 @@ pub(crate) struct Edit {
 }
 
 impl Edit {
-    fn new(range: Range<usize>, text: String, caret: usize) -> Self {
+    pub(crate) fn new(range: Range<usize>, text: String, caret: usize) -> Self {
         Self { range, text, caret, anchor: None, closes: false }
     }
 }
@@ -53,6 +53,8 @@ impl Edit {
 /// A text around a caret as the rules see it.
 pub(crate) struct Code<'a> {
     document: &'a Document,
+    /// The text whose indentation tells the style.
+    style_of: &'a Document,
     typing: Option<Typing>,
     settings: SmartKeysSettings,
     literals: Vec<(Range<usize>, Literal)>,
@@ -200,7 +202,12 @@ impl<'a> Code<'a> {
                 }
             }
         }
-        Self { document, typing, settings, literals, brackets }
+        Self { document, style_of: document, typing, settings, literals, brackets }
+    }
+
+    /// Indents in the style of another text: the one before a change.
+    pub fn styled_as(self, style_of: &'a Document) -> Self {
+        Self { style_of, ..self }
     }
 
     fn at(&self, offset: usize) -> Option<char> {
@@ -248,6 +255,67 @@ impl<'a> Code<'a> {
                 && (offset < literal.end || offset == literal.end && *kind == Literal::Comment && self.is_line_comment(literal))
         };
         self.literals.iter().find(inside)
+    }
+
+    pub fn is_in_literal(&self, offset: usize) -> bool {
+        self.literal_around(offset).is_some()
+    }
+
+    /// The quote of a string on one line that can be broken in two, and what comes between the end of the one half and
+    /// the start of the other's text.
+    fn string_breaker(&self, literal: &Range<usize>) -> Option<(char, String)> {
+        let start = self.line_start(literal.start);
+        let quote = self.at(literal.start).filter(|quote| matches!(quote, '"' | '\''))?;
+        let joined = self.typing?.string_break?;
+        if literal.len() < 2 || self.line_start(literal.end) != start || self.at(literal.end - 1) != Some(quote) {
+            return None;
+        }
+        let goes_on = self.skip_blanks(start) == literal.start;
+        let indent = if goes_on { self.line_indent(start) } else { self.continued(&self.statement_indent(literal.start)) };
+        Some((quote, format!("{joined}\n{indent}{quote}")))
+    }
+
+    /// [`Self::string_breaker`] of the string whose text a range is in.
+    pub fn string_text(&self, range: &Range<usize>) -> Option<(char, String)> {
+        let inside = |(literal, _): &&(Range<usize>, Literal)| literal.start < range.start && range.end < literal.end;
+        let (literal, kind) = self.literals.iter().find(inside)?;
+        (*kind == Literal::String).then(|| self.string_breaker(literal))?
+    }
+
+    /// Whether `offset` is in a string or a block comment, whose lines are as they are.
+    pub fn is_in_fixed_text(&self, offset: usize) -> bool {
+        self.literal_around(offset).is_some_and(|(literal, kind)| *kind == Literal::String || !self.is_line_comment(literal))
+    }
+
+    /// `LineCommentCopyPastePreProcessor`: text pasted on a line that is a comment goes on as one.
+    pub fn pasted_in_comment(&self, offset: usize, text: &str) -> Option<String> {
+        if self.line_end_offset(offset) == offset && text.starts_with('\n') {
+            return None;
+        }
+        let typing = self.typing?;
+        let start = self.skip_blanks(self.line_start(offset));
+        let comment = self.document.text(start, self.line_end_offset(offset));
+        let prefix = typing.line_comments.iter().find(|prefix| comment.starts_with(**prefix))?;
+        if offset < start + prefix.chars().count() || self.literals.iter().any(|(literal, _)| literal.start < start && start < literal.end)
+        {
+            return None;
+        }
+        let space = if typing.comment_indented { " " } else { "" };
+        Some(text.trim_end_matches('\n').replace('\n', &format!("\n{}{prefix}{space}", self.line_indent(start))))
+    }
+
+    /// The indentation of pasted text that starts a line at `offset`, which has `own` before it.
+    pub fn indent_of_pasted(&self, offset: usize, own: &str) -> String {
+        // Where the indentation tells the blocks, the caret tells the block.
+        if self.typing.is_some_and(|typing| typing.colon_blocks) && !own.is_empty() {
+            return own.to_owned();
+        }
+        let start = self.skip_blanks(offset);
+        let previous = self.last_code_before(self.line_start(offset));
+        self.indent_after(previous, self.at(start)).unwrap_or_else(|| match previous {
+            Some(previous) if own.is_empty() => self.line_indent(previous),
+            _ => own.to_owned(),
+        })
     }
 
     fn is_line_comment(&self, literal: &Range<usize>) -> bool {
@@ -452,7 +520,7 @@ impl<'a> Code<'a> {
             return None;
         }
         let end = self.skip_blanks(caret);
-        let (level, _) = indent_style(self.document, self.typing);
+        let (level, _) = indent_style(self.style_of, self.typing);
         if self.settings.backspace == SmartBackspace::Indent || typing.colon_blocks {
             // `getBackspaceUnindentPosition`.
             let blanks = self.document.text(start, caret);
@@ -503,7 +571,7 @@ impl<'a> Code<'a> {
     }
 
     fn deeper(&self, indent: &str) -> String {
-        let (level, tabs) = indent_style(self.document, self.typing);
+        let (level, tabs) = indent_style(self.style_of, self.typing);
         let tabs = if indent.is_empty() { tabs } else { indent.starts_with('\t') };
         if tabs { format!("{indent}\t") } else { format!("{indent}{}", " ".repeat(level)) }
     }
@@ -622,7 +690,7 @@ impl<'a> Code<'a> {
                 let line = self.document.text(self.line_start(previous), previous + 1);
                 let word = line.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
                 let indent = self.line_indent(previous);
-                let (level, _) = indent_style(self.document, self.typing);
+                let (level, _) = indent_style(self.style_of, self.typing);
                 let ends = matches!(word, "return" | "pass" | "break" | "continue" | "raise") && indent.len() >= level;
                 ends.then(|| indent[..indent.len() - if indent.ends_with('\t') { 1 } else { level }].to_owned())
             }
@@ -673,12 +741,8 @@ impl<'a> Code<'a> {
         }
         if let Some((literal, _)) = self.literal_around(caret).filter(|(_, kind)| *kind == Literal::String) {
             // `EnterInStringLiteralHandler`.
-            let quote = self.at(literal.start).filter(|quote| matches!(quote, '"' | '\''));
-            let one_line = self.line_start(literal.end) == start && self.at(literal.end - 1) == quote && self.at(caret - 1) != Some('\\');
-            if let (Some(joined), Some(quote), true) = (self.typing.and_then(|typing| typing.string_break), quote, one_line) {
-                let goes_on = self.skip_blanks(start) == literal.start;
-                let indent = if goes_on { own_indent } else { self.continued(&self.statement_indent(literal.start)) };
-                let text = format!("{quote}{joined}\n{indent}{quote}");
+            if let Some((quote, breaker)) = self.string_breaker(literal).filter(|_| self.at(caret - 1) != Some('\\')) {
+                let text = format!("{quote}{breaker}");
                 let caret = text.chars().count();
                 return Edit::new(selection, text, caret);
             }

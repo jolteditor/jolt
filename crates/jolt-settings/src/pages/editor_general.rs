@@ -276,7 +276,15 @@ impl Render for EditorGeneralPage {
             ])
             .indent(2),
             Row::new(vec![
-                unported("checkbox.enable.drag.n.drop.functionality.in.editor", false, true, true, window, cx).gap(COMMENT_GAP),
+                self.toggle(
+                    "checkbox.enable.drag.n.drop.functionality.in.editor",
+                    false,
+                    (settings.drag_text, true),
+                    |page, on, _| page.settings.drag_text = on,
+                    window,
+                    cx,
+                )
+                .gap(COMMENT_GAP),
                 Cell::comment_right(&drag_comment, window, cx),
             ])
             .indent(1),

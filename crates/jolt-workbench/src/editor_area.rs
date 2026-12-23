@@ -761,6 +761,18 @@ impl EditorArea {
                     }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
+                    EditorEvent::DragFocused => {
+                        let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
+                        let place = this.tabs.iter().enumerate().find_map(|(index, tab)| {
+                            let mirror = tab.mirrors.iter().find(|(_, content)| shows(content)).map(|(side, _)| *side);
+                            shows(&tab.content).then_some(tab.side).or(mirror).map(|side| (index, side))
+                        });
+                        if let Some((index, side)) = place {
+                            this.choose_side(index, side);
+                            this.select_group(index);
+                            cx.notify();
+                        }
+                    }
                     EditorEvent::ShowCodeLens(shown) => {
                         let settings = jolt_editor::EditorSettings::get(cx);
                         cx.set_global(jolt_editor::EditorSettings { code_lens: *shown, ..settings });

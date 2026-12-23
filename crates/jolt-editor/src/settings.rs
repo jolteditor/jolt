@@ -221,6 +221,8 @@ pub struct GeneralSettings {
     /// The wheel changes the font's size (`IS_WHEEL_FONTCHANGE_ENABLED`), in all editors with the second (`IS_WHEEL_FONTCHANGE_PERSISTENT`).
     pub wheel_zooms: bool,
     pub wheel_zooms_all: bool,
+    /// The mouse drags the selected text (`IS_DND_ENABLED`).
+    pub drag_text: bool,
     /// `ADDITIONAL_PAGE_AT_BOTTOM`.
     pub page_at_bottom: bool,
 }
@@ -237,6 +239,7 @@ impl Default for GeneralSettings {
             all_wrap_signs: false,
             wheel_zooms: false,
             wheel_zooms_all: false,
+            drag_text: true,
             page_at_bottom: false,
         }
     }

@@ -1346,3 +1346,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`ZoomIndicatorManager.cancelBalloonAlarmRequest`).
 - **Jolt:** `alarm` in `crates/jolt-workbench/src/editor_area/zoom_indicator.rs`.
 - **Fork:** give each balloon its own timer, started again by each change.
+
+### Copying a line selects it
+
+- **IntelliJ:** Copy with nothing selected leaves the line selected, so that Paste right after it replaces the line by
+  itself rather than doubling it (`CopyAction.prepareSelectionToCopy`; an advanced setting turns it off).
+- **Jolt:** `select_lines_to_copy` in `crates/jolt-editor/src/editor/paste_text.rs`.
+- **Fork:** leave the caret and selection alone.
