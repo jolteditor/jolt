@@ -4,6 +4,7 @@
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.List.Selection)
 // - platform/platform-api/src/com/intellij/ui/components/JBScrollPane.java
 // - platform/platform-api/src/com/intellij/ui/IdeBorderFactory.java (createBorder)
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaScrollPaneBorder.kt
 // - platform/platform-impl/src/com/intellij/ui/ListExpandableItemsHandler.java
 // - platform/platform-api/src/com/intellij/ui/components/JBViewport.java (getPreferredScrollableViewportSize)
 // - platform/platform-api/src/com/intellij/ui/components/WideSelectionListUI.java (getItemPreferredSize)
@@ -76,6 +77,8 @@ pub struct JbList {
     enabled: bool,
     /// Whether the scroll pane draws a line on its top side too.
     top_border: bool,
+    /// Whether the scroll pane keeps its look and feel's border (`DarculaScrollPaneBorder`).
+    default_border: bool,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
 }
@@ -109,6 +112,7 @@ impl JbList {
             expandable_seen: (None, 0),
             enabled: true,
             top_border: true,
+            default_border: false,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
         }
@@ -118,6 +122,12 @@ impl JbList {
     /// a list right under a toolbar's line.
     pub fn without_top_border(mut self) -> Self {
         self.top_border = false;
+        self
+    }
+
+    /// Leaves the scroll pane the border it comes with, instead of `IdeBorderFactory`'s.
+    pub fn with_default_border(mut self) -> Self {
+        self.default_border = true;
         self
     }
 
@@ -419,11 +429,16 @@ impl Render for JbList {
                     .on_action(cx.listener(Self::scroll_down))
             })
             .size_full()
-            .border_1()
-            .when(!self.top_border, |list| list.border_t_0())
-            .border_color(border)
+            .map(|list| match self.default_border {
+                true => list.relative().p(px(1.)),
+                false => list.border_1().when(!self.top_border, |list| list.border_t_0()).border_color(border),
+            })
             .bg(background)
             .child(scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full())
+            // `JBColor.border()` in a `drawRect` with the default stroke.
+            .children(
+                self.default_border.then(|| crate::java2d::RectOutline::new(window.scale_factor()).elements(border)).into_iter().flatten(),
+            )
     }
 }
 

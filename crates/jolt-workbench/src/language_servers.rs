@@ -349,7 +349,8 @@ impl LanguageServers {
                     let changed = clients.get(&run).cloned().map(|client| {
                         let (action, path) = (action.clone(), path.clone());
                         Rc::new(move |cx: &mut App| {
-                            let changed = (client.version(&path) == version).then(|| client.changed_text(action.clone(), &path));
+                            let changed = (client.version(&path) == version)
+                                .then(|| client.changed_text(action.clone(), &path, jolt_editor::plain_text));
                             cx.background_spawn(async move { changed?.await })
                         }) as jolt_editor::ChangedText
                     });
@@ -401,7 +402,7 @@ impl LanguageServers {
         let (client, title, path) = (running.client.clone(), action.title.clone(), path.to_owned());
         let solves = action.solves.clone();
         let resolved = client.resolve_action(action);
-        let fixing = client.clone();
+        let (fixing, name) = (client.clone(), title.clone());
         cx.spawn_in(window, async move |this, cx| {
             let resolved = resolved.await;
             let applied = this.update_in(cx, |this, window, cx| {
@@ -411,7 +412,7 @@ impl LanguageServers {
                 }
                 let before = fixing.text(&path);
                 let changes_text = !changes.is_empty();
-                this.make_changes(run, changes, window, cx)?;
+                this.make_changes(run, &name, true, changes, window, cx)?;
                 if let (true, Some(problem), Some(before)) = (changes_text, solves, before) {
                     fixing.problem_solved(&path, problem, before);
                 }
@@ -436,7 +437,15 @@ impl LanguageServers {
     }
 
     /// Changes files as a server says, all of them or none (`applyWorkspaceEdit`).
-    fn make_changes(&self, run: usize, changes: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    fn make_changes(
+        &self,
+        run: usize,
+        name: &str,
+        asks: bool,
+        changes: Vec<FileChange>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let client = self.running.iter().find(|running| running.run == run).map(|running| &running.client);
         for change in &changes {
             if let FileChange::Edit { path, version: Some(version), .. } = change
@@ -445,7 +454,7 @@ impl LanguageServers {
                 return Err("the text has changed meanwhile".into());
             }
         }
-        self.editors.update(cx, |editors, cx| editors.make_changes(changes, window, cx))
+        self.editors.update(cx, |editors, cx| editors.make_changes(name, asks, changes, window, cx))
     }
 
     /// `isSupportedFile`, for any server: a file of the project that isn't excluded, nor too large.
@@ -558,7 +567,14 @@ impl LanguageServers {
                 cx.defer(move |cx| {
                     let answered = window.update(cx, |_, window, cx| {
                         this.update(cx, |this, cx| {
-                            let result = jolt_lsp::file_changes(edit).and_then(|changes| this.make_changes(run, changes, window, cx));
+                            let server =
+                                this.running.iter().find(|running| running.run == run).map_or("", |running| &running.server.server.name);
+                            // `LspServerNotificationsHandlerImpl.applyEdit`, a `WriteCommandAction`, which is undone without asking.
+                            let named = || {
+                                jolt_ui::popup_menu::ActionTexts::message("messages.LspBundle", "code.change.from.server", &[server], cx)
+                            };
+                            let name = edit.label.map(gpui::SharedString::from).or_else(named).unwrap_or_default();
+                            let result = this.make_changes(run, &name, false, edit.changes, window, cx);
                             if let Some(running) = this.running.iter().find(|running| running.run == run) {
                                 running.client.edit_applied(request, result);
                             }

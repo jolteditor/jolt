@@ -457,6 +457,10 @@ impl Workbench {
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
+            crate::editor_area::EditorAreaEvent::FilesChanged => {
+                this.project_view.update(cx, |view, cx| view.refresh(cx));
+                this.refresh_vcs(cx);
+            }
             crate::editor_area::EditorAreaEvent::ShowUsages(search) => {
                 let new_tab = crate::find_files::opens_new_tab(cx);
                 this.usage_views.update(cx, |views, cx| views.find(search.clone(), new_tab, cx));
@@ -2873,18 +2877,11 @@ impl Workbench {
     /// `RenameProcessor` for a file or folder: renamed on disk, the move recorded in Git
     /// (`GitVFSListener`), and the views following it.
     fn rename_now(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
-        let new = new.to_path_buf();
-        if let Err(error) = std::fs::rename(old, &new) {
+        if let Err(error) = self.editors.update(cx, |editors, cx| editors.rename_file(old, new, cx)) {
             log::error!("cannot rename {} to {}: {error}", old.display(), new.display());
             return;
         }
-        if let Some(repository) = new.parent().and_then(jolt_git::Repository::discover)
-            && let Err(error) = repository.record_move(old, &new)
-        {
-            log::error!("cannot record the move of {} in Git: {error}", old.display());
-        }
-        self.editors.update(cx, |editors, cx| editors.renamed(old, &new, cx));
-        self.project_view.update(cx, |view, cx| view.select(&new, cx));
+        self.project_view.update(cx, |view, cx| view.select(new, cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
     }
 
@@ -5204,7 +5201,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 /// Whether two paths name one file, as a change of case does on a case-insensitive file system.
-fn is_same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

@@ -147,7 +147,7 @@ fn trash_context() -> trash::TrashContext {
 }
 
 /// The icon `RefactoringMessageDialog` shows for an error (`OptionPane.errorIcon`), and its gap.
-const MESSAGE_ICON: f32 = 28.;
+pub(crate) const MESSAGE_ICON: f32 = 28.;
 const MESSAGE_GAP: f32 = 10.;
 
 /// `RefactoringMessageDialog`'s north panel: the icon, then the message's lines (`MultiLineLabelUI`)

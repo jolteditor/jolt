@@ -272,6 +272,12 @@ impl SimpleDiffViewer {
                 if let EditorEvent::DocumentChanged(change) = event {
                     this.side_changed(side, &editor, change.clone(), cx);
                 }
+                // The file's editor knows whom to ask.
+                if let EditorEvent::UndoCommand { id, redo } = event
+                    && let Some(source) = this.sources[side].as_ref().and_then(WeakEntity::upgrade)
+                {
+                    source.update(cx, |_, cx| cx.emit(EditorEvent::UndoCommand { id: *id, redo: *redo }));
+                }
             }));
             subscriptions.push(cx.observe(&editor, move |this, _, cx| this.visible_area_changed(side, cx)));
             let focus = editor.read(cx).focus_handle(cx);

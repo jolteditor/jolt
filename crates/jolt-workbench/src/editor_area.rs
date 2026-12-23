@@ -28,6 +28,7 @@
 //! The editor area: editor tabs over the open file's editor.
 
 mod analysis_ignore_banner;
+mod commands;
 mod context_actions;
 mod documents;
 mod file_dialogs;
@@ -258,6 +259,7 @@ pub struct EditorArea {
     find_files: Option<(Entity<crate::find_files::FindFiles>, gpui::AnyWindowHandle)>,
     /// `FindManager.getFindInProjectModel`.
     find_model: crate::find_files::FindModel,
+    commands: commands::Commands,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<ClosedTab>,
     back: Vec<(PathBuf, usize)>,
@@ -290,6 +292,8 @@ pub enum EditorAreaEvent {
     WentToProblem(PathBuf, jolt_editor::Diagnostic),
     /// A file was saved.
     Saved(PathBuf),
+    /// Files were made, renamed or deleted.
+    FilesChanged,
     /// A file's document was read again, or replaced.
     Reloaded(PathBuf),
     /// An operation here changed the repository (a commit from a change marker's popup): the Git
@@ -342,6 +346,7 @@ impl EditorArea {
             tab_bounds: Default::default(),
             find_files: None,
             find_model: crate::find_files::FindModel::new(cx),
+            commands: Default::default(),
             closed: Vec::new(),
             back: vec![],
             forward: vec![],
@@ -735,6 +740,7 @@ impl EditorArea {
                             let path = tab.path.clone();
                             this.refresh_line_status(&path, cx);
                             this.notify_find(&path, &editor, change, cx);
+                            this.drop_lost_redos(&path, cx);
                             cx.notify();
                         }
                     }
@@ -752,6 +758,15 @@ impl EditorArea {
                         cx.emit(match event {
                             EditorEvent::WentToProblem(problem) => EditorAreaEvent::WentToProblem(path, problem.clone()),
                             _ => EditorAreaEvent::ToggleProblems(path),
+                        });
+                    }
+                    EditorEvent::UndoCommand { id, redo } => {
+                        let (area, id, redo) = (cx.weak_entity(), *id, *redo);
+                        cx.defer(move |cx| {
+                            let Some(area) = area.upgrade() else { return };
+                            cx.with_window(area.entity_id(), |window, cx| {
+                                area.update(cx, |area, cx| area.undo_command(id, redo, window, cx))
+                            });
                         });
                     }
                     EditorEvent::OpenSettings(page) => {

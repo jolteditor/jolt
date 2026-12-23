@@ -30,6 +30,7 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
@@ -43,7 +44,7 @@ mod line_ends;
 pub(crate) mod navigation;
 mod projection;
 mod scrolling;
-mod snippet;
+pub(crate) mod snippet;
 mod stripe_hover;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -247,6 +248,8 @@ pub enum EditorEvent {
     ToggleProblems,
     /// The caret went to the next or previous problem.
     WentToProblem(diagnostics::Diagnostic),
+    /// Undo or Redo at an edit that is a part of a change of several files.
+    UndoCommand { id: u64, redo: bool },
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -468,6 +471,15 @@ struct Edit {
     after: Option<(Position, Option<Position>)>,
     /// Typing merges into the previous edit (`CommandProcessor` groups consecutive typing).
     typing: bool,
+    /// The change of several files that this is a part of.
+    command: Option<u64>,
+}
+
+impl Edit {
+    /// It only names its command (`MentionOnlyUndoableAction`).
+    fn is_mention(&self) -> bool {
+        self.removed.is_empty() && self.inserted.is_empty()
+    }
 }
 
 /// What a mouse selection extends by: characters, or the words or lines a double or triple click
@@ -2414,6 +2426,7 @@ impl Editor {
             anchor_before: self.anchor,
             after,
             typing,
+            command: None,
         };
         self.apply(start, end, &edit.inserted, after, cx);
         match self.undo.last_mut() {
@@ -2507,21 +2520,33 @@ impl Editor {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.viewer {
-            return;
+        if !self.viewer && !self.asks_to_undo_command(false, cx) {
+            self.undo_edit(cx);
         }
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        if !self.viewer && !self.asks_to_undo_command(true, cx) {
+            self.redo_edit(cx);
+        }
+    }
+
+    fn undo_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.undo.pop() else { return };
+        if edit.is_mention() {
+            return self.redo.push(edit);
+        }
         let end = edit.start + edit.inserted.chars().count();
         self.apply(edit.start, end, &edit.removed, Some((edit.caret_before, edit.anchor_before)), cx);
         self.secondary = edit.extra_before.clone();
         self.redo.push(edit);
     }
 
-    fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.viewer {
-            return;
-        }
+    fn redo_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.redo.pop() else { return };
+        if edit.is_mention() {
+            return self.undo.push(edit);
+        }
         let end = edit.start + edit.removed.chars().count();
         self.apply(edit.start, end, &edit.inserted, edit.after, cx);
         self.secondary = edit.extra_after.clone();

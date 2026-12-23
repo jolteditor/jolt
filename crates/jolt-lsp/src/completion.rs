@@ -17,7 +17,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::client::Client;
-use crate::{Documentation, path_to_uri, text_edits, to_position, to_range};
+use crate::workspace_edit::text_edits;
+use crate::{Documentation, path_to_uri, to_position, to_range};
 
 /// The request with its answer as it comes: `lsp_types` drops the list's `itemDefaults`.
 enum CompletionRequest {}

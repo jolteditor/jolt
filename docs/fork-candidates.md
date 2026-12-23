@@ -1286,3 +1286,17 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   sheet's `table { border: none }` (`LafCssProvider`) makes Swing leave 2 pixels around it.
 - **Jolt:** `TABLE_BORDER` in `crates/jolt-ui/src/content_tab.rs`.
 - **Fork:** give these tabs the other tabs' insets.
+
+### Only the first snippet of a fix has places to fill in
+
+- **IntelliJ:** a server may send several snippets for a file, such as a name at its declaration and at its
+  use. Only the first goes live, the others become plain text (`LspIntentionAction.findLiveSnippetEdit`).
+- **Jolt:** `make_changes` in `crates/jolt-workbench/src/editor_area/commands.rs`.
+- **Fork:** go through the places of all of them, those with the same number changing together.
+
+### An older change of several files waits for every later one
+
+- **IntelliJ:** undoing it is blocked by any later change of several files, even one of quite other files
+  (`UndoRedoStacksHolder.collectClashingActions` looks at the last global command).
+- **Jolt:** `undo_command` in `crates/jolt-workbench/src/editor_area/commands.rs`.
+- **Fork:** only ask when the two have a file in common.

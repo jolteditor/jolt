@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use crate::documentation::Documentation;
 use crate::documents::{Highlighting, OpenDocument};
 use crate::process::{Connection, ServerCommand, terminate};
+use crate::workspace_edit::{ServerEdit, file_changes};
 use crate::{path_to_uri, to_position, to_range, transport, uri_to_path};
 
 /// The registry's `lsp.server.connect.timeout`.
@@ -104,7 +105,7 @@ pub enum Event {
     Message(MessageType, String),
     /// The server asks to change files (`workspace/applyEdit`): answer with
     /// [`Client::edit_applied`].
-    ApplyEdit(EditRequest, WorkspaceEdit),
+    ApplyEdit(EditRequest, ServerEdit),
 }
 
 /// Which request to answer.
@@ -579,13 +580,14 @@ impl Client {
     fn received(&self, mut message: Value) {
         let id = message.get("id").cloned();
         let method = message.get("method").and_then(Value::as_str).map(str::to_string);
-        let params = message.get_mut("params").map(Value::take).unwrap_or_default();
+        let mut params = message.get_mut("params").map(Value::take).unwrap_or_default();
         match (method, id) {
             (Some(method), Some(id)) if method == request::ApplyWorkspaceEdit::METHOD => {
                 let request = EditRequest(id);
-                match from_value::<ApplyWorkspaceEditParams>(params) {
-                    Ok(params) => self.emit(Event::ApplyEdit(request, params.edit)),
-                    Err(error) => self.edit_applied(request, Err(error.to_string())),
+                let label = params.get("label").and_then(Value::as_str).map(str::to_string);
+                match file_changes(params.get_mut("edit").map(Value::take).unwrap_or_default()) {
+                    Ok(changes) => self.emit(Event::ApplyEdit(request, ServerEdit { label, changes })),
+                    Err(error) => self.edit_applied(request, Err(error)),
                 }
             }
             (Some(method), Some(id)) => {
@@ -839,7 +841,11 @@ fn client_capabilities() -> ClientCapabilities {
             apply_edit: Some(true),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
-                resource_operations: Some(vec![ResourceOperationKind::Create]),
+                resource_operations: Some(vec![
+                    ResourceOperationKind::Create,
+                    ResourceOperationKind::Rename,
+                    ResourceOperationKind::Delete,
+                ]),
                 failure_handling: Some(FailureHandlingKind::Abort),
                 ..WorkspaceEditClientCapabilities::default()
             }),
@@ -898,6 +904,8 @@ fn client_capabilities() -> ClientCapabilities {
             position_encodings: Some(vec![PositionEncodingKind::UTF16]),
             ..GeneralClientCapabilities::default()
         }),
+        // rust-analyzer's own way of asking for edits that are snippets.
+        experimental: Some(json!({"snippetTextEdit": true})),
         ..ClientCapabilities::default()
     }
 }
@@ -1061,7 +1069,7 @@ mod tests {
         let ask = |edit: Value| json!({"jsonrpc": "2.0", "id": "a", "method": "workspace/applyEdit", "params": {"edit": edit}});
         server.write(ask(json!({"changes": {}})));
         let Event::ApplyEdit(request, edit) = server.event() else { panic!("no edit") };
-        assert_eq!(edit.changes, Some(HashMap::new()));
+        assert_eq!(edit, ServerEdit { label: None, changes: Vec::new() });
         client.edit_applied(request, Err("no".into()));
         let answer = server.read();
         assert_eq!((&answer["id"], &answer["result"]), (&json!("a"), &json!({"applied": false, "failureReason": "no"})));

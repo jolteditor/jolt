@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use lsp_types::{Diagnostic, DiagnosticSeverity, TextDocumentContentChangeEvent, TextEdit};
+use lsp_types::{Diagnostic, DiagnosticSeverity, TextDocumentContentChangeEvent};
 use ropey::Rope;
 
 use crate::checked_text::CheckedText;
@@ -121,18 +121,11 @@ impl OpenDocument {
         Some(Highlighting { range, info, is_of_saved_text })
     }
 
-    /// Edits for the text that a check of the saved files saw, as edits of the current one; none if
-    /// one changes text that is no longer the same.
-    pub fn current_edits(&self, edits: &[TextEdit]) -> Option<Vec<TextEdit>> {
-        let current = |checked: &CheckedText| {
-            let edit = |edit: &TextEdit| {
-                let range = checked.range_to_replace(&to_range(checked.text(), edit.range)?, &self.text)?;
-                let positions = lsp_types::Range::new(to_position(&self.text, range.start), to_position(&self.text, range.end));
-                Some(TextEdit::new(positions, edit.new_text.clone()))
-            };
-            edits.iter().map(edit).collect::<Option<Vec<_>>>()
-        };
-        current(&self.checked)
+    /// Where a range of the text that a check of the saved files saw is now, to replace it; none if it
+    /// is no longer the same.
+    pub fn current_range(&self, range: lsp_types::Range) -> Option<lsp_types::Range> {
+        let range = self.checked.range_to_replace(&to_range(self.checked.text(), range)?, &self.text)?;
+        Some(lsp_types::Range::new(to_position(&self.text, range.start), to_position(&self.text, range.end)))
     }
 
     /// Replaces `range` with `text`, and returns the change to send, and whether it undid a fix, so

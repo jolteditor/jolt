@@ -33,6 +33,11 @@ impl Snippet {
     }
 }
 
+/// A snippet's text, without its places to stop at.
+pub fn plain_text(source: &str) -> String {
+    Snippet::parse(source).text
+}
+
 struct Parser<'a> {
     source: &'a [char],
     at: usize,
@@ -83,9 +88,11 @@ impl Parser<'_> {
     fn placeholder(&mut self) -> bool {
         let start = self.at;
         let braces = self.eat('{');
-        let name = self.word(|character| character.is_ascii_alphanumeric() || character == '_');
+        // A number ends where its digits do: `$0name` is a stop before "name".
+        let is_number = self.peek().is_some_and(|first| first.is_ascii_digit());
+        let name = self.word(|character| character.is_ascii_digit() || !is_number && (character.is_ascii_alphabetic() || character == '_'));
         let number = name.parse::<usize>().ok();
-        if name.is_empty() || number.is_none() && name.starts_with(|first: char| first.is_ascii_digit()) {
+        if name.is_empty() || is_number && number.is_none() {
             self.at = start;
             return false;
         }
@@ -259,6 +266,7 @@ mod tests {
         assert_eq!(parsed("${1|one,two|} $1"), ("one ".into(), vec![0..3, 4..4]));
         assert_eq!(parsed("${TM_NAME:x} $UNKNOWN."), ("x .".into(), vec![3..3]));
         assert_eq!(parsed("${1/(.*)/x/}é$0"), ("é".into(), vec![0..0, 1..1]));
+        assert_eq!(parsed("let $0var_name = 1;"), ("let var_name = 1;".into(), vec![4..4]));
     }
 
     #[test]

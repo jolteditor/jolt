@@ -414,6 +414,11 @@ impl State {
                 // usages FILE: Show Usages at the caret with FILE's PATH|LINE|COLUMN|LENGTH places (from 0) as what
                 // a server found.
                 "usages" => return jolt_workbench::debug_usages(window, args.first().ok_or("expected FILE")?, cx),
+                // changes NAME|EDIT: makes the changes of a server's EDIT (a `WorkspaceEdit` in JSON) as the command NAME.
+                "changes" => {
+                    let (name, edit) = line.split_once(' ').and_then(|(_, rest)| rest.split_once('|')).ok_or("expected NAME|EDIT")?;
+                    return jolt_workbench::debug_changes(window, name, edit, cx);
+                }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

@@ -6,6 +6,7 @@ mod autosave;
 mod background_processes;
 mod branch_actions;
 mod branches_popup;
+mod cannot_undo_dialog;
 mod change_diff;
 mod changes_comparator;
 mod changes_ui;
@@ -360,6 +361,15 @@ pub fn debug_completion(window: &gpui::Window, file: Option<&str>, cx: &mut App)
     let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
     let provider = std::rc::Rc::new(language_servers::MadeUpSuggestions(lines.lines().map(str::to_owned).collect()));
     editor.update(cx, |editor, _| editor.set_completion_provider(Some(provider)));
+    Ok("ok".into())
+}
+
+/// For the debug port: makes the changes of a server's edit, given in JSON.
+pub fn debug_changes(window: &mut gpui::Window, name: &str, edit: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let edit = serde_json::from_str(edit).map_err(|error| error.to_string())?;
+    let (area, changes) = (workbench.read(cx).editors.clone(), jolt_lsp::file_changes(edit)?);
+    area.update(cx, |area, cx| area.make_changes(name, true, changes, window, cx))?;
     Ok("ok".into())
 }
 

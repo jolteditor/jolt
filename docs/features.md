@@ -1150,6 +1150,31 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
   against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
 
+#### Changes of several files
+
+`editor_area/commands.rs` and `cannot_undo_dialog.rs` in `jolt-workbench`, `editor/commands.rs` in
+`jolt-editor`.
+
+- **Works:**
+  - What a fix or Replace in Files does to several files, or to the files themselves, is one step to undo
+    and redo, from any of them or from the editor it was started in.
+  - It asks first ("Undo Extract module to file?"). What a server changes by itself is undone without
+    asking.
+  - After a later change of several files, it offers to undo that one first. A file changed since gives the
+    Cannot Undo dialog with the files; a double click or Enter opens one.
+  - It still works after the files were saved, or closed with the same text. A deleted file comes back with
+    its content and permissions.
+- **Missing:**
+  - Undo without an editor (in the Project tool window). There, a rename or deletion can't be undone.
+  - A file that was closed when it was renamed doesn't have the rename to undo.
+  - What a command is called in the Edit menu ("Undo Replace").
+  - More than 20 MB deleted at once can't be undone, which the dialog says.
+- **Checked:** the questions and the Cannot Undo dialog against the reference after the same changes, dark
+  and light: when each comes, sizes, places and pixels but for text smoothing. Undo and redo of made,
+  renamed and deleted files, before and after saving.
+- **Not checked:** the dialog resized, with many files, and its second text (what can't be undone); a
+  double click in it; split editors; Windows and Linux.
+
 #### Quick fixes and context actions
 
 `code_actions.rs` in `jolt-lsp`, `editor/context_actions.rs`, `editor/light_bulb.rs`, `editor/excerpt.rs`
@@ -1166,9 +1191,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     the list; keys hide it. "Show intention bulb" in Settings turns it off.
   - Beside the list, a preview of what the selected action does to the file: the changed lines with their
     numbers, the changed words marked. F1 or a setting turns it on and off.
-  - The changes: text in open and closed files, new files, the server's own commands and the edits they
-    ask for (`workspace/applyEdit`). All or none are made, only in the project, and not if the text has
-    changed meanwhile. A file's changes are one undo step.
+  - The changes: text in open and closed files; files made, renamed, moved and deleted (to the trash); the
+    server's own commands and the edits they ask for (`workspace/applyEdit`). All or none are made, only
+    in the project, and not if the text has changed meanwhile.
+  - Snippets: the first in the active editor goes live, its places filled in with Tab; others are plain
+    text.
+  - Undo and redo: see [Changes of several files](#changes-of-several-files).
 - **Differs, on purpose:**
   - Actions keep the server's order, where IntelliJ sorts them by name.
   - The compiler's problems and suggestions are for the files as last saved. Jolt moves both along with
@@ -1177,8 +1205,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - A fix takes its problem away at once, where the compiler would only after a save; undo brings it back.
   - A failure shows a hint; IntelliJ does nothing.
 - **Missing:**
-  - Renaming and deleting files, snippets (placeholders to fill in after a fix).
-  - Undoing a change of several files at once; undo doesn't remove a new file.
   - Files changed without a tab stay unsaved until Save All, as with Replace in Files.
   - Rust's new compiler problems before a save (see [Languages](#languages)).
   - A compiler's suggestion whose old place is past the end of the shortened text.
@@ -1187,12 +1213,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Checked:** the popup's row, with and without documentation, the hovered link, the ⋮ menu and the list
   against the reference with the same made-up fixes: the same places, sizes and pixels but for text
   smoothing, dark, and the row in light. With rust-analyzer: importing, generating a function, making
-  a module's file, undo.
+  a module's file, moving a module to `mod.rs`, implementing members (a snippet), extracting a variable,
+  undo.
   The bulb: its places, hovered, with its list, by a click and by ⌥⏎. The preview, dark and light: words
   and lines changed, added and removed, several places, a long one scrolled, F1 with and without one.
 - **Not checked:** the bulb with folded or wrapped lines and while scrolling; the preview cut at the
   screen's edges and to the list's left, wrapped lines in it (the screen was asleep); the list in light
-  against the reference, a fix too long for the popup, a list near the screen's bottom, a server's command, changes of several files, Windows and Linux.
+  against the reference, a fix too long for the popup, a list near the screen's bottom, a server's command, Windows and Linux.
 
 #### Errors in the editor
 

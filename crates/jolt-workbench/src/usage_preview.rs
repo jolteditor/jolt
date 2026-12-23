@@ -246,6 +246,15 @@ impl UsagePreview {
                 // Made with `isEditor`: its editor edits the file's document.
                 let file = path.clone();
                 cx.subscribe(&editor, move |this, editor, event: &jolt_editor::EditorEvent, cx| {
+                    if let jolt_editor::EditorEvent::UndoCommand { id, redo } = event {
+                        let (area, id, redo) = (this.area.clone(), *id, *redo);
+                        cx.defer(move |cx| {
+                            let Some(area) = area.upgrade() else { return };
+                            cx.with_window(area.entity_id(), |window, cx| {
+                                area.update(cx, |area, cx| area.undo_command(id, redo, window, cx))
+                            });
+                        });
+                    }
                     let jolt_editor::EditorEvent::DocumentChanged(change) = event else { return };
                     let Some((before, _)) = this.editor.clone().filter(|(_, shown)| *shown == editor) else { return };
                     let (area, file, change) = (this.area.clone(), file.clone(), change.clone());

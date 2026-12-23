@@ -9,14 +9,16 @@
 //! (`textDocument/codeAction`), and the edits they make.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use lsp_types::*;
 use ropey::Rope;
+use serde_json::Value;
 
 use crate::client::{Client, Failure};
 use crate::documents::Highlighting;
-use crate::{path_to_uri, to_position, to_range, uri_to_path};
+use crate::workspace_edit::{FileChange, FileEdit, edited, file_changes, placed_edits};
+use crate::{path_to_uri, to_position};
 
 /// `LspQuickFixSet.MAX_QUICK_FIXES`.
 const MAX_QUICK_FIXES: usize = 8;
@@ -27,18 +29,47 @@ const MAX_INTENTIONS: usize = 15;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     pub title: String,
+    /// Without its edit, which is in `changes`.
     action: CodeAction,
+    changes: Option<Result<Vec<FileChange>, String>>,
     /// What it fixes, if that is a problem that a check of the saved files found.
     pub solves: Option<Diagnostic>,
 }
 
-/// A change of an action, in the order to make them.
-#[derive(Debug, Clone, PartialEq)]
-pub enum FileChange {
-    /// `version` is that of the text the edits are for, if the server says it.
-    Edit { path: PathBuf, version: Option<i32>, edits: Vec<TextEdit> },
-    /// Makes an empty file.
-    Create(PathBuf),
+/// `textDocument/codeAction`, answered with the actions as they are.
+enum AskActions {}
+
+impl request::Request for AskActions {
+    type Params = CodeActionParams;
+    type Result = Option<Vec<Value>>;
+    const METHOD: &'static str = request::CodeActionRequest::METHOD;
+}
+
+/// `codeAction/resolve`, in the same way.
+enum ResolveAction {}
+
+impl request::Request for ResolveAction {
+    type Params = CodeAction;
+    type Result = Value;
+    const METHOD: &'static str = request::CodeActionResolveRequest::METHOD;
+}
+
+/// An action as a server gives it, its edit read apart.
+struct Found {
+    action: CodeActionOrCommand,
+    changes: Option<Result<Vec<FileChange>, String>>,
+}
+
+impl Found {
+    fn read(mut value: Value) -> Result<Self, String> {
+        let edit = value.as_object_mut().and_then(|action| action.remove("edit")).filter(|edit| !edit.is_null());
+        let action = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        Ok(Self { action, changes: edit.map(file_changes) })
+    }
+
+    fn changes(&self) -> &[FileChange] {
+        self.changes.as_ref().and_then(|changes| changes.as_ref().ok()).map_or(&[], Vec::as_slice)
+    }
 }
 
 impl Client {
@@ -76,13 +107,11 @@ impl Client {
                 found.retain(|action| !client.is_for_saved_text(action));
                 found.extend(suggested.await.into_iter().filter(|action| client.is_for_saved_text(action)));
             }
-            let current = |action| match action {
+            let current = |found: Found| match client.is_for_saved_text(&found) {
                 // One at another problem's place in the saved text.
-                action if client.is_for_saved_text(&action) && !is_of_saved_text => None,
-                CodeActionOrCommand::CodeAction(action) if client.is_for_saved_text(&action.clone().into()) => {
-                    Some(client.for_current_text(action)?.into())
-                }
-                action => Some(action),
+                true if !is_of_saved_text => None,
+                true => client.for_current_text(found),
+                false => Some(found),
             };
             let mut offered = offered(found.into_iter().filter_map(current).collect(), |_| true, MAX_QUICK_FIXES);
             offered.iter_mut().for_each(|action| action.solves = is_of_saved_text.then(|| problem.clone()));
@@ -92,29 +121,30 @@ impl Client {
 
     /// Whether an action is a suggestion of a check of the saved files, which the server hands on as it
     /// is: with an edit for that text, so without a version.
-    fn is_for_saved_text(&self, action: &CodeActionOrCommand) -> bool {
-        let CodeActionOrCommand::CodeAction(CodeAction { edit: Some(edit), .. }) = action else { return false };
-        let Ok(changes) = file_changes(edit.clone()) else { return false };
-        !self.saved_text_sources().is_empty() && changes.iter().any(|change| matches!(change, FileChange::Edit { version: None, .. }))
+    fn is_for_saved_text(&self, found: &Found) -> bool {
+        !self.saved_text_sources().is_empty()
+            && found.changes().iter().any(|change| matches!(change, FileChange::Edit { version: None, .. }))
     }
 
     /// Moves such a suggestion to where its text is now, unless that has changed.
-    fn for_current_text(&self, action: CodeAction) -> Option<CodeAction> {
-        let changes = file_changes(action.edit?).ok()?.into_iter().map(|change| match change {
+    fn for_current_text(&self, found: Found) -> Option<Found> {
+        let changes = found.changes().iter().map(|change| match change {
             FileChange::Edit { path, version: None, edits } => {
-                let uri = path_to_uri(&path).ok()?;
+                let current = self.with_document(path, |document| {
+                    let edit = |edit: &FileEdit| Some(FileEdit { range: document.current_range(edit.range)?, ..edit.clone() });
+                    (document.version, edits.iter().map(edit).collect::<Option<Vec<_>>>())
+                });
                 // One that isn't open has its saved text.
-                let (version, edits) = match self.with_document(&path, |document| (document.version, document.current_edits(&edits))) {
+                let (version, edits) = match current {
                     Some((version, edits)) => (Some(version), edits?),
-                    None => (None, edits),
+                    None => (None, edits.clone()),
                 };
-                let text_document = OptionalVersionedTextDocumentIdentifier { uri, version };
-                Some(TextDocumentEdit { text_document, edits: edits.into_iter().map(OneOf::Left).collect() })
+                Some(FileChange::Edit { path: path.clone(), version, edits })
             }
             _ => None,
         });
-        let document_changes = Some(DocumentChanges::Edits(changes.collect::<Option<_>>()?));
-        Some(CodeAction { edit: Some(WorkspaceEdit { document_changes, ..WorkspaceEdit::default() }), ..action })
+        let changes = Some(Ok(changes.collect::<Option<_>>()?));
+        Some(Found { changes, ..found })
     }
 
     /// Asks for what else can be done with the characters `range` of an open file.
@@ -132,15 +162,18 @@ impl Client {
         path: &Path,
         range: lsp_types::Range,
         context: CodeActionContext,
-    ) -> Option<impl Future<Output = CodeActionResponse> + Send + use<>> {
-        let response = self.request::<request::CodeActionRequest>(CodeActionParams {
+    ) -> Option<impl Future<Output = Vec<Found>> + Send + use<>> {
+        let response = self.request::<AskActions>(CodeActionParams {
             text_document: TextDocumentIdentifier::new(path_to_uri(path).ok()?),
             range,
             context,
             work_done_progress_params: WorkDoneProgressParams::default(),
             partial_result_params: PartialResultParams::default(),
         });
-        Some(async move { response.await.inspect_err(|error| log::debug!("codeAction: {error}")).ok().flatten().unwrap_or_default() })
+        Some(async move {
+            let found = response.await.inspect_err(|error| log::debug!("codeAction: {error}")).ok().flatten().unwrap_or_default();
+            found.into_iter().filter_map(|value| Found::read(value).inspect_err(|error| log::warn!("codeAction: {error}")).ok()).collect()
+        })
     }
 
     /// The changes that `action` makes, then the command to run, if any (`resolveCodeAction`).
@@ -153,16 +186,22 @@ impl Client {
             Some(CodeActionProviderCapability::Options(CodeActionOptions { resolve_provider: Some(true), .. }))
         );
         // One with an edit, or a command alone, is complete.
-        let asked =
-            (resolves && action.action.edit.is_none()).then(|| self.request::<request::CodeActionResolveRequest>(action.action.clone()));
+        let asked = (resolves && action.changes.is_none()).then(|| self.request::<ResolveAction>(action.action.clone()));
         let client = self.clone();
         async move {
-            let action = match asked {
-                Some(asked) => asked.await.map_err(|error| error.to_string())?,
-                None => action.action,
+            let (command, changes) = match asked {
+                Some(asked) => {
+                    let found = Found::read(asked.await.map_err(|error| error.to_string())?)?;
+                    let command = match found.action {
+                        CodeActionOrCommand::CodeAction(action) => action.command,
+                        CodeActionOrCommand::Command(command) => Some(command),
+                    };
+                    (command, found.changes)
+                }
+                None => (action.action.command, action.changes),
             };
-            let changes = action.edit.map(file_changes).transpose()?.unwrap_or_default();
-            let (known, unknown) = match action.command {
+            let changes = changes.transpose()?.unwrap_or_default();
+            let (known, unknown) = match command {
                 Some(command) if client.can_execute(&command.command) => (Some(command), None),
                 command => (None, command),
             };
@@ -175,8 +214,14 @@ impl Client {
     }
 
     /// What `action` would make of the text of an open file; none if it doesn't change it
-    /// (`LspIntentionAction.generatePreview`, which leaves out what it does to other files).
-    pub fn changed_text(&self, action: Action, path: &Path) -> impl Future<Output = Option<String>> + Send + use<> {
+    /// (`LspIntentionAction.generatePreview`, which leaves out what it does to other files). `plain`
+    /// gives a snippet's text.
+    pub fn changed_text(
+        &self,
+        action: Action,
+        path: &Path,
+        plain: fn(&str) -> String,
+    ) -> impl Future<Output = Option<String>> + Send + use<> {
         let (text, path) = (self.text(path), path.to_owned());
         let resolved = self.resolve_action(action);
         async move {
@@ -186,8 +231,9 @@ impl Client {
                 _ => Vec::new(),
             };
             let edits: Vec<_> = resolved.await.ok()?.0.into_iter().flat_map(of_file).collect();
-            let edits = text_edits(&text, &edits).filter(|edits| !edits.is_empty())?;
-            Some(edited(&text, &edits))
+            let edits = placed_edits(&text, &edits).filter(|edits| !edits.is_empty())?;
+            let plain = |edit: FileEdit| if edit.is_snippet { plain(&edit.new_text) } else { edit.new_text };
+            Some(edited(&text, &edits.into_iter().map(|(range, edit)| (range, plain(edit))).collect::<Vec<_>>()))
         }
     }
 
@@ -217,98 +263,27 @@ fn lsp_range(text: &Rope, range: &Range<usize>) -> lsp_types::Range {
 }
 
 /// The enabled ones that `wanted` takes, preferred ones first (`isEnabledAndPreferred`).
-fn offered(found: CodeActionResponse, wanted: impl Fn(&CodeAction) -> bool, most: usize) -> Vec<Action> {
-    let action = |found| match found {
-        CodeActionOrCommand::CodeAction(action) => action,
+fn offered(found: Vec<Found>, wanted: impl Fn(&CodeAction) -> bool, most: usize) -> Vec<Action> {
+    let action = |found: Found| match found.action {
+        CodeActionOrCommand::CodeAction(action) => (action, found.changes),
         // `toCodeAction`: its edit, though empty, says that it is complete.
-        CodeActionOrCommand::Command(command) => CodeAction {
-            title: command.title.clone(),
-            command: Some(command),
-            edit: Some(WorkspaceEdit::default()),
-            ..CodeAction::default()
-        },
+        CodeActionOrCommand::Command(command) => {
+            (CodeAction { title: command.title.clone(), command: Some(command), ..CodeAction::default() }, Some(Ok(Vec::new())))
+        }
     };
-    let mut actions: Vec<_> = found.into_iter().map(action).filter(|action| action.disabled.is_none() && wanted(action)).collect();
-    actions.sort_by_key(|action| action.is_preferred != Some(true));
+    let wanted = |(action, _): &(CodeAction, _)| action.disabled.is_none() && wanted(action);
+    let mut actions: Vec<_> = found.into_iter().map(action).filter(wanted).collect();
+    actions.sort_by_key(|(action, _)| action.is_preferred != Some(true));
     // rust-analyzer has titles with code of several lines.
     let title = |action: &CodeAction| action.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    actions.into_iter().map(|action| Action { title: title(&action), action, solves: None }).take(most).collect()
-}
-
-/// The changes of a server's edit, or why they can't be made.
-pub fn file_changes(edit: WorkspaceEdit) -> Result<Vec<FileChange>, String> {
-    let path = |uri: &Uri| uri_to_path(uri).ok_or_else(|| format!("{} is no file", uri.as_str()));
-    let of_document = |edit: TextDocumentEdit| -> Result<FileChange, String> {
-        let edits = edit.edits.into_iter().map(|edit| match edit {
-            OneOf::Left(edit) => edit,
-            OneOf::Right(annotated) => annotated.text_edit,
-        });
-        Ok(FileChange::Edit { path: path(&edit.text_document.uri)?, version: edit.text_document.version, edits: edits.collect() })
-    };
-    let changes = edit.changes.unwrap_or_default();
-    let document_changes: Vec<_> = match edit.document_changes {
-        None => Vec::new(),
-        Some(DocumentChanges::Edits(edits)) => edits.into_iter().map(DocumentChangeOperation::Edit).collect(),
-        Some(DocumentChanges::Operations(operations)) => operations,
-    };
-    if !changes.is_empty() && !document_changes.is_empty() {
-        return Err("the changes are given twice".into());
-    }
-    let mut found = Vec::new();
-    for (uri, edits) in changes {
-        found.push(FileChange::Edit { path: path(&uri)?, version: None, edits });
-    }
-    for change in document_changes {
-        found.push(match change {
-            DocumentChangeOperation::Edit(edit) => of_document(edit)?,
-            DocumentChangeOperation::Op(ResourceOp::Create(file)) => FileChange::Create(path(&file.uri)?),
-            DocumentChangeOperation::Op(_) => return Err("renaming and deleting files is not supported".into()),
-        });
-    }
-    Ok(found)
-}
-
-/// Edits as character ranges of `text` with what replaces them, in order; none if one is outside the
-/// text or they overlap. Each range is of the text before all of them.
-pub fn text_edits(text: &Rope, edits: &[TextEdit]) -> Option<Vec<(Range<usize>, String)>> {
-    let mut found: Vec<_> =
-        edits.iter().map(|edit| Some((to_range(text, edit.range)?, edit.new_text.replace("\r\n", "\n")))).collect::<Option<_>>()?;
-    // Insertions at one place stay in the server's order, before what is replaced there.
-    found.sort_by_key(|(range, _)| (range.start, range.end));
-    found.is_sorted_by(|(first, _), (second, _)| first.end <= second.start).then_some(found)
-}
-
-/// `text` after `edits`, which are in order.
-fn edited(text: &Rope, edits: &[(Range<usize>, String)]) -> String {
-    let mut result = String::with_capacity(text.len_bytes());
-    let mut from = 0;
-    for (range, new) in edits {
-        result.extend(text.slice(from..range.start).chunks());
-        result.push_str(new);
-        from = range.end;
-    }
-    result.extend(text.slice(from..).chunks());
-    result
+    let action = |(action, changes)| Action { title: title(&action), action, changes, solves: None };
+    actions.into_iter().map(action).take(most).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn edit(start: (u32, u32), end: (u32, u32), text: &str) -> TextEdit {
-        TextEdit::new(lsp_types::Range::new(Position::new(start.0, start.1), Position::new(end.0, end.1)), text.into())
-    }
-
-    #[test]
-    fn edits_are_put_in_order() {
-        let text = Rope::from_str("ab\ncd\n");
-        let edits = [edit((1, 0), (1, 1), "x\r\ny"), edit((0, 0), (0, 0), "1"), edit((0, 0), (0, 0), "2")];
-        assert_eq!(edited(&text, &text_edits(&text, &edits).unwrap()), "12ab\nx\nyd\n");
-        assert_eq!(text_edits(&text, &edits).unwrap(), [(0..0, "1".into()), (0..0, "2".into()), (3..4, "x\ny".into())]);
-        assert_eq!(text_edits(&text, &[edit((0, 0), (0, 2), ""), edit((0, 1), (1, 0), "")]), None);
-        assert_eq!(text_edits(&text, &[edit((7, 0), (7, 1), "")]), None);
-    }
 
     #[test]
     fn preferred_actions_are_first_and_disabled_ones_left_out() {
@@ -319,25 +294,8 @@ mod tests {
             {"title": "best", "isPreferred": true, "kind": "refactor"},
         ]);
         let titles = |found: &[Action]| found.iter().map(|action| action.title.clone()).collect::<Vec<_>>();
-        let found: CodeActionResponse = serde_json::from_value(found).unwrap();
-        assert_eq!(titles(&offered(found.clone(), |_| true, 8)), ["best", "a b", "run"]);
-        assert_eq!(titles(&offered(found, |action| !action.kind.as_ref().is_some_and(is_quick_fix), 1)), ["best"]);
-    }
-
-    #[test]
-    fn changes_of_files() {
-        let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
-        let edits = json!([{"range": range, "newText": "a"}]);
-        let changes = |edit| file_changes(serde_json::from_value(edit).unwrap());
-        let made = changes(json!({"documentChanges": [
-            {"kind": "create", "uri": "file:///p/a.rs"},
-            {"textDocument": {"uri": "file:///p/a.rs", "version": 3}, "edits": edits},
-        ]}));
-        let path = PathBuf::from("/p/a.rs");
-        let edited = |version| FileChange::Edit { path: path.clone(), version, edits: vec![edit((0, 0), (0, 0), "a")] };
-        assert_eq!(made.unwrap(), [FileChange::Create(path.clone()), edited(Some(3))]);
-        assert_eq!(changes(json!({"changes": {"file:///p/a.rs": edits}})).unwrap(), [edited(None)]);
-        assert!(changes(json!({"changes": {"untitled:a": edits}})).is_err());
-        assert!(changes(json!({"documentChanges": [{"kind": "delete", "uri": "file:///p/a.rs"}]})).is_err());
+        let read = || found.as_array().unwrap().iter().map(|found| Found::read(found.clone()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(titles(&offered(read(), |_| true, 8)), ["best", "a b", "run"]);
+        assert_eq!(titles(&offered(read(), |action| !action.kind.as_ref().is_some_and(is_quick_fix), 1)), ["best"]);
     }
 }

@@ -16,9 +16,10 @@ mod position;
 mod process;
 mod transport;
 mod uri;
+mod workspace_edit;
 
 pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, State};
-pub use code_actions::{Action, FileChange, file_changes, text_edits};
+pub use code_actions::Action;
 pub use completion::{Suggestion, SuggestionDetails, Suggestions};
 pub use documentation::Documentation;
 pub use documents::Highlighting;
@@ -27,3 +28,4 @@ pub use navigation::{Destination, Links, Reference, Target, resolve, word_at};
 pub use position::{to_offset, to_position, to_range};
 pub use process::ServerCommand;
 pub use uri::{path_to_uri, uri_to_path};
+pub use workspace_edit::{FileChange, FileEdit, ServerEdit, file_changes, placed_edits};

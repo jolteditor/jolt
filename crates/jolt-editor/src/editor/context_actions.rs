@@ -130,6 +130,19 @@ impl Editor {
         self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
         cx.notify();
     }
+
+    /// [`Self::replace_ranges`], then goes through the places of the snippet that one of the texts
+    /// came from (`LspLiveSnippet`): `live` has its index and the snippet.
+    pub fn replace_ranges_with_snippet(&mut self, edits: &[(Range<usize>, String)], live: Option<(usize, &str)>, cx: &mut Context<Self>) {
+        self.replace_ranges(edits, cx);
+        if let Some((index, snippet)) = live
+            && let Some((range, _)) = edits.get(index)
+        {
+            let before = &edits[..index];
+            let delta: isize = before.iter().map(|(range, text)| text.chars().count() as isize - range.len() as isize).sum();
+            self.start_template(range.start.saturating_add_signed(delta), &super::snippet::Snippet::parse(snippet), cx);
+        }
+    }
 }
 
 /// Where an offset is after `edits`, moving as [`Editor::replace_text`] says.

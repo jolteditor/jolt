@@ -30,6 +30,7 @@ pub use editor::excerpt::Excerpt;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
+pub use editor::snippet::plain_text;
 pub use editor::{ACTIONS, EditMenuState, Editor, EditorEvent, EditorKind, EditorThumbnail, Position};
 pub use range_marker::{DocumentChange, apply_change};
 pub use search::SearchOptions;
