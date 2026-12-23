@@ -126,6 +126,7 @@ pub struct Workbench {
     usage_views: Entity<UsageViews>,
     usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     problems_view: Entity<crate::problems_view::ProblemsView>,
+    structure_view: Entity<crate::structure_view::StructureView>,
     problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     stripe_bounds: StripeBounds,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
@@ -476,6 +477,7 @@ impl Workbench {
                     view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 }
                 this.problems_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
+                this.structure_view.update(cx, |view, cx| view.document_changed(path, cx));
                 this.language_servers.read(cx).document_changed(path, change);
                 crate::autosave::user_activity(cx);
             }
@@ -525,6 +527,10 @@ impl Workbench {
         cx.observe(&problems_view, |_, _, cx| cx.notify()).detach();
         cx.observe(&language_servers, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&problems_view, window, Self::problems_view_event).detach();
+        let structure_view =
+            cx.new(|cx| crate::structure_view::StructureView::new(root.clone(), &editors, language_servers.clone(), window, cx));
+        cx.observe(&structure_view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&structure_view, window, Self::structure_view_event).detach();
 
         let mut workbench = Self {
             floating: Default::default(),
@@ -575,6 +581,7 @@ impl Workbench {
             usage_views,
             usage_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             problems_view,
+            structure_view,
             problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             stripe_bounds,
             fetching: false,
@@ -2072,6 +2079,7 @@ impl Workbench {
             layout::PROJECT => self.project_view.read(cx).options(cx),
             layout::FIND => usages::usage_view_options(cx),
             layout::PROBLEMS => self.problems_view.read(cx).gear_entries(cx),
+            layout::STRUCTURE => self.structure_view.read(cx).gear_entries(cx),
             "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
             VCS_TOOL_WINDOW => {
                 jolt_ui::popup_menu::present(ActionGroups::entries_at("LocalChangesView.GearActions", place, cx), &present_gear)
@@ -2164,8 +2172,8 @@ impl Workbench {
             items.push(MenuEntry::Item(hide));
         }
         // `ToolWindowImpl.HelpAction`: IntelliJ's web help, where the tool window has a help topic
-        // (the Git and Problems tool windows have none).
-        if tool != VCS_TOOL_WINDOW && tool != layout::PROBLEMS {
+        // (the Git, Problems and Structure tool windows have none).
+        if !matches!(tool, VCS_TOOL_WINDOW | layout::PROBLEMS | layout::STRUCTURE) {
             items.push(MenuEntry::Separator);
             items.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("HelpTopics", "Help") }));
         }
@@ -2206,6 +2214,9 @@ impl Workbench {
             ("Right Top", Anchor::Right, false),
         ];
         if tool == layout::FIND && self.usage_option_chosen(id, cx) {
+            return;
+        }
+        if tool == layout::STRUCTURE && self.structure_view.update(cx, |view, cx| view.perform(id, window, cx)) {
             return;
         }
         if tool == layout::PROBLEMS {
@@ -2358,6 +2369,54 @@ impl Workbench {
             window,
             cx,
         );
+    }
+
+    /// `StructureViewWrapperImpl.checkUpdate`: the Structure tool window is about the file selected in the Project
+    /// view while that has the focus, else about the selected editor's; it stays as it is while it has the focus.
+    fn update_structure_target(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let visible = self.tool_windows.iter().any(|tool| tool.id == layout::STRUCTURE && tool.visible);
+        let view = self.structure_view.read(cx);
+        if visible && view.is_visible() && view.focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        let selection = if self.project_view.focus_handle(cx).contains_focused(window, cx) {
+            self.project_view.read(cx).selection(cx)
+        } else {
+            Vec::new()
+        };
+        let path = match <[PathBuf; 1]>::try_from(selection) {
+            Ok([path]) => Some(path),
+            Err(_) => self.editors.read(cx).active_path().map(|path| self.root.join(path)),
+        };
+        self.structure_view.update(cx, |view, cx| view.set_target(visible, path.as_deref(), cx));
+    }
+
+    fn structure_view_event(
+        &mut self,
+        view: &Entity<crate::structure_view::StructureView>,
+        event: &crate::structure_view::StructureViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::structure_view::StructureViewEvent;
+        match event {
+            StructureViewEvent::Open { path, offset, focus } => {
+                self.editors.update(cx, |editors, cx| editors.navigate_to(path.clone(), *offset, *focus, window, cx))
+            }
+            StructureViewEvent::ContextMenu { path, position } => {
+                let annotated = self.editors.read(cx).is_annotated(path, cx);
+                let context = FileContext::read(path, annotated, crate::VcsSettings::get(cx).staging_area);
+                let mut entries = context_menus::structure_view_menu(&context, view.read(cx).has_selection(cx), cx);
+                self.present_fetch(&mut entries, cx);
+                let view = view.clone();
+                let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+                    if !view.update(cx, |view, cx| view.perform(&id, window, cx)) {
+                        this.perform_on_file(&id, &context, window, cx);
+                    }
+                };
+                jolt_ui::popup_menu::ContextMenu::show(self, |this| &mut this.context_menu, entries, *position, choose, window, cx);
+            }
+        }
     }
 
     /// An editor tab's popup menu (`EditorTabPopupMenu`) for tab `index`.
@@ -3378,6 +3437,8 @@ impl Workbench {
             self.usage_views.read(cx).focus_handle(cx)
         } else if id == layout::PROBLEMS {
             Some(self.problems_view.focus_handle(cx))
+        } else if id == layout::STRUCTURE {
+            Some(self.structure_view.focus_handle(cx))
         } else {
             self.focus_handles.get(id).cloned()
         }
@@ -4062,6 +4123,15 @@ impl Workbench {
                                 .on_click(cx.listener(|this, _, window, cx| this.show_hidden_problems_tabs(window, cx))),
                         )
                     })
+                    // `updateHeaderActions`: sorting, filters and groups, of which a server's symbols have none.
+                    .when(id == layout::STRUCTURE && self.structure_view.read(cx).has_structure(), |toolbar| {
+                        toolbar.child(
+                            ActionButton::new("structure-view-options", "expui/general/show.svg")
+                                .tooltip(ActionTexts::message("messages.IdeBundle", "group.view.options", &[], cx).unwrap_or_default())
+                                .dropdown(true)
+                                .disabled(true),
+                        )
+                    })
                     // `ToolWindowHeader`'s common actions: `DockToolWindowAction` while floating.
                     .when(tw.floating, |toolbar| {
                         toolbar.child(
@@ -4103,6 +4173,8 @@ impl Workbench {
             self.usage_views.clone().into_any_element()
         } else if id == layout::PROBLEMS {
             self.problems_view.clone().into_any_element()
+        } else if id == layout::STRUCTURE {
+            self.structure_view.clone().into_any_element()
         } else if id == "Version Control" {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
@@ -4504,6 +4576,7 @@ impl Render for Workbench {
         // `ProblemsView.createListener`: docked at a side, its parts are above each other.
         let at_side = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.anchor != Anchor::Bottom);
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
+        self.update_structure_target(window, cx);
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);

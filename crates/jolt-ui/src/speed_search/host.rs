@@ -161,6 +161,11 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         if !self.can_search() {
             return;
         }
+        // From a menu the component may not have the focus yet, without which the popup would never close.
+        let focus = self.focus_handle(cx);
+        if !focus.contains_focused(window, cx) {
+            window.focus(&focus, cx);
+        }
         self.speed_search().popup = Some(SearchPopup::new(text));
         let found = self.find_element(text, cx);
         self.update_search_selection(found, cx);

@@ -926,7 +926,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Recent files and locations](#recent-files-and-locations) | Navigation history, Back and Forward | Partial |
 | [Bookmarks](#bookmarks) | Line and file bookmarks | Partial |
 | [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
-| [File structure](#file-structure) | Structure popup and tool window | Partial: the popup |
+| [File structure](#file-structure) | Structure popup and tool window | Partial |
 | [Go to declaration](#go-to-declaration) | Going from a name to its declaration, type or implementations | Partial |
 | [Find Usages](#find-usages) | A name's usages in the Find tool window | Partial |
 | [Go to symbol](#search-everywhere) | Classes and symbols by name | Partial: in Search Everywhere |
@@ -939,17 +939,27 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Typing, or pasting with ⌘V, searches the names and narrows the tree down to the matches and what they are in;
     of equal matches, the one nearest the caret's symbol is selected. The gear's menu turns narrowing down off.
   - Enter, F4 and a click go to the symbol. Escape ends the search, then closes the popup.
+  - The Structure tool window (⌘7, `structure_view.rs`): the same tree for the selected editor's file, or for the
+    file selected in the Project tool window while that has the focus. It follows edits and keeps what is expanded
+    and selected for each file.
+  - There, a click or an arrow key shows the symbol in the editor; a double click, Enter and Jump to Source go to it.
+    Typing searches. The gear's menu has Expand All, Collapse All, Navigate with Single Click and Always Select Opened
+    Element (the symbol the caret is in, a second after it moves).
+  - Its context menu, whose file actions act on the file.
 - **Differs:** a search never selects the file itself, which doesn't show; in IntelliJ, Enter then goes nowhere.
 - **Missing:**
-  - The Structure tool window.
+  - Find Usages, Rename and Copy for a symbol in the tool window's menu; IntelliJ has them for its own languages only.
+  - The selection in other tool windows than Project choosing the file; folders and modules.
   - Checkboxes and sorting (inherited members, by kind, alphabetically): IntelliJ has none either for what comes
     from a language server.
   - Files without a language server, and structure from tree-sitter for them.
-  - Following edits while the popup is open; the icon that shows it is updating.
+  - The popup following edits while it is open; the icon that shows it is updating.
 - **Checked:** against the reference's popup for a Java file, light and dark: size, place, title, toolbar, first rows,
   search field, "not found", the gear's menu. Only text and icon edges differ. In Jolt with ty: each key and
-  click above, resizing.
-- **Not checked:** the window's edges on screen, Go and Rust, deprecated symbols.
+  click above, resizing. The tool window, light: header, gear menu, context menu, "No structure"; in Jolt also edits,
+  undo, switching files, both gear options, and Go.
+- **Not checked:** the popup's edges on screen, Rust, deprecated symbols, the tool window in dark or docked
+  elsewhere.
 
 #### Search Everywhere
 

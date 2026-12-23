@@ -92,9 +92,12 @@ pub const FIND: &str = "Find";
 /// `ToolWindowId.PROBLEMS_VIEW`.
 pub const PROBLEMS: &str = "Problems View";
 
+/// `ToolWindowId.STRUCTURE_VIEW`.
+pub const STRUCTURE: &str = "Structure";
+
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | PROBLEMS)
+    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | PROBLEMS | STRUCTURE)
 }
 
 /// The default New UI layout (`addPlatformDefaultsV2`), limited to the tool windows that ship
@@ -104,7 +107,7 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
     vec![
         ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).visible(),
         ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).empty_text("No changes").top_toolbar(),
-        ToolWindowInfo::new("Structure", "Structure", toolwindows::STRUCTURE, Left).split(),
+        ToolWindowInfo::new(STRUCTURE, "Structure", toolwindows::STRUCTURE, Left).split(),
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),
         ToolWindowInfo::new(PROBLEMS, "Problems", toolwindows::PROBLEMS, Bottom),

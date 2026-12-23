@@ -286,6 +286,38 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
     true
 }
 
+/// `ActionPlaces.STRUCTURE_VIEW_POPUP`.
+const STRUCTURE_VIEW_POPUP: &str = "StructureViewPopup";
+
+/// The Structure tool window's popup menu (`IdeActions.GROUP_STRUCTURE_VIEW_POPUP`) for a file. A server's symbols
+/// aren't elements that can be searched for, renamed, copied or compared.
+pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &App) -> Vec<MenuEntry> {
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", STRUCTURE_VIEW_POPUP, cx);
+    present(ActionGroups::entries_at("StructureViewPopupMenu", STRUCTURE_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
+        "EditSource" => {
+            item.set_enabled(selected);
+            true
+        }
+        "FindUsages" | "RenameElement" | "$Cut" | "$Copy" => {
+            item.set_enabled(false);
+            true
+        }
+        "RefactoringMenu" => {
+            item.text = "Refactor".into();
+            item.set_enabled(false);
+            true
+        }
+        // For files chosen in a view of files only.
+        "OpenInRightSplit" => false,
+        "PasteGroup" => {
+            present_project_view(item, context, &[], &git_group);
+            item.set_enabled(false);
+            true
+        }
+        _ => present_project_view(item, context, &[], &git_group),
+    })
+}
+
 /// EditorImpl.DefaultPopupHandler uses EditorPopupMenu with ActionPlaces.EDITOR_POPUP.
 /// The generic inspection popup uses a different place, which always shows Cut and Copy.
 /// The editor's popup menu (`EditorPopupMenu`), and the ids of its file actions (the version
