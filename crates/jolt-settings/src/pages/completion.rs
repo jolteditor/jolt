@@ -13,7 +13,8 @@ use gpui::{
 };
 use jolt_editor::CompletionSettings;
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::form::field_width;
+use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -33,7 +34,7 @@ const IDE: &str = "messages.IdeBundle";
 const SELECT_BY_CHARACTERS: &str = "ui.customization.select.auto.popup.by.chars.text";
 
 /// `CodeInsightSettings.JAVADOC_INFO_DELAY_RANGE` and `PARAMETER_INFO_DELAY_RANGE`.
-const DELAY: std::ops::RangeInclusive<u64> = 0..=5000;
+const DELAY: std::ops::RangeInclusive<i32> = 0..=5000;
 
 /// A link to another page was clicked (`Settings.select`).
 pub struct GoToPage(pub &'static str);
@@ -97,7 +98,7 @@ impl CompletionPopupPage {
 
     /// The page's settings, the delays from their fields if those are numbers in range.
     fn current(&self, cx: &App) -> CompletionSettings {
-        let delay = |field: &Entity<TextField>| field.read(cx).text().trim().parse().ok().filter(|delay| DELAY.contains(delay));
+        let delay = |field: &Entity<TextField>| int_text_field::value(field, Some(&DELAY), cx).map(|delay| delay as u64);
         let current = CompletionSettings::get(cx);
         CompletionSettings {
             documentation_delay_ms: delay(&self.documentation_delay).unwrap_or(current.documentation_delay_ms),
@@ -257,8 +258,14 @@ impl Render for CompletionPopupPage {
                     cx,
                 )
                 .gap(SMALL_GAP),
-                Cell::field(BorderedField::new(self.documentation_delay.clone(), delay_width).enabled(settings.documentation), delay_width)
-                    .gap(SMALL_GAP),
+                Cell::field(
+                    IntTextField::new(self.documentation_delay.clone(), delay_width)
+                        .range(DELAY)
+                        .keyboard_step(100)
+                        .enabled(settings.documentation),
+                    delay_width,
+                )
+                .gap(SMALL_GAP),
                 Cell::label(milliseconds.clone(), window, cx),
             ]),
             Row::new(vec![unported("completion.option.insert.parentheses", true, window, cx)]),
@@ -268,7 +275,10 @@ impl Render for CompletionPopupPage {
                 self.checkbox("editbox.autopopup.in", settings.parameter_info, |page, on| page.settings.parameter_info = on, window, cx)
                     .gap(SMALL_GAP),
                 Cell::field(
-                    BorderedField::new(self.parameter_info_delay.clone(), delay_width).enabled(settings.parameter_info),
+                    IntTextField::new(self.parameter_info_delay.clone(), delay_width)
+                        .range(DELAY)
+                        .keyboard_step(100)
+                        .enabled(settings.parameter_info),
                     delay_width,
                 )
                 .gap(SMALL_GAP),

@@ -14,11 +14,14 @@ use gpui::{
 use jolt_ui::{
     checkbox::CheckBox,
     combo_box::{ComboBox, ComboBoxEvent},
-    form::{BorderedField, field_width},
+    form::field_width,
+    int_text_field::{self, IntTextField},
     text_field::{TextField, TextFieldEvent},
 };
 
 const BUNDLE: &str = "messages.ApplicationBundle";
+/// `ide.max.editor.tabs`.
+const LIMITS: std::ops::RangeInclusive<i32> = 1..=100;
 const KEYS: [&str; 7] = [
     "combobox.editor.tab.placement",
     "checkbox.show.file.icon.in.editor.tabs",
@@ -123,7 +126,7 @@ impl TabsPage {
         }
     }
     fn options(&self, cx: &App) -> TabOptions {
-        let limit = self.limit.read(cx).text().trim().parse().ok().filter(|v| (1..=100).contains(v)).unwrap_or(TabOptions::get(cx).limit);
+        let limit = int_text_field::value(&self.limit, Some(&LIMITS), cx).map_or(TabOptions::get(cx).limit, |limit| limit as _);
         TabOptions {
             placement: self.placement.read(cx).selected(),
             close: self.close.read(cx).selected(),
@@ -190,7 +193,7 @@ impl Render for TabsPage {
             Row::group(message(BUNDLE, "group.tab.closing.policy", cx)),
             Row::labeled(
                 labels[6].clone(),
-                vec![Cell::field(BorderedField::new(self.limit.clone(), width), width).searchable(labels[6].clone())],
+                vec![Cell::field(IntTextField::new(self.limit.clone(), width).range(LIMITS), width).searchable(labels[6].clone())],
             )
             .indent(1),
         ];

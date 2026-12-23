@@ -10,7 +10,7 @@ use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::words::CaretStopBoundary;
 
 /// `EditorSettingsExternalizable.BLINKING_RANGE`.
-pub const BLINK_PERIOD_RANGE: (u64, u64) = (100, 2000);
+pub const BLINK_PERIOD_RANGE: (u64, u64) = (10, 1500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorSettings {

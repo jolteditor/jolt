@@ -881,7 +881,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
   - Editor > General: placing the caret past a line's end or in tabs, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
-    A number field with something else in it doesn't show an error, here and in Code Editing.
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
   - View > Active Editor items are disabled.
@@ -1704,8 +1703,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Editor Appearance: rendered documentation, focus on the
     current declaration and the inlays' settings are left out.
   - System Settings: only the idle time, saving when switching applications and syncing when switching
-    back work. "How it works" does nothing; a number out of range shows no error.
+    back work. "How it works" does nothing.
   - The divider between the settings tree and the page can't be dragged.
+  - A page doesn't scroll to a control that Tab reaches out of sight. The Font page's sizes show no error.
+- **Number fields** (`int_text_field.rs`):
+  - Works: a red outline for anything but a number in range, the reason over the field with the focus or the mouse on
+    it, ↑ and ↓ changing delays by 100, Tab and ⇧Tab through a page.
+  - Checked against the reference, light: the outline focused and not, both messages with place and size, the
+    arrow keys, the caret after them. Not checked: dark, other pages than Editor Appearance.
 
 #### Autosave
 

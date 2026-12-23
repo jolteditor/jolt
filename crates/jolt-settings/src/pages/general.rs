@@ -12,6 +12,7 @@ use gpui::{
 };
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use serde_json::{Value, json};
 
@@ -48,7 +49,7 @@ impl Default for GeneralOptions {
 impl Global for GeneralOptions {}
 
 /// `SAVE_FILES_AFTER_IDLE_SEC`.
-const IDLE_SECONDS: std::ops::RangeInclusive<u64> = 1..=300;
+const IDLE_SECONDS: std::ops::RangeInclusive<i32> = 1..=300;
 
 impl GeneralOptions {
     pub fn get(cx: &App) -> Self {
@@ -69,7 +70,7 @@ impl GeneralOptions {
             // `UINumericRange.fit`.
             idle_seconds: value["inactiveTimeout"]
                 .as_u64()
-                .map_or(default.idle_seconds, |seconds| seconds.clamp(*IDLE_SECONDS.start(), *IDLE_SECONDS.end())),
+                .map_or(default.idle_seconds, |seconds| seconds.clamp(*IDLE_SECONDS.start() as u64, *IDLE_SECONDS.end() as u64)),
             save_on_deactivation: flag("autoSaveFiles", default.save_on_deactivation),
             sync_on_activation: flag("autoSyncFiles", default.sync_on_activation),
         }
@@ -139,7 +140,7 @@ impl GeneralPage {
 
     /// The page's options, the time from its field if that is a number in range.
     fn current(&self, cx: &App) -> GeneralOptions {
-        let seconds = self.idle_seconds.read(cx).text().trim().parse().ok().filter(|seconds| IDLE_SECONDS.contains(seconds));
+        let seconds = int_text_field::value(&self.idle_seconds, Some(&IDLE_SECONDS), cx).map(|seconds| seconds as u64);
         GeneralOptions { idle_seconds: seconds.unwrap_or(GeneralOptions::get(cx).idle_seconds), ..self.options.clone() }
     }
 
@@ -240,8 +241,11 @@ impl Render for GeneralPage {
             Row::new(vec![unported(IDE, "checkbox.delete.to.trash.bin", false, true, window, cx)]).indent(1).bottom_gap(SMALL_ROW_GAP),
             Row::new(vec![
                 self.checkbox("checkbox.save.files.automatically", |options| &mut options.save_when_idle, window, cx).gap(SMALL_GAP),
-                Cell::field(BorderedField::new(self.idle_seconds.clone(), seconds_width).enabled(save_when_idle), seconds_width)
-                    .gap(SMALL_GAP),
+                Cell::field(
+                    IntTextField::new(self.idle_seconds.clone(), seconds_width).range(IDLE_SECONDS).enabled(save_when_idle),
+                    seconds_width,
+                )
+                .gap(SMALL_GAP),
                 Cell::label(message(IDE, "label.inactive.timeout.sec", cx), window, cx),
             ])
             .indent(1),

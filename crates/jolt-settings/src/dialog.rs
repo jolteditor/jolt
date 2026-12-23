@@ -18,6 +18,7 @@ use gpui::{
     Subscription, WeakEntity, Window, actions, canvas, div, point, px,
 };
 use jolt_ui::button::{Button, HelpButton};
+use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
 use jolt_ui::scrollbar::{self, Scrollbar};
@@ -75,7 +76,12 @@ actions!(settings, [Cancel, Confirm]);
 
 /// The dialog's key bindings: Escape and Enter on the window (the tree has the shared tree's).
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Cancel, Some("SettingsDialog")), KeyBinding::new("enter", Confirm, Some("SettingsDialog"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Cancel, Some("SettingsDialog")),
+        KeyBinding::new("enter", Confirm, Some("SettingsDialog")),
+        KeyBinding::new("tab", FocusNextComponent, Some("SettingsDialog")),
+        KeyBinding::new("shift-tab", FocusPreviousComponent, Some("SettingsDialog")),
+    ]);
     crate::patterns_panel::bind_keys(cx);
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::table::bind_keys(cx);
@@ -466,9 +472,13 @@ impl SettingsDialog {
 
     /// The text field's actions the dialog takes: Escape, and Up and Down to move in the tree.
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        // The tree's keys are the search field's (`SettingsSearch.delegateKeyEvent`); a page's
+        // field keeps its own.
+        let searching = self.search.read(cx).is_focused(window);
         match action.id.as_ref() {
             "Find" => self.find(window, cx),
             "EditorEscape" => self.cancel(&Cancel, window, cx),
+            "EditorEnter" | "EditorUp" | "EditorDown" if !searching => cx.propagate(),
             "EditorEnter" => self.focus_tree(window, cx),
             "EditorUp" => self.move_selection(false, cx),
             "EditorDown" => self.move_selection(true, cx),
@@ -670,6 +680,8 @@ impl Render for SettingsDialog {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
+            .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPreviousComponent, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(Self::perform))
             .size_full()
             .flex()

@@ -12,6 +12,7 @@ use jolt_editor::{GeneralSettings, StripSpaces};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::words::CaretStopBoundary;
@@ -151,10 +152,10 @@ impl EditorGeneralPage {
         let mut settings = self.settings.clone();
         settings.soft_wrap_masks = self.masks.read(cx).text().to_string();
         for (value, field) in offsets(&mut settings).into_iter().zip(&self.offsets) {
-            *value = field.read(cx).text().trim().parse().unwrap_or(*value);
+            *value = int_text_field::value(field, None, cx).and_then(|number| number.try_into().ok()).unwrap_or(*value);
         }
         let extra = &mut settings.wrap_extra_indent;
-        *extra = self.wrap_indent.read(cx).text().trim().parse().unwrap_or(*extra);
+        *extra = int_text_field::value(&self.wrap_indent, None, cx).and_then(|number| number.try_into().ok()).unwrap_or(*extra);
         settings
     }
 
@@ -238,7 +239,11 @@ impl Render for EditorGeneralPage {
         };
         let number = |field: &Entity<TextField>, columns, enabled, cx: &App| {
             let width = field_width(columns, window, cx);
-            Cell::field(BorderedField::new(field.clone(), width).enabled(enabled), width)
+            Cell::field(IntTextField::new(field.clone(), width).enabled(enabled), width)
+        };
+        let masks = {
+            let width = field_width(LARGE, window, cx);
+            Cell::field(BorderedField::new(self.masks.clone(), width).enabled(settings.soft_wraps), width)
         };
         let drag_comment = label("checkbox.enable.drag.n.drop.functionality.in.editor.comment", cx).replace("{0}", CONTROL_KEY);
         let rich_comment = label("checkbox.enable.richcopy.comment", cx);
@@ -299,7 +304,7 @@ impl Render for EditorGeneralPage {
             ])
             .indent(1),
             Row::group(label("group.soft.wraps", cx)),
-            Row::new(vec![wraps, number(&self.masks, LARGE, settings.soft_wraps, cx)]).indent(1),
+            Row::new(vec![wraps, masks]).indent(1),
             Row::comment_at(label("soft.wraps.file.masks.hint", cx), masks_left).indent(1),
             Row::new(vec![self.toggle(
                 "checkbox.use.custom.soft.wraps.indent",

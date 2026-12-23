@@ -154,6 +154,9 @@ impl Default for ValidationTooltip {
 #[derive(Default)]
 struct TooltipState {
     shown: Option<(String, bool)>,
+    /// Counts the changes: a popup opened for an earlier one is out of date even with the same
+    /// message.
+    change: usize,
     window: Option<WindowHandle<ValidationPopup>>,
 }
 
@@ -169,10 +172,11 @@ impl ValidationTooltip {
         if self.state.borrow().shown == wanted {
             return;
         }
-        let old = {
+        let (old, change) = {
             let mut state = self.state.borrow_mut();
             state.shown = wanted.clone();
-            state.window.take()
+            state.change += 1;
+            (state.window.take(), state.change)
         };
         let state = self.state.clone();
         let parent = parent.window_handle();
@@ -181,7 +185,7 @@ impl ValidationTooltip {
             if let Some(old) = old {
                 old.update(cx, |_, window, _| window.remove_window()).ok();
             }
-            let Some((message, warning)) = wanted.clone() else { return };
+            let Some((message, warning)) = wanted else { return };
             let Ok(task) =
                 cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, offset_x, origin, top_inset, window, cx))
             else {
@@ -190,7 +194,7 @@ impl ValidationTooltip {
             cx.spawn(async move |cx| {
                 let Ok(popup) = task.await else { return };
                 cx.update(|cx| {
-                    let current = state.borrow().shown == wanted;
+                    let current = state.borrow().change == change;
                     if current {
                         state.borrow_mut().window = Some(popup);
                     } else {
@@ -207,6 +211,7 @@ impl ValidationTooltip {
         let window = {
             let mut state = self.state.borrow_mut();
             state.shown = None;
+            state.change += 1;
             state.window.take()
         };
         if let Some(window) = window {

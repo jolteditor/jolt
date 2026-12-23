@@ -12,7 +12,8 @@ use jolt_editor::EditorSettings;
 use jolt_editor::settings::BLINK_PERIOD_RANGE;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::form::field_width;
+use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use serde_json::{Map, Value};
 
@@ -191,10 +192,9 @@ impl EditorAppearancePage {
     /// range (`BLINKING_RANGE`).
     fn editor_settings(&self, cx: &App) -> EditorSettings {
         let current = EditorSettings::get(cx);
-        let period = self.period.read(cx).text().trim().parse::<u64>().ok();
-        let (min, max) = BLINK_PERIOD_RANGE;
         EditorSettings {
-            blink_period_ms: period.filter(|period| (min..=max).contains(period)).unwrap_or(current.blink_period_ms),
+            blink_period_ms: int_text_field::value(&self.period, Some(&periods()), cx)
+                .map_or(current.blink_period_ms, |period| period as u64),
             ..self.settings.clone()
         }
     }
@@ -252,6 +252,12 @@ impl EditorAppearancePage {
     }
 }
 
+/// `EditorSettingsExternalizable.BLINKING_RANGE`.
+fn periods() -> std::ops::RangeInclusive<i32> {
+    let (min, max) = BLINK_PERIOD_RANGE;
+    min as i32..=max as i32
+}
+
 impl Render for EditorAppearancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.settings.clone();
@@ -264,7 +270,7 @@ impl Render for EditorAppearancePage {
             Row::new(vec![
                 self.checkbox("blink", "checkbox.caret.blinking.ms", s.blink_caret, true, |p, v| p.settings.blink_caret = v, window, cx)
                     .gap(SMALL_GAP),
-                Cell::field(BorderedField::new(self.period.clone(), period_width), period_width),
+                Cell::field(IntTextField::new(self.period.clone(), period_width).range(periods()).keyboard_step(100), period_width),
             ])
             .indent(1),
             Row::new(vec![self.checkbox(

@@ -43,6 +43,7 @@ pub mod editor_hint;
 mod icon;
 pub mod ide_tooltip;
 pub mod input_popup;
+pub mod int_text_field;
 pub mod integer_metrics;
 pub mod islands_tab;
 pub mod java2d;

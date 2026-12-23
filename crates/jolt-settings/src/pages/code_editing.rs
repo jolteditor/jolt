@@ -3,11 +3,14 @@
 
 //! Editor | General | Code Editing: what is highlighted at the caret, documentation on hover, renaming and the error stripe.
 
+use std::ops::RangeInclusive;
+
 use gpui::{App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px};
 use jolt_editor::{CodeEditingSettings, InspectionWidget};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::form::{BorderedField, field_width};
+use jolt_ui::form::field_width;
+use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 
 use super::editor_general::{combo, field, unported};
@@ -62,12 +65,12 @@ impl CodeEditingPage {
 
     /// The page's settings, with the numbers from their fields if they are ones.
     fn current(&self, cx: &App) -> CodeEditingSettings {
-        let number = |field: &Entity<TextField>| field.read(cx).text().trim().parse::<u32>().ok();
-        let delays = CodeEditingSettings::TOOLTIP_DELAYS;
         CodeEditingSettings {
-            mark_height: number(&self.mark_height).unwrap_or(self.settings.mark_height),
-            tooltip_delay: number(&self.tooltip_delay)
-                .map_or(self.settings.tooltip_delay, |delay| delay.clamp(*delays.start(), *delays.end())),
+            mark_height: int_text_field::value(&self.mark_height, None, cx)
+                .and_then(|height| height.try_into().ok())
+                .unwrap_or(self.settings.mark_height),
+            tooltip_delay: int_text_field::value(&self.tooltip_delay, Some(&tooltip_delays()), cx)
+                .map_or(self.settings.tooltip_delay, |delay| delay as u32),
             ..self.settings
         }
     }
@@ -118,13 +121,28 @@ impl CodeEditingPage {
     }
 }
 
+/// `EditorSettingsExternalizable.TOOLTIPS_DELAY_RANGE`.
+fn tooltip_delays() -> RangeInclusive<i32> {
+    let delays = CodeEditingSettings::TOOLTIP_DELAYS;
+    *delays.start() as i32..=*delays.end() as i32
+}
+
 impl Render for CodeEditingPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = |key: &str, cx: &mut Context<Self>| message(BUNDLE, key, cx);
         let group = |key: &str, cx: &mut Context<Self>| Row::group(message(BUNDLE, key, cx));
-        let number = |key: &str, field: &Entity<TextField>, ported: bool, suffix: &str, cx: &mut Context<Self>| {
+        let number = |key: &str,
+                      field: &Entity<TextField>,
+                      range: Option<RangeInclusive<i32>>,
+                      ported: bool,
+                      suffix: &str,
+                      cx: &mut Context<Self>| {
             let width = field_width(COLUMNS, window, cx);
-            let cell = Cell::field(BorderedField::new(field.clone(), width), width).gap(SMALL_GAP);
+            let mut number = IntTextField::new(field.clone(), width);
+            if let Some(range) = range {
+                number = number.range(range);
+            }
+            let cell = Cell::field(number, width).gap(SMALL_GAP);
             let cell = if ported { cell } else { cell.unported() };
             let suffix = message(BUNDLE, suffix, cx);
             Row::labeled(message(BUNDLE, key, cx), vec![cell, Cell::label(suffix, window, cx)])
@@ -154,18 +172,19 @@ impl Render for CodeEditingPage {
             number(
                 "editbox.error.stripe.mark.min.height",
                 &self.mark_height,
+                None,
                 true,
                 "editbox.error.stripe.mark.min.height.pixels.suffix",
                 cx,
             )
             .independent()
             .indent(1),
-            number("editbox.autoreparse.delay", &self.reparse_delay, false, "editbox.autoreparse.delay.ms.suffix", cx)
+            number("editbox.autoreparse.delay", &self.reparse_delay, None, false, "editbox.autoreparse.delay.ms.suffix", cx)
                 .independent()
                 .indent(1),
             Row::labeled(label("combobox.next.error.action.goes.to.label", cx), vec![next_error]).independent().indent(1),
             group("group.editor.tooltips", cx),
-            number("editor.options.tooltip.delay", &self.tooltip_delay, true, "editor.options.ms", cx).indent(1),
+            number("editor.options.tooltip.delay", &self.tooltip_delay, Some(tooltip_delays()), true, "editor.options.ms", cx).indent(1),
         ];
         let (form, width, height) = layout(rows, Some(self.width), window, cx);
         if width != self.preferred_width {
