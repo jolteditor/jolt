@@ -25,6 +25,7 @@ use jolt_ui::popup_menu::ActionKeystrokes;
 
 use super::carets::Change;
 use super::snippet::Snippet;
+use super::word_completion::{Words, suggestions};
 use super::*;
 use crate::settings::CompletionSettings;
 
@@ -51,6 +52,8 @@ pub struct CompletionItem {
     pub after: (usize, usize),
     pub insert: SharedString,
     pub is_snippet: bool,
+    /// It is a word of the text, not a server's.
+    pub is_word: bool,
     /// Finds the rest of what is known of it.
     pub details: Rc<dyn Fn(&mut App) -> Option<gpui::Task<CompletionDetails>>>,
 }
@@ -136,14 +139,14 @@ fn is_identifier_part(character: char) -> bool {
 }
 
 /// `CamelHumpMatcher`.
-struct PrefixMatcher {
-    prefix: String,
+pub(super) struct PrefixMatcher {
+    pub prefix: String,
     matcher: MinusculeMatcher,
     any_case: MinusculeMatcher,
 }
 
 impl PrefixMatcher {
-    fn new(prefix: String, case: MatchingMode) -> Self {
+    pub fn new(prefix: String, case: MatchingMode) -> Self {
         // `applyMiddleMatching`.
         let pattern = if prefix.is_empty() { String::new() } else { format!("*{}", prefix.replace('.', ". ").trim()) };
         let matcher = MatcherBuilder::new(&pattern).with_matching_mode(case).build();
@@ -159,6 +162,11 @@ impl PrefixMatcher {
             }
         }
         self.matcher.matches(name)
+    }
+
+    /// `isStartMatch` of a text.
+    pub fn starts(&self, name: &str) -> bool {
+        self.matcher.matching_fragments(name).is_some_and(|fragments| fragments.first().is_none_or(|first| first.start == 0))
     }
 
     fn is_start_match(&self, name: &str) -> bool {
@@ -198,7 +206,7 @@ fn arrange(
         whole: bool,
         start_match: bool,
         degree: i32,
-        name: String,
+        name: SharedString,
     }
     let mut found = Vec::new();
     for (index, item) in items.iter().enumerate() {
@@ -215,10 +223,21 @@ fn arrange(
             whole: name.to_lowercase() == prefix.to_lowercase(),
             start_match: matcher.is_start_match(name),
             degree: matcher.degree(name),
-            name: item.text.to_lowercase(),
+            name: item.text.clone(),
         });
     }
-    let presentation = |a: &Match, b: &Match| b.start_match.cmp(&a.start_match).then_with(|| a.name.cmp(&b.name));
+    let presentation =
+        |a: &Match, b: &Match| b.start_match.cmp(&a.start_match).then_with(|| jolt_ui::strings::natural_compare(&a.name, &b.name));
+    // A word of the text can go on from what is typed in two ways: from the longer one.
+    let mut longest: HashMap<SharedString, usize> = HashMap::new();
+    let of_text = |index: usize| items[index].before.filter(|_| items[index].is_word);
+    for found in &found {
+        if let Some(before) = of_text(found.index) {
+            let longest = longest.entry(found.name.clone()).or_default();
+            *longest = before.max(*longest);
+        }
+    }
+    found.retain(|found| of_text(found.index).is_none_or(|before| longest[&found.name] == before));
     found.sort_by(presentation);
     let names: Vec<usize> = found.iter().map(|found| found.index).collect();
     let sort_text = |found: &Match| items[found.index].sort_text.clone();
@@ -362,14 +381,27 @@ impl Editor {
     /// Asks for suggestions at the caret, if there is anyone to ask.
     fn ask_for_completion(&self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
         let caret = self.caret_offset();
-        let provider = self.completion.provider.clone()?;
+        if self.completion.provider.is_none() && self.one_line {
+            return None;
+        }
+        let provider = self.completion.provider.clone();
         Some(cx.spawn_in(window, async move |this, cx| {
             // What is asked hears of the text's last change first.
-            let asked = this.update(cx, |_, cx| provider.suggest(caret, !explicit, cx)).ok().flatten();
-            let found = match asked {
+            let asked = this.update(cx, |this, cx| {
+                let asked = provider.and_then(|provider| provider.suggest(caret, !explicit, cx));
+                let wanted = this.words_to_suggest(asked.is_some(), explicit);
+                let text = this.document.rope().clone();
+                let words = (wanted != Words::None).then(|| cx.background_spawn(async move { suggestions(&text, caret, wanted) }));
+                (asked, words)
+            });
+            let (asked, words) = asked.unwrap_or_default();
+            let mut found = match asked {
                 Some(asked) => asked.await,
                 None => CompletionList::default(),
             };
+            if let Some(words) = words {
+                found.items.extend(words.await.into_iter().map(super::word_completion::item));
+            }
             // The session owns this task: what replaces it starts once it is done.
             this.update_in(cx, |_, window, cx| {
                 cx.defer_in(window, move |this, window, cx| this.completion_found(caret, found, window, cx));
@@ -664,7 +696,7 @@ impl Editor {
     /// The editor's actions while the list shows (`LookupActionHandler`, `BackspaceHandler`).
     pub(super) fn completion_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Handled {
         if id == "CodeCompletion" {
-            if self.completion.provider.is_none() {
+            if self.completion.provider.is_none() && self.one_line {
                 cx.propagate();
             } else {
                 self.complete(true, window, cx);
@@ -791,14 +823,16 @@ impl Editor {
         self.replace_typed(None, text, cx);
         self.show_parameters_automatically(window, cx);
         // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
-        let Some(provider) = self.completion.provider.clone().filter(|_| !self.viewer) else { return };
+        if self.viewer || self.one_line {
+            return;
+        }
         let caret = self.caret_offset();
         let asks = if is_identifier_part(character) {
             let start = self.position_of(self.identifier_start(caret));
             // A number.
             !self.document.char_at(start.line, start.column).is_some_and(|first| first.is_ascii_digit())
         } else {
-            provider.suggests_after(character, cx)
+            self.completion.provider.as_ref().is_some_and(|provider| provider.suggests_after(character, cx))
         };
         if asks && CompletionSettings::get(cx).auto_popup {
             self.complete(false, window, cx);
@@ -924,6 +958,7 @@ mod tests {
             after: (0, 0),
             insert: text.to_owned().into(),
             is_snippet: false,
+            is_word: false,
             details: Rc::new(|_| None),
         }
     }

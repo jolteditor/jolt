@@ -707,6 +707,18 @@ impl EditorArea {
         match opened {
             Opened::Text(document) => {
                 let editor = cx.new(|cx| Editor::new(document, window, cx));
+                // `FileEditorManager.getAllEditors`, for Cyclic Expand Word.
+                let (area, own) = (cx.weak_entity(), editor.entity_id());
+                let others = move |cx: &App| {
+                    let Some(area) = area.upgrade() else { return Vec::new() };
+                    let contents = area.read(cx).tabs.iter().flat_map(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values()));
+                    let editors = contents.filter_map(|content| match content {
+                        TabContent::Editor(editor) if editor.entity_id() != own => Some(editor),
+                        _ => None,
+                    });
+                    editors.map(|editor| editor.read(cx).document().clone()).collect()
+                };
+                editor.update(cx, |editor, _| editor.set_other_texts(std::rc::Rc::new(others)));
                 // The status bar shows the caret position.
                 cx.observe(&editor, |_, _, cx| cx.notify()).detach();
                 cx.subscribe(&editor, |this, editor, event, cx| match event {

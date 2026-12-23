@@ -37,6 +37,7 @@ pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
 mod each_caret;
 pub(crate) mod excerpt;
+mod expand_word;
 pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
@@ -54,6 +55,7 @@ mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
 mod text_actions;
+mod word_completion;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -212,6 +214,8 @@ pub const ACTIONS: &[&str] = &[
     "FindUsages",
     "ShowUsages",
     "CodeCompletion",
+    "HippieCompletion",
+    "HippieBackwardCompletion",
     "ParameterInfo",
     "EditorLookupUp",
     "EditorLookupDown",
@@ -380,6 +384,9 @@ pub struct Editor {
     commented_lines: bool,
     /// What the kill ring's actions put in the clipboard, until the caret moves.
     kill: Option<text_actions::Kill>,
+    other_texts: Option<expand_word::OtherTexts>,
+    expanded: Option<expand_word::Expansion>,
+    expanded_from: Option<expand_word::ExpandedFrom>,
     changed_lines: on_save::ChangedLines,
     /// A caret kept trailing spaces that the next save strips.
     strip_later: bool,
@@ -1121,6 +1128,9 @@ impl Editor {
             other_humps: false,
             commented_lines: false,
             kill: None,
+            other_texts: None,
+            expanded: None,
+            expanded_from: None,
             changed_lines: Default::default(),
             strip_later: false,
             braces: Default::default(),
@@ -2695,6 +2705,7 @@ impl Editor {
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
         self.occurrences.follow(&change);
+        self.expanded_from = None;
         self.close_link(cx);
         self.templates_changed(start, end, change.inserted);
         self.parameters.text_changed = true;
@@ -2907,6 +2918,9 @@ impl Editor {
                 self.toggle_case(cx);
             }
             return;
+        }
+        if self.embedded.is_none() && !self.one_line && matches!(id, "HippieCompletion" | "HippieBackwardCompletion") {
+            return self.expand_word(id == "HippieCompletion", cx);
         }
         if self.embedded.is_none() && self.text_action(base, extend, window, cx) {
             return;
@@ -3313,6 +3327,7 @@ impl Editor {
 
     fn frame(&self, window: &Window, cx: &Context<Self>) -> Frame {
         let search = self.visible_search(cx);
+        let expanded_from = self.expanded_from.as_ref().map(|from| from.range);
         let theme = cx.theme();
         let metrics = self.metrics(cx);
         let number_font_size = (theme.editor_font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
@@ -3361,8 +3376,8 @@ impl Editor {
             focused: jolt_ui::popup_window::contains_focus(&self.focus_handle, window, cx)
                 || window.is_window_active() && self.search_bar.as_ref().is_some_and(|bar| bar.read(cx).is_focused(window, cx)),
             paint_selection: !self.one_line || (self.focus_handle.contains_focused(window, cx) && window.is_window_active()),
-            matches: search.matches.into_iter().map(span).collect(),
-            match_fills: search.fills.into_iter().map(span).collect(),
+            matches: search.matches.into_iter().chain(expanded_from).map(span).collect(),
+            match_fills: search.fills.into_iter().chain(expanded_from).map(span).collect(),
             selected_matches: search.selected.into_iter().map(span).collect(),
             excluded_matches: search.excluded.into_iter().map(span).collect(),
             current_match: search.current.map(span),
@@ -3453,6 +3468,10 @@ impl Editor {
                 let lines = (line(range.start), line(range.end));
                 highlighted(range, lines, color, false, layer, tooltip.map(|text| (stripe_hover::Rank::Usage, text)))
             }));
+            if let Some((from, color)) = self.expanded_from.as_ref().map(|from| from.range).zip(self.search_stripe_color(cx)) {
+                let range = self.char_index(from.0)..self.char_index(from.1);
+                marks.push(highlighted(range, (from.0.line, from.1.line), color, false, expand_word::LAYER, None));
+            }
             // `LineStatusMarkerRenderer.createErrorStripeHighlighter`: the changes since the last commit.
             for change in self.line_status.iter().flat_map(|ranges| ranges.iter()) {
                 let attributes = cx.theme().scheme_attributes(change.stripe_key());

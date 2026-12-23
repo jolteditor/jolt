@@ -225,6 +225,11 @@ impl Document {
         self.syntax.as_ref().is_some_and(|syntax| syntax.is_type_bracket(self.rope.char_to_byte(offset)))
     }
 
+    /// Whether the characters on both sides of `offset` are of one token; in plain text they always are.
+    pub fn is_within_token(&self, offset: usize) -> bool {
+        self.syntax.as_ref().is_none_or(|syntax| syntax.is_within_token(self.rope.char_to_byte(offset)))
+    }
+
     /// The byte ranges of the text's comments, parsing it if need be.
     pub fn comments(&self) -> Vec<std::ops::Range<usize>> {
         self.tokens(jolt_syntax::is_comment)

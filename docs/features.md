@@ -1318,6 +1318,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - What comes with an item: imports elsewhere in the file, in the same undo step; the server's command.
   - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape ends it.
   - At every caret where the same text is typed.
+  - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
+  - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
+    open files. The word it came from is highlighted until the next key.
   - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
     setting shows it by itself.
   - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
@@ -1329,17 +1332,19 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Quick Definition; the light bulb with an item's own actions (⌥⏎ in the list).
   - The rest of a selected item that is too wide, shown past the list's edge.
   - Resizing the list by its corner; tips in its bottom line.
-  - Suggestions without a server: words of the file, file names, live templates.
-  - Smart Type (⌃⇧Space) and Cyclic Expand Word (⌥/).
+  - Suggestions without a server: file names, live templates, text of other strings.
+  - Smart Type (⌃⇧Space).
   - "No suggestions" comes once the server has answered; IntelliJ shows an empty list meanwhile.
   - Snippets: other places with the same number don't follow the first, a list of choices takes its
     first, variables and transformations have no value; several carets get plain text.
   - Icons for colors.
 - **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
-  functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets.
+  functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
+  19 lists. Cyclic Expand Word: 240 runs with one other file open, its highlight and stripe mark.
 - **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
-  14 pixels further right, under the scroll bar. The list moves along when the editor scrolls.
+  14 pixels further right, under the scroll bar. A word that starts with digits (`12ab`) replaces all
+  that is typed of it; IntelliJ leaves the digits and inserts them again. The list moves along when the editor scrolls.
 - **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
   against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
 

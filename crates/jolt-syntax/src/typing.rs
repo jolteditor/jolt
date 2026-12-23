@@ -137,6 +137,12 @@ impl Syntax {
         found
     }
 
+    /// Whether the bytes on both sides of `byte` are of one token, a literal being one.
+    pub fn is_within_token(&self, byte: usize) -> bool {
+        let node = self.tree().and_then(|tree| tree.root_node().descendant_for_byte_range(byte.saturating_sub(1), byte + 1));
+        node.is_none_or(|node| node.child_count() == 0 || literal(node).is_some())
+    }
+
     /// Whether the `<` or `>` at a byte is a bracket around types, not a comparison, an arrow or part of a tag.
     pub fn is_type_bracket(&self, byte: usize) -> bool {
         let node = self.tree().and_then(|tree| tree.root_node().descendant_for_byte_range(byte, byte + 1));
