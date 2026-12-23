@@ -3,6 +3,7 @@
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusMarkerPopupPanel.java
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusMarkerPopupActions.kt
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusMarkerPopupService.kt
+// - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusTrackerMarkerRenderer.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusTracker.kt (createToolbarActions)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/PartialLocalLineStatusTracker.kt (MyLineStatusMarkerRenderer)
@@ -24,10 +25,14 @@ use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, WeakEntity,
     Window, div, px,
 };
+use jolt_diff::{ComparisonPolicy, Utf16Text};
 use jolt_editor::line_status::LineStatusRange;
-use jolt_editor::{Document, Editor};
+use jolt_editor::markup::RangeHighlighter;
+use jolt_editor::{Document, Editor, Excerpt};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::{ActionButton, ActiveTheme as _};
+
+use crate::diff_viewer::DiffType;
 
 /// `LineStatusMarkerPopupPanel`'s toolbar border: `JBUI.Borders.empty(3, 0)` around the toolbar,
 /// then `VersionControl.MarkerPopup.borderInsets`, `JBUI.insets(3, 8, 3, 10)` in the New UI.
@@ -35,6 +40,14 @@ const TOOLBAR_PADDING_Y: f32 = 3.;
 const BORDER_INSETS: (f32, f32, f32, f32) = (3., 8., 3., 10.);
 /// `createEditorFragmentBorder`: a one-pixel line, then two pixels empty.
 const FRAGMENT_INSET: f32 = 2.;
+/// `getPreferredSize`: the least gap to the window's edges, and the room for a scroll bar.
+const WINDOW_GAP: f32 = 10.;
+const HORIZONTAL_SCROLLBAR: f32 = 20.;
+
+/// Lines without the last one's break (`DiffUtil.getLinesContent`).
+fn content(lines: &str) -> &str {
+    lines.strip_suffix('\n').unwrap_or(lines)
+}
 
 /// `CommitChunkPanel`'s `Spec`: the gap before the field, its width before and after it takes
 /// the focus, its greatest height, and the message length past which the actions go under it.
@@ -51,12 +64,26 @@ const COMMIT_BORDER_PADDING: f32 = 1.;
 /// The message editor's text inset (`EditorImpl`'s scroll pane).
 const MESSAGE_TEXT_INSET: f32 = 6.;
 
+/// `DiffApplicationSettings.SHOW_LST_WORD_DIFFERENCES`, on by default.
+const WORD_DIFFERENCES: &str = "SHOW_LST_WORD_DIFFERENCES";
+
+pub(crate) fn highlights_words() -> bool {
+    jolt_settings::AppProperties::get(WORD_DIFFERENCES).and_then(|value| value.as_bool()).unwrap_or(true)
+}
+
+pub(crate) fn toggle_words() {
+    jolt_settings::AppProperties::set(WORD_DIFFERENCES, (!highlights_words()).into());
+}
+
 /// The open popup in the editor area: where it shows in the window, and the watch on its editor
 /// that closes it.
 pub(crate) struct PopupHost {
     pub popup: Entity<LineStatusPopup>,
     pub origin: gpui::Point<gpui::Pixels>,
+    /// The editor it is over, whose changed words are marked meanwhile.
+    pub editor: WeakEntity<Editor>,
     pub _watch: gpui::Subscription,
+    pub _menu: Option<gpui::Subscription>,
 }
 
 /// The commit field's state the popups share (`CommitChunkService`): the message, kept when a
@@ -111,8 +138,10 @@ pub(crate) struct LineStatusPopup {
     old: Vec<String>,
     /// The base's text, from which a commit of the range is made.
     base: Arc<String>,
-    /// The width the editor gives the popup (its fragment's).
-    anchor_width: f32,
+    /// The base's lines in an editor, and the size that shows all of them.
+    fragment: Option<(Entity<Editor>, (f32, f32))>,
+    /// The room that the window leaves (`LineStatusMarkerPopupPanel.getPreferredSize`).
+    room: (f32, f32),
     /// The commit field's message and file before its editor exists, with changelists.
     commit_init: Option<(String, ChunkFile)>,
     commit: Option<CommitField>,
@@ -125,12 +154,51 @@ impl LineStatusPopup {
         owner: WeakEntity<crate::editor_area::EditorArea>,
         (path, base): (PathBuf, Arc<String>),
         (range, ranges): (LineStatusRange, Vec<LineStatusRange>),
-        anchor_width: f32,
+        origin: gpui::Point<gpui::Pixels>,
         commit: Option<&mut ChunkCommitState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
-        let old = base.split_inclusive('\n').skip(range.vcs_line1).take(range.vcs_line2 - range.vcs_line1).map(str::to_owned).collect();
+        let old: Vec<String> =
+            base.split_inclusive('\n').skip(range.vcs_line1).take(range.vcs_line2 - range.vcs_line1).map(str::to_owned).collect();
+        let fragment = (!old.is_empty()).then(|| {
+            let mut document = Document::from_text(content(&old.concat()));
+            document.set_language(&path);
+            let size = Excerpt::field_size(&document, cx);
+            (cx.new(|cx| Excerpt::field(Arc::new(document), Vec::new(), window, cx)), size)
+        });
+        let frame = window.viewport_size();
+        let room = (f32::from(frame.width) - WINDOW_GAP, f32::from(frame.height - origin.y) - WINDOW_GAP);
         let commit_init = commit.map(|state| state.open(&path));
-        Self { editor, owner, path, range, ranges, old, base, anchor_width, commit_init, commit: None }
+        Self { editor, owner, path, range, ranges, old, base, fragment, room, commit_init, commit: None }
+    }
+
+    pub fn fragment(&self) -> Option<&Entity<Editor>> {
+        self.fragment.as_ref().map(|(editor, _)| editor)
+    }
+
+    /// Marks the words that changed in the old lines, and says how to mark those in the `current` text
+    /// (`installWordDiff`).
+    pub fn word_highlighters(&mut self, current: &Document, cx: &mut Context<Self>) -> Vec<RangeHighlighter> {
+        let range = self.range;
+        let Some((fragment, _)) = self.fragment.as_ref().filter(|_| highlights_words() && range.line1 < range.line2) else {
+            return Vec::new();
+        };
+        let index = |line: usize| if line < current.line_count() { current.char_index(line, 0) } else { current.len_chars() };
+        let start = index(range.line1);
+        let texts = [self.old.concat(), current.text(start, index(range.line2))].map(|text| Utf16Text::new(content(&text)));
+        let Ok(words) = jolt_diff::compare_words(&texts[0].units, &texts[1].units, ComparisonPolicy::Default) else { return Vec::new() };
+        let theme = cx.theme();
+        let kinds = words.iter().map(|word| DiffType::of(word.start_offset1 == word.end_offset1, word.start_offset2 == word.end_offset2));
+        let (mut old, mut new) = (Vec::new(), vec![DiffType::Modified.ignored_lines(range.line1..range.line2, theme)]);
+        for (word, kind) in words.iter().zip(kinds) {
+            let at = |text: &Utf16Text, start: usize, end: usize| text.char_offset(start)..text.char_offset(end);
+            old.push(kind.inline(at(&texts[0], word.start_offset1, word.end_offset1), theme));
+            let inner = at(&texts[1], word.start_offset2, word.end_offset2);
+            new.push(kind.inline(start + inner.start..start + inner.end, theme));
+        }
+        fragment.update(cx, |editor, cx| editor.set_highlighters(old, cx));
+        new
     }
 
     /// Whether the popup has the changelists group and the commit field.
@@ -178,18 +246,18 @@ impl LineStatusPopup {
     }
 
     /// The popup's size: the toolbar panel (its line border and insets around the toolbar and
-    /// the commit field), and under it the fragment's lines inside their border; as wide as the
-    /// editor gives it at least.
+    /// the commit field), and under it the fragment's lines inside their border; no larger than
+    /// the window leaves room for.
     pub fn size(&self, cx: &App) -> (f32, f32) {
         let commit_width = self.commit_size(cx).map_or(0., |(width, _)| width);
         let row = 1. + BORDER_INSETS.1 + self.toolbar_width() + commit_width + BORDER_INSETS.3 + 1.;
         let top = 1. + BORDER_INSETS.0 + self.row_height(cx) + BORDER_INSETS.2;
-        let height = if self.old.is_empty() {
-            top + 1.
-        } else {
-            top + self.old.len() as f32 * f32::from(Self::line_height(cx)) + 2. * (1. + FRAGMENT_INSET)
-        };
-        (self.anchor_width.max(row), height)
+        let Some((_, (width, lines))) = self.fragment else { return (row, top + 1.) };
+        let (width, mut height) = (row.max(width + 2. * (1. + FRAGMENT_INSET)), top + lines + 2. * (1. + FRAGMENT_INSET));
+        if width > self.room.0 {
+            height += HORIZONTAL_SCROLLBAR;
+        }
+        (width.min(self.room.0), if self.room.1 > 0. { height.min(self.room.1) } else { height })
     }
 
     /// Closes the popup (`closeActivePopup`).
@@ -364,13 +432,8 @@ impl LineStatusPopup {
         let (editor, owner, path) = (self.editor.clone(), self.owner.clone(), self.path.clone());
         self.close(cx);
         let Some(editor) = editor.upgrade() else { return };
-        editor.update(cx, |editor, cx| {
-            let offset = editor.document().char_index(target.line1.min(editor.document().line_count() - 1), 0);
-            editor.select_range(offset, offset, cx);
-        });
-        // The editor scrolls to the change first (`scrollAndShow`).
-        window.on_next_frame(move |window, cx| {
-            owner.update(cx, |area, cx| area.show_line_status_popup(&editor, &path, target, None, window, cx)).ok();
+        window.defer(cx, move |window, cx| {
+            owner.update(cx, |area, cx| area.scroll_and_show_change(&editor, &path, target, window, cx)).ok();
         });
     }
 
@@ -412,7 +475,7 @@ impl LineStatusPopup {
     }
 
     /// `CopyLineStatusRangeAction`: the base's lines of the range.
-    fn copy(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn copy(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         jolt_ui::clipboard::write(self.old.concat(), cx);
         self.close(cx);
     }
@@ -558,9 +621,11 @@ impl Render for LineStatusPopup {
         let toolbar_background = theme
             .color_opt("VersionControl.MarkerPopup.Toolbar.background")
             .unwrap_or_else(|| theme.color_or("Panel.background", 0x2B2D30));
-        // `getEditorBackgroundColor`: the scheme's `CHANGED_LINES_POPUP`, else the editor's.
-        let fragment_background =
-            theme.scheme_color("CHANGED_LINES_POPUP").unwrap_or_else(|| jolt_ui::current_theme::editor::background(theme));
+        // `getEditorBackgroundColor`: the scheme's `CHANGED_LINES_POPUP`, else that of the caret's row, else the editor's.
+        let fragment_background = theme
+            .scheme_color("CHANGED_LINES_POPUP")
+            .or_else(|| theme.scheme_color("CARET_ROW_COLOR"))
+            .unwrap_or_else(|| jolt_ui::current_theme::editor::background(theme));
         let index = self.ranges.iter().position(|range| *range == self.range).unwrap_or(0);
         let icon = |reference: &str, fallback: &'static str| jolt_icons::action_icon(reference).unwrap_or(fallback);
         // `toolbarComponent.setBorder(JBUI.Borders.empty(3, 0))` replaces the toolbar's own insets:
@@ -619,9 +684,8 @@ impl Render for LineStatusPopup {
         };
         let commit_width = self.commit_size(cx).map_or(0., |(width, _)| width);
         let toolbar_width = toolbar.preferred_width() + commit_width + BORDER_INSETS.1 + BORDER_INSETS.3 + 2.;
-        let has_fragment = !self.old.is_empty();
-        let line_height = Self::line_height(cx);
-        let font = gpui::font(theme.editor_font_family.clone());
+        let fragment = self.fragment().cloned();
+        let has_fragment = fragment.is_some();
         let (width, height) = self.size(cx);
         // The panel's painted parts take the mouse; the space right of the toolbar passes it to
         // the editor (`emptyPanel`'s `transferEvent`).
@@ -657,28 +721,18 @@ impl Render for LineStatusPopup {
                         .children(commit_field),
                 ),
             )
-            .when(has_fragment, |d| {
-                d.child(
-                    div()
-                        .id("lst-fragment")
-                        .occlude()
-                        .flex_1()
-                        .border_1()
-                        .border_color(border)
-                        .bg(fragment_background)
-                        .p(px(FRAGMENT_INSET))
-                        .font(font)
-                        .text_size(theme.editor_font_size)
-                        .text_color(jolt_ui::current_theme::editor::foreground(theme))
-                        .children(self.old.iter().map(|line| {
-                            div()
-                                .h(line_height)
-                                .line_height(line_height)
-                                .whitespace_nowrap()
-                                .child(line.trim_end_matches('\n').replace('\t', "    "))
-                        })),
-                )
-            })
+            .children(fragment.map(|fragment| {
+                div()
+                    .id("lst-fragment")
+                    .occlude()
+                    .flex_1()
+                    .border_1()
+                    .border_color(border)
+                    .bg(fragment_background)
+                    .min_h_0()
+                    .p(px(FRAGMENT_INSET))
+                    .child(fragment)
+            }))
     }
 }
 

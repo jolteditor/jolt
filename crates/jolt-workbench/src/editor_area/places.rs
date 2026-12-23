@@ -1,0 +1,144 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/WorkspaceDocumentHistory.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/JumpToLastEditAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/JumpToNextEditAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ShowChangeMarkerAction.java
+// - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusMarkerRendererWithPopup.kt (moveToRange)
+
+//! Going to where the caret was, to where the text was edited, and to what changed since the last commit.
+
+use super::*;
+use crate::place_history::Place;
+use jolt_editor::line_status::{self, LineStatusRange};
+
+/// How often to see whether the view has stopped.
+const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
+impl EditorArea {
+    /// The file whose tab shows `editor`.
+    pub(super) fn path_of(&self, editor: &Entity<Editor>) -> Option<PathBuf> {
+        let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if e == editor);
+        self.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows)).map(|tab| tab.path.clone())
+    }
+
+    fn active_editor(&self) -> Option<(PathBuf, Entity<Editor>)> {
+        let tab = self.tabs.get(self.active?)?;
+        let TabContent::Editor(editor) = &tab.content else { return None };
+        Some((tab.path.clone(), editor.clone()))
+    }
+
+    /// `getCurrentPlaceInfo`.
+    pub(super) fn place(&self, cx: &App) -> Option<Place> {
+        let (path, editor) = self.active_editor()?;
+        let caret = editor.read(cx).caret();
+        Some(Place { path, line: caret.line, column: caret.column })
+    }
+
+    /// Notes where the caret is, before it goes elsewhere.
+    pub(super) fn remember(&mut self, cx: &App) {
+        if let Some(place) = self.place(cx) {
+            self.places.left(place);
+        }
+    }
+
+    /// Notes that the caret of `editor` went away from `from` (`includeCurrentCommandAsNavigation`).
+    pub(super) fn left(&mut self, editor: &Entity<Editor>, from: jolt_editor::Position) {
+        if let Some(path) = self.path_of(editor) {
+            self.places.left(Place { path, line: from.line, column: from.column });
+        }
+    }
+
+    /// Notes where the text of the active editor changed.
+    pub(super) fn note_change(&mut self, path: &Path, cx: &App) {
+        if let Some(place) = self.place(cx).filter(|place| place.path == path) {
+            self.places.changed(place);
+        }
+    }
+
+    pub(super) fn go_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.places.retain(Path::is_file);
+        let current = self.place(cx);
+        let target = if back { self.places.go_back(current) } else { self.places.go_forward(current) };
+        if let Some(target) = target {
+            self.show_history_place(target, window, cx);
+        }
+    }
+
+    /// `JumpToLastEditAction` and `JumpToNextEditAction`.
+    pub(super) fn go_to_edit(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.places.retain(Path::is_file);
+        let current = self.place(cx);
+        let Some(target) = self.places.go_to_change(next, current.as_ref()) else { return };
+        // Opening a file is a selection that changed, even that of the file shown.
+        if let Some(current) = current {
+            self.places.left(current);
+        }
+        self.show_history_place(target, window, cx);
+    }
+
+    fn show_history_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at_path(place.path, OpenMode::Focus, window, cx);
+        if let Some((_, editor)) = self.active_editor() {
+            editor.update(cx, |editor, cx| {
+                let line = place.line.min(editor.document().line_count() - 1);
+                let offset = editor.document().char_index(line, place.column.min(editor.document().line_len(line)));
+                editor.select_range(offset, offset, cx);
+            });
+        }
+    }
+
+    /// `ShowChangeMarkerAction`: to the change after or before the caret's line, or the popup of the one there.
+    pub(super) fn go_to_change_marker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, editor)) = self.active_editor() else { return };
+        let (ranges, line) = (editor.read(cx).line_status(), editor.read(cx).caret().line);
+        match id {
+            "VcsShowCurrentChangeMarker" => {
+                if let Some(range) = line_status::range_at(&ranges, line) {
+                    self.show_line_status_popup(&editor, &path, range, None, window, cx);
+                }
+            }
+            _ => {
+                let next = id == "VcsShowNextChangeMarker";
+                let range = if next { line_status::next_range(&ranges, line) } else { line_status::previous_range(&ranges, line) };
+                if let Some(range) = range {
+                    self.scroll_and_show_change(&editor, &path, range, window, cx);
+                }
+            }
+        }
+    }
+
+    /// `scrollAndShow`: the caret goes to the range's last line, and the range's popup shows once that is in view.
+    pub(crate) fn scroll_and_show_change(
+        &mut self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        range: LineStatusRange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        editor.update(cx, |editor, cx| {
+            let line = if range.line1 == range.line2 { range.line2 } else { range.line2 - 1 };
+            let offset = editor.document().char_index(line.min(editor.document().line_count() - 1), 0);
+            editor.select_range(offset, offset, cx);
+        });
+        // `runActionOnScrollingFinished`.
+        let (editor, path) = (editor.clone(), path.to_path_buf());
+        self.change_after_scroll = Some(cx.spawn_in(window, async move |area, cx| {
+            while editor.read_with(cx, |editor, _| editor.is_scrolling()) {
+                cx.background_executor().timer(FRAME).await;
+            }
+            area.update_in(cx, |area, window, cx| area.show_line_status_popup(&editor, &path, range, None, window, cx)).ok();
+        }));
+    }
+
+    /// What the main menu knows of the places to go to.
+    pub(crate) fn places_state(&self) -> crate::main_menu::PlacesState {
+        crate::main_menu::PlacesState {
+            back: self.places.is_back_available(),
+            forward: self.places.is_forward_available(),
+            last_edit: self.places.is_previous_change_available(),
+            next_edit: self.places.is_next_change_available(),
+        }
+    }
+}

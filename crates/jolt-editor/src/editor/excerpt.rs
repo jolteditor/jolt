@@ -2,15 +2,18 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewEditorsPanel.kt (createEditor)
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/view/EditorSizeManager.java (getPreferredSize)
+// - platform/platform-impl/src/com/intellij/ui/EditorTextField.java
 
 //! An editor that shows a few lines of a file by themselves, wrapped to its width, with the numbers they
-//! have in the file.
+//! have in the file; or by themselves without numbers, not wrapped.
 
 use super::*;
 use crate::markup::RangeHighlighter;
 
 /// `additionalColumnsCount` of `IntentionPreviewEditorsPanel.createEditor`.
 const COLUMNS_AFTER_TEXT: f32 = 4.;
+/// `additionalColumnsCount` of an `EditorTextField` of several lines.
+const FIELD_COLUMNS_AFTER_TEXT: f32 = 1.;
 
 /// Which lines of a file they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +46,29 @@ impl Excerpt {
 
     /// The width that shows `document` without wrapping it.
     pub fn width(&self, document: &Document, cx: &App) -> f32 {
+        self.gutter(cx).width + Self::text_width(document, COLUMNS_AFTER_TEXT, cx) + f32::from(scrollbar::THICKNESS)
+    }
+
+    fn text_width(document: &Document, columns_after: f32, cx: &App) -> f32 {
         let columns = |line: usize| {
             document.line(line).chars().fold(0, |column, c| column + if c == '\t' { TAB_SIZE - column % TAB_SIZE } else { 1 })
         };
         let longest = (0..document.line_count()).map(columns).max().unwrap_or(0);
         let space = Editor::editor_metrics(cx).space_width;
-        let text = ((longest as f32 * space).floor() + COLUMNS_AFTER_TEXT * space).floor();
-        self.gutter(cx).width + text + f32::from(scrollbar::THICKNESS)
+        ((longest as f32 * space).floor() + columns_after * space).floor()
+    }
+
+    /// The size of a text field of several lines that shows all of `document` (`EditorTextField.getPreferredSize`).
+    pub fn field_size(document: &Document, cx: &App) -> (f32, f32) {
+        let width = Self::text_width(document, FIELD_COLUMNS_AFTER_TEXT, cx) + f32::from(scrollbar::THICKNESS);
+        (width, document.line_count() as f32 * Self::line_height(cx))
+    }
+
+    /// A text field of several lines that can only be read (`EditorTextField` with `setRendererMode`).
+    pub fn field(document: Arc<Document>, marks: Vec<RangeHighlighter>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
+        let mut editor = Self { first_line: None, largest_number: 0 }.editor(document, marks, window, cx);
+        editor.set_soft_wraps(false, cx);
+        editor
     }
 
     /// The height of `document` in an editor `width` wide.

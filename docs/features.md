@@ -991,7 +991,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - Editor > General: placing the caret past a line's end or in tabs (marked on the page).
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
-  - View > Active Editor items are disabled.
+  - View > Active Editor: Show Whitespaces, Line Numbers, Gutter Icons and Indent Guides work, for the one editor;
+    Breadcrumbs and Bidi Text Direction are disabled.
   - Smooth scrolling (`glide.rs`): comparisons jump instead of gliding; the wheel moves as the system sends it.
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
@@ -1454,11 +1455,14 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Recent files and locations
 
+- **Works:** Back, Forward, Last and Next Edit Location, by menu, shortcut and the mouse's side buttons; Next and
+  Previous Method, from the language server's symbols; Next and Previous Change.
+- **Checked:** the caret after 14 mixed jumps in a file, against the reference.
+- **Differs:** Next Method follows IntelliJ's rule for Java in every language.
 - **Missing:**
   - Recent Files and Recent Locations are plain lists: no Switcher, code snippets or changed-only
     filter.
-  - Back and Forward positions don't follow edits.
-  - Last Edit Location, Recent Changed Files.
+  - Recently Changed Files.
 
 #### Bookmarks
 
@@ -1914,11 +1918,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     popups; the result shows in IntelliJ's balloon.
   - The popup is a lightweight hint in the frame and closes as IntelliJ's does.
   - Thin marks in the error stripe.
-- **Checked:** the popup and its tooltips, pixel for pixel.
+  - The old lines are an editor: syntax colors (the reference has none for Rust there), the changed words marked in
+    both texts, and a menu with Copy and Highlight Words.
+  - Next, Previous and Show Current Change open the popup under the caret's line.
+- **Checked:** the popup and its tooltips, pixel for pixel; changed words, light and dark; a deletion, light; the menu's
+  size and entries. Not checked: a popup wider or taller than the window.
 - **Missing:**
   - The changelists group does nothing (no changelists); the message isn't kept across restarts;
     the balloon's Edit Commit Message link.
-  - The old lines have no syntax or word highlighting and no right-click menu.
   - Show Diff opens the file's diff at its first change, not this one.
   - Separate staged and unstaged markers.
   - The Commit view's own commits don't show the commit balloon.

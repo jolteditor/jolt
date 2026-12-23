@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Task, WeakEntity, Window};
 use jolt_editor::{Editor, NavigationProvider};
-use jolt_lsp::{Client, Destination, Links, Reference, Target};
+use jolt_lsp::types::SymbolKind;
+use jolt_lsp::{Client, Destination, FileSymbol, Links, Reference, Target};
 use ropey::Rope;
 
 use crate::editor_area::{EditorArea, EditorAreaEvent};
@@ -162,6 +163,33 @@ fn sort_implementations(targets: &mut Vec<(Target, TargetPresentation)>, root: &
     });
 }
 
+/// `JavaMethodNavigationOffsetProvider.shouldStopAt`: the names of methods and classes, and the
+/// brace that ends a class.
+fn method_stops(symbols: &[FileSymbol], text: &Rope, offsets: &mut Vec<usize>) {
+    for symbol in symbols {
+        let is_class = matches!(
+            symbol.kind,
+            // rust-analyzer's kind for an `impl`.
+            SymbolKind::CLASS | SymbolKind::INTERFACE | SymbolKind::STRUCT | SymbolKind::ENUM | SymbolKind::OBJECT
+        );
+        if is_class || matches!(symbol.kind, SymbolKind::METHOD | SymbolKind::FUNCTION | SymbolKind::CONSTRUCTOR) {
+            offsets.push(symbol.start);
+        }
+        if is_class && let Some(last) = symbol.range.end.checked_sub(1).filter(|&last| text.get_char(last) == Some('}')) {
+            offsets.push(last);
+        }
+        method_stops(&symbol.children, text, offsets);
+    }
+}
+
+/// `MethodUpDownUtil.addStructureViewElements`.
+fn all_starts(symbols: &[FileSymbol], offsets: &mut Vec<usize>) {
+    for symbol in symbols {
+        offsets.push(symbol.start);
+        all_starts(&symbol.children, offsets);
+    }
+}
+
 impl NavigationProvider for Navigator {
     fn link(&self, action: &'static str, offset: usize, cx: &mut App) -> Option<Task<Option<Range<usize>>>> {
         // `LspImplementationDeclarationSearcher` finds nothing without the action performed.
@@ -177,6 +205,24 @@ impl NavigationProvider for Navigator {
 
     fn has_structure(&self, cx: &App) -> bool {
         self.servers.upgrade().is_some_and(|servers| servers.read(cx).clients_of(&self.path).any(Client::finds_file_symbols))
+    }
+
+    /// The stops of `JavaMethodNavigationOffsetProvider`, or all that is declared where there are no such.
+    fn declarations(&self, cx: &App) -> Option<Task<Vec<usize>>> {
+        let servers = self.servers.upgrade()?;
+        let client = servers.read(cx).clients_of(&self.path).find(|client| client.finds_file_symbols())?.clone();
+        let (symbols, text) = (client.file_symbols(&self.path)?, client.text(&self.path)?);
+        Some(cx.background_spawn(async move {
+            let symbols = symbols.await.unwrap_or_default();
+            let mut offsets = Vec::new();
+            method_stops(&symbols, &text, &mut offsets);
+            if offsets.is_empty() {
+                all_starts(&symbols, &mut offsets);
+            }
+            offsets.sort_unstable();
+            offsets.dedup();
+            offsets
+        }))
     }
 
     fn hierarchies(&self, cx: &App) -> (bool, bool) {

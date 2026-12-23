@@ -36,6 +36,7 @@ mod files;
 mod floating;
 mod groups;
 mod line_status;
+mod places;
 pub(crate) use line_status::line_status_ranges;
 mod storage;
 mod workspace;
@@ -264,8 +265,9 @@ pub struct EditorArea {
     commands: commands::Commands,
     /// The files of the closed tabs, the last closed last (`EditorHistoryManager`'s closed files).
     closed: Vec<ClosedTab>,
-    back: Vec<(PathBuf, usize)>,
-    forward: Vec<(PathBuf, usize)>,
+    places: crate::place_history::PlaceHistory,
+    /// The change whose popup shows once the view has stopped.
+    change_after_scroll: Option<gpui::Task<()>>,
     /// Whether the Project tool window shows, which drops its line from the empty text.
     project_view_visible: bool,
     exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>,
@@ -353,8 +355,8 @@ impl EditorArea {
             find_model: crate::find_files::FindModel::new(cx),
             commands: Default::default(),
             closed: Vec::new(),
-            back: vec![],
-            forward: vec![],
+            places: Default::default(),
+            change_after_scroll: None,
             project_view_visible: true,
             exclusions: Default::default(),
         }
@@ -610,46 +612,10 @@ impl EditorArea {
         self.show_diff(view, [Some(&left), Some(&right)], window, cx);
     }
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.location(cx).is_some_and(|(p, _)| p != path) {
+        if self.place(cx).is_some_and(|place| place.path != path) {
             self.remember(cx);
         }
         self.open_at_path(path, OpenMode::Focus, window, cx);
-    }
-
-    fn location(&self, cx: &App) -> Option<(PathBuf, usize)> {
-        let tab = self.tabs.get(self.active?)?;
-        let TabContent::Editor(editor) = &tab.content else { return None };
-        Some((tab.path.clone(), editor.read(cx).caret_offset()))
-    }
-
-    fn remember(&mut self, cx: &App) {
-        if let Some(location) = self.location(cx) {
-            self.remember_location(location);
-        }
-    }
-
-    fn remember_location(&mut self, location: (PathBuf, usize)) {
-        if self.back.last() != Some(&location) {
-            self.back.push(location);
-            self.forward.clear();
-        }
-    }
-
-    fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.location(cx);
-        while let Some(target) = if back { self.back.pop() } else { self.forward.pop() } {
-            if current.as_ref() == Some(&target) || !target.0.is_file() {
-                continue;
-            }
-            if let Some(here) = current {
-                if back { self.forward.push(here) } else { self.back.push(here) }
-            }
-            self.open_at_path(target.0, OpenMode::Focus, window, cx);
-            if let Some(TabContent::Editor(editor)) = self.active.map(|i| &self.tabs[i].content) {
-                editor.update(cx, |ed, cx| ed.select_range(target.1, target.1, cx));
-            }
-            break;
-        }
     }
 
     /// EditorTabActivation.SELECT leaves focus in the Project tree.
@@ -725,7 +691,17 @@ impl EditorArea {
                 };
                 editor.update(cx, |editor, _| editor.set_other_texts(std::rc::Rc::new(others)));
                 // The status bar shows the caret position.
-                cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+                let mut line = 0;
+                cx.observe(&editor, move |this, editor, cx| {
+                    let caret = editor.read(cx).caret();
+                    if std::mem::replace(&mut line, caret.line) != caret.line
+                        && let Some(path) = this.path_of(&editor)
+                    {
+                        this.places.moved(&crate::place_history::Place { path, line: caret.line, column: caret.column });
+                    }
+                    cx.notify()
+                })
+                .detach();
                 cx.subscribe(&editor, |this, editor, event, cx| match event {
                     // FileEditorManagerImpl.fileUpdateChannel promotes modified documents.
                     EditorEvent::DocumentChanged(change) => {
@@ -756,6 +732,7 @@ impl EditorArea {
                             // `LocalLineStatusTracker` follows the document's changes.
                             let path = tab.path.clone();
                             this.refresh_line_status(&path, cx);
+                            this.note_change(&path, cx);
                             this.notify_find(&path, &editor, change, cx);
                             this.drop_lost_redos(&path, cx);
                             cx.notify();
@@ -763,6 +740,7 @@ impl EditorArea {
                     }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
+                    EditorEvent::Navigated { from } => this.left(&editor, *from),
                     EditorEvent::DragFocused => {
                         let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
                         let place = this.tabs.iter().enumerate().find_map(|(index, tab)| {
@@ -788,9 +766,7 @@ impl EditorArea {
                         cx.refresh_windows();
                     }
                     EditorEvent::ToggleProblems | EditorEvent::WentToProblem(_) => {
-                        let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
-                        let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));
-                        let Some(path) = tab.map(|tab| tab.path.clone()) else { return };
+                        let Some(path) = this.path_of(&editor) else { return };
                         cx.emit(match event {
                             EditorEvent::WentToProblem(problem) => EditorAreaEvent::WentToProblem(path, problem.clone()),
                             _ => EditorAreaEvent::ToggleProblems(path),
@@ -812,32 +788,18 @@ impl EditorArea {
                         jolt_settings::open_at(Some((name.into(), this.root.clone())), page, cx);
                     }
                     EditorEvent::FindAll(text, options) => {
-                        let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
-                        let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));
-                        let Some(path) = tab.map(|tab| tab.path.clone()) else { return };
+                        let Some(path) = this.path_of(&editor) else { return };
                         let request = crate::find_files::FindRequest::in_file(path, this.root.clone(), text.clone(), *options, cx);
                         cx.emit(EditorAreaEvent::ShowUsages(crate::usage_view::UsageSearch::Find(request)));
                     }
-                    EditorEvent::LineStatusPopup { range, anchor, width } => {
-                        let (range, anchor, width) = (*range, *anchor, *width);
-                        let Some(path) = this
-                            .tabs
-                            .iter()
-                            .find(|tab| {
-                                std::iter::once(&tab.content)
-                                    .chain(tab.mirrors.values())
-                                    .any(|c| matches!(c, TabContent::Editor(e) if *e == editor))
-                            })
-                            .map(|tab| tab.path.clone())
-                        else {
-                            return;
-                        };
+                    EditorEvent::LineStatusPopup { range, anchor } => {
+                        let (range, anchor) = (*range, *anchor);
+                        let Some(path) = this.path_of(&editor) else { return };
                         let owner = cx.weak_entity();
                         cx.defer(move |cx| {
                             cx.with_window(editor.entity_id(), |window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.show_line_status_popup(&editor, &path, range, Some((anchor, width)), window, cx)
-                                });
+                                let _ = owner
+                                    .update(cx, |this, cx| this.show_line_status_popup(&editor, &path, range, Some(anchor), window, cx));
                             });
                         });
                     }
@@ -1082,7 +1044,8 @@ impl EditorArea {
             .iter_mut()
             .chain(self.closed.iter_mut().map(|old| &mut old.path))
             .chain(self.groups.selected.values_mut())
-            .chain(self.history.bookmarks.iter_mut().chain(&mut self.back).chain(&mut self.forward).map(|p| &mut p.0))
+            .chain(self.history.bookmarks.iter_mut().map(|p| &mut p.0))
+            .chain(self.places.paths())
         {
             if let Ok(rest) = path.strip_prefix(old) {
                 *path = if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) };
@@ -1106,10 +1069,7 @@ impl EditorArea {
 
     pub(crate) fn edit_menu_state(&self, window: &Window, cx: &App) -> Option<jolt_editor::EditMenuState> {
         let TabContent::Editor(editor) = &self.tabs.get(self.active?)?.content else { return None };
-        let mut state = editor.read(cx).edit_menu_state(window, cx)?;
-        state.back = !self.back.is_empty();
-        state.forward = !self.forward.is_empty();
-        Some(state)
+        editor.read(cx).edit_menu_state(window, cx)
     }
 
     /// `AnnotateToggleAction`: annotates the open file with its Git blame, off the main thread,
@@ -1278,7 +1238,8 @@ impl EditorArea {
             popup,
             move |this, value, _, cx| {
                 let Some((line, col)) = parse(&value) else { return };
-                this.remember_location((path.clone(), editor.read(cx).caret_offset()));
+                let caret = editor.read(cx).caret();
+                this.places.left(crate::place_history::Place { path: path.clone(), line: caret.line, column: caret.column });
                 editor.update(cx, |ed, cx| {
                     let doc = ed.document();
                     let offset = doc.char_index(line.min(doc.line_count() - 1), col);
@@ -1305,7 +1266,9 @@ impl EditorArea {
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path),
             "OpenInAssociatedApplication" => crate::context_menus::open_in_associated_application(&tab.path),
-            "Back" | "Forward" => self.navigate(action.id == "Back", window, cx),
+            "VcsShowNextChangeMarker" | "VcsShowPrevChangeMarker" | "VcsShowCurrentChangeMarker" => {
+                self.go_to_change_marker(&action.id, window, cx)
+            }
             "GotoLine" => self.perform_goto_line(window, cx),
             "PasteMultiple" => jolt_ui::clipboard::choose(window, cx),
             "CompareClipboardWithSelection" => {
@@ -1776,7 +1739,17 @@ impl Render for EditorArea {
         // The marker popup over everything in the window, where the editor puts it.
         let line_status_popup = self.line_status_popup.as_ref().map(|host| {
             gpui::deferred(
-                gpui::anchored().position(host.origin).position_mode(gpui::AnchoredPositionMode::Window).child(host.popup.clone()),
+                gpui::anchored().position(host.origin).position_mode(gpui::AnchoredPositionMode::Window).child(
+                    // The old lines take no actions, and Escape closes the hint from them too.
+                    div()
+                        .on_key_down(cx.listener(|area, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                area.escape_line_status_popup(window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(host.popup.clone()),
+                ),
             )
             .with_priority(1)
         });
@@ -1786,9 +1759,9 @@ impl Render for EditorArea {
             .children(line_status_popup)
             .children(zoom_indicator)
             // `LineStatusMakerEscEditorHandler`: Escape in an editor closes the marker popup first.
-            .capture_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| {
+            .capture_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 if action.id == "EditorEscape" {
-                    this.close_line_status_popup(cx);
+                    this.escape_line_status_popup(window, cx);
                 }
             }))
             .capture_key_down(cx.listener(Self::cancel_drag))

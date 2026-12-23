@@ -35,6 +35,8 @@ pub(crate) mod code_lens;
 mod commands;
 pub(crate) mod completion;
 pub(crate) mod context_actions;
+mod declarations;
+pub(crate) mod decorations;
 pub(crate) mod diagnostics;
 mod drag_text;
 mod each_caret;
@@ -148,8 +150,15 @@ pub const ACTIONS: &[&str] = &[
     "HighlightUsagesInFile",
     "GotoPreviousError",
     "ShowErrorDescription",
-    "Back",
-    "Forward",
+    "MethodDown",
+    "MethodUp",
+    "VcsShowNextChangeMarker",
+    "VcsShowPrevChangeMarker",
+    "VcsShowCurrentChangeMarker",
+    "EditorToggleShowWhitespaces",
+    "EditorToggleShowLineNumbers",
+    "EditorToggleShowGutterIcons",
+    "EditorToggleShowIndentLines",
     "MoveLineUp",
     "MoveLineDown",
     "EditorMatchBrace",
@@ -319,8 +328,9 @@ pub struct Position {
 /// blink or a move within a selection must not rebuild the native menu bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditMenuState {
-    pub back: bool,
-    pub forward: bool,
+    /// Whether there is a change after the caret and one before it, in a file whose changes are known.
+    pub changes: Option<(bool, bool)>,
+    pub decorations: decorations::Decorations,
     pub soft_wraps: bool,
     pub can_fold: bool,
     pub column_mode: bool,
@@ -346,6 +356,8 @@ pub struct EditMenuState {
 
 /// What an editor tells its owner.
 pub enum EditorEvent {
+    /// The caret was led to another line, away from `from`, where Back returns.
+    Navigated { from: Position },
     /// Text has changed, including via undo or redo.
     DocumentChanged(crate::DocumentChange),
     /// A right click in the gutter at a window position, on a line: its popup menu
@@ -355,7 +367,7 @@ pub enum EditorEvent {
     ContentPopup { position: Point<Pixels> },
     /// A click on a VCS marker (`LineStatusMarkerRendererWithPopupController.doAction`): the
     /// range, and where its popup shows in window coordinates, as wide as the text area there.
-    LineStatusPopup { range: crate::line_status::LineStatusRange, anchor: Point<Pixels>, width: Pixels },
+    LineStatusPopup { range: crate::line_status::LineStatusRange, anchor: Point<Pixels> },
     /// A mouse button went down in the editor (`EditorMouseListener.mousePressed`), before
     /// anything it does.
     MousePressed,
@@ -453,6 +465,7 @@ pub struct Editor {
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
     navigation: navigation::Navigation,
+    own_decorations: decorations::OwnDecorations,
     semantics: semantic::Semantics,
     refactoring: Option<Rc<dyn renaming::RefactoringProvider>>,
     renaming: Option<renaming::Renaming>,
@@ -911,14 +924,15 @@ impl Editor {
         }
     }
 
-    /// Where a range's popup shows (`LineStatusMarkerPopupService.showPopupAt` with no mouse):
-    /// under its last line, the popup's text over the editor's (`getEditorTextOffset`: the
-    /// fragment's one-pixel border and two-pixel inset), and the text area's width from there.
-    pub fn line_status_anchor(&self, range: &crate::line_status::LineStatusRange, cx: &App) -> (Point<Pixels>, Pixels) {
+    /// Where a change's popup shows (`LineStatusMarkerPopupService.showPopupAt` with no mouse):
+    /// under the caret's line, the popup's text over the editor's (`getEditorTextOffset`: the
+    /// fragment's one-pixel border and two-pixel inset).
+    pub fn line_status_anchor(&self, cx: &App) -> Point<Pixels> {
         let (bounds, _) = self.painted.get();
-        let (_, bottom) = self.line_status_rows(range, cx);
-        let x = bounds.origin.x + px(self.gutter(cx).width) - px(3.);
-        (point(x, bottom + px(1.)), bounds.origin.x + bounds.size.width - x)
+        let start = Position { line: self.caret.line, column: 0 };
+        let row = self.projection(cx).map_or(start.line, |view| view.visual(start).line) + 1;
+        let y = bounds.origin.y + self.metrics(cx).line_height_px() * row as f32 - self.scroll.y;
+        point(bounds.origin.x + px(self.gutter(cx).width) - px(3.), y)
     }
 
     /// The marker under a window point in the gutter's marker area
@@ -971,7 +985,13 @@ impl Editor {
             crate::gutter::GAP_BETWEEN_ICONS,
         );
         let font_size = self.font_size.unwrap_or(cx.theme().editor_font_size);
-        let layout = gutter_layout(&self.document, self.embedded.is_some(), annotations, icons, file_editor, (font_size, scale), cx);
+        let decorations = self.decorations(cx);
+        let numbers = decorations.line_numbers;
+        let embedded = self.embedded.is_some();
+        let mut layout = gutter_layout(&self.document, embedded, numbers, annotations, icons, file_editor, (font_size, scale), cx);
+        if !decorations.gutter_icons && !embedded {
+            layout = layout.without_icons(file_editor, scale);
+        }
         // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
         if self.line_markers_hidden {
             return layout.without_line_markers();
@@ -1092,7 +1112,7 @@ impl Editor {
     /// (`getTextAlignmentShift`); mirrored, as far from the gutter's right. A click performs the
     /// icon's action (`isNavigateAction`, which also gives the hand cursor).
     fn gutter_icons(&self, gutter: &GutterLayout, cx: &App) -> Vec<gpui::AnyElement> {
-        if self.embedded.is_some() || gutter.width == 0. {
+        if self.embedded.is_some() || gutter.width == 0. || !self.decorations(cx).gutter_icons {
             return Vec::new();
         }
         let metrics = self.metrics(cx);
@@ -1239,6 +1259,7 @@ impl Editor {
             braces: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
+            own_decorations: Default::default(),
             semantics: Default::default(),
             refactoring: None,
             renaming: None,
@@ -2322,8 +2343,11 @@ impl Editor {
         }
         let selection = self.selection();
         Some(EditMenuState {
-            back: false,
-            forward: false,
+            changes: self.line_status.as_ref().map(|ranges| {
+                let line = self.caret.line;
+                (crate::line_status::next_range(ranges, line).is_some(), crate::line_status::previous_range(ranges, line).is_some())
+            }),
+            decorations: self.decorations(cx),
             soft_wraps: self.soft_wraps(),
             can_fold: self.can_fold_selection(),
             column_mode: self.column_mode,
@@ -2538,6 +2562,15 @@ impl Editor {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, selected) = (self.caret, self.has_selection());
+        self.mouse_pressed(event, window, cx);
+        // `processMousePressed`: a click that only moves the caret is a navigation.
+        if event.button != MouseButton::Right && !selected && !self.has_selection() {
+            self.navigated(from, cx);
+        }
+    }
+
+    fn mouse_pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::MousePressed);
         window.focus(&self.focus_handle, cx);
         // A click on a VCS marker shows its popup under the clicked line
@@ -2550,7 +2583,7 @@ impl Editor {
             let row = ((event.position.y - bounds.origin.y + self.scroll.y) / line_height).floor() + 1.;
             let y = bounds.origin.y + line_height * row - self.scroll.y;
             let x = bounds.origin.x + px(self.gutter(cx).width) - px(3.);
-            cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y), width: bounds.origin.x + bounds.size.width - x });
+            cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y) });
             return;
         }
         if self.press_hint(event, window, cx) || self.press_lens(event, cx) || self.is_press_on_lenses(event.position, cx) {
@@ -3036,7 +3069,7 @@ impl Editor {
             completion::Handled::Yes => {}
             completion::Handled::Follow => {
                 self.guard_completion(true);
-                self.perform_action(action, window, cx);
+                self.perform_and_note(action, window, cx);
                 self.guard_completion(false);
                 self.follow_completion(window, cx);
             }
@@ -3046,9 +3079,17 @@ impl Editor {
                     && !self.template_action(&action.id, cx)
                     && !(action.id == "EditorEscape" && self.hide_parameters(cx))
                 {
-                    self.perform_action(action, window, cx);
+                    self.perform_and_note(action, window, cx);
                 }
             }
+        }
+    }
+
+    fn perform_and_note(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.caret;
+        self.perform_action(action, window, cx);
+        if declarations::is_navigation(&action.id) {
+            self.navigated(from, cx);
         }
     }
 
@@ -3151,7 +3192,11 @@ impl Editor {
         if self.embedded.is_none() && self.view_action(base, window, cx) {
             return;
         }
+        if self.embedded.is_none() && self.toggle_decoration(id, cx) {
+            return;
+        }
         match base {
+            "MethodDown" | "MethodUp" if self.embedded.is_none() => return self.go_to_declaration(base == "MethodDown", cx),
             "EditorMatchBrace" => return self.match_brace(cx),
             "EditorCodeBlockStart" | "EditorCodeBlockEnd" => {
                 self.secondary.clear();
@@ -4215,7 +4260,8 @@ impl Frame {
         let line_height = self.line_height;
         let embedded = self.embedded.is_some();
         let settings = EditorSettings::get(cx);
-        let line_numbers = self.excerpt.map_or(settings.line_numbers && !embedded, |excerpt| excerpt.first_line.is_some());
+        let decorations = self.entity.read(cx).decorations(cx);
+        let line_numbers = self.excerpt.map_or(decorations.line_numbers && !embedded, |excerpt| excerpt.first_line.is_some());
         let first_number = self.excerpt.and_then(|excerpt| excerpt.first_line);
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let text_x = text_area.origin.x - self.scroll.x;
@@ -4414,7 +4460,7 @@ impl Frame {
         let carets = window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
             let mut caret_x = Vec::new();
             if !embedded
-                && settings.indent_guides
+                && decorations.indent_guides
                 && let Some(plain) = cx.theme().scheme_color("INDENT_GUIDE")
             {
                 let caret_line = self.document.line_slice(self.caret.line, 0, self.caret.column);
@@ -4474,7 +4520,7 @@ impl Frame {
                     continue;
                 }
                 self.paint_diagnostic_effects(line, line_top(line), text_x, x_for_column, window, cx);
-                if !embedded && settings.whitespaces {
+                if !embedded && decorations.whitespaces {
                     let source =
                         self.document.line_slice(line, display.first_column, display.first_column + display.starts.len().saturating_sub(1));
                     let leading = source.chars().take_while(|c| c.is_whitespace()).count();
@@ -4496,7 +4542,7 @@ impl Frame {
                         } else {
                             1
                         };
-                        if settings.whitespaces
+                        if decorations.whitespaces
                             && (settings.space_regions[region] || selected && settings.space_regions[3])
                             && let Some(color) = cx.theme().scheme_color("WHITESPACES")
                         {
@@ -5178,6 +5224,7 @@ fn paint_frame(row: Row, radius: f32, color: Hsla, window: &mut Window) {
 fn gutter_layout(
     document: &Document,
     embedded: bool,
+    line_numbers: bool,
     annotations: Annotations,
     icons: f32,
     file_editor: bool,
@@ -5187,7 +5234,7 @@ fn gutter_layout(
     if embedded {
         return GutterLayout::none();
     }
-    if EditorSettings::get(cx).line_numbers {
+    if line_numbers {
         GutterLayout::with_icons_area(line_number_width(document.line_count(), font_size, cx), annotations, icons, file_editor, scale)
     } else {
         GutterLayout::without_line_numbers(annotations, icons, file_editor, scale)

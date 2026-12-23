@@ -336,6 +336,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   same frame selection (`jolt_ui::animator`).
 - **Fork:** animate to the maximum width itself, whatever the frame timing.
 
+### Places within four lines are one place
+
+- **IntelliJ:** Back, Forward and Last Edit Location treat places in a file less than four lines apart as one
+  (`TextEditorState.MIN_CHANGE_DISTANCE`), and keep a line and column that later edits don't move. In a short file Last
+  Edit Location can seem to do nothing, and Back lands beside the place once lines were added above it.
+- **Jolt:** `crates/jolt-workbench/src/place_history.rs`.
+- **Fork:** let the places follow edits.
+
 ### A moving pointer keeps a tooltip up for good
 
 - **IntelliJ:** `HelpTooltip` keeps one alarm (`popupAlarm`) for showing and hiding. Once the tooltip

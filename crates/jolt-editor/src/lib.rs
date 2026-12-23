@@ -34,6 +34,7 @@ pub use document::{Document, Opened};
 pub use editor::code_lens::{CodeLens, CodeLensProvider};
 pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
+pub use editor::decorations::Decorations;
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::Excerpt;
 pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};

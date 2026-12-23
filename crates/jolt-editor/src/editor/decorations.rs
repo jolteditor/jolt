@@ -1,0 +1,56 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/EditorToggleDecorationAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowWhitespacesAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowLineNumbersAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowGutterIconsAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/ToggleShowIndentLinesAction.java
+
+//! What View > Active Editor shows and hides, in one editor only.
+
+use super::*;
+
+/// What an editor shows besides its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decorations {
+    pub whitespaces: bool,
+    pub line_numbers: bool,
+    pub gutter_icons: bool,
+    pub indent_guides: bool,
+}
+
+/// The choices made for one editor, which the settings don't change any more (`SettingsImpl`).
+#[derive(Default)]
+pub(super) struct OwnDecorations {
+    whitespaces: Option<bool>,
+    line_numbers: Option<bool>,
+    gutter_icons: Option<bool>,
+    indent_guides: Option<bool>,
+}
+
+impl Editor {
+    pub fn decorations(&self, cx: &App) -> Decorations {
+        let (own, settings) = (&self.own_decorations, EditorSettings::get(cx));
+        Decorations {
+            whitespaces: own.whitespaces.unwrap_or(settings.whitespaces),
+            line_numbers: own.line_numbers.unwrap_or(settings.line_numbers),
+            gutter_icons: own.gutter_icons.unwrap_or(true),
+            indent_guides: own.indent_guides.unwrap_or(settings.indent_guides),
+        }
+    }
+
+    /// Performs `id` if it is one of these toggles.
+    pub(super) fn toggle_decoration(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let shown = self.decorations(cx);
+        let own = &mut self.own_decorations;
+        match id {
+            "EditorToggleShowWhitespaces" => own.whitespaces = Some(!shown.whitespaces),
+            "EditorToggleShowLineNumbers" => own.line_numbers = Some(!shown.line_numbers),
+            "EditorToggleShowGutterIcons" => own.gutter_icons = Some(!shown.gutter_icons),
+            "EditorToggleShowIndentLines" => own.indent_guides = Some(!shown.indent_guides),
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+}

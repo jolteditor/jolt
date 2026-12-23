@@ -178,6 +178,12 @@ impl GutterLayout {
         }
     }
 
+    /// The layout with the gutter icons off (`areGutterIconsShown`), whose area then has no least width.
+    pub fn without_icons(self, file_editor: bool, scale: GutterScale) -> Self {
+        let hidden = self.icons_width + if file_editor { scale.width(GAP_AFTER_ICONS) } else { 0. };
+        Self { width: self.width - hidden, separator_x: self.separator_x - hidden, icons_width: 0., ..self }
+    }
+
     /// The layout without the folding area (`getFoldingAreaWidth` of an editor not a file's,
     /// its folding outline hidden).
     pub fn without_folding_area(self) -> Self {

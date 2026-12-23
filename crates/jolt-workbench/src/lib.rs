@@ -50,6 +50,7 @@ mod multiline_popup;
 mod navigation;
 mod new_branch_dialog;
 mod parallel;
+mod place_history;
 mod problems_view;
 mod process_popup;
 mod progress_panel;

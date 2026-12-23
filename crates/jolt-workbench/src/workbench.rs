@@ -187,6 +187,7 @@ impl Workbench {
                     this.files_changed(held.into(), window, cx);
                 }
                 crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
+                crate::main_menu::set_places(this.editors.read(cx).places_state(), cx);
             } else {
                 if jolt_settings::GeneralOptions::get(cx).save_on_deactivation {
                     this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Deactivated, window, cx));
@@ -311,6 +312,7 @@ impl Workbench {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
                 crate::main_menu::set_editor(editors.read(cx).edit_menu_state(window, cx), cx);
+                crate::main_menu::set_places(editors.read(cx).places_state(), cx);
             }
             cx.notify();
         });
@@ -867,6 +869,13 @@ impl Workbench {
         let area = self.editors.downgrade();
         let servers = self.language_servers.downgrade();
         crate::search_everywhere::show(tab, initial, source, servers, model, area, on_choice, window, cx);
+    }
+
+    fn side_button_pressed(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = jolt_ui::popup_menu::ActionClicks::actions(event.modifiers, event.button, event.click_count as u8, cx);
+        if let Some(id) = actions.into_iter().next() {
+            window.dispatch_action(Box::new(jolt_ui::PerformAction { id: id.into() }), cx);
+        }
     }
 
     /// Has Search Everywhere's actions see this window as it is now.
@@ -4744,6 +4753,9 @@ impl Render for Workbench {
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| this.stripe_drag_dropped(Some(event.position), window, cx)),
             )
+            // `IdeMouseEventDispatcher`: the keymap's actions for the buttons that go back and forward.
+            .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(Self::side_button_pressed))
+            .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Forward), cx.listener(Self::side_button_pressed))
             // The mouse starts the balloons' timers (`BalloonImpl`'s AWT event listener).
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                 if event.pressed_button.is_some() {

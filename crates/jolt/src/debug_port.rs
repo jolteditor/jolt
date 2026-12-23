@@ -258,10 +258,15 @@ impl State {
                     }
                     window.dispatch_event(PlatformInput::MouseMove(event), cx);
                 }
-                // down|up|click X Y [COUNT] [middle]
+                // down|up|click X Y [COUNT] [middle|back|forward]
                 "down" | "up" | "click" => {
                     let position = at()?;
-                    let button = if args.contains(&"middle") { MouseButton::Middle } else { MouseButton::Left };
+                    let button = match args.last() {
+                        Some(&"middle") => MouseButton::Middle,
+                        Some(&"back") => MouseButton::Navigate(gpui::NavigationDirection::Back),
+                        Some(&"forward") => MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                        _ => MouseButton::Left,
+                    };
                     if command != "up" {
                         self.pressed = Some(button);
                         let event = MouseDownEvent {

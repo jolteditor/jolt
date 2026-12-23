@@ -40,9 +40,11 @@ const IMPLEMENTED: &[&str] = &[
     "GotoNextBookmarkInEditor",
     "GotoPreviousBookmarkInEditor",
     "ReopenClosedTab",
+    "Back",
+    "Forward",
+    "JumpToLastChange",
+    "JumpToNextChange",
     "ToggleInlayHintsGloballyAction",
-    "EditorToggleShowWhitespaces",
-    "EditorToggleShowIndentLines",
     "EditorGutterToggleGlobalLineNumbers",
     "EditorGutterToggleGlobalIndentLines",
     "EditorGutterToggleGlobalStickyLines",
@@ -236,7 +238,8 @@ fn install(cx: &mut App) {
             gpui::MouseButton::Left => 1,
             gpui::MouseButton::Middle => 2,
             gpui::MouseButton::Right => 3,
-            gpui::MouseButton::Navigate(_) => return Vec::new(),
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Back) => 4,
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward) => 5,
         };
         let gpui::Modifiers { control: ctrl, alt, shift, platform: meta, .. } = modifiers;
         let shortcut = jolt_actions::MouseShortcut { ctrl, alt, shift, meta, button, clicks: clicked };
@@ -363,8 +366,7 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry]) -> Vec<jolt_ui::p
 /// The option of every editor that a toggle turns on and off.
 fn editor_option<'a>(id: &str, settings: &'a mut jolt_editor::EditorSettings) -> Option<&'a mut bool> {
     Some(match id {
-        "EditorToggleShowWhitespaces" => &mut settings.whitespaces,
-        "EditorToggleShowIndentLines" | "EditorGutterToggleGlobalIndentLines" => &mut settings.indent_guides,
+        "EditorGutterToggleGlobalIndentLines" => &mut settings.indent_guides,
         "EditorGutterToggleGlobalStickyLines" => &mut settings.sticky_lines,
         "EditorGutterToggleGlobalLineNumbers" => &mut settings.line_numbers,
         _ => return None,
@@ -405,11 +407,7 @@ fn perform(id: &str, cx: &mut App) {
             cx.refresh_windows();
         }
         // `ToggleLineNumbersAction` from the gutter's Appearance menu: the option of every editor.
-        "EditorToggleShowWhitespaces"
-        | "EditorToggleShowIndentLines"
-        | "EditorGutterToggleGlobalIndentLines"
-        | "EditorGutterToggleGlobalStickyLines"
-        | "EditorGutterToggleGlobalLineNumbers" => {
+        "EditorGutterToggleGlobalIndentLines" | "EditorGutterToggleGlobalStickyLines" | "EditorGutterToggleGlobalLineNumbers" => {
             let mut settings = jolt_editor::EditorSettings::get(cx);
             if let Some(on) = editor_option(id, &mut settings) {
                 *on = !*on;

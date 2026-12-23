@@ -112,6 +112,22 @@ impl DiffType {
     }
 }
 
+impl DiffType {
+    /// A changed word (`InlineHighlighterBuilder`).
+    pub fn inline(self, range: Range<usize>, theme: &Theme) -> RangeHighlighter {
+        let mut word = RangeHighlighter::new(TargetArea::Exact { start: range.start, end: range.end }, INLINE_LAYER);
+        word.background = Some(self.colors(theme).color);
+        word
+    }
+
+    /// Lines whose changed words are marked by themselves (`LineHighlighterBuilder.withIgnored`), without marks beside them.
+    pub fn ignored_lines(self, lines: Range<usize>, theme: &Theme) -> RangeHighlighter {
+        let mut line = RangeHighlighter::new(TargetArea::Lines { start_line: lines.start, end_line: lines.end }, DEFAULT_LAYER);
+        line.background = Some(self.colors(theme).ignored);
+        line
+    }
+}
+
 /// A changed block of lines (`SimpleDiffChange` over its `LineFragment`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -439,10 +455,7 @@ impl SimpleDiffViewer {
             // `createInlineHighlighter` for each changed word.
             for inner in change.inner.iter().flatten() {
                 let inner_kind = DiffType::of(inner[0].is_empty(), inner[1].is_empty());
-                let range = inner[side].clone();
-                let mut word = RangeHighlighter::new(TargetArea::Exact { start: range.start, end: range.end }, INLINE_LAYER);
-                word.background = Some(inner_kind.colors(theme).color);
-                highlighters.push(word);
+                highlighters.push(inner_kind.inline(inner[side].clone(), theme));
             }
             // `createNonSquashedChangesSeparator`: a line between two changes that touch.
             if let Some(previous) = previous

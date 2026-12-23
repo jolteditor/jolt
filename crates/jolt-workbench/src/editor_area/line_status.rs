@@ -84,28 +84,42 @@ impl EditorArea {
         editor: &Entity<Editor>,
         path: &Path,
         range: jolt_editor::line_status::LineStatusRange,
-        anchor: Option<(gpui::Point<gpui::Pixels>, gpui::Pixels)>,
+        anchor: Option<gpui::Point<gpui::Pixels>>,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
         self.close_line_status_popup(cx);
         let Some(base) = self.line_status.bases.get(path).cloned().flatten() else { return };
-        let (anchor, width) = anchor.unwrap_or_else(|| editor.read(cx).line_status_anchor(&range, cx));
+        let origin = anchor.unwrap_or_else(|| editor.read(cx).line_status_anchor(cx));
+        let theirs = editor.read(cx).document().clone();
         let ranges = editor.read(cx).line_status();
         let owner = cx.weak_entity();
         // With changelists (`ChangelistsLocalLineStatusTracker`), not the staging area's tracker,
         // the popup has the changelists group and the commit field.
         let changelists = !crate::VcsSettings::get(cx).staging_area;
         let commit = changelists.then_some(&mut self.chunk_commit);
-        let popup = cx.new(|_| {
+        let popup = cx.new(|cx| {
             crate::line_status_popup::LineStatusPopup::new(
                 editor.downgrade(),
                 owner,
                 (path.to_path_buf(), base),
                 (range, ranges),
-                f32::from(width),
+                origin,
                 commit,
+                window,
+                cx,
             )
+        });
+        // `installMasterEditorWordHighlighters`.
+        let marks = popup.update(cx, |popup, cx| popup.word_highlighters(&theirs, cx));
+        editor.update(cx, |editor, cx| editor.set_highlighters(marks, cx));
+        let menu = popup.read(cx).fragment().cloned().map(|fragment| {
+            let (editor, path) = (editor.clone(), path.to_path_buf());
+            cx.subscribe_in(&fragment, window, move |area, _, event: &jolt_editor::EditorEvent, window, cx| {
+                if let jolt_editor::EditorEvent::ContentPopup { position } = event {
+                    area.show_fragment_menu(&editor, &path, (range, anchor), *position, window, cx);
+                }
+            })
         });
         popup.update(cx, |popup, cx| popup.init_commit(window, cx));
         // `setupEditorListeners`: the popup closes when the editor's text, selection, caret or
@@ -118,15 +132,55 @@ impl EditorArea {
                 this.close_line_status_popup(cx);
             }
         });
-        self.line_status_popup = Some(crate::line_status_popup::PopupHost { popup, origin: anchor, _watch: watch });
+        self.line_status_popup =
+            Some(crate::line_status_popup::PopupHost { popup, origin, editor: editor.downgrade(), _watch: watch, _menu: menu });
         cx.notify();
     }
 
     /// `LineStatusMarkerPopupService.closeActivePopup`.
     pub(crate) fn close_line_status_popup(&mut self, cx: &mut Context<Self>) {
-        if self.line_status_popup.take().is_some() {
+        if let Some(host) = self.line_status_popup.take() {
+            host.editor.update(cx, |editor, cx| editor.set_highlighters(Vec::new(), cx)).ok();
             cx.notify();
         }
+    }
+
+    /// Closes it on Escape, its editor taking the focus back.
+    pub(crate) fn escape_line_status_popup(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.line_status_popup.as_ref().and_then(|host| host.editor.upgrade()) {
+            gpui::Focusable::focus_handle(editor.read(cx), cx).focus(window, cx);
+        }
+        self.close_line_status_popup(cx);
+    }
+
+    /// The menu of the old lines (`createEditorContextMenuActions`).
+    fn show_fragment_menu(
+        &mut self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        (range, anchor): (jolt_editor::line_status::LineStatusRange, Option<gpui::Point<gpui::Pixels>>),
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
+        let mut copy = MenuItem::new("$Copy", ActionTexts::text("$Copy", None, cx).unwrap_or_default());
+        copy.shortcut = ActionShortcuts::text("$Copy", cx);
+        copy.icon = jolt_icons::action_icon("AllIcons.Actions.Copy").map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
+        // DiffBundle highlight.words
+        let mut words = MenuItem::new("words", "Highlight Words");
+        words.icon = if crate::line_status_popup::highlights_words() { MenuIcon::Checked } else { MenuIcon::Unchecked };
+        let entries = vec![MenuEntry::Item(copy), MenuEntry::Separator, MenuEntry::Item(words)];
+        let (editor, path) = (editor.clone(), path.to_path_buf());
+        let chosen = move |area: &mut Self, id: gpui::SharedString, window: &mut gpui::Window, cx: &mut Context<Self>| {
+            if id == "words" {
+                crate::line_status_popup::toggle_words();
+                area.show_line_status_popup(&editor, &path, range, anchor, window, cx);
+            } else if let Some(popup) = area.line_status_popup.as_ref().map(|host| host.popup.clone()) {
+                popup.update(cx, |popup, cx| popup.copy(window, cx));
+            }
+        };
+        jolt_ui::popup_menu::ContextMenu::show(self, |area| &mut area.context_menu, entries, position, chosen, window, cx);
     }
 
     /// The VCS state changed (a commit, a checkout, a rollback): every open file's base is read

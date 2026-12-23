@@ -57,7 +57,7 @@ impl EditorArea {
             json!({
                 "tabs":tabs, "active":active, "layout":self.groups.layout, "next":self.groups.next,
                 "selected":self.groups.selected, "recent":self.history.recent, "bookmarks":self.history.bookmarks,
-                "back":self.back.iter().rev().take(RECENT_LOCATIONS).collect::<Vec<_>>(),
+                "back":self.places.back_places().take(RECENT_LOCATIONS).collect::<Vec<_>>(),
                 "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
             }),
         );
@@ -110,8 +110,7 @@ impl EditorArea {
         self.normalize_groups();
         self.history.recent = serde_json::from_value(data["recent"].clone()).unwrap_or_default();
         self.history.bookmarks = serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default();
-        self.back = serde_json::from_value(data["back"].clone()).unwrap_or_default();
-        self.back.reverse();
+        self.places.restore(serde_json::from_value(data["back"].clone()).unwrap_or_default());
         self.closed = data["closed"]
             .as_array()
             .into_iter()
@@ -131,18 +130,18 @@ impl EditorArea {
         }
     }
 
-    fn jump(&mut self, path: PathBuf, pos: Option<usize>, line: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if !path.is_file() {
             return;
         }
         self.remember(cx);
         self.open_at_path(path, OpenMode::Focus, window, cx);
-        if let Some(pos) = pos
+        if let Some(line) = line
             && let Some(TabContent::Editor(ed)) = self.active.map(|i| &self.tabs[i].content)
         {
             ed.update(cx, |ed, cx| {
                 let doc = ed.document();
-                let offset = if line { doc.char_index(pos.min(doc.line_count() - 1), 0) } else { pos.min(doc.len_chars()) };
+                let offset = doc.char_index(line.min(doc.line_count() - 1), 0);
                 ed.select_range(offset, offset, cx);
             });
         }
@@ -170,6 +169,14 @@ impl EditorArea {
                 self.reopen_closed(window, cx);
                 return true;
             }
+            "Back" | "Forward" => {
+                self.go_to_place(id == "Back", window, cx);
+                return true;
+            }
+            "JumpToLastChange" | "JumpToNextChange" => {
+                self.go_to_edit(id == "JumpToNextChange", window, cx);
+                return true;
+            }
             "ToggleBookmark" => {
                 if let Some(loc) = here {
                     self.toggle_bookmark(loc, cx);
@@ -187,9 +194,9 @@ impl EditorArea {
                 "Recent Files"
             }
             "RecentLocations" => {
-                for (p, n) in self.back.iter().rev().chain(self.forward.iter().rev()).take(RECENT_LOCATIONS) {
-                    let target = (p.clone(), Some(*n));
-                    if p.is_file() && !targets.contains(&target) {
+                for place in self.places.back_places().chain(self.places.forward_places()).take(RECENT_LOCATIONS) {
+                    let target = (place.path.clone(), Some(place.line));
+                    if place.path.is_file() && !targets.contains(&target) {
                         targets.push(target);
                     }
                 }
@@ -209,7 +216,7 @@ impl EditorArea {
                         .find(|m| here.as_ref().is_none_or(|current| if previous { *m < current } else { *m > current }))
                         .or(marks.first())
                     {
-                        self.jump(p.clone(), Some(*line), true, window, cx);
+                        self.jump(p.clone(), Some(*line), window, cx);
                     }
                     return true;
                 }
@@ -218,7 +225,6 @@ impl EditorArea {
             }
             _ => return false,
         };
-        let lines = id == "ShowBookmarks";
         let mut entries: Vec<_> = targets
             .iter()
             .enumerate()
@@ -226,22 +232,7 @@ impl EditorArea {
                 let name = p.strip_prefix(&self.root).unwrap_or(p).display().to_string();
                 let label = match n {
                     None => name,
-                    Some(n) if lines => format!("{name}:{}", n + 1),
-                    Some(n) => {
-                        let line = self
-                            .tabs
-                            .iter()
-                            .find(|t| &t.path == p)
-                            .and_then(|t| match &t.content {
-                                TabContent::Editor(ed) => Some(ed.read(cx).document().position_of(*n).0),
-                                _ => None,
-                            })
-                            .or_else(|| match jolt_editor::document::open(p) {
-                                Opened::Text(doc) => Some(doc.position_of(*n).0),
-                                _ => None,
-                            });
-                        format!("{name}:{}", line.unwrap_or(0) + 1)
-                    }
+                    Some(n) => format!("{name}:{}", n + 1),
                 };
                 ListEntry::Item(ListItem::new(i.to_string(), label))
             })
@@ -261,7 +252,7 @@ impl EditorArea {
                 if let Ok(i) = id.parse::<usize>()
                     && let Some((path, pos)) = targets.get(i)
                 {
-                    a.jump(path.clone(), *pos, lines, window, cx);
+                    a.jump(path.clone(), *pos, window, cx);
                 }
             },
             window,

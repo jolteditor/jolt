@@ -87,6 +87,11 @@ impl Editor {
         self.gliding.glide.filter(|glide| glide.at == self.scroll).map_or(self.scroll, |glide| glide.to)
     }
 
+    /// Whether the view is on its way, or about to be.
+    pub fn is_scrolling(&self) -> bool {
+        self.gliding.from.is_some() || self.gliding.glide.is_some()
+    }
+
     /// `canAnimateScroll`. A comparison's sides follow each other's place at each change, so they
     /// don't glide yet.
     fn glides(&self, cx: &App) -> bool {

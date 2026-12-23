@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/Range.kt
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/RangesBuilder.kt
+// - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusTrackerBlockOperations.kt
 // - platform/diff-impl/src/com/intellij/openapi/diff/LineStatusMarkerDrawUtil.java
 // - platform/diff-impl/src/com/intellij/openapi/diff/LineStatusMarkerColorScheme.kt
 
@@ -54,6 +55,26 @@ impl LineStatusRange {
             RangeType::Modified => "DIFF_MODIFIED",
         }
     }
+}
+
+/// `DiffUtil.isSelectedByLine`.
+fn is_selected_by_line(range: &LineStatusRange, line: usize) -> bool {
+    range.line1 == range.line2 && line == range.line1 || (range.line1..range.line2).contains(&line)
+}
+
+/// The first change after `line` (`LineStatusTrackerBlockOperations.getNextRange`).
+pub fn next_range(ranges: &[LineStatusRange], line: usize) -> Option<LineStatusRange> {
+    ranges.iter().find(|range| line < range.line2 && !is_selected_by_line(range, line)).copied()
+}
+
+/// The last change before `line` (`getPrevRange`).
+pub fn previous_range(ranges: &[LineStatusRange], line: usize) -> Option<LineStatusRange> {
+    ranges.iter().rev().find(|range| line > range.line1 && !is_selected_by_line(range, line)).copied()
+}
+
+/// The change at `line` (`getRangeForLine`).
+pub fn range_at(ranges: &[LineStatusRange], line: usize) -> Option<LineStatusRange> {
+    ranges.iter().find(|range| is_selected_by_line(range, line)).copied()
 }
 
 /// `RangesBuilder.createRanges`: the changed line ranges between the base and the document's

@@ -32,6 +32,11 @@ pub trait NavigationProvider {
         false
     }
 
+    /// Where the methods and classes of the file start, in order (`MethodUpDownUtil.getNavigationOffsets`).
+    fn declarations(&self, _: &App) -> Option<Task<Vec<usize>>> {
+        None
+    }
+
     /// Whether it knows hierarchies of calls, and of types.
     fn hierarchies(&self, _: &App) -> (bool, bool) {
         (false, false)
@@ -56,6 +61,10 @@ pub(super) struct Navigation {
 impl Navigation {
     pub(super) fn has_structure(&self, cx: &App) -> bool {
         self.provider.as_ref().is_some_and(|provider| provider.has_structure(cx))
+    }
+
+    pub(super) fn declarations(&self, cx: &App) -> Option<Task<Vec<usize>>> {
+        self.provider.as_ref()?.declarations(cx)
     }
 
     pub(super) fn hierarchies(&self, cx: &App) -> (bool, bool) {

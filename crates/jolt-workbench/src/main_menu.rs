@@ -24,6 +24,7 @@ struct MainMenuContext {
     editor: Option<jolt_editor::EditMenuState>,
     root: Option<PathBuf>,
     context: Option<Rc<FileContext>>,
+    places: PlacesState,
     /// What Search Everywhere's actions see, for the window it is shown over.
     search: SearchContext,
 }
@@ -35,6 +36,27 @@ pub(crate) struct SearchContext {
     pub editor: Option<jolt_editor::EditMenuState>,
     /// The Project view's options and whether each is on.
     pub project_view: Vec<(&'static str, bool)>,
+}
+
+/// Whether there are places to go back and forward to in the active window, and edits.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PlacesState {
+    pub back: bool,
+    pub forward: bool,
+    pub last_edit: bool,
+    pub next_edit: bool,
+}
+
+impl PlacesState {
+    fn enabled(self, id: &str) -> Option<bool> {
+        Some(match id {
+            "Back" => self.back,
+            "Forward" => self.forward,
+            "JumpToLastChange" => self.last_edit,
+            "JumpToNextChange" => self.next_edit,
+            _ => return None,
+        })
+    }
 }
 
 impl Global for MainMenuContext {}
@@ -71,10 +93,17 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         let untrusted = state.root.as_deref().is_some_and(|root| !jolt_settings::trusted_projects::is_trusted(root));
         return Some(MenuPresentation { checked: false, visible: untrusted, enabled: untrusted, text: text.to_owned(), unported: false });
     }
+    // `EditorToggleDecorationAction.update`.
+    if id.starts_with("EditorToggleShow") {
+        return Some(MenuPresentation { checked: false, visible: false, enabled: false, text: text.to_owned(), unported: false });
+    }
     present_action(id, text, state.search.editor, state)
 }
 
 fn present_action(id: &str, text: &str, editor: Option<jolt_editor::EditMenuState>, state: &MainMenuContext) -> Option<MenuPresentation> {
+    if let Some(enabled) = state.places.enabled(id) {
+        return Some(MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false });
+    }
     if let Some(editor) = editor
         && let Some(item) = present_edit_menu(id, text, editor)
     {
@@ -134,8 +163,17 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
         "CommentByBlockComment" => item.enabled = editor.comments.1,
-        "Back" => item.enabled = editor.back,
-        "Forward" => item.enabled = editor.forward,
+        "MethodDown" | "MethodUp" => item.enabled = editor.structure,
+        "VcsShowNextChangeMarker" | "VcsShowPrevChangeMarker" => {
+            item.visible = editor.changes.is_some();
+            let (next, previous) = editor.changes.unwrap_or_default();
+            item.enabled = if id == "VcsShowNextChangeMarker" { next } else { previous };
+        }
+        "EditorToggleShowWhitespaces" => item.checked = editor.decorations.whitespaces,
+        "EditorToggleShowLineNumbers" => item.checked = editor.decorations.line_numbers,
+        "EditorToggleShowGutterIcons" => item.checked = editor.decorations.gutter_icons,
+        "EditorToggleShowIndentLines" => item.checked = editor.decorations.indent_guides,
+        "EditorAddCaretPerSelectedLine" => {}
         "EditorCloneCaretAbove"
         | "EditorCloneCaretBelow"
         | "SelectNextOccurrence"
@@ -200,6 +238,14 @@ pub(crate) fn set_editor(editor: Option<jolt_editor::EditMenuState>, cx: &mut Ap
     }
 }
 
+pub(crate) fn set_places(places: PlacesState, cx: &mut App) {
+    let state = cx.default_global::<MainMenuContext>();
+    if state.places != places {
+        state.places = places;
+        rebuild(cx);
+    }
+}
+
 /// Sets what Search Everywhere's actions see.
 pub(crate) fn set_search_context(context: SearchContext, cx: &mut App) {
     cx.default_global::<MainMenuContext>().search = context;
@@ -243,8 +289,8 @@ mod tests {
     #[test]
     fn edit_actions_follow_selection_and_history() {
         let mut state = jolt_editor::EditMenuState {
-            back: true,
-            forward: false,
+            changes: Some((false, true)),
+            decorations: jolt_editor::Decorations { whitespaces: false, line_numbers: true, gutter_icons: true, indent_guides: true },
             soft_wraps: false,
             can_fold: false,
             column_mode: false,
@@ -263,8 +309,13 @@ mod tests {
         };
         let item = |id, state| present_edit_menu(id, "", state).unwrap();
         assert_eq!(item("EditorDuplicate", state).text, "Duplicate Line");
-        assert!(item("Back", state).enabled);
-        assert!(!item("Forward", state).enabled);
+        let places = PlacesState { back: true, forward: false, last_edit: true, next_edit: false };
+        assert_eq!(
+            ["Back", "Forward", "JumpToLastChange", "JumpToNextChange", "Undo"].map(|id| places.enabled(id)),
+            [Some(true), Some(false), Some(true), Some(false), None]
+        );
+        assert!(!item("VcsShowNextChangeMarker", state).enabled && item("VcsShowPrevChangeMarker", state).enabled);
+        assert!(item("EditorToggleShowLineNumbers", state).checked && !item("EditorToggleShowWhitespaces", state).checked);
         assert!(!item("CollapseSelection", state).enabled);
         state.soft_wraps = true;
         assert!(item("EditorToggleUseSoftWraps", state).checked);
