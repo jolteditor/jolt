@@ -190,6 +190,11 @@ pub fn load(cx: &mut App) {
             insert_single: flag("insertSingle", defaults.insert_single),
             documentation: flag("documentation", defaults.documentation),
             documentation_delay_ms: completion.get("documentationDelay").and_then(Value::as_u64).unwrap_or(defaults.documentation_delay_ms),
+            parameter_info: flag("parameterInfo", defaults.parameter_info),
+            parameter_info_delay_ms: completion
+                .get("parameterInfoDelay")
+                .and_then(Value::as_u64)
+                .unwrap_or(defaults.parameter_info_delay_ms),
         });
     }
     if let Some(Value::Object(git)) = options.get("git") {
@@ -352,6 +357,8 @@ pub fn save(cx: &App) {
                 "insertSingle": completion.insert_single,
                 "documentation": completion.documentation,
                 "documentationDelay": completion.documentation_delay_ms,
+                "parameterInfo": completion.parameter_info,
+                "parameterInfoDelay": completion.parameter_info_delay_ms,
             }),
         );
     }

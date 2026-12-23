@@ -14,7 +14,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div, px,
+    AnyElement, App, Hsla, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div,
+    px,
 };
 
 use crate::balloon::{self, BalloonStyle, Placement, Position};
@@ -36,6 +37,43 @@ enum Status {
     Info,
     Warning,
     Error,
+}
+
+/// The balloon of an editor's hint: `insets` are the top, left, bottom and right ones.
+pub(crate) fn style(fill: Hsla, border: Hsla, insets: (f32, f32, f32, f32), line_height: f32, cx: &App) -> BalloonStyle {
+    BalloonStyle {
+        fill,
+        border,
+        arc: corner_radius(PopupCornerType::RoundedMultilineTooltip, cx),
+        insets,
+        // `LightweightHint.showAwtTooltip`.
+        pointer_width: 16.,
+        pointer_length: 8.,
+        pointer_to_start: true,
+        // `HintManagerImpl.createHintHint`.
+        callout_shift: (line_height * 0.1).trunc(),
+        position_change_shift: line_height,
+        ..BalloonStyle::tooltip(cx.theme())
+    }
+}
+
+/// `HintManagerImpl.getHintPosition`: over or under the line at `line`, on its other side when the content doesn't fit there.
+pub(crate) fn place(
+    style: &BalloonStyle,
+    content: (f32, f32),
+    line: (f32, f32),
+    line_height: f32,
+    position: Position,
+    pane: (f32, f32),
+) -> Placement {
+    let (above, under) = (line.1, line.1 + line_height);
+    let (y, position) = match position {
+        Position::Above if above < 0. && under + content.1 <= pane.1 => (under, position),
+        Position::Above => (above, position),
+        Position::Below if under + content.1 > pane.1 && above >= 0. => (above, position),
+        Position::Below | Position::AtLeft => (under, position),
+    };
+    balloon::place(style, content, (line.0, y), position, pane)
 }
 
 /// A hint's text and where it goes, with what the mouse did since it showed.
@@ -77,30 +115,20 @@ impl EditorHint {
         // `HintHint.Status.Info`: `JBUI.CurrentTheme.Editor.Tooltip`'s colors.
         let foreground =
             theme.color_chain(&["Editor.ToolTip.foreground", "ToolTip.foreground"], if theme.is_dark() { 0xBFBFBF } else { 0 });
-        let style = BalloonStyle {
-            fill: match self.status {
-                Status::Error => theme.color_or("Editor.ToolTip.errorBackground", 0),
-                Status::Warning => theme.color_or("Editor.ToolTip.warningBackground", 0),
-                Status::Info => theme
-                    .color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 }),
-            },
-            border: match self.status {
-                Status::Error => theme.color_or("Editor.ToolTip.errorBorder", 0),
-                Status::Warning => theme.color_or("Editor.ToolTip.warningBorder", 0),
-                Status::Info => theme.color_or("Editor.ToolTip.border", if theme.is_dark() { 0x43454A } else { 0xC9CCD6 }),
-            },
-            arc: corner_radius(PopupCornerType::RoundedMultilineTooltip, cx),
-            // `HintHint.applyStatus`.
-            insets: (12., 12., 14., 12.),
-            // `LightweightHint.showAwtTooltip`.
-            pointer_width: 16.,
-            pointer_length: 8.,
-            pointer_to_start: true,
-            // `HintManagerImpl.createHintHint`.
-            callout_shift: (line_height * 0.1).trunc(),
-            position_change_shift: line_height,
-            ..BalloonStyle::tooltip(theme)
+        let fill = match self.status {
+            Status::Error => theme.color_or("Editor.ToolTip.errorBackground", 0),
+            Status::Warning => theme.color_or("Editor.ToolTip.warningBackground", 0),
+            Status::Info => {
+                theme.color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 })
+            }
         };
+        let border = match self.status {
+            Status::Error => theme.color_or("Editor.ToolTip.errorBorder", 0),
+            Status::Warning => theme.color_or("Editor.ToolTip.warningBorder", 0),
+            Status::Info => theme.color_or("Editor.ToolTip.border", if theme.is_dark() { 0x43454A } else { 0xC9CCD6 }),
+        };
+        // `HintHint.applyStatus`.
+        let style = style(fill, border, (12., 12., 14., 12.), line_height, cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let viewport = window.viewport_size();
@@ -118,15 +146,7 @@ impl EditorHint {
         let icon = if status_icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
         let text_height = height(&layout(&runs, fit_width, size, false, window, cx));
         let content = (icon + width, if status_icon.is_some() { text_height.max(ICON_SIZE) } else { text_height });
-        // `HintManagerImpl.getHintPosition`: the other side of the line when the content doesn't fit there.
-        let (above, under) = (line.1, line.1 + line_height);
-        let y = match self.position {
-            Position::Above if above < 0. && under + content.1 <= pane.1 => under,
-            Position::Above => above,
-            Position::Below if under + content.1 > pane.1 && above >= 0. => above,
-            Position::Below | Position::AtLeft => under,
-        };
-        let placement = balloon::place(&style, content, (line.0, y), self.position, pane);
+        let placement = place(&style, content, line, line_height, self.position, pane);
         let watch = self.watch_mouse(placement, style, Rc::new(on_hide));
         // Laid out in the most it may take: at its own width, rounding could wrap a text that fits.
         let text = div()

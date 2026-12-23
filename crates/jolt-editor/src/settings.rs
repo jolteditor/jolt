@@ -74,6 +74,9 @@ pub struct CompletionSettings {
     /// `AUTO_POPUP_JAVADOC_INFO` and `JAVADOC_INFO_DELAY`.
     pub documentation: bool,
     pub documentation_delay_ms: u64,
+    /// `AUTO_POPUP_PARAMETER_INFO` and `PARAMETER_INFO_DELAY`.
+    pub parameter_info: bool,
+    pub parameter_info_delay_ms: u64,
 }
 
 impl Default for CompletionSettings {
@@ -86,6 +89,8 @@ impl Default for CompletionSettings {
             insert_single: true,
             documentation: false,
             documentation_delay_ms: 500,
+            parameter_info: true,
+            parameter_info_delay_ms: 1000,
         }
     }
 }

@@ -866,6 +866,7 @@ fn client_capabilities() -> ClientCapabilities {
                 data_support: Some(true),
             }),
             completion: Some(crate::completion::capabilities()),
+            signature_help: Some(crate::signature_help::capabilities()),
             definition: Some(link_support),
             type_definition: Some(link_support),
             implementation: Some(link_support),

@@ -346,6 +346,28 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     Ok("ok".into())
 }
 
+/// For the debug port: the parameter info that shows, or shows `made_up`'s LABEL|START|END signatures between `;;`, the bold
+/// part in bytes, which stay the answer.
+pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {
+    use jolt_ui::parameter_info::{ParameterInfo, Signature};
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    if made_up.is_empty() {
+        return Ok(editor.read(cx).parameter_info().map_or("none".into(), |info| format!("{info:?}")));
+    }
+    let signature = |line: &str| {
+        let mut parts = line.rsplitn(3, '|');
+        let (end, start, label) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?);
+        Some(Signature { label: label.to_owned().into(), current: Some(start..end) })
+    };
+    let signatures = made_up.split(";;").map(signature).collect::<Option<_>>().ok_or("expected LABEL|START|END")?;
+    let provider = language_servers::MadeUpParameters(ParameterInfo { signatures, highlighted: 0 });
+    editor.update(cx, |editor, _| editor.set_parameter_info_provider(Some(std::rc::Rc::new(provider))));
+    Ok("ok".into())
+}
+
 /// For the debug port: what the selected editor's list of suggestions shows, the selected one marked, or `FILE`'s lines
 /// (LABEL|TAIL|TYPE|KIND number) as its suggestions from now on.
 pub fn debug_completion(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {

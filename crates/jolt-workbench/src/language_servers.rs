@@ -23,12 +23,13 @@ use std::time::{Duration, Instant};
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task, Window};
 use jolt_editor::{
     ActionProvider, ActionRequest, CompletionDetails, CompletionItem, CompletionList, CompletionProvider, ContextAction,
-    DocumentationProvider, HighlightLevel, HoverDocumentation, Severity,
+    DocumentationProvider, HighlightLevel, HoverDocumentation, ParameterInfoProvider, Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
 use jolt_lsp::{Action, Client, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
 use jolt_plugins::{Command, Plugin, Project, ServerSource};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
+use jolt_ui::parameter_info::{ParameterInfo, Signature};
 
 use crate::background_processes::{BackgroundProcesses, ProcessId, Status};
 use crate::editor_area::EditorArea;
@@ -228,7 +229,8 @@ impl LanguageServers {
             editor.update(cx, |editor, cx| {
                 editor.set_highlight_level(level, cx);
                 editor.set_level_handler(Some((name, level_handler)));
-                editor.set_completion_provider(Some(completion));
+                editor.set_completion_provider(Some(completion.clone()));
+                editor.set_parameter_info_provider(Some(completion));
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));
                 editor.set_navigation_provider(Some(navigation));
@@ -787,6 +789,47 @@ impl CompletionProvider for Suggestions {
             let mut running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
             running.any(|running| running.client.suggests_after(character))
         })
+    }
+}
+
+impl ParameterInfoProvider for Suggestions {
+    fn parameters(&self, offset: usize, cx: &mut App) -> Option<Task<Option<ParameterInfo>>> {
+        let servers = self.servers.upgrade()?;
+        let running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
+        let asked: Vec<_> = running.filter_map(|running| running.client.signatures(&self.path, offset)).collect();
+        (!asked.is_empty()).then(|| {
+            cx.spawn(async move |_| {
+                // `findElementForParameterInfo`: the first server that knows.
+                for asked in asked {
+                    if let Some(found) = asked.await {
+                        let signatures =
+                            found.all.into_iter().map(|signature| Signature { label: signature.label.into(), current: signature.current });
+                        return Some(ParameterInfo { signatures: signatures.collect(), highlighted: found.active });
+                    }
+                }
+                None
+            })
+        })
+    }
+
+    fn asks_after(&self, character: char, cx: &App) -> bool {
+        self.servers.upgrade().is_some_and(|servers| {
+            let mut running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
+            running.any(|running| running.client.signature_help_after(character))
+        })
+    }
+}
+
+/// Parameter info that is always the same, for the debug port.
+pub struct MadeUpParameters(pub ParameterInfo);
+
+impl ParameterInfoProvider for MadeUpParameters {
+    fn parameters(&self, _: usize, _: &mut App) -> Option<Task<Option<ParameterInfo>>> {
+        Some(Task::ready(Some(self.0.clone())))
+    }
+
+    fn asks_after(&self, character: char, _: &App) -> bool {
+        matches!(character, '(' | ',')
     }
 }
 

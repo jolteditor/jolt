@@ -32,8 +32,8 @@ const IDE: &str = "messages.IdeBundle";
 /// `IdeUICustomization.getSelectAutopopupByCharsText`.
 const SELECT_BY_CHARACTERS: &str = "ui.customization.select.auto.popup.by.chars.text";
 
-/// `CodeInsightSettings.JAVADOC_INFO_DELAY_RANGE`.
-const DOCUMENTATION_DELAY: std::ops::RangeInclusive<u64> = 0..=5000;
+/// `CodeInsightSettings.JAVADOC_INFO_DELAY_RANGE` and `PARAMETER_INFO_DELAY_RANGE`.
+const DELAY: std::ops::RangeInclusive<u64> = 0..=5000;
 
 /// A link to another page was clicked (`Settings.select`).
 pub struct GoToPage(pub &'static str);
@@ -80,8 +80,10 @@ impl CompletionPopupPage {
             })
         };
         let documentation_delay = field(settings.documentation_delay_ms);
-        let parameter_info_delay = field(1000);
-        let subscriptions = vec![cx.subscribe(&documentation_delay, |_, _, _: &TextFieldEvent, cx| cx.notify())];
+        let parameter_info_delay = field(settings.parameter_info_delay_ms);
+        let subscriptions = [&documentation_delay, &parameter_info_delay]
+            .map(|field| cx.subscribe(field, |_, _, _: &TextFieldEvent, cx| cx.notify()))
+            .into();
         Self {
             all_letters: settings.case == MatchingMode::MatchCase,
             settings,
@@ -93,11 +95,13 @@ impl CompletionPopupPage {
         }
     }
 
-    /// The page's settings, the delay from its field if that is a number in range.
+    /// The page's settings, the delays from their fields if those are numbers in range.
     fn current(&self, cx: &App) -> CompletionSettings {
-        let delay = self.documentation_delay.read(cx).text().trim().parse().ok().filter(|delay| DOCUMENTATION_DELAY.contains(delay));
+        let delay = |field: &Entity<TextField>| field.read(cx).text().trim().parse().ok().filter(|delay| DELAY.contains(delay));
+        let current = CompletionSettings::get(cx);
         CompletionSettings {
-            documentation_delay_ms: delay.unwrap_or(CompletionSettings::get(cx).documentation_delay_ms),
+            documentation_delay_ms: delay(&self.documentation_delay).unwrap_or(current.documentation_delay_ms),
+            parameter_info_delay_ms: delay(&self.parameter_info_delay).unwrap_or(current.parameter_info_delay_ms),
             ..self.settings.clone()
         }
     }
@@ -187,6 +191,7 @@ impl Render for CompletionPopupPage {
         let settings = self.settings.clone();
         let delay_width = field_width(4, window, cx);
         self.documentation_delay.update(cx, |field, cx| field.set_enabled(settings.documentation, cx));
+        self.parameter_info_delay.update(cx, |field, cx| field.set_enabled(settings.parameter_info, cx));
         let matches_case = self.matches_case();
         let milliseconds = message(APPLICATION, "editbox.ms", cx);
         let basic =
@@ -260,8 +265,13 @@ impl Render for CompletionPopupPage {
             Row::group(message(APPLICATION, "title.parameter.info", cx)),
             Row::new(vec![unported("editbox.complete.with.parameters", false, window, cx)]).indent(1),
             Row::new(vec![
-                unported("editbox.autopopup.in", true, window, cx).gap(SMALL_GAP),
-                Cell::field(BorderedField::new(self.parameter_info_delay.clone(), delay_width), delay_width).unported().gap(SMALL_GAP),
+                self.checkbox("editbox.autopopup.in", settings.parameter_info, |page, on| page.settings.parameter_info = on, window, cx)
+                    .gap(SMALL_GAP),
+                Cell::field(
+                    BorderedField::new(self.parameter_info_delay.clone(), delay_width).enabled(settings.parameter_info),
+                    delay_width,
+                )
+                .gap(SMALL_GAP),
                 Cell::label(milliseconds, window, cx),
             ])
             .indent(1),

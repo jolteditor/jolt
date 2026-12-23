@@ -339,6 +339,11 @@ impl Lookup {
         self.view.read(cx).contents.items.len().clamp(1, MAX_VISIBLE_ITEMS)
     }
 
+    /// Whether it is over its line.
+    pub fn is_above(&self) -> bool {
+        self.place.above.get()
+    }
+
     /// Where it is on the screen.
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.host.bounds()

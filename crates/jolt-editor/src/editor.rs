@@ -42,6 +42,7 @@ pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
 pub(crate) mod navigation;
+pub(crate) mod parameter_info;
 mod projection;
 mod scrolling;
 pub(crate) mod snippet;
@@ -189,6 +190,7 @@ pub const ACTIONS: &[&str] = &[
     "FindUsages",
     "ShowUsages",
     "CodeCompletion",
+    "ParameterInfo",
     "EditorLookupUp",
     "EditorLookupDown",
     "Generate",
@@ -304,6 +306,7 @@ pub struct Editor {
     stripe_hover: stripe_hover::StripeHover,
     light_bulb: light_bulb::LightBulb,
     completion: completion::Completion,
+    parameters: parameter_info::ParameterHint,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
@@ -1004,6 +1007,7 @@ impl Editor {
             stripe_hover: Default::default(),
             light_bulb: Default::default(),
             completion: Default::default(),
+            parameters: Default::default(),
             templates: Vec::new(),
             navigation: Default::default(),
             action_provider: None,
@@ -2133,18 +2137,23 @@ impl Editor {
         }
     }
 
+    /// The top left of the character at `offset` in the text, where a hint for it points (`visualPositionToXY`, in whole
+    /// pixels).
+    fn hint_place(&self, offset: usize, cx: &App) -> (f32, f32) {
+        let metrics = self.metrics(cx);
+        let view = self.projection(cx);
+        let position = self.position_of(offset.min(self.document.len_chars()));
+        let position = view.as_ref().map_or(position, |p| p.visual(position));
+        let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
+        let x = (crate::line_actions::visual_column(&line) as f32 * metrics.space_width).trunc();
+        (x, (position.line as i32 * metrics.line_height) as f32)
+    }
+
     fn render_hint(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (hint, offset, _) = self.hint.as_ref()?;
         let hint = hint.clone();
-        let metrics = self.metrics(cx);
-        let view = self.projection(cx);
-        let position = self.position_of((*offset).min(self.document.len_chars()));
-        let position = view.as_ref().map_or(position, |p| p.visual(position));
-        let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
-        // `visualPositionToXY`, in whole pixels.
-        let x = (crate::line_actions::visual_column(&line) as f32 * metrics.space_width).trunc();
-        let y = (position.line as i32 * metrics.line_height) as f32;
-        let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, metrics.line_height as f32);
+        let (x, y) = self.hint_place(*offset, cx);
+        let (gutter, scroll, line_height) = (px(self.gutter(cx).width), self.scroll, self.metrics(cx).line_height as f32);
         let this = cx.weak_entity();
         Some(jolt_ui::size_aware::with_allocation(move |bounds, window, cx| {
             let origin = bounds.origin + point(gutter, px(0.)) - scroll;
@@ -2498,6 +2507,7 @@ impl Editor {
         self.move_diagnostics(&change);
         self.close_link(cx);
         self.templates_changed(start, end, change.inserted);
+        self.parameters.text_changed = true;
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
@@ -2601,6 +2611,10 @@ impl Editor {
     }
 
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_automatic_parameters();
+        if action.id == "ParameterInfo" {
+            return self.ask_for_parameters(Duration::ZERO, window, cx);
+        }
         match self.completion_action(&action.id, window, cx) {
             completion::Handled::Yes => {}
             completion::Handled::Follow => {
@@ -2610,7 +2624,8 @@ impl Editor {
                 self.follow_completion(window, cx);
             }
             completion::Handled::No => {
-                if !self.template_action(&action.id, cx) {
+                // `EscapeHandler` of a template, then of the hints.
+                if !self.template_action(&action.id, cx) && !(action.id == "EditorEscape" && self.hide_parameters(cx)) {
                     self.perform_action(action, window, cx);
                 }
             }
@@ -3226,6 +3241,7 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_selection(cx);
         self.completion_watch(window, cx);
+        self.watch_parameters(window, cx);
         self.update_search_marks(cx);
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {
@@ -3260,6 +3276,7 @@ impl Render for Editor {
         let status_shown = self.kind.error_stripe_visible();
         let status_panel = (status_shown && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
+        let parameters = self.render_parameters(cx);
         self.update_light_bulb(window, cx);
         let light_bulb = self.render_light_bulb(window, cx);
         let preview = self.render_preview(window, cx);
@@ -3272,6 +3289,7 @@ impl Render for Editor {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .children(parameters.map(|hint| div().absolute().size_full().child(hint)))
             .children(hint.map(|hint| div().absolute().size_full().child(hint)))
             .children(self.replacement_balloon(cx).map(|balloon| div().absolute().size_full().child(balloon)))
             .on_scroll(cx.listener(Self::on_scroll))

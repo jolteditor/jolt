@@ -25,7 +25,7 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
 which a plugin in `plugins/` names.
 
-| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion | Navigation, rename, formatting |
+| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
 | Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages |
 | Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
@@ -1104,6 +1104,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
 | Completion | Suggestions while typing and by ⌃Space | Partial | From language servers (see [Completion](#completion)) |
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
+| [Parameter info](#parameter-info) | What the call at the caret takes, by ⌘P and after `(` | Partial | From language servers |
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
 | Reformat Code | Formatting a file or selection | Todo | LSP formatting |
@@ -1133,8 +1134,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Settings > Editor > General > Code Completion > Popup: matching case, inserting a single suggestion,
     the order, opening while typing, inserting by characters, the documentation and its delay.
 - **Missing:**
-  - On the settings page: Type-Matching Completion, inserting parentheses, parameter info (marked). The
-    Inline page is empty.
+  - On the settings page: Type-Matching Completion, inserting parentheses, inserting parameter
+    names, full signatures (marked). The Inline page is empty.
   - Quick Definition; the light bulb with an item's own actions (⌥⏎ in the list).
   - The rest of a selected item that is too wide, shown past the list's edge.
   - Resizing the list by its corner; tips in its bottom line.
@@ -1151,6 +1152,30 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   14 pixels further right, under the scroll bar. The list moves along when the editor scrolls.
 - **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
   against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
+
+#### Parameter info
+
+`signature_help.rs` in `jolt-lsp`, `editor/parameter_info.rs` in `jolt-editor`, `parameter_info.rs` in
+`jolt-ui`.
+
+- **Works:**
+  - ⌘P shows what the call at the caret takes, the current parameter in bold.
+  - It shows by itself a second after `(` or `,` (the server's characters), and after choosing a function
+    from the suggestions. A setting turns this off or changes the delay.
+  - It follows the caret and the text, and ends outside the call.
+  - Escape and a press elsewhere hide it, and so do scrolling its line away and selecting another tab.
+  - Long signatures break after commas; more than about 20 rows scroll.
+  - Below the line when the suggestions are above it.
+- **Missing:**
+  - Going through overloads by ⌥⇧↑ and ⌥⇧↓.
+  - A window of its own over or under the suggestions when it fits nowhere else.
+  - A parameter's documentation, which servers send and IntelliJ doesn't show either.
+- **Differs:** all of a server's signatures show with the matching one marked, as for Java; IntelliJ shows
+  only the matching one of a language server's.
+- **Checked:** the same made-up signatures in both, dark and light: one, three and a broken one; same
+  sizes, places and colors, only text smoothing differs. With rust-analyzer: typing, moving between
+  parameters, choosing a suggestion, hiding.
+- **Not checked:** the suggestions above their line, more than 20 rows, compact mode, 1x screens, other servers, Windows and Linux.
 
 #### Changes of several files
 

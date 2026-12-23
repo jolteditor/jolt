@@ -759,8 +759,14 @@ impl Editor {
         }
     }
 
-    /// Types text, with the suggestions that come with it (`TypedAction`).
+    /// Whether the list of suggestions shows over its line.
+    pub(super) fn completion_is_above(&self) -> bool {
+        self.completion.session.as_ref().and_then(|session| session.lookup.as_ref()).is_some_and(Lookup::is_above)
+    }
+
+    /// Types text, with what shows by itself for it (`TypedAction`).
     pub(super) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_automatic_parameters();
         let mut characters = text.chars();
         let (Some(character), None) = (characters.next(), characters.next()) else {
             self.close_completion(cx);
@@ -783,6 +789,7 @@ impl Editor {
             Typed::Hide => self.close_completion(cx),
         }
         self.replace_typed(None, text, cx);
+        self.show_parameters_automatically(window, cx);
         // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
         let Some(provider) = self.completion.provider.clone().filter(|_| !self.viewer) else { return };
         let caret = self.caret_offset();
@@ -853,6 +860,8 @@ impl Editor {
             let at = self.caret_offset() - insert.chars().count();
             self.start_template(at, &snippet, cx);
         }
+        // As inserting a method does in IntelliJ's own languages (`ParenthesesInsertHandler`'s callers).
+        self.show_parameters_automatically(window, cx);
         let run = |details: CompletionDetails, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(run) = details.run {
                 window.defer(cx, move |window, cx| run(window, cx));

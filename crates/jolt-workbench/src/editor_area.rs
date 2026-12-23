@@ -863,6 +863,16 @@ impl EditorArea {
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // `trackFileEditorChange`: another tab closes the marker popup.
         self.close_line_status_popup(cx);
+        // `HintManagerImpl.MyEditorManagerListener`.
+        if self.active != Some(index) {
+            for tab in &self.tabs {
+                for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
+                    if let TabContent::Editor(editor) = content {
+                        editor.update(cx, |editor, cx| editor.hide_hints(cx));
+                    }
+                }
+            }
+        }
         self.select_group(index);
         match self.tabs.get(index).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
