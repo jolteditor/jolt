@@ -63,6 +63,47 @@ impl Default for EditorSettings {
 
 impl Global for EditorSettings {}
 
+/// Code Folding (`EditorSettingsExternalizable` and `CodeFoldingSettings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeFoldingSettings {
+    /// `IS_FOLDING_OUTLINE_SHOWN`.
+    pub arrows: bool,
+    /// `IS_FOLDING_OUTLINE_SHOWN_ONLY_ON_HOVER`.
+    pub arrows_on_hover: bool,
+    /// `IS_FOLDING_ENDINGS_SHOWN`.
+    pub bottom_arrows: bool,
+    /// `COLLAPSE_FILE_HEADER`, `COLLAPSE_IMPORTS`, `COLLAPSE_DOC_COMMENTS`, `COLLAPSE_METHODS` and
+    /// `COLLAPSE_CUSTOM_FOLDING_REGIONS`.
+    pub file_header: bool,
+    pub imports: bool,
+    pub doc_comments: bool,
+    pub methods: bool,
+    pub custom_regions: bool,
+}
+
+impl Default for CodeFoldingSettings {
+    fn default() -> Self {
+        Self {
+            arrows: true,
+            arrows_on_hover: true,
+            bottom_arrows: false,
+            file_header: true,
+            imports: true,
+            doc_comments: false,
+            methods: false,
+            custom_regions: false,
+        }
+    }
+}
+
+impl Global for CodeFoldingSettings {}
+
+impl CodeFoldingSettings {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+}
+
 /// How code completion works (`CodeInsightSettings`, and `UISettings.sortLookupElementsLexicographically`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionSettings {

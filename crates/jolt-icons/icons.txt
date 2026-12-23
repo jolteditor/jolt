@@ -242,3 +242,6 @@ platform/icons/src/expui/nodes/type.svg
 platform/icons/src/expui/nodes/package.svg
 platform/icons/src/expui/nodes/parameter.svg
 platform/icons/src/expui/json/object.svg
+platform/icons/src/expui/gutter/fold.svg
+platform/icons/src/expui/gutter/foldBottom.svg
+platform/icons/src/expui/gutter/unfold.svg

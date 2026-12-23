@@ -225,7 +225,8 @@ impl Editor {
     pub(super) fn offset_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Option<usize> {
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
-        if !bounds.contains(&point) || point.x < self.text_left(bounds, &gutter, cx) {
+        // Nor over what is folded (`getCollapsedFoldRegion`).
+        if !bounds.contains(&point) || point.x < self.text_left(bounds, &gutter, cx) || self.placeholder_at(point, window, cx).is_some() {
             return None;
         }
         let metrics = self.metrics(cx);

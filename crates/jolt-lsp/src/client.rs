@@ -968,6 +968,7 @@ fn client_capabilities() -> ClientCapabilities {
             }),
             semantic_tokens: Some(crate::semantic_tokens::capabilities()),
             inlay_hint: Some(crate::inlay_hints::capabilities()),
+            folding_range: Some(crate::folding_ranges::capabilities()),
             formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             rename: Some(RenameClientCapabilities {

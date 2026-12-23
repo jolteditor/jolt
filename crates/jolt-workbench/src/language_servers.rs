@@ -264,6 +264,7 @@ impl LanguageServers {
                 path: file.clone(),
                 found: Default::default(),
             });
+            let folding = Rc::new(crate::folding::Ranges { servers: cx.weak_entity(), path: file.clone() });
             let (this, leveled) = (cx.weak_entity(), file.clone());
             let level_handler: jolt_editor::LevelHandler =
                 Rc::new(move |level, cx| drop(this.update(cx, |this, cx| this.set_highlight_level(&leveled, level, cx))));
@@ -282,6 +283,7 @@ impl LanguageServers {
                 editor.set_refactoring_provider(Some(refactoring));
                 editor.set_semantic_provider(Some(names));
                 editor.set_inlay_hint_provider(Some(hints));
+                editor.set_folding_provider(Some(folding));
             });
         }
         // The server is to be asked about what they show.
@@ -289,6 +291,7 @@ impl LanguageServers {
             editor.update(cx, |editor, cx| {
                 editor.refresh_names(cx);
                 editor.refresh_inlay_hints(cx);
+                editor.refresh_folding(cx);
             });
         }
         for path in closed_files.iter().chain(&fresh) {

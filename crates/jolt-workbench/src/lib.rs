@@ -25,6 +25,7 @@ mod file_structure_popup;
 mod file_type;
 mod file_watcher;
 mod find_files;
+mod folding;
 mod git_operations;
 mod git_options;
 mod inlay_hints;
@@ -372,6 +373,15 @@ pub fn debug_shown_carets(window: &mut gpui::Window, cx: &mut App) -> Result<Str
     Ok(editor.read(cx).shown_carets(cx))
 }
 
+/// For the debug port: what can be folded in the selected editor, or other regions for it.
+pub fn debug_folding(window: &mut gpui::Window, found: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    Ok(editor.update(cx, |editor, cx| editor.debug_folding(found, cx)))
+}
+
 /// For the debug port: the hints of the selected editor, or shows others.
 pub fn debug_inlay_hints(window: &mut gpui::Window, hints: &str, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
@@ -405,14 +415,17 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: 
     // Two bars are a selection, with the caret at the second.
     let bars: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == '|').map(|(at, _)| at).collect();
     let (caret, anchor) = match bars[..] {
+        [] => (0, None),
         [caret] => (caret, None),
         [anchor, caret] => (caret - 1, Some(anchor)),
         _ => return Err("one or two carets expected".into()),
     };
     Ok(editor.update(cx, |editor, cx| {
-        let length = editor.document().len_chars();
-        editor.replace_text(0, length, &text.replace('|', ""), cx);
-        editor.type_at(caret, anchor, keys, window, cx);
+        if !bars.is_empty() {
+            let length = editor.document().len_chars();
+            editor.replace_text(0, length, &text.replace('|', ""), cx);
+            editor.type_at(caret, anchor, keys, window, cx);
+        }
         if !actions.is_empty() {
             let mut carets = editor.perform_all(actions, window, cx);
             let own = carets.pop();

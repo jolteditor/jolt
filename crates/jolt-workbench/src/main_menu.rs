@@ -142,7 +142,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "UnselectPreviousOccurrence" => {}
         "EditorToggleUseSoftWraps" => item.checked = editor.soft_wraps,
         "CollapseSelection" => item.enabled = editor.can_fold,
-        "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => {}
+        id if jolt_editor::FOLDING_ACTIONS.contains(&id) => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
         "$Redo" => item.enabled = editor.redo,

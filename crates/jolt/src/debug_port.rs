@@ -450,6 +450,7 @@ impl State {
                         .and_then(|(_, request)| serde_json::from_str(request).ok())
                         .ok_or("expected {\"text\": …, \"keys\": …}")?;
                     let part = |name: &str| request[name].as_str().unwrap_or_default().to_owned();
+                    // Without "text" it goes on in the text there is.
                     // "actions": performed after the keys; all carets are given then.
                     let actions = request["actions"].as_array().into_iter().flatten();
                     let actions: Vec<String> = actions.filter_map(|id| id.as_str().map(str::to_owned)).collect();
@@ -459,6 +460,9 @@ impl State {
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
                 // visual: the rows and columns of its carets, and how many rows there are.
                 "visual" => return jolt_workbench::debug_shown_carets(window, cx),
+                // folds [START END PLACEHOLDER;…]: what can be folded in the selected editor, with the placeholders of what is;
+                // or has this foldable.
+                "folds" => return jolt_workbench::debug_folding(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx),
                 // hints [OFFSET LEFT RIGHT TEXT;…]: the hints between the selected editor's characters, and how many of those
                 // at the caret are before it; or shows these, with the padding LEFT and RIGHT, or none (`hints clear`).
                 "hints" => {

@@ -61,6 +61,16 @@ impl Editor {
                 };
             }
         }
+        // In a row after something folded that starts in a line before: the row's start (`getNotFoldedLineStartOffset`).
+        let mut first = caret.line;
+        while let Some(folded) = self.document.char_index(first, 0).checked_sub(1).and_then(|end| self.layout.folds.collapsed_at(end)) {
+            first = self.position_of(folded.start).line;
+        }
+        if first < caret.line && !self.column_mode {
+            let shown = self.shown_caret(self.projection(cx).as_deref()).column;
+            let text = first_non_space(&self.document, first).filter(|column| smart && *column < shown);
+            return self.set_caret(Position { line: first, column: text.unwrap_or(0) }, extend, cx);
+        }
         self.set_caret(if smart { smart_start(&self.document, caret) } else { Position { column: 0, ..caret } }, extend, cx);
     }
 

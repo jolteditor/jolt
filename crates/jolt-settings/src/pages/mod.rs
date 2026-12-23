@@ -8,6 +8,7 @@ mod editor_appearance;
 mod editor_general;
 mod tabs;
 pub use tabs::{TabOptions, TabsPage};
+mod folding;
 mod font;
 mod general;
 mod git;
@@ -25,6 +26,7 @@ pub use completion::{CompletionPage, CompletionPopupPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
 pub use editor_general::EditorGeneralPage;
+pub use folding::CodeFoldingPage;
 pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
@@ -42,6 +44,7 @@ pub enum Page {
     Completion(Entity<CompletionPage>),
     CompletionPopup(Entity<CompletionPopupPage>),
     SmartKeys(Entity<SmartKeysPage>),
+    CodeFolding(Entity<CodeFoldingPage>),
     EditorGeneral(Entity<EditorGeneralPage>),
     CodeEditing(Entity<CodeEditingPage>),
     General(Entity<GeneralPage>),
@@ -61,7 +64,7 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 12] = [
+    let pages: [(&'static str, SearchHits); 13] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
@@ -71,6 +74,7 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
         (completion::POPUP_ID, completion::popup_search_hits),
         (general::ID, general::search_hits),
         (smart_keys::ID, smart_keys::search_hits),
+        (folding::ID, folding::search_hits),
         (editor_general::ID, editor_general::search_hits),
         (code_editing::ID, code_editing::search_hits),
         (default_exclusions::ID, default_exclusions::search_hits),
@@ -96,6 +100,7 @@ pub fn is_ported(id: &str) -> bool {
             | completion::ID
             | completion::POPUP_ID
             | smart_keys::ID
+            | folding::ID
             | editor_general::ID
             | code_editing::ID
             | general::ID
@@ -116,6 +121,7 @@ impl Page {
             completion::ID => Some(Self::Completion(cx.new(|_| CompletionPage))),
             completion::POPUP_ID => Some(Self::CompletionPopup(cx.new(CompletionPopupPage::new))),
             smart_keys::ID => Some(Self::SmartKeys(cx.new(SmartKeysPage::new))),
+            folding::ID => Some(Self::CodeFolding(cx.new(CodeFoldingPage::new))),
             editor_general::ID => Some(Self::EditorGeneral(cx.new(EditorGeneralPage::new))),
             code_editing::ID => Some(Self::CodeEditing(cx.new(CodeEditingPage::new))),
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
@@ -137,6 +143,7 @@ impl Page {
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::CompletionPopup(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::SmartKeys(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::CodeFolding(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorGeneral(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::CodeEditing(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Completion(page) => cx.subscribe(page, |dialog, _, event: &completion::GoToPage, cx| dialog.select(event.0, cx)).detach(),
@@ -155,6 +162,7 @@ impl Page {
             Self::EditorAppearance(page) => page.clone().into(),
             Self::CompletionPopup(page) => page.clone().into(),
             Self::SmartKeys(page) => page.clone().into(),
+            Self::CodeFolding(page) => page.clone().into(),
             Self::EditorGeneral(page) => page.clone().into(),
             Self::CodeEditing(page) => page.clone().into(),
             Self::Completion(page) => page.clone().into(),
@@ -174,6 +182,7 @@ impl Page {
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::CompletionPopup(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::SmartKeys(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::CodeFolding(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorGeneral(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::CodeEditing(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Completion(_) => {}
@@ -194,6 +203,7 @@ impl Page {
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
             Self::CompletionPopup(page) => page.read(cx).preferred_width(),
             Self::SmartKeys(page) => page.read(cx).preferred_width(),
+            Self::CodeFolding(page) => page.read(cx).preferred_width(),
             Self::EditorGeneral(page) => page.read(cx).preferred_width(),
             Self::CodeEditing(page) => page.read(cx).preferred_width(),
             Self::Completion(_) => 0.,
@@ -208,6 +218,7 @@ impl Page {
             Self::Completion(_)
             | Self::CompletionPopup(_)
             | Self::SmartKeys(_)
+            | Self::CodeFolding(_)
             | Self::EditorGeneral(_)
             | Self::CodeEditing(_)
             | Self::Appearance(_)
@@ -227,6 +238,7 @@ impl Page {
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
             Self::CompletionPopup(page) => page.read(cx).is_modified(cx),
             Self::SmartKeys(page) => page.read(cx).is_modified(cx),
+            Self::CodeFolding(page) => page.read(cx).is_modified(cx),
             Self::EditorGeneral(page) => page.read(cx).is_modified(cx),
             Self::CodeEditing(page) => page.read(cx).is_modified(cx),
             Self::Completion(_) => false,
@@ -245,6 +257,7 @@ impl Page {
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::CompletionPopup(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::SmartKeys(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::CodeFolding(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorGeneral(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::CodeEditing(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Completion(_) => {}
@@ -263,6 +276,7 @@ impl Page {
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::CompletionPopup(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::SmartKeys(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::CodeFolding(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorGeneral(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::CodeEditing(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Completion(_) => {}

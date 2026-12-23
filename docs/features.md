@@ -25,14 +25,14 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
 which a plugin in `plugins/` names.
 
-| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints |
-|---|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names |
-| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants |
-| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names |
-| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No |
-| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No |
-| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No |
+| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints | Folding |
+|---|---|---|---|---|---|---|---|---|---|
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names | Yes |
+| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | Yes |
+| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Yes |
+| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | By hand |
+| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | By hand |
+| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | By hand |
 
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
@@ -782,9 +782,29 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Folding
 
-- **Works:** manual folds.
-- **Missing:** saving folds, gutter fold markers, Expand to Level (disabled), recursive and block
-  folding.
+- **Works:**
+  - What can be folded comes from the language servers (all of a file's), and is asked for again after edits.
+  - Arrows in the gutter, fading in while the mouse is over it. A click folds or unfolds, with Option (Alt) also what is inside.
+  - Folding inside folding, and all the actions: Expand and Collapse, Recursively, All (in two steps), To Level 1 to 5, Documentation
+    Comments, Fold Selection, and the toggle.
+  - What is folded shows as the server's text or `...`; a click unfolds it, and hovering it shows its lines.
+  - Imports are folded in a newly opened file. Settings | Editor | General | Code Folding has this and the arrows' options.
+  - A caret that gets hidden comes back to its place when unfolded. Moving or searching into folded text unfolds it.
+  - Each side of a split folds on its own. Sticky lines work with folds.
+- **Missing:**
+  - Folding in languages without a server, except by hand.
+  - Remembering what is folded when a file is opened again.
+  - Fold Code Block (disabled); folding file headers and method bodies by default (servers don't tell which those are).
+  - The hint with a region's first lines at its bottom arrow.
+- **Differs:**
+  - Left and Right step over folded text at once. In IntelliJ the caret goes through each character of the placeholder.
+  - A folded region stays folded when an edit moves only one of its ends, where IntelliJ unfolds it.
+- **Checked:**
+  - 1,000 random runs of the actions and caret moves against the reference: 1 differs, by the column kept when moving up
+    from a placeholder. Left and Right were left out.
+  - Arrows, placeholders, the hover popup and the settings page against the reference, light. Only text smoothing differs.
+  - Rust, Go and Python servers, typing beside folds, undo, split, wrapped lines, dark drawing.
+- **Not checked:** dark against the reference; several carets in folded text; folding in very large files with wrapped lines.
 
 #### Soft wraps
 
@@ -799,7 +819,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     by Extend Selection's caret), clicks and drags; the signs' places.
 - **Differs:** the sign before a row is a column wide, a pixel more than IntelliJ's; files over 2.5 MB don't wrap by
   themselves.
-- **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit with folded text, or in a split
+- **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines with folded text, or in a split
   editor, wraps the whole text again.
 
 #### Inlay hints
@@ -1824,7 +1844,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 12 of 63 pages (Code Editing, Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 13 of 63 pages (Code Editing, Code Folding, Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   Default Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
@@ -1913,7 +1933,7 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for call and type hierarchies, code lenses, folding, and formatting while typing.
+  - Asking a server for call and type hierarchies, code lenses, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
   - Settings for servers, servers of one's own. Without them a server's row in the widget's popup does
     nothing, and has no settings button.

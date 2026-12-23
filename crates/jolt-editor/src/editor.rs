@@ -40,6 +40,7 @@ mod each_caret;
 pub(crate) mod excerpt;
 mod expand_word;
 pub(crate) mod find_next;
+pub(crate) mod folding;
 pub(crate) mod font_size;
 mod glide;
 mod highlighting;
@@ -210,6 +211,20 @@ pub const ACTIONS: &[&str] = &[
     "CollapseSelection",
     "ExpandRegion",
     "CollapseRegion",
+    "ExpandRegionRecursively",
+    "CollapseRegionRecursively",
+    "ExpandToLevel1",
+    "ExpandToLevel2",
+    "ExpandToLevel3",
+    "ExpandToLevel4",
+    "ExpandToLevel5",
+    "ExpandAllToLevel1",
+    "ExpandAllToLevel2",
+    "ExpandAllToLevel3",
+    "ExpandAllToLevel4",
+    "ExpandAllToLevel5",
+    "ExpandDocComments",
+    "CollapseDocComments",
     "ExpandAllRegions",
     "CollapseAllRegions",
     "ExpandCollapseToggleAction",
@@ -445,6 +460,7 @@ pub struct Editor {
     /// the next one's indentation.
     beside_wrap: Option<(Position, Position)>,
     inlay_hints: inlay_hints::InlayHints,
+    folding: folding::Folding,
     /// Where the caret stays in moves up and down past hints, from the text's left; only while `preferred_column` is set.
     preferred_x: Option<Pixels>,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
@@ -944,7 +960,13 @@ impl Editor {
         if self.line_markers_hidden {
             return layout.without_line_markers();
         }
-        if self.kind == EditorKind::Preview { layout.without_folding_area() } else { layout }
+        match self.kind {
+            EditorKind::Preview => layout.without_folding_area(),
+            EditorKind::MainEditor if self.embedded.is_none() && !crate::CodeFoldingSettings::get(cx).arrows => {
+                layout.without_folding_outline()
+            }
+            _ => layout,
+        }
     }
 
     /// `setVerticalScrollbarOrientation`: with the bar on the left, the gutter goes to the right
@@ -1218,6 +1240,7 @@ impl Editor {
             preferred_column: None,
             beside_wrap: None,
             inlay_hints: Default::default(),
+            folding: Default::default(),
             preferred_x: None,
             caret_memory: Vec::new(),
             for_each_caret: false,
@@ -1294,6 +1317,7 @@ impl Editor {
         let source = source.read(cx);
         let view = self.viewport();
         self.renaming = None;
+        let folds = self.synced_folds(source);
         self.document = source.document.clone();
         self.diagnostics = source.diagnostics.clone();
         self.take_names(source);
@@ -1303,7 +1327,7 @@ impl Editor {
         self.changed_lines = source.changed_lines.clone();
         let (soft, soft_chosen) = (self.layout.soft, self.layout.soft_chosen);
         self.layout = Default::default();
-        (self.layout.soft, self.layout.soft_chosen) = (soft, soft_chosen);
+        (self.layout.soft, self.layout.soft_chosen, self.layout.folds) = (soft, soft_chosen, folds);
         self.find_again();
         self.restore_viewport(view, cx);
     }
@@ -1588,6 +1612,7 @@ impl Editor {
         self.caret = Position { line, column };
         self.beside_wrap = None;
         self.set_past_hints(0);
+        self.forget_folded_caret();
         self.layout.reveal(self.caret_offset());
         self.scroll_to_caret(cx);
         self.restart_blink(cx);
@@ -2491,6 +2516,9 @@ impl Editor {
         if self.press_hint(event, window, cx) {
             return;
         }
+        if event.button == MouseButton::Left {
+            self.press_placeholder(event.position, window, cx);
+        }
         self.press_link(event, window, cx);
         let (position, past_hints) = self.place_under(event.position, window, cx);
         self.whole_occurrence = false;
@@ -2645,8 +2673,12 @@ impl Editor {
         if offset == max {
             return from;
         }
+        if let Some(folded) = self.layout.folds.collapsed_at(offset) {
+            return self.position_of(folded.end);
+        }
         let text_line = (next..doc.line_count()).find(|line| !doc.line(*line).trim().is_empty()).unwrap_or(from.line);
-        self.position_of(self.word_moves(from.line..text_line + 1, cx).next(offset, max, word))
+        let next = self.word_moves(from.line..text_line + 1, cx).next(offset, max, word);
+        self.position_of(self.layout.folds.collapsed_at(next).map_or(next, |folded| folded.start))
     }
 
     /// `EditorActionUtil.moveCaretToPreviousWord`.
@@ -2665,8 +2697,13 @@ impl Editor {
         if offset == min {
             return from;
         }
+        if let Some(folded) = self.layout.folds.collapsed_at(offset - 1) {
+            return self.position_of(folded.start);
+        }
         let text_line = (0..from.line).rev().find(|line| !doc.line(*line).trim().is_empty()).unwrap_or(0);
-        self.position_of(self.word_moves(text_line..from.line + 1, cx).previous(offset, min, word))
+        let previous = self.word_moves(text_line..from.line + 1, cx).previous(offset, min, word);
+        let folded = self.layout.folds.collapsed_at(previous).filter(|folded| previous > folded.start);
+        self.position_of(folded.map_or(previous, |folded| folded.end))
     }
 
     /// Where a deletion to the word's end goes (`getRangeToWordEnd`): to any stop, and the line's ends.
@@ -2820,9 +2857,10 @@ impl Editor {
         self.move_inlay_hints(start, end, text.chars().count());
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
+        self.folds_changed(self.document.rope().clone(), start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let hints = self.hint_columns(cx);
-        self.layout.rewrap(&self.document, start, end, text.chars().count(), projection::wrap_indent(cx), &hints);
+        self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), &hints);
         let inserted_lines = text.matches('\n').count();
         self.changed_lines.changed(first_line, last_line, inserted_lines);
         let change = crate::DocumentChange {
@@ -3063,7 +3101,7 @@ impl Editor {
             }
             return self.refactor(action, window, cx);
         }
-        if self.embedded.is_none() && self.view_action(base, cx) {
+        if self.embedded.is_none() && self.view_action(base, window, cx) {
             return;
         }
         match base {
@@ -3335,8 +3373,15 @@ impl Editor {
                 self.set_caret(Position { line: last_line, column: self.document.line_len(last_line) }, extend, cx);
                 return self.scroll_caret_to_center(cx);
             }
-            "EditorNextWord" => self.next_word(self.caret, cx),
-            "EditorPreviousWord" => self.previous_word(self.caret, cx),
+            "EditorNextWord" | "EditorPreviousWord" => {
+                let next = base == "EditorNextWord";
+                let target = if next { self.next_word(self.caret, cx) } else { self.previous_word(self.caret, cx) };
+                // At the text's end or start the selection stays too.
+                if target == self.caret {
+                    return;
+                }
+                target
+            }
             "$SelectAll" => {
                 self.anchor = Some(Position::default());
                 let end = Position { line: last_line, column: self.document.line_len(last_line) };
@@ -3740,6 +3785,8 @@ impl Render for Editor {
         self.watch_occurrences(cx);
         self.watch_names(cx);
         self.watch_inlay_hints(cx);
+        self.watch_folding(cx);
+        self.follow_rows(cx);
         self.update_search_marks(cx);
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {
@@ -3780,6 +3827,8 @@ impl Render for Editor {
         self.update_light_bulb(window, cx);
         let light_bulb = self.render_light_bulb(window, cx);
         let preview = self.render_preview(window, cx);
+        let arrows = self.fold_arrows(&gutter, window, cx);
+        let folded_text = self.render_folded_text(window, cx);
         let stripe_cursor = if self.stripe_hover.hand { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::Arrow };
         let main = div()
             .id("editor")
@@ -3807,14 +3856,22 @@ impl Render for Editor {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_hover_move))
             .on_mouse_move(cx.listener(Self::on_link_move))
+            .on_mouse_move(cx.listener(Self::on_folding_move))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
-            .on_hover(cx.listener(Self::on_hover_change))
+            .on_hover(cx.listener(|this, inside: &bool, window, cx| {
+                this.on_hover_change(inside, window, cx);
+                if !inside {
+                    this.on_gutter_hover(false, cx);
+                    this.close_folded_text(cx);
+                }
+            }))
             .child(self.hover_watch(cx))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event, window, cx| {
+                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
                     // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
                     this.release_kept(cx);
+                    this.release_placeholder(event.position, window, cx);
                     if this.end_drag() {
                         cx.notify();
                     }
@@ -3836,6 +3893,7 @@ impl Render for Editor {
                     .pb(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
                     .child(frame.canvas(gutter, dragging))
                     .children(self.gutter_icons(&gutter, cx))
+                    .children(arrows)
                     // `updateFreePainters`: the pointer's height while it is over the extra right
                     // free painters area, where the VCS markers are.
                     .when(self.line_status.is_some() && embedded.is_none() && !mirrored, |d| {
@@ -3919,6 +3977,7 @@ impl Render for Editor {
             .children(self.search_bar.clone())
             .child(main)
             .children(preview)
+            .children(folded_text)
             .children(self.stripe_hover.menu.render(window))
     }
 }
@@ -3950,6 +4009,8 @@ struct TextLayout {
     text: gpui::Hitbox,
     selection: Vec<Row>,
     selected_text: Vec<gpui::Hitbox>,
+    placeholders: Vec<Row>,
+    over_placeholders: Vec<gpui::Hitbox>,
 }
 
 impl Frame {
@@ -3976,7 +4037,15 @@ impl Frame {
             Bounds::from_corners(point(bounds.origin.x + px(gutter.width), bounds.origin.y), bounds.bottom_right())
         };
         let text = window.insert_hitbox(text_area, gpui::HitboxBehavior::Normal);
-        let mut layout = TextLayout { first, last, text, selection: Vec::new(), selected_text: Vec::new() };
+        let mut layout = TextLayout {
+            first,
+            last,
+            text,
+            selection: Vec::new(),
+            selected_text: Vec::new(),
+            placeholders: Vec::new(),
+            over_placeholders: Vec::new(),
+        };
         for &(a, b) in &self.secondary {
             let (a, b) = (a.min(b), a.max(b));
             if a != b {
@@ -4004,6 +4073,17 @@ impl Frame {
                     }
                 }
             }
+        }
+        for shown in self.placeholders(first..last) {
+            let place = |at| {
+                let (line, column) = self.document.position_of(at);
+                Position { line, column }
+            };
+            layout.placeholders.extend(self.rows(place(shown.start), place(shown.end), first, last, bounds, text_area, true, window));
+        }
+        for row in layout.placeholders.iter().filter(|_| !self.thumbnail) {
+            let rect = Bounds::from_corners(point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+            layout.over_placeholders.push(window.insert_hitbox(rect.intersect(&text_area), gpui::HitboxBehavior::Normal));
         }
         layout
     }
@@ -4040,13 +4120,16 @@ impl Frame {
                 }
             });
         }
-        let TextLayout { first, last, text, selection, selected_text } = layout;
+        let TextLayout { first, last, text, selection, selected_text, placeholders, over_placeholders } = layout;
         if !self.thumbnail {
             let style = if self.has_link { gpui::CursorStyle::PointingHand } else { gpui::CursorStyle::IBeam };
             window.set_cursor_style(style, &text);
         }
         for hit in selected_text.iter().filter(|_| !self.has_link) {
             window.set_cursor_style(gpui::CursorStyle::Arrow, hit);
+        }
+        for hit in &over_placeholders {
+            window.set_cursor_style(gpui::CursorStyle::PointingHand, hit);
         }
         if !self.thumbnail && self.embedded.is_none() {
             if let Some(style) = drag_text::cursor(window, cx) {
@@ -4096,6 +4179,10 @@ impl Frame {
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`
         // with rounded, hugging highlighting; the selection's layer is above the matches').
+        let folded = cx.theme().scheme_attributes("FOLDED_TEXT_ATTRIBUTES");
+        if let Some(color) = folded.and_then(|folded| folded.background) {
+            self.fill_rows(&placeholders, hsla(color), text_area, window);
+        }
         if let Some(color) = self.colors.search_result {
             let fills = self.match_fills.iter();
             let rows: Vec<_> =
@@ -4140,7 +4227,7 @@ impl Frame {
                             let end = self
                                 .projection
                                 .as_ref()
-                                .map_or(last, |p| p.visual(Position { line: last, column: self.document.line_len(last) }).line);
+                                .map_or(last, |p| p.visual(Position { line: last, column: p.source.line_len(last) }).line);
                             (top, line_top(end) + line_height)
                         }
                     };
@@ -4171,10 +4258,8 @@ impl Frame {
                     (y - px(half) + px(1.), y + px(half) - px(1.))
                 } else {
                     let last = range.line2 - 1;
-                    let end = self
-                        .projection
-                        .as_ref()
-                        .map_or(last, |p| p.visual(Position { line: last, column: self.document.line_len(last) }).line);
+                    let end =
+                        self.projection.as_ref().map_or(last, |p| p.visual(Position { line: last, column: p.source.line_len(last) }).line);
                     (line_top(visual_line(range.line1)) + px(1.), line_top(end) + line_height - px(1.))
                 };
                 if bottom <= top || bottom < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
@@ -4299,7 +4384,7 @@ impl Frame {
             }
             let mut styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last);
             let (unsigned, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
-            styles = unsigned;
+            styles = self.with_placeholders(unsigned, first..last, cx);
             if let Some(color) = self.colors.search_result_text {
                 let matches = self
                     .matches
@@ -4500,8 +4585,16 @@ impl Frame {
         }
 
         if !embedded {
-            if settings.sticky_lines && first > 0 && first < self.document.line_count() && self.projection.is_none() {
-                let lines = sticky_parents(&self.document, first);
+            if settings.sticky_lines && first > 0 && first < self.document.line_count() {
+                let lines = match &self.projection {
+                    None => sticky_parents(&self.document, first),
+                    // Each at its first row, if that is out of the view.
+                    Some(view) => {
+                        let parents = sticky_parents(&view.source, view.logical(Position { line: first, column: 0 }).line);
+                        let rows = parents.into_iter().map(|line| view.visual(Position { line, column: 0 }).line);
+                        rows.filter(|row| *row < first).collect()
+                    }
+                };
                 let bg = cx
                     .theme()
                     .scheme_color("STICKY_LINES_BACKGROUND")
@@ -4510,7 +4603,8 @@ impl Frame {
                     let top = bounds.top() + line_height * row as f32;
                     window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
                     let display = self.display_line(line, text_area.size.width);
-                    let styles = self.syntax_styles(line..line + 1, text_area.size.width, cx);
+                    let (styles, ..) = self.wrap_signs(self.syntax_styles(line..line + 1, text_area.size.width, cx), line..line + 1, cx);
+                    let styles = self.with_placeholders(styles, line..line + 1, cx);
                     let shaped = self.shape_line(line, &display, &styles, window);
                     let base = f32::from(top) as i32 + self.metrics.ascent;
                     window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {

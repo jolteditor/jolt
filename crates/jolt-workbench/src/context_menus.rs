@@ -411,9 +411,7 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         | "LocalHistory.ShowProjectHistory"
         | "LocalHistory.PutLabel"
         | "RecentChanges" => {}
-        "ExpandRegion" | "CollapseRegion" | "ExpandAllRegions" | "CollapseAllRegions" | "ExpandCollapseToggleAction" => {
-            item.set_enabled(true)
-        }
+        id if jolt_editor::FOLDING_ACTIONS.contains(&id) => item.set_enabled(true),
         id if id.starts_with("Expand") || id.starts_with("Collapse") => item.set_enabled(item.submenu.is_some()),
         "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, false),
         // `MoveAction` and `CopyElementAction` on the editor's file (`CopyFilesOrDirectoriesHandler.getActionName`).

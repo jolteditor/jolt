@@ -163,6 +163,21 @@ impl GutterLayout {
         self.extra_right_width
     }
 
+    /// Where the folding area starts, and how wide it is.
+    pub fn folding_area(&self) -> (f32, f32) {
+        (self.width - LAST_GAP - self.extra_right_width - self.folding_width, self.folding_width)
+    }
+
+    /// The layout with the folding outline off, in a file's editor.
+    pub fn without_folding_outline(self) -> Self {
+        Self {
+            width: self.width - FOLDING_OUTLINE_WIDTH,
+            separator_x: self.separator_x - FOLDING_OUTLINE_WIDTH,
+            folding_width: self.folding_width - FOLDING_OUTLINE_WIDTH,
+            ..self
+        }
+    }
+
     /// The layout without the folding area (`getFoldingAreaWidth` of an editor not a file's,
     /// its folding outline hidden).
     pub fn without_folding_area(self) -> Self {

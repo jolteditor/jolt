@@ -244,6 +244,20 @@ impl Frame {
         (recolored(styles, signs.into_iter(), gpui::transparent_black()), places, color)
     }
 
+    /// Where the placeholders of what is folded show in the lines `lines`.
+    pub(super) fn placeholders(&self, lines: Range<usize>) -> Vec<Range<usize>> {
+        let Some(projection) = self.projection.as_ref().filter(|_| !lines.is_empty()) else { return Vec::new() };
+        let last = lines.end - 1;
+        let shown = self.document.char_index(lines.start, 0)..self.document.char_index(last, self.document.line_len(last));
+        projection.placeholders(shown).into_iter().map(|(_, shown)| shown).collect()
+    }
+
+    /// The placeholders in their own color and font style (`FOLDED_TEXT_ATTRIBUTES`).
+    pub(super) fn with_placeholders(&self, styles: Vec<Styled>, lines: Range<usize>, cx: &App) -> Vec<Styled> {
+        let Some(folded) = cx.theme().scheme_attributes("FOLDED_TEXT_ATTRIBUTES") else { return styles };
+        restyled(styles, self.placeholders(lines).into_iter(), folded.foreground.map(hsla), folded.font_style)
+    }
+
     fn document_position(&self, at: usize) -> Position {
         let (line, column) = self.document.position_of(at);
         Position { line, column }

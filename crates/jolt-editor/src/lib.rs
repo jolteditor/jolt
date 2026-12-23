@@ -35,6 +35,7 @@ pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, 
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::Excerpt;
+pub use editor::folding::{ACTIONS as FOLDING_ACTIONS, FoldingKind, FoldingProvider, FoldingRange};
 pub use editor::font_size::FontSizeToReset;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
 pub use editor::inlay_hints::{InlayHint, InlayHintProvider};
@@ -53,7 +54,7 @@ pub use search_bar::{
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
 pub use settings::{
-    CodeEditingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings, SmartBackspace,
-    SmartKeysSettings, StripSpaces,
+    CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings,
+    SmartBackspace, SmartKeysSettings, StripSpaces,
 };
 pub use text_field::{EditorTextField, Outline};

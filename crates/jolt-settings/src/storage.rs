@@ -15,7 +15,8 @@ use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
 use jolt_editor::{
-    CodeEditingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings, StripSpaces,
+    CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
+    StripSpaces,
 };
 use jolt_ui::name_matcher::MatchingMode;
 
@@ -212,6 +213,13 @@ pub fn load(cx: &mut App) {
         };
         cx.set_global(settings);
     }
+    if let Some(Value::Object(saved)) = options.get("codeFolding") {
+        let mut settings = CodeFoldingSettings::default();
+        for (key, option) in code_folding(&mut settings) {
+            *option = saved.get(key).and_then(Value::as_bool).unwrap_or(*option);
+        }
+        cx.set_global(settings);
+    }
     if let Some(Value::Object(general)) = options.get("editorGeneral") {
         cx.set_global(editor_general(general));
     }
@@ -354,6 +362,19 @@ fn editor_general_options_are_kept() {
 }
 
 /// The Smart Keys options that are on or off, by their names in the file.
+fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool); 8] {
+    [
+        ("arrows", &mut settings.arrows),
+        ("arrowsOnHover", &mut settings.arrows_on_hover),
+        ("bottomArrows", &mut settings.bottom_arrows),
+        ("fileHeader", &mut settings.file_header),
+        ("imports", &mut settings.imports),
+        ("docComments", &mut settings.doc_comments),
+        ("methods", &mut settings.methods),
+        ("customRegions", &mut settings.custom_regions),
+    ]
+}
+
 fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 11] {
     [
         ("smartHome", &mut settings.smart_home),
@@ -559,6 +580,11 @@ pub fn save(cx: &App) {
             smart_keys(&mut keys).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
         saved.insert("backspace".into(), json!(backspace));
         options.insert("smartKeys".into(), Value::Object(saved));
+    }
+    let mut folding = CodeFoldingSettings::get(cx);
+    if folding != CodeFoldingSettings::default() {
+        let saved = code_folding(&mut folding).into_iter().map(|(key, option)| (key.to_owned(), json!(*option)));
+        options.insert("codeFolding".into(), Value::Object(saved.collect()));
     }
     let general = GeneralSettings::get(cx);
     if general != GeneralSettings::default() {
