@@ -123,11 +123,11 @@ impl Editor {
 
     /// For the debug port: how far the view is scrolled, where the caret is, where the text starts, a line's height and a space's width.
     pub fn view_state(&self, cx: &App) -> String {
-        let (scroll, caret) = (self.scroll, self.caret);
+        let (scroll, caret) = (self.scroll_target(), self.caret);
         let (bounds, _) = self.painted.get();
         let left = self.text_left(bounds, &self.gutter(cx), cx);
         format!(
-            "offset={} x={} caret={}:{} text={} {} line={} space={}",
+            "offset={} x={} caret={}:{} text={} {} line={} space={} at={}",
             f32::from(scroll.y),
             f32::from(scroll.x),
             caret.line,
@@ -135,7 +135,8 @@ impl Editor {
             f32::from(left),
             f32::from(bounds.origin.y),
             self.metrics(cx).line_height,
-            self.metrics(cx).space_width
+            self.metrics(cx).space_width,
+            f32::from(self.scroll.y)
         )
     }
 

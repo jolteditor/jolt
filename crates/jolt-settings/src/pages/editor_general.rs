@@ -380,7 +380,15 @@ impl Render for EditorGeneralPage {
         }));
         rows.extend([
             Row::group(label("editor.options.scrolling", cx)),
-            Row::new(vec![unported("checkbox.smooth.scrolling", false, true, true, window, cx)]).indent(1),
+            Row::new(vec![self.toggle(
+                "checkbox.smooth.scrolling",
+                false,
+                (settings.smooth_scrolling, true),
+                |page, on, _| page.settings.smooth_scrolling = on,
+                window,
+                cx,
+            )])
+            .indent(1),
             Row::new(vec![Cell::label(label("editor.options.prefer.scrolling.editor.label", cx), window, cx).no_bottom_gap()])
                 .bottom_gap(BUTTON_GROUP_HEADER_BOTTOM_GAP)
                 .indent(1),

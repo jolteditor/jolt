@@ -798,6 +798,7 @@ impl Editor {
 
     /// Types text, with what shows by itself for it (`TypedAction`).
     pub(super) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_glide();
         self.cancel_automatic_parameters();
         let mut characters = text.chars();
         let (Some(character), None) = (characters.next(), characters.next()) else {

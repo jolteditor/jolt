@@ -417,6 +417,7 @@ impl Editor {
             _ => return false,
         }
         self.layout.cache.get_mut().take();
+        self.scroll_at_once();
         self.scroll_to_caret(cx);
         cx.notify();
         true

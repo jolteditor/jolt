@@ -496,7 +496,10 @@ impl Editor {
         match id {
             // Also with "minimize editor scrolling", which keeps a visible caret where it is.
             "EditorScrollToCenter" => self.center_caret(cx),
-            "EditorScrollTop" => self.scroll.y = px(0.),
+            "EditorScrollTop" => {
+                self.begin_scroll();
+                self.scroll.y = px(0.);
+            }
             "EditorScrollBottom" => self.scroll_to_center(self.position_of(self.document.len_chars()), cx),
             "EditorScrollUp" => self.scroll.y -= line_height,
             "EditorScrollDown" => self.scroll.y += line_height,

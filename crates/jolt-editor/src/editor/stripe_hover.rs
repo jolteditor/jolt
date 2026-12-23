@@ -299,6 +299,7 @@ impl Editor {
     /// it shows them.
     pub(super) fn on_stripe_click(&mut self, y: f32, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        self.scroll_at_once();
         if let Some(offset) = self.nearest_stripe_highlighter(y, cx).map(|nearest| nearest.range.start) {
             return self.move_caret_and_center(offset, cx);
         }

@@ -41,6 +41,7 @@ pub(crate) mod excerpt;
 mod expand_word;
 pub(crate) mod find_next;
 pub(crate) mod font_size;
+mod glide;
 mod highlighting;
 pub(crate) mod hover_popup;
 pub(crate) mod inspection_popup;
@@ -436,6 +437,7 @@ pub struct Editor {
     drag_scroll: scrolling::DragScroll,
     /// The view is to scroll sideways to the caret with the next frame.
     reveal_column: bool,
+    gliding: glide::Gliding,
     /// Text being composed by an input method, as character indexes.
     marked: Option<(usize, usize)>,
     /// What Extend Selection has selected, each with where its caret was before.
@@ -1192,6 +1194,7 @@ impl Editor {
             press: None,
             drag_scroll: Default::default(),
             reveal_column: false,
+            gliding: Default::default(),
             marked: None,
             expansion: vec![],
             undo: Vec::new(),
@@ -2922,6 +2925,15 @@ impl Editor {
             Some(base) => (base, true),
             None => (id, false),
         };
+        self.finish_glide();
+        // `runWithAnimationDisabled` in `MoveCaretLeftOrRightHandler`, `MoveCaretUpOrDownHandler` and
+        // `BackspaceAction`; `moveCaretToTextStart` and `moveCaretToTextEnd`.
+        if matches!(
+            base,
+            "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorBackSpace" | "EditorTextStart" | "EditorTextEnd"
+        ) {
+            self.scroll_at_once();
+        }
         // One line: the actions that would leave it, or add one, are the component's
         // (`EnterAction`, `MoveCaretUpOrDownHandler`, `PageUpAction`, `TabAction` and the others
         // disabled in one-line mode).
@@ -3634,6 +3646,7 @@ impl Render for Editor {
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {
                 self.center_pending = false;
+                self.scroll_at_once();
                 self.scroll_caret_to_center(cx);
             } else {
                 let editor = cx.entity().downgrade();
@@ -3643,6 +3656,7 @@ impl Render for Editor {
             }
         }
         self.reveal_caret_column(window, cx);
+        self.glide(window, cx);
         self.update_inspection_popup(window, cx);
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);

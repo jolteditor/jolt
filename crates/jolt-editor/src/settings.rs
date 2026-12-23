@@ -224,6 +224,8 @@ pub struct GeneralSettings {
     pub wheel_zooms_all: bool,
     /// The mouse drags the selected text (`IS_DND_ENABLED`).
     pub drag_text: bool,
+    /// Scrolls to show a place glide there (`IS_ANIMATED_SCROLLING`).
+    pub smooth_scrolling: bool,
     /// Where word moves stop at words and at lines (`CARET_STOP_OPTIONS`).
     pub word_stops: CaretStopBoundary,
     pub line_stops: CaretStopBoundary,
@@ -244,6 +246,7 @@ impl Default for GeneralSettings {
             wheel_zooms: false,
             wheel_zooms_all: false,
             drag_text: true,
+            smooth_scrolling: true,
             // `CaretStopOptionsTransposed.DEFAULT`.
             word_stops: CaretStopBoundary::Current,
             line_stops: CaretStopBoundary::Neighbor,

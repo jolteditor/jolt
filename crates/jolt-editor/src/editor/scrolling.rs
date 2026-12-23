@@ -153,6 +153,7 @@ impl Editor {
     /// `scrollToCaret(ScrollType.RELATIVE)`: scrolls just enough to show the caret and what is
     /// around it. Sideways it does so with the next frame, which can measure the line.
     pub(super) fn scroll_to_caret(&mut self, cx: &App) {
+        self.begin_scroll();
         self.reveal_column = true;
         if self.painted.get().0.size.height > px(0.) {
             self.scroll.y = px(self.vertical(self.caret, cx).relative(f32::from(self.scroll.y) as i32) as f32);
@@ -170,6 +171,7 @@ impl Editor {
 
     /// `ScrollType.CENTER`.
     pub(super) fn scroll_to_center(&mut self, position: Position, cx: &App) {
+        self.begin_scroll();
         self.reveal_column |= position == self.caret;
         let (vertical, top) = (self.vertical(position, cx), f32::from(self.scroll.y) as i32);
         self.scroll.y = px(if vertical.stays(top) { vertical.relative(top) } else { vertical.center() } as f32);
@@ -178,12 +180,14 @@ impl Editor {
 
     /// `ScrollToCenterAction`: also with "minimize editor scrolling", which keeps a visible caret where it is.
     pub(super) fn center_caret(&mut self, cx: &App) {
+        self.begin_scroll();
         self.reveal_column = true;
         self.scroll.y = px(self.vertical(self.caret, cx).center() as f32);
     }
 
     /// `ScrollType.CENTER_DOWN`, or `CENTER_UP`.
     pub(super) fn scroll_toward(&mut self, position: Position, down: bool, cx: &App) {
+        self.begin_scroll();
         self.reveal_column |= position == self.caret;
         self.scroll.y = px(self.vertical(position, cx).toward(f32::from(self.scroll.y) as i32, down) as f32);
         self.clamp_scroll(cx);
@@ -192,6 +196,7 @@ impl Editor {
     /// The whole lines in view up or down (`moveCaretPageUp`, `moveCaretPageDown`), before the
     /// caret moves.
     pub(super) fn scroll_page(&mut self, down: bool, cx: &App) {
+        self.begin_scroll();
         let line = self.metrics(cx).line_height_px();
         let page = line * (self.painted.get().0.size.height / line).floor();
         let y = self.scroll.y + if down { page } else { -page };
@@ -297,6 +302,7 @@ impl Editor {
         let line = moved(caret.line, down).min(document.line_count().saturating_sub(1));
         let position = Position { line, column: moved(caret.column, across).min(document.line_len(line)) };
         let position = projection.as_ref().map_or(position, |view| view.logical(position));
+        self.scroll_at_once();
         self.select_to(position, cx);
     }
 

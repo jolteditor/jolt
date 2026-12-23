@@ -880,13 +880,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, end highlighting at text end, letter spacing.
-  - Editor > General: placing the caret past a line's end or in tabs, smooth scrolling and copying as rich text (marked on the page). The list of color schemes is empty.
+  - Editor > General: placing the caret past a line's end or in tabs and copying as rich text (marked on the page). The list of color schemes is empty.
   - Editor > Code Editing: the refactoring options (Jolt has no renaming yet) and the autoreparse delay (language
     servers hear of each change at once); marked on the page.
   - View > Active Editor items are disabled.
+  - Smooth scrolling (`glide.rs`): comparisons jump instead of gliding; the wheel moves as the system sends it.
   - Font size: not in comparisons or terminals; no balloon for a comparison's editor.
 - **Checked:** the Code Editing page against the reference, light: only text smoothing differs. Higher stripe marks
   (4 pixels at most, as in IntelliJ) have the same height and left edge.
+- **Checked:** which of 14 moves glide and which jump, against the reference, for up to a tenth of a second. Not checked: sideways glides, wrapped text.
 - **Checked:** the font size's gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
     balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
     sideways, gutter icons and change markers when zoomed.
