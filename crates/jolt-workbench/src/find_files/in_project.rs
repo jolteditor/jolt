@@ -11,18 +11,15 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use gpui::App;
 use jolt_editor::search::{Search, SearchOptions};
 use jolt_editor::{Document, DocumentChange};
 use jolt_ui::popup_menu::ActionTexts;
 
-use super::{Buffers, FileScan, Files, FindModel, load, snippet};
+use super::{Buffers, FileScan, Files, FindModel, load};
 use crate::usage_view::model::{Usage, UsageKind};
-
-/// How long a file's syntax tree may take to tell comments and strings.
-const PARSE_BUDGET: Duration = Duration::from_millis(500);
+use crate::usage_view::snippet;
 
 /// What to search for and where, to run now and to run again.
 #[derive(Clone)]
@@ -184,7 +181,6 @@ impl FindRequest {
                     excluded: false,
                 })
                 .collect();
-            parse(&doc);
             for usage in &mut usages {
                 // `ChunkExtractor.processTokens` looks no further than the first line.
                 let line_end = doc.char_index(usage.line, doc.line_len(usage.line)).max(usage.range.start);
@@ -197,21 +193,59 @@ impl FindRequest {
     }
 }
 
+/// Where usages count (`SearchScope`), by its name.
+#[derive(Clone)]
+pub(crate) struct UsageScope {
+    pub name: String,
+    pub(super) files: Files,
+}
+
+impl UsageScope {
+    pub fn project() -> Self {
+        // CoreBundle `psi.search.scope.project`.
+        Self { name: "Project Files".into(), files: Files::Project }
+    }
+
+    /// `GlobalSearchScope.everythingScope`: the libraries' files too.
+    pub fn everywhere() -> Self {
+        Self { name: "All Places".into(), files: Files::Everything }
+    }
+
+    /// `SearchScope.contains`.
+    fn filter(&self, project: &Path) -> Box<dyn Fn(&Path) -> bool> {
+        match &self.files {
+            Files::Everything => Box::new(|_| true),
+            Files::Project => {
+                let (excluded, project) = (crate::project_view::exclusions(project), project.to_owned());
+                Box::new(move |path| path.starts_with(&project) && !excluded.is_excluded(path, false))
+            }
+            files => {
+                let files: std::collections::HashSet<_> = files.list(project, project).into_iter().collect();
+                Box::new(move |path| files.contains(path))
+            }
+        }
+    }
+}
+
 /// Usages at the places a language server found (`LspReferencesQuery`), each file's given to
-/// `report`: all of them, or only those in the project's files.
+/// `report`: those in the scope. Returns how many places are outside of it.
 pub(crate) fn usages_at(
     places: Vec<jolt_lsp::Target>,
     project: &Path,
-    in_project: bool,
+    scope: &UsageScope,
     buffers: &Buffers,
     cancel: &AtomicBool,
     mut report: impl FnMut(Vec<Usage>),
-) {
+) -> usize {
     let excluded = crate::project_view::exclusions(project);
+    let in_scope = scope.filter(project);
+    let mut outside = 0;
     let mut files: std::collections::BTreeMap<PathBuf, Vec<jolt_lsp::types::Range>> = Default::default();
     for place in places {
-        if !in_project || (place.path.starts_with(project) && !excluded.is_excluded(&place.path, false)) {
+        if in_scope(&place.path) {
             files.entry(place.path).or_default().push(place.range);
+        } else {
+            outside += 1;
         }
     }
     // What `FileScan::name_files` does for a search.
@@ -220,13 +254,26 @@ pub(crate) fn usages_at(
     same.retain(|path| path.file_name().is_some_and(|name| names.contains(name)) && !excluded.is_excluded(path, false));
     for (path, ranges) in &files {
         if cancel.load(Ordering::Relaxed) {
-            return;
+            break;
         }
         let Some(doc) = load(path, buffers) else { continue };
         let mut ranges: Vec<_> = ranges.iter().filter_map(|range| jolt_lsp::to_range(doc.rope(), *range)).collect();
         ranges.sort_by_key(|range| (range.start, range.end));
         ranges.dedup();
-        parse(&doc);
+        if let Files::ChangedLines(_) = scope.files {
+            let count = ranges.len();
+            match super::changed_lines(path, &doc) {
+                Some(changed) => ranges.retain(|range| changed.iter().any(|lines| lines.contains(&doc.position_of(range.start).0))),
+                // A new file is changed throughout.
+                None if !super::is_new(path) => ranges.clear(),
+                None => {}
+            }
+            outside += count - ranges.len();
+        }
+        if ranges.is_empty() {
+            continue;
+        }
+        snippet::parse(&doc);
         let name: Arc<str> = crate::unique_names::unique_name(project, path, same.iter().map(PathBuf::as_path)).into();
         let shared = Arc::new(path.clone());
         let usage = |range: Range<usize>| {
@@ -238,7 +285,7 @@ pub(crate) fn usages_at(
                 name: name.clone(),
                 line,
                 kind: kind_of(&doc, range.start..range.end.min(line_end)),
-                snippet: snippet(&doc, line, &[(range.start, range.end)]),
+                snippet: snippet::extract(&doc, line, &[(range.start, range.end)]),
                 range,
                 merged_snippet: None,
                 file_icon: true,
@@ -249,15 +296,7 @@ pub(crate) fn usages_at(
         merge_snippets(&doc, &mut usages);
         report(usages);
     }
-}
-
-/// Makes the text's syntax tree. The limit leaves out loading the language, which happens once:
-/// [`Document::parse`] with a limit does nothing until then.
-fn parse(doc: &Document) {
-    if let Some(syntax) = doc.syntax() {
-        syntax.language().prepare();
-    }
-    doc.parse(Some(PARSE_BUDGET));
+    outside
 }
 
 /// `UsageTypeGroupingRule.getUsageType` from the text's highlighting: a comment's or a string's
@@ -290,7 +329,7 @@ fn merge_snippets(doc: &Document, usages: &mut [Usage]) {
     for row in usages.chunk_by_mut(|a, b| a.line == b.line) {
         let line = row[0].line;
         let ranges: Vec<_> = row.iter().map(|usage| (usage.range.start, usage.range.end)).collect();
-        row[0].merged_snippet = (ranges.len() > 1).then(|| snippet(doc, line, &ranges));
+        row[0].merged_snippet = (ranges.len() > 1).then(|| snippet::extract(doc, line, &ranges));
     }
 }
 
@@ -306,7 +345,7 @@ pub(crate) fn follow_change(usages: &mut Vec<Usage>, doc: &Document, change: &Do
     });
     for usage in usages.iter_mut() {
         usage.line = doc.position_of(usage.range.start).0;
-        usage.snippet = snippet(doc, usage.line, &[(usage.range.start, usage.range.end)]);
+        usage.snippet = snippet::extract(doc, usage.line, &[(usage.range.start, usage.range.end)]);
     }
     merge_snippets(doc, usages);
 }
@@ -331,7 +370,7 @@ mod tests {
         let outside = place(Path::new("/elsewhere/one.rs"), 0, 0);
         let places = vec![place(&first, 1, 5), place(&second, 0, 3), place(&first, 1, 0), outside];
         let mut found = Vec::new();
-        usages_at(places, &folder, true, &buffers, &AtomicBool::new(false), |usages| found.extend(usages));
+        let outside = usages_at(places, &folder, &UsageScope::project(), &buffers, &AtomicBool::new(false), |usages| found.extend(usages));
         let shown: Vec<_> = found.iter().map(|usage| (&*usage.name, usage.line, usage.range.clone(), usage.kind)).collect();
         assert_eq!(
             shown,
@@ -341,6 +380,7 @@ mod tests {
                 ("one.rs", 1, 6..10, UsageKind::Unclassified),
             ]
         );
+        assert_eq!(outside, 1);
         assert!(found[1].merged_snippet.is_some() && found[2].merged_snippet.is_none());
         std::fs::remove_dir_all(&folder).unwrap();
     }

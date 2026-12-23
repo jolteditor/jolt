@@ -1506,35 +1506,11 @@ impl SearchEverywhere {
         )
     }
 
-    /// The extended info row's height: its insets around a label row.
-    fn info_height(cx: &App) -> f32 {
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        2. * INFO_INSET_Y + metrics.height as f32
-    }
-
     /// `ExtendedInfoComponent`: what the selected result is, and what else can be done with it.
     fn render_info(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme();
-        // The label font `Advertiser.FONT_SIZE_OFFSET` steps larger (`RelativeFont.scale`).
-        let medium = jolt_ui::fonts::relative_size(theme.ui_font_size, theme.int("Popup.Advertiser.fontSizeOffset", -2));
-        let medium_metrics = FontMetrics::new(&theme.ui_font_family, medium, FontWeight::NORMAL, cx);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = medium_metrics.label_baseline(0, metrics.height);
         let info = self.info.clone().unwrap_or_default();
-        let text = jolt_ui::strings::shorten_text_with_symbol(&info.text, INFO_MAX_LENGTH, 0, "...");
-        let label = div()
-            .id("se-info")
-            .text_size(medium)
-            .line_height(medium_metrics.line_height())
-            .whitespace_nowrap()
-            .text_color(theme.color_chain(&["Popup.Advertiser.foreground", "SearchEverywhere.Advertiser.foreground"], 0x868A91))
-            .child(text);
-        let label = if info.text.is_empty() {
-            label.into_any_element()
-        } else {
-            HelpTooltip::new(info.text.clone()).wrap(label, "se-info-tip").into_any_element()
-        };
         let help_color = theme.color_chain(&["Label.infoForeground", "Component.infoForeground"], 0x868A91);
         let shown = self.info.is_some();
         let right = shown.then(|| {
@@ -1557,15 +1533,7 @@ impl SearchEverywhere {
                 .child(div().px(px(LINK_INSET)).child(link))
                 .child(div().pl(px(INFO_GAP)).child(label))
         });
-        let background = theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C);
-        div()
-            .relative()
-            .flex_none()
-            .h(px(Self::info_height(cx)))
-            .bg(background)
-            .child(div().absolute().left(px(INFO_INSET_X)).top(px(INFO_INSET_Y) + medium_metrics.top_for_baseline(baseline)).child(label))
-            .children(right)
-            .into_any_element()
+        info_row(&info.text, right.map(|right| right.into_any_element()), cx)
     }
 
     /// The results under the field, over the selected one's preview (`createSplitter`), then its
@@ -1597,6 +1565,45 @@ impl SearchEverywhere {
     }
 }
 
+/// The height of [`info_row`].
+pub(crate) fn info_height(cx: &App) -> f32 {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    2. * INFO_INSET_Y + metrics.height as f32
+}
+
+/// `ExtendedInfoComponent`'s row at the bottom of a popup: `text`, and what is at its right end.
+pub(crate) fn info_row(text: &str, right: Option<gpui::AnyElement>, cx: &App) -> gpui::AnyElement {
+    let theme = cx.theme();
+    // The label font `Advertiser.FONT_SIZE_OFFSET` steps larger (`RelativeFont.scale`).
+    let medium = jolt_ui::fonts::relative_size(theme.ui_font_size, theme.int("Popup.Advertiser.fontSizeOffset", -2));
+    let medium_metrics = FontMetrics::new(&theme.ui_font_family, medium, FontWeight::NORMAL, cx);
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let baseline = medium_metrics.label_baseline(0, metrics.height);
+    let shown = jolt_ui::strings::shorten_text_with_symbol(text, INFO_MAX_LENGTH, 0, "...");
+    let label = div()
+        .id("se-info")
+        .text_size(medium)
+        .line_height(medium_metrics.line_height())
+        .whitespace_nowrap()
+        .text_color(theme.color_chain(&["Popup.Advertiser.foreground", "SearchEverywhere.Advertiser.foreground"], 0x868A91))
+        .child(shown);
+    let label = if text.is_empty() {
+        label.into_any_element()
+    } else {
+        HelpTooltip::new(text.to_owned()).wrap(label, "se-info-tip").into_any_element()
+    };
+    let background = theme.color_chain(&["Popup.Advertiser.background", "SearchEverywhere.Advertiser.background"], 0x26282C);
+    div()
+        .relative()
+        .flex_none()
+        .h(px(info_height(cx)))
+        .bg(background)
+        .child(div().absolute().left(px(INFO_INSET_X)).top(px(INFO_INSET_Y) + medium_metrics.top_for_baseline(baseline)).child(label))
+        .children(right)
+        .into_any_element()
+}
+
 #[derive(Clone, Copy)]
 enum FindOption {
     Case,
@@ -1619,6 +1626,7 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
         selection_focused: true,
         empty_text_above_center: true,
         list_inset: LIST_INSET_Y,
+        hover_selects: false,
     };
     let mut table = Table::new(
         vec![TableColumn::new("Results", 0.)],
@@ -1752,20 +1760,7 @@ pub(crate) fn show(
             (frame_display.map(|display| display.id()), origin)
         }
     };
-    let options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, size.map(px)))),
-        display_id,
-        titlebar: None,
-        focus: true,
-        kind: gpui::WindowKind::PopUp,
-        is_movable: false,
-        // The window manager resizes it on Linux (`window_mouse`).
-        is_resizable: cfg!(target_os = "linux"),
-        window_min_size: Some(minimum.map(px)),
-        is_minimizable: false,
-        window_background: gpui::WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
+    let options = jolt_ui::popup_window::resizable_options(gpui::Bounds::new(origin, size.map(px)), display_id, minimum);
     let root = content.clone();
     cx.open_window(options, move |window, cx| {
         // A heavyweight popup (`AbstractPopup.show`), showing the default border.

@@ -1238,3 +1238,23 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   that doesn't show (`ListWithFilter`, `AbstractPopup.calculateSizeForPack`).
 - **Jolt:** `ListPopup::pack_height` in `crates/jolt-ui/src/list_popup.rs`.
 - **Fork:** one row's height for "No matches found".
+
+### The usages popup never uses its saved size
+
+- **IntelliJ:** it stores the popup's size in the project's window state but reads it from the application's
+  (`ShowUsagesAction`), so the popup always opens at its preferred size.
+- **Jolt:** `crates/jolt-workbench/src/usage_view/popup.rs` stores none.
+- **Fork:** remember the size.
+
+### The usages popup's file names sit a pixel low
+
+- **IntelliJ:** a cell is centered by its preferred height but laid out with the row's
+  (`ShowUsagesTableCellRenderer.MyLayout`), so the file is a pixel below the line number and text.
+- **Jolt:** `usages_table` in `crates/jolt-workbench/src/usage_view/popup.rs`.
+- **Fork:** one baseline for the row.
+
+### The usages popup's text column is padded by a fixed amount
+
+- **IntelliJ:** the text's width has 21 pixels added, whatever the font.
+- **Jolt:** `TEXT_PADDING` in `crates/jolt-workbench/src/usage_view/popup.rs`.
+- **Fork:** the row's own insets.

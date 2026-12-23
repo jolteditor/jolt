@@ -367,6 +367,29 @@ pub fn debug_targets(window: &mut gpui::Window, file: Option<&str>, implementati
     Ok("ok".into())
 }
 
+/// For the debug port: shows the places in `file` (`PATH|LINE|COLUMN|LENGTH`, from 0) as the usages
+/// of the word at the caret of the selected editor.
+pub fn debug_usages(window: &mut gpui::Window, file: &str, cx: &mut App) -> Result<String, String> {
+    use jolt_lsp::types::{Position, Range};
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let (area, servers) = (workbench.read(cx).editors.clone(), workbench.read(cx).language_servers.downgrade());
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+    let place = |line: &str| {
+        let parts: Vec<_> = line.split('|').collect();
+        let [path, line, column, length] = parts[..] else { return None };
+        let (line, column, length): (u32, u32, u32) = (line.parse().ok()?, column.parse().ok()?, length.parse().ok()?);
+        Some(jolt_lsp::Target { path: path.into(), range: Range::new(Position::new(line, column), Position::new(line, column + length)) })
+    };
+    let places = lines.lines().map(place).collect::<Option<Vec<_>>>().ok_or("expected PATH|LINE|COLUMN|LENGTH")?;
+    let usages = usage_view::LanguageUsages::at_caret(servers, &path, &editor, cx).ok_or("no word at the caret")?;
+    let source = area.read(cx).search_everywhere(cx).0;
+    let scope = usage_view::popup::default_scope(&source);
+    usage_view::popup::show(usages.showing(places, String::new()), source, scope, area.downgrade(), editor, window, cx);
+    Ok("ok".into())
+}
+
 /// For the debug port: makes the Markdown in `file` the documentation of everything in the selected
 /// editor of `window`, as a server would answer it; without a file there is none.
 pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {

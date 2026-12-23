@@ -44,7 +44,7 @@ impl UsageSearch {
         match self {
             Self::Find(request) => (request.search_text(cx), request.scope.clone()),
             Self::Everywhere(results) => (results.title(cx), String::new()),
-            Self::Language(usages) => (usages.search_text(cx), usages.scope().to_owned()),
+            Self::Language(usages) => (usages.search_text(cx), usages.scope.name.clone()),
         }
     }
 

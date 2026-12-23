@@ -26,7 +26,9 @@ use gpui::{
 use crate::colored_text::ColoredCell;
 use crate::current_theme::table;
 use crate::list_selection::{self, ListSelection};
+use crate::name_matcher::MinusculeMatcher;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
+use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -40,6 +42,7 @@ const KEY_CONTEXT: &str = "JoltTable";
 /// `BasicTableUI`'s keys for a table that selects rows: up and down, and Enter, which moves to the
 /// next row (`selectNextRowCell`) and from the last back to the first.
 pub fn bind_keys(cx: &mut App) {
+    crate::speed_search::bind_keys(KEY_CONTEXT, cx);
     cx.bind_keys([
         KeyBinding::new("up", SelectPreviousRow, Some(KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
@@ -61,20 +64,32 @@ const HEADER_HINT_EXTRA: f32 = 5.;
 pub struct TableColumn {
     pub name: SharedString,
     pub preferred_width: f32,
+    /// `setMinWidth` and `setMaxWidth`.
+    min_width: f32,
+    max_width: f32,
 }
 
 impl TableColumn {
     pub fn new(name: impl Into<SharedString>, preferred_width: f32) -> Self {
-        Self { name: name.into(), preferred_width }
+        // `TableColumn`'s own limits.
+        Self { name: name.into(), preferred_width, min_width: 15., max_width: i32::MAX as f32 }
+    }
+
+    /// The least and the most width the column takes when the table shares its width out.
+    pub fn limits(mut self, min: f32, max: f32) -> Self {
+        (self.min_width, self.max_width) = (min, max);
+        self
     }
 }
 
 /// A cell's state for its renderer (`TableCellState`).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct CellState {
     pub selected: bool,
     /// The text color: the selection's while selected (`RenderingUtil.getForeground`).
     pub foreground: Hsla,
+    /// The speed search's matcher while its popup shows, for the renderer to mark the matches.
+    pub speed_search: Option<Rc<MinusculeMatcher>>,
 }
 
 pub enum TableEvent {
@@ -104,6 +119,9 @@ type Renderer = dyn Fn(usize, usize, CellState, &mut Window, &mut App) -> crate:
 /// A cell's renderer's preferred width, from its row and column.
 type CellWidth = dyn Fn(usize, usize, &mut Window, &mut App) -> f32;
 
+/// A row's text for the speed search (`getElementText`).
+type SearchText = dyn Fn(usize, &App) -> Option<String>;
+
 pub struct Table {
     columns: Vec<TableColumn>,
     editable: bool,
@@ -125,6 +143,12 @@ pub struct Table {
     empty_lines: Option<EmptyLines>,
     renderer: Rc<Renderer>,
     cell_width: Option<Rc<CellWidth>>,
+    search_text: Option<Rc<SearchText>>,
+    /// Whether a row is one cell, the first column's, across all the columns.
+    spanning: Option<Rc<dyn Fn(usize) -> bool>>,
+    /// Where the mouse last was over a row: GPUI repeats its place when the rows change under it.
+    mouse: Option<gpui::Point<gpui::Pixels>>,
+    speed_search: SpeedSearch,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
@@ -172,6 +196,8 @@ pub struct TableLook {
     /// The insets above the first row and below the last, when the rows are a list's
     /// (`JList.getInsets`).
     pub list_inset: f32,
+    /// Moving the mouse selects the row under it (`setAutoselectOnMouseMove`).
+    pub hover_selects: bool,
 }
 
 impl Default for TableLook {
@@ -187,6 +213,7 @@ impl Default for TableLook {
             selection_focused: false,
             empty_text_above_center: true,
             list_inset: 0.,
+            hover_selects: false,
         }
     }
 }
@@ -237,6 +264,10 @@ impl Table {
             empty_lines: None,
             renderer: Rc::new(renderer),
             cell_width: None,
+            search_text: None,
+            spanning: None,
+            mouse: None,
+            speed_search: SpeedSearch::new(Comparator::DEFAULT),
             focus_handle: cx.focus_handle().tab_stop(true),
             scroll_handle,
             scrollbar,
@@ -283,6 +314,12 @@ impl Table {
         self.cell_width = Some(Rc::new(width));
     }
 
+    /// Typing over the table searches its rows' texts (`SpeedSearchBase` with a comparator that
+    /// matches anywhere and not by humps).
+    pub fn set_search_text(&mut self, text: impl Fn(usize, &App) -> Option<String> + 'static) {
+        self.search_text = Some(Rc::new(text));
+    }
+
     /// The background a row paints under its cells: the selection's, the hovered row's, or the
     /// table's.
     fn row_background(&self, index: usize, focused: bool, cx: &App) -> Hsla {
@@ -319,6 +356,7 @@ impl Table {
         let state = CellState {
             selected,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
+            speed_search: self.speed_search.shown_matcher(),
         };
         // `findSelectablePanel`: a renderer painting its own selection rounds the hint with its
         // arc and leaves out its inset.
@@ -490,6 +528,11 @@ impl Table {
     pub fn editable(&mut self) {
         self.editable = true;
     }
+    /// The rows `spanning` tells are one cell, the first column's, across the table.
+    pub fn set_spanning_rows(&mut self, spanning: impl Fn(usize) -> bool + 'static) {
+        self.spanning = Some(Rc::new(spanning));
+    }
+
     fn effective_height(&self, cx: &App) -> f32 {
         if let Some(height) = self.look.row_height {
             return height;
@@ -652,21 +695,30 @@ impl Table {
         {
             return vec![first, (width - first).max(0.)];
         }
-        let preferred: Vec<i64> = self.columns.iter().map(|column| column.preferred_width as i64).collect();
-        resize_columns(&preferred, width as i64).into_iter().map(|width| width as f32).collect()
+        let widths: Vec<_> =
+            self.columns.iter().map(|column| (column.preferred_width as i64, column.min_width as i64..=column.max_width as i64)).collect();
+        resize_columns(&widths, width as i64).into_iter().map(|width| width as f32).collect()
     }
 
     fn select_previous_row(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search_navigate("up", cx) {
+            return;
+        }
         let row = self.selected().map_or(0, |row| row.saturating_sub(1));
         self.select(Some(row), cx);
     }
 
     fn select_next_row(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search_navigate("down", cx) {
+            return;
+        }
         let row = self.selected().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
         self.select(Some(row), cx);
     }
 
     fn select_next_row_cell(&mut self, _: &SelectNextRowCell, _: &mut Window, cx: &mut Context<Self>) {
+        // `SearchField.processKeyEvent`: Enter closes the popup and goes on.
+        self.hide_search(cx);
         let row = self.selected().map_or(0, |row| if row + 1 < self.row_count { row + 1 } else { 0 });
         self.select(Some(row), cx);
     }
@@ -797,13 +849,16 @@ impl Table {
         let state = CellState {
             selected,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
+            speed_search: self.speed_search.shown_matcher(),
         };
         let height = self.effective_height(cx);
         let renderer = self.renderer.clone();
         let mut x = 0.;
         let mut cells = Vec::new();
-        for (column, width) in widths.iter().enumerate() {
-            let cell = renderer(index, column, state, window, cx)(window, cx);
+        let whole = [widths.iter().sum()];
+        let spans = self.spanning.as_ref().is_some_and(|spanning| spanning(index));
+        for (column, width) in if spans { &whole } else { widths }.iter().enumerate() {
+            let cell = renderer(index, column, state.clone(), window, cx)(window, cx);
             let key = (index, column);
             cells.push(
                 div()
@@ -884,8 +939,15 @@ impl Table {
             // Moving with the button down extends the selection to the row under the pointer
             // (`mouseDragged`).
             .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                let moved = this.mouse.replace(event.position) != Some(event.position);
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.selecting = None;
+                    if this.look.hover_selects && moved && event.pressed_button.is_none() && this.selection.single_row() != Some(index) {
+                        let mut selection = this.selection.clone();
+                        selection.set_interval(index, index);
+                        this.set_selection(selection, cx);
+                        cx.notify();
+                    }
                 } else if let Some(toggle) = this.selecting
                     && this.selection.lead() != Some(index)
                 {
@@ -905,22 +967,20 @@ fn header_text_top(cx: &App) -> gpui::Pixels {
     metrics.top_for_baseline(metrics.label_baseline(0, cell_height))
 }
 
-/// `JTable.doLayout`'s sharing of `target` among columns of `preferred` widths (between a least
-/// width of 15, `TableColumn`'s, and no most): growing, each column in turn takes its share of
+/// `JTable.doLayout`'s sharing of `target` among columns, each of a preferred width and limits:
+/// growing, each column in turn takes its share of
 /// what is still to share in proportion to its room to grow; shrinking, in proportion to its room
 /// to shrink. Each share is rounded.
-fn resize_columns(preferred: &[i64], target: i64) -> Vec<i64> {
-    const MIN_WIDTH: i64 = 15;
-    const MAX_WIDTH: i64 = i32::MAX as i64;
-    let total: i64 = preferred.iter().sum();
+fn resize_columns(columns: &[(i64, std::ops::RangeInclusive<i64>)], target: i64) -> Vec<i64> {
+    let total: i64 = columns.iter().map(|(preferred, _)| preferred).sum();
     let (lower, upper): (Vec<i64>, Vec<i64>) = if target < total {
-        (preferred.iter().map(|width| MIN_WIDTH.min(*width)).collect(), preferred.to_vec())
+        columns.iter().map(|(preferred, limits)| (*limits.start().min(preferred), *preferred)).unzip()
     } else {
-        (preferred.to_vec(), preferred.iter().map(|_| MAX_WIDTH).collect())
+        columns.iter().map(|(preferred, limits)| (*preferred, *limits.end().max(preferred))).unzip()
     };
     let (mut total_lower, mut total_upper): (i64, i64) = (lower.iter().sum(), upper.iter().sum());
     let mut target = target.clamp(total_lower, total_upper);
-    let mut widths = Vec::with_capacity(preferred.len());
+    let mut widths = Vec::with_capacity(columns.len());
     for (lower, upper) in lower.iter().zip(&upper) {
         let width = if total_lower == total_upper {
             *lower
@@ -934,6 +994,33 @@ fn resize_columns(preferred: &[i64], target: i64) -> Vec<i64> {
         total_upper -= upper;
     }
     widths
+}
+
+impl SpeedSearchHost for Table {
+    fn speed_search(&mut self) -> &mut SpeedSearch {
+        &mut self.speed_search
+    }
+
+    fn can_search(&self) -> bool {
+        self.search_text.is_some()
+    }
+
+    fn element_count(&self) -> usize {
+        self.row_count
+    }
+
+    fn element_text(&self, index: usize, cx: &App) -> Option<String> {
+        self.search_text.as_ref().and_then(|text| text(index, cx))
+    }
+
+    fn selected_element(&self) -> Option<usize> {
+        self.selected()
+    }
+
+    /// `setSelectionInterval` and `TableUtil.scrollSelectionToVisible`.
+    fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.select(Some(index), cx);
+    }
 }
 
 impl Render for Table {
@@ -981,14 +1068,17 @@ impl Table {
         let report = self.report_view;
         let rows_bounds = self.rows_bounds.clone();
         let this = cx.weak_entity();
-        let theme = cx.theme();
-        div()
-            .id("table")
+        let input = self.can_search().then(|| cx.entity());
+        let input_focus = self.focus_handle.clone();
+        let background = self.look.background.unwrap_or_else(|| table::background(cx.theme()));
+        let search_popup = self.render_search_popup(self.rows_bounds.get().origin, window, cx);
+        Self::with_speed_search(div().id("table"), cx)
+            .children(search_popup)
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(self.look.background.unwrap_or_else(|| table::background(theme)))
+            .bg(background)
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_previous_row))
@@ -1046,7 +1136,10 @@ impl Table {
                     .child(
                         canvas(
                             |_, _, _| {},
-                            move |bounds, _, _, cx| {
+                            move |bounds, _, window, cx| {
+                                if let Some(table) = &input {
+                                    window.handle_input(&input_focus, SpeedSearchInput(table.clone()), cx);
+                                }
                                 let base = handle.0.borrow().base_handle.clone();
                                 let viewport = bounds.size.height;
                                 rows_bounds.set(bounds);
@@ -1079,15 +1172,21 @@ mod tests {
 
     #[test]
     fn growing_shares_evenly() {
+        let free = |widths: &[i64]| widths.iter().map(|width| (*width, 15..=i32::MAX as i64)).collect::<Vec<_>>();
         // The remotes table: Name 75 and URL 250 in a 335 wide view take 5 more each.
-        assert_eq!(resize_columns(&[75, 250], 335), vec![80, 255]);
-        assert_eq!(resize_columns(&[75, 250], 325), vec![75, 250]);
+        assert_eq!(resize_columns(&free(&[75, 250]), 335), vec![80, 255]);
+        assert_eq!(resize_columns(&free(&[75, 250]), 325), vec![75, 250]);
+    }
+
+    #[test]
+    fn a_column_without_a_limit_takes_the_rest() {
+        assert_eq!(resize_columns(&[(16, 16..=16), (120, 120..=120), (200, 200..=i32::MAX as i64)], 500), vec![16, 120, 364]);
     }
 
     #[test]
     fn shrinking_follows_the_room_to_shrink() {
         // 65 and 235 above the least width: 25 less splits 65:235.
-        let widths = resize_columns(&[80, 250], 305);
+        let widths = resize_columns(&[(80, 15..=100), (250, 15..=500)], 305);
         assert_eq!(widths.iter().sum::<i64>(), 305);
         assert_eq!(widths, vec![75, 230]);
     }

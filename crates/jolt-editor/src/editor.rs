@@ -182,6 +182,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoTypeDeclaration",
     "GotoImplementation",
     "FindUsages",
+    "ShowUsages",
     "CodeCompletion",
     "EditorLookupUp",
     "EditorLookupDown",
@@ -280,6 +281,8 @@ pub struct Editor {
     column_mode: bool,
     /// The hint showing, the character offset it is for, and what hides it on a key.
     hint: Option<(EditorHint, usize, gpui::Subscription)>,
+    /// The key pressed now has hidden a hint.
+    hint_hidden: bool,
     hover: hover_popup::HoverPopups,
     completion: completion::Completion,
     /// The snippets being filled in, one inside another.
@@ -367,6 +370,8 @@ pub struct Editor {
     viewer: bool,
     /// Drawn as a renderer (`setRendererMode`): see [`Editor::set_renderer_mode`].
     renderer_mode: bool,
+    /// `EditorSettings.isLineMarkerAreaShown` is off.
+    line_markers_hidden: bool,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -732,6 +737,9 @@ impl Editor {
         let icons = crate::markup::icons_area_width(start, rows.iter().map(|(_, row)| row.as_slice()), crate::gutter::GAP_BETWEEN_ICONS);
         let layout = gutter_layout(&self.document, self.embedded.is_some(), annotations, icons, file_editor, cx);
         // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
+        if self.line_markers_hidden {
+            return layout.without_line_markers();
+        }
         if self.kind == EditorKind::Preview { layout.without_folding_area() } else { layout }
     }
 
@@ -755,6 +763,12 @@ impl Editor {
     pub fn set_renderer_mode(&mut self, cx: &mut Context<Self>) {
         self.renderer_mode = true;
         self.set_viewer(true, cx);
+    }
+
+    /// `setLineMarkerAreaShown(false)`, in an editor not a file's.
+    pub fn hide_line_markers(&mut self, cx: &mut Context<Self>) {
+        self.line_markers_hidden = true;
+        cx.notify();
     }
 
     pub fn is_viewer(&self) -> bool {
@@ -937,6 +951,7 @@ impl Editor {
             layout: Default::default(),
             column_mode: false,
             hint: None,
+            hint_hidden: false,
             hover: Default::default(),
             completion: Default::default(),
             templates: Vec::new(),
@@ -987,6 +1002,7 @@ impl Editor {
             mirrored: false,
             viewer: false,
             renderer_mode: false,
+            line_markers_hidden: false,
             inspected: true,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -2060,11 +2076,23 @@ impl Editor {
         self.show_hint(EditorHint::new(text, HintPosition::Above).error(), self.caret_offset(), cx);
     }
 
+    /// `HintManager.showHint` of a warning label (`HintUtil.createWarningLabel`).
+    pub fn warning_hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_hint(EditorHint::new(text, HintPosition::Above).warning(), self.caret_offset(), cx);
+    }
+
     /// `HintManagerImpl.showEditorHint` with `HIDE_BY_ANY_KEY`, at the character `offset`.
     pub(crate) fn show_hint(&mut self, hint: EditorHint, offset: usize, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |_, _, cx| {
-            this.update(cx, |this, cx| this.hide_hint(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.hide_hint(cx);
+                // The key's own action still knows that the hint was there.
+                this.hint_hidden = true;
+                let this = cx.weak_entity();
+                cx.defer(move |cx| _ = this.update(cx, |this, _| this.hint_hidden = false));
+            })
+            .ok();
         });
         self.hint = Some((hint, offset, keys));
         cx.notify();

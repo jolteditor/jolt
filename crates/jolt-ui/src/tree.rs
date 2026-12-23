@@ -26,41 +26,26 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, UTF16Selection, Window, actions, canvas, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    actions, canvas, div, px,
 };
-use std::ops::Range;
 
 use crate::current_theme::tree;
 use crate::icons::general;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
+use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, icon};
 
-actions!(
-    tree,
-    [
-        SelectPrevious,
-        SelectNext,
-        SelectFirst,
-        SelectLast,
-        SelectAll,
-        ExpandSelected,
-        CollapseSelected,
-        ActivateSelected,
-        SpeedSearchEscape,
-        SpeedSearchBackspace,
-        SpeedSearchDeleteWord
-    ]
-);
+actions!(tree, [SelectPrevious, SelectNext, SelectFirst, SelectLast, SelectAll, ExpandSelected, CollapseSelected, ActivateSelected]);
 
 const KEY_CONTEXT: &str = "Tree";
 
 /// The keys of every tree (Swing's `BasicTreeUI` input map: `selectPrevious`, `selectNext`,
 /// `selectFirst`, `selectLast`, `selectChild`, `selectParent`; Enter as IntelliJ's trees use it).
 pub fn bind_keys(cx: &mut App) {
-    crate::speed_search::init(cx);
+    crate::speed_search::bind_keys(KEY_CONTEXT, cx);
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevious, Some(KEY_CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(KEY_CONTEXT)),
@@ -74,15 +59,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, Some(KEY_CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-a", SelectAll, Some(KEY_CONTEXT)),
-        // The speed search's keys, ahead of the keymap's: Escape and the delete-last-word action
-        // (registered on the tree) while the popup shows, and a plain Backspace always, which
-        // `IdeKeyEventDispatcher` keeps from the keymap for a component with a speed search.
-        KeyBinding::new("escape", SpeedSearchEscape, Some(KEY_CONTEXT)),
-        KeyBinding::new("backspace", SpeedSearchBackspace, Some(KEY_CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-backspace", SpeedSearchDeleteWord, Some(KEY_CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-backspace", SpeedSearchDeleteWord, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -315,17 +291,12 @@ pub struct Tree<T: TreeId> {
     /// `SmartExpander`: the only child of an expanded node expands too, and a collapsed node's
     /// expanded children collapse.
     search_text: Option<Rc<dyn Fn(&T, &App) -> String>>,
-    /// The speed search's popup while it shows (`TreeSpeedSearch`), and the matcher for the
-    /// pattern last matched (`SpeedSearchComparator.getRecentSearchText`), which renderers mark.
-    speed_search: Option<crate::speed_search::SearchPopup>,
-    search_matcher: Option<(String, Rc<crate::name_matcher::MinusculeMatcher>)>,
+    /// `TreeSpeedSearch`, whose matches the renderers mark.
+    speed_search: SpeedSearch,
     /// The viewport's height at the last paint, to tell whether a row shows.
     view_height: f32,
     /// The row to bring to the middle once the view's height is known (`showRowCentered`).
     center_row: Option<usize>,
-    /// Where the speed search's popup was placed in the window, for an input method's candidate
-    /// window.
-    search_popup_origin: Point<Pixels>,
     actionable: Option<Rc<RowCheck<T>>>,
     single_click_dirs: bool,
     /// `ChangesTree`: a double click on any row activates it, a folder's too, and toggles none
@@ -457,11 +428,9 @@ impl<T: TreeId> Tree<T> {
             hover_painting: false,
             always_focused: false,
             search_text: None,
-            speed_search: None,
-            search_matcher: None,
+            speed_search: SpeedSearch::new(Comparator::TREE),
             view_height: 0.,
             center_row: None,
-            search_popup_origin: Point::default(),
             actionable: None,
             single_click_dirs: false,
             double_click_any_row: false,
@@ -658,215 +627,12 @@ impl<T: TreeId> Tree<T> {
         self.search_text = Some(Rc::new(text));
     }
 
-    /// Whether the speed search's popup shows (`isPopupActive`).
-    pub fn speed_search_active(&self) -> bool {
-        self.speed_search.is_some()
-    }
-
-    /// `SpeedSearchComparator.obtainMatcher`: the matcher for `pattern`, kept for the renderers.
-    fn search_matcher(&mut self, pattern: &str) -> Rc<crate::name_matcher::MinusculeMatcher> {
-        if let Some((recent, matcher)) = &self.search_matcher
-            && recent == pattern
-        {
-            return matcher.clone();
-        }
-        let matcher = Rc::new(crate::speed_search::Comparator::TREE.matcher(pattern));
-        self.search_matcher = Some((pattern.to_owned(), matcher.clone()));
-        matcher
-    }
-
-    /// `isMatchingElement`: the row's text (`getElementText`) matches the pattern.
-    fn row_matches(&mut self, index: usize, pattern: &str, cx: &App) -> bool {
-        let Some(text) = self.search_text.clone() else { return false };
-        let matcher = self.search_matcher(pattern);
-        matcher.matching_fragments(&text(&self.rows[index].id, cx)).is_some()
-    }
-
-    /// `TreeSpeedSearch.getSelectedIndex`: the first selected row (`getSelectionRows()[0]`).
-    fn first_selected_index(&self) -> Option<usize> {
-        self.rows.iter().position(|row| self.is_selected(&row.id))
-    }
-
-    /// `findElement`: the first match from the selected row down, then from the top to it.
-    fn find_element(&mut self, pattern: &str, cx: &App) -> Option<usize> {
-        let pattern = pattern.trim().to_owned();
-        let start = self.first_selected_index().unwrap_or(0);
-        (start..self.rows.len()).chain(0..start).find(|&index| self.row_matches(index, &pattern, cx))
-    }
-
-    /// `findNextElement` and `findPreviousElement`: the next match past the selected row, round
-    /// from the other end (`UISettings.cycleScrolling`, on by default), else the selected row if
-    /// it matches.
-    fn find_next_element(&mut self, pattern: &str, down: bool, cx: &App) -> Option<usize> {
-        let pattern = pattern.trim().to_owned();
-        let len = self.rows.len();
-        let selected = self.first_selected_index();
-        if down {
-            let from = selected.map_or(0, |index| index + 1);
-            let found = (from..len).chain(0..len).find(|&index| self.row_matches(index, &pattern, cx));
-            return found.or_else(|| selected.filter(|&index| self.row_matches(index, &pattern, cx)));
-        }
-        let selected = selected?;
-        let found = (0..selected).rev().chain((0..len).rev()).find(|&index| self.row_matches(index, &pattern, cx));
-        found.or_else(|| Some(selected).filter(|&index| self.row_matches(index, &pattern, cx)))
-    }
-
-    /// `findFirstElement` and `findLastElement`.
-    fn find_edge_element(&mut self, pattern: &str, first: bool, cx: &App) -> Option<usize> {
-        let pattern = pattern.trim().to_owned();
-        let len = self.rows.len();
-        if first {
-            (0..len).find(|&index| self.row_matches(index, &pattern, cx))
-        } else {
-            (0..len).rev().find(|&index| self.row_matches(index, &pattern, cx))
-        }
-    }
-
-    /// `TreeSpeedSearch.selectElement` (`TreeUtil.selectPath`): the row alone selected, centered
-    /// in the view unless it already shows.
-    fn select_found(&mut self, index: usize, cx: &mut Context<Self>) {
-        let id = self.rows[index].id.clone();
-        let shows = self.row_shows(index);
-        self.set_selected(Some(id), false, cx);
-        if !shows {
-            self.scroll_handle.scroll_to_item(index, ScrollStrategy::Center);
-        }
-    }
-
     /// Whether any part of the row shows in the view.
     fn row_shows(&self, index: usize) -> bool {
         let layout = self.layout();
         let offset = -f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
         let top = layout.inset_top + index as f32 * layout.row_height;
         offset < top + layout.row_height && top < offset + self.view_height
-    }
-
-    /// `SearchPopup.updateSelection`: a match is selected and the text shows normally; without
-    /// one the text turns red and the selection stays.
-    fn update_search_selection(&mut self, found: Option<usize>, cx: &mut Context<Self>) {
-        if let Some(index) = found {
-            self.select_found(index, cx);
-        }
-        if let Some(popup) = &mut self.speed_search {
-            popup.set_error(found.is_none());
-        }
-        cx.notify();
-    }
-
-    /// `SpeedSearchBase.showPopup`: the popup with `text`, the first match from the selection
-    /// selected. It closes when the tree loses the focus (`focusLost`).
-    pub fn start_search(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_text.is_none() {
-            return;
-        }
-        let first = self.speed_search.is_none();
-        self.speed_search = Some(crate::speed_search::SearchPopup::new(initial));
-        let found = self.find_element(initial, cx);
-        self.update_search_selection(found, cx);
-        if first {
-            cx.on_blur(&self.focus_handle, window, |this, _, cx| this.hide_search(cx)).detach();
-        }
-        self.start_search_blink(cx);
-    }
-
-    /// `hidePopup`: the popup goes, and with it the renderers' highlights.
-    pub fn hide_search(&mut self, cx: &mut Context<Self>) {
-        if self.speed_search.take().is_some() {
-            self.search_matcher = None;
-            cx.notify();
-        }
-    }
-
-    /// The field's caret blinks (`TextField.caretBlinkRate`), starting over after each change.
-    fn start_search_blink(&mut self, cx: &mut Context<Self>) {
-        let Some(popup) = &self.speed_search else { return };
-        let epoch = popup.blink_epoch;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let alive = this
-                    .update(cx, |this, cx| match &mut this.speed_search {
-                        Some(popup) if popup.blink_epoch == epoch => {
-                            popup.blink();
-                            cx.notify();
-                            true
-                        }
-                        _ => false,
-                    })
-                    .unwrap_or(false);
-                if !alive {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// The pattern changed: find from the selection again (`processKeyEvent` with no navigation
-    /// key: `findElement`).
-    fn search_text_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().to_owned()) else { return };
-        let found = self.find_element(&text, cx);
-        self.update_search_selection(found, cx);
-        self.start_search_blink(cx);
-    }
-
-    /// `SpeedSearchBase.processKeyEvent`, the tree's key listener: the popup takes the keys while it
-    /// shows, and a letter, digit or punctuation mark typed over the tree opens it. Typing doesn't
-    /// stop the key from going on, as Swing consumes the typed event, not the press.
-    fn search_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_text.is_none() {
-            return;
-        }
-        let k = &e.keystroke;
-        let key = k.key.as_str();
-        let navigation = matches!(key, "up" | "down" | "home" | "end");
-        if k.modifiers.alt && !navigation {
-            return;
-        }
-        if k.modifiers.shift && (navigation || matches!(key, "pageup" | "pagedown")) {
-            return;
-        }
-        // Typed text comes through the tree's input handler (`EntityInputHandler`), as Swing's
-        // speed search takes typed characters and input methods' text; the page keys close the
-        // popup and go on (Up, Down, Home, End, Enter, Left, Right, Escape and Backspace come
-        // through the tree's actions).
-        let _ = window;
-        if self.speed_search.is_some() && matches!(key, "pageup" | "pagedown") {
-            self.hide_search(cx);
-        }
-    }
-
-    /// The keymap's navigation actions while the popup shows (`getNavigationKeyCode`): caret up and
-    /// Find Previous go to the previous match, caret down and Find Next to the next, line start and
-    /// end to the first and last; the speed search action (and Find) opens the popup.
-    fn search_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        // The delete-last-word action, registered on the tree, outranks the keymap's action for its
-        // shortcut (Delete's Cmd+Backspace) while it's enabled.
-        if crate::speed_search::is_delete_word_keystroke()
-            && let Some(popup) = &mut self.speed_search
-            && !popup.text().is_empty()
-        {
-            if popup.delete_last_word() {
-                self.search_text_changed(cx);
-            }
-            return;
-        }
-        if self.search_text.is_some() && matches!(action.id.as_ref(), "SpeedSearch" | "Find") {
-            if self.speed_search.is_none() {
-                self.start_search("", window, cx);
-            }
-            return;
-        }
-        let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().to_owned()) else { return cx.propagate() };
-        let found = match action.id.as_ref() {
-            "EditorUp" | "FindPrevious" => self.find_next_element(&text, false, cx),
-            "EditorDown" | "FindNext" => self.find_next_element(&text, true, cx),
-            "EditorLineStart" => self.find_edge_element(&text, true, cx),
-            "EditorLineEnd" => self.find_edge_element(&text, false, cx),
-            _ => return cx.propagate(),
-        };
-        self.update_search_selection(found, cx);
     }
 
     pub fn smart_expander(mut self, on: bool) -> Self {
@@ -1262,55 +1028,6 @@ impl<T: TreeId> Tree<T> {
         self.select_index(self.rows.len().saturating_sub(1), cx);
     }
 
-    /// The speed search's Up, Down, Home and End while the popup shows (its key listener takes
-    /// them before the tree's input map): the previous, next, first or last match. Whether it did.
-    fn search_navigate(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().to_owned()) else { return false };
-        let found = match key {
-            "up" => self.find_next_element(&text, false, cx),
-            "down" => self.find_next_element(&text, true, cx),
-            "home" => self.find_edge_element(&text, true, cx),
-            _ => self.find_edge_element(&text, false, cx),
-        };
-        self.update_search_selection(found, cx);
-        true
-    }
-
-    /// Escape while the popup shows hides it (`hidePopup`), and goes no further.
-    fn speed_search_escape(&mut self, _: &SpeedSearchEscape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.speed_search.is_some() {
-            self.hide_search(cx);
-        } else {
-            cx.propagate();
-        }
-    }
-
-    /// A plain Backspace: the pattern's last character while the popup shows; nothing otherwise in
-    /// a tree with a speed search, which keeps the key from the keymap.
-    fn speed_search_backspace(&mut self, _: &SpeedSearchBackspace, _: &mut Window, cx: &mut Context<Self>) {
-        if self.search_text.is_none() {
-            return cx.propagate();
-        }
-        if let Some(popup) = &mut self.speed_search
-            && popup.backspace()
-        {
-            self.search_text_changed(cx);
-        }
-    }
-
-    /// The delete-last-word action, enabled while the popup shows a pattern; the shortcut goes on
-    /// (to the keymap's Delete) otherwise.
-    fn speed_search_delete_word(&mut self, _: &SpeedSearchDeleteWord, _: &mut Window, cx: &mut Context<Self>) {
-        match &mut self.speed_search {
-            Some(popup) if !popup.text().is_empty() => {
-                if popup.delete_last_word() {
-                    self.search_text_changed(cx);
-                }
-            }
-            _ => cx.propagate(),
-        }
-    }
-
     /// `BasicTreeUI.Actions.selectAll`: every row, keeping the lead and the anchor where they show
     /// (the last row leads otherwise), without scrolling; a tree of single selection keeps its lead,
     /// or selects and shows the first row.
@@ -1323,9 +1040,9 @@ impl<T: TreeId> Tree<T> {
         // selection, the anchor alone and then the first match from it.
         if self.multiple
             && !self.popup
-            && let Some(text) = self.speed_search.as_ref().map(|popup| popup.text().trim().to_owned())
+            && let Some(text) = self.speed_search.text().map(|text| text.trim().to_owned())
         {
-            let matching: Vec<usize> = (0..self.rows.len()).filter(|&index| self.row_matches(index, &text, cx)).collect();
+            let matching: Vec<usize> = (0..self.rows.len()).filter(|&index| self.element_matches(index, &text, cx)).collect();
             if matching.is_empty() {
                 return;
             }
@@ -1555,7 +1272,7 @@ impl<T: TreeId> Tree<T> {
             selected,
             focused,
             lead: self.selected.as_ref() == Some(&row.id),
-            speed_search: self.speed_search.as_ref().and(self.search_matcher.as_ref()).map(|(_, matcher)| matcher.clone()),
+            speed_search: self.speed_search.shown_matcher(),
             hovered,
             row_height: layout.row_height,
         };
@@ -1606,7 +1323,7 @@ impl<T: TreeId> Tree<T> {
             selected,
             focused,
             lead,
-            speed_search: self.speed_search.as_ref().and(self.search_matcher.as_ref()).map(|(_, matcher)| matcher.clone()),
+            speed_search: self.speed_search.shown_matcher(),
             hovered,
             row_height: height,
         };
@@ -1846,35 +1563,23 @@ impl<T: TreeId> Tree<T> {
         let empty = self.rows.is_empty();
         let this = cx.weak_entity();
         // A tree with a speed search takes typed text and input methods' text while it has the focus.
-        let input_entity = self.search_text.is_some().then(|| cx.entity());
+        let input_entity = self.can_search().then(|| cx.entity());
         let input_focus = self.focus_handle.clone();
         let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, size, true, window, cx));
-        div()
-            .id("tree")
+        let search_popup = self.render_search_popup(self.origin, window, cx);
+        Self::with_speed_search(div().id("tree"), cx)
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .key_context(KEY_CONTEXT)
-            .on_key_down(cx.listener(Self::search_key))
-            .on_action(cx.listener(Self::search_action))
-            // `manageSearchPopup`: the popup in the window's popup layer at the view's top left,
-            // its height above it, no higher than the window's content (`moveSearchPopup`).
-            .children(self.speed_search.as_ref().map(|popup| {
-                let height = popup.size(window, cx).height;
-                let top = (self.origin.y - px(height)).max(px(crate::dialog::content_top(window)));
-                self.search_popup_origin = gpui::point(self.origin.x, top);
-                gpui::deferred(gpui::anchored().position(gpui::point(self.origin.x, top)).child(popup.render(window, cx))).with_priority(1)
-            }))
+            .children(search_popup)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
             .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::speed_search_escape))
-            .on_action(cx.listener(Self::speed_search_backspace))
-            .on_action(cx.listener(Self::speed_search_delete_word))
             .on_action(cx.listener(Self::expand_selected))
             .on_action(cx.listener(Self::collapse_selected))
             .on_action(cx.listener(Self::activate_selected))
@@ -1929,7 +1634,7 @@ impl<T: TreeId> Tree<T> {
                     },
                     move |bounds, _, window, cx| {
                         if let Some(entity) = &input_entity {
-                            window.handle_input(&input_focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                            window.handle_input(&input_focus, SpeedSearchInput(entity.clone()), cx);
                         }
                         let base = handle.0.borrow().base_handle.clone();
                         let viewport = bounds.size.height - horizontal_room;
@@ -1957,118 +1662,38 @@ impl<T: TreeId> Tree<T> {
     }
 }
 
-/// The speed search's input handling (`SpeedSearchBase.processKeyEvent` for typed characters,
-/// `processInputMethodEvent` for input methods): the pattern is the text, its caret at the end.
-impl<T: TreeId> EntityInputHandler for Tree<T> {
-    fn text_for_range(
-        &mut self,
-        range: Range<usize>,
-        adjusted: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let text = self.speed_search.as_ref().map(|popup| popup.text().to_owned()).unwrap_or_default();
-        let (start, end) = (utf16_to_byte(&text, range.start), utf16_to_byte(&text, range.end));
-        *adjusted = Some(byte_to_utf16(&text, start)..byte_to_utf16(&text, end));
-        Some(text[start..end].to_owned())
+impl<T: TreeId> SpeedSearchHost for Tree<T> {
+    fn speed_search(&mut self) -> &mut SpeedSearch {
+        &mut self.speed_search
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let end = self.speed_search.as_ref().map_or(0, |popup| byte_to_utf16(popup.text(), popup.text().len()));
-        Some(UTF16Selection { range: end..end, reversed: false })
+    fn can_search(&self) -> bool {
+        self.search_text.is_some()
     }
 
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let popup = self.speed_search.as_ref()?;
-        let range = popup.marked_range()?;
-        Some(byte_to_utf16(popup.text(), range.start)..byte_to_utf16(popup.text(), range.end))
+    fn element_count(&self) -> usize {
+        self.rows.len()
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(popup) = &mut self.speed_search {
-            popup.unmark();
+    fn element_text(&self, index: usize, cx: &App) -> Option<String> {
+        self.search_text.as_ref().map(|text| text(&self.rows[index].id, cx))
+    }
+
+    /// `TreeSpeedSearch.getSelectedIndex`: the first selected row (`getSelectionRows()[0]`).
+    fn selected_element(&self) -> Option<usize> {
+        self.rows.iter().position(|row| self.is_selected(&row.id))
+    }
+
+    /// `TreeSpeedSearch.selectElement` (`TreeUtil.selectPath`): the row alone selected, centered
+    /// in the view unless it already shows.
+    fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
+        let id = self.rows[index].id.clone();
+        let shows = self.row_shows(index);
+        self.set_selected(Some(id), false, cx);
+        if !shows {
+            self.scroll_handle.scroll_to_item(index, ScrollStrategy::Center);
         }
     }
-
-    /// Typed or committed text: into the pattern while the popup shows; otherwise a letter, digit
-    /// or punctuation mark opens it (`processKeyEvent`), as does text an input method commits from
-    /// a composition (`processInputMethodEvent`: anything but a space).
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_text.is_none() || text.is_empty() {
-            return;
-        }
-        match &mut self.speed_search {
-            Some(popup) => {
-                popup.compose(text, false);
-                self.search_text_changed(cx);
-            }
-            None => {
-                if text.chars().next().is_some_and(crate::speed_search::starts_search) {
-                    self.start_search(text, window, cx);
-                }
-            }
-        }
-    }
-
-    /// Text an input method is composing: in the pattern, underlined, and matched as typed; a
-    /// composition that doesn't start with a space opens the popup.
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        _: Option<Range<usize>>,
-        text: &str,
-        _: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.search_text.is_none() {
-            return;
-        }
-        if self.speed_search.is_none() {
-            if text.is_empty() || text.starts_with(' ') {
-                return;
-            }
-            self.start_search("", window, cx);
-        }
-        if let Some(popup) = &mut self.speed_search {
-            popup.compose(text, true);
-            self.search_text_changed(cx);
-        }
-    }
-
-    /// The caret's place in the popup's field, for the input method's candidate window.
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        _: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let popup = self.speed_search.as_ref()?;
-        let byte = utf16_to_byte(popup.text(), range.start);
-        let (start, x) = popup.text_x(byte, window, cx);
-        let height = popup.size(window, cx).height;
-        let origin = self.search_popup_origin;
-        Some(Bounds::new(gpui::point(origin.x + px(start + x), origin.y), gpui::size(px(1.), px(height))))
-    }
-
-    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        None
-    }
-}
-
-fn byte_to_utf16(text: &str, byte: usize) -> usize {
-    text[..byte.min(text.len())].chars().map(char::len_utf16).sum()
-}
-
-fn utf16_to_byte(text: &str, utf16: usize) -> usize {
-    let mut units = 0;
-    for (byte, ch) in text.char_indices() {
-        if units >= utf16 {
-            return byte;
-        }
-        units += ch.len_utf16();
-    }
-    text.len()
 }
 
 #[cfg(test)]

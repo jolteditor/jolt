@@ -278,7 +278,9 @@ fn cut_name(name: &str, shortcut: Option<&str>, width: f32, window: &Window, cx:
 fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> CellPainter {
     let height = f32::from(jolt_ui::current_theme::list::row_height(cx.theme()));
     let (foreground, gray) = colors(selected, cx);
-    let chunks = hit.snippet.iter().map(|(text, matched)| Fragment::new(text.clone(), foreground).search_match(selected && *matched));
+    // `ColoredListCellRenderer.append`.
+    let chunks = crate::usage_view::snippet::fragments(&hit.snippet, selected.then_some(foreground), cx)
+        .map(|(fragment, matched)| fragment.search_match(selected && matched));
     let usage = ColoredCell::new(height).ipad(0., LIST_CELL_PADDING).icon("expui/nodes/textArea.svg").append_all(chunks);
     let ordinal = if selected { foreground } else { gray };
     let file = ColoredCell::new(height)

@@ -19,7 +19,7 @@ use super::*;
 pub const NAVIGATION: [&str; 4] = ["GotoDeclaration", "GotoDeclarationOnly", "GotoTypeDeclaration", "GotoImplementation"];
 
 /// The actions that look for the usages of a name.
-pub const USAGES: [&str; 1] = ["FindUsages"];
+pub const USAGES: [&str; 2] = ["FindUsages", "ShowUsages"];
 
 /// Finds what the names in a text stand for.
 pub trait NavigationProvider {
@@ -39,6 +39,8 @@ pub(super) struct Navigation {
     pending: Option<(&'static str, usize, Task<()>)>,
     /// The keys that were down when the mouse button was pressed over text.
     pressed: Option<Modifiers>,
+    /// Whether the action performed last was so while a hint showed.
+    over_hint: bool,
 }
 
 /// `CtrlMouseState`.
@@ -137,6 +139,7 @@ impl Editor {
     }
 
     pub(super) fn go(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.over_hint = self.hint.is_some() || self.hint_hidden;
         match self.navigation.provider.clone() {
             Some(provider) => {
                 let (offset, editor) = (self.caret_offset(), cx.entity());
@@ -147,12 +150,18 @@ impl Editor {
         }
     }
 
+    /// Whether a hint showed when the action was performed that [`NavigationProvider::go`] is told:
+    /// `ShowUsagesAction` invoked again over its hint looks further.
+    pub fn performed_over_hint(&self) -> bool {
+        self.navigation.over_hint
+    }
+
     /// What an action that leads nowhere says: `notifyNowhereToGo`, `GotoImplementationHandler.getNotFoundMessage`.
     pub fn nowhere_to_go(&mut self, action: &str, cx: &mut Context<Self>) {
         match action {
             "GotoDeclaration" | "GotoDeclarationOnly" => self.information_hint("Cannot find declaration to go to", cx),
             // FindBundle `find.no.usages.at.cursor.error`.
-            "FindUsages" => self.error_hint(
+            "FindUsages" | "ShowUsages" => self.error_hint(
                 "Cannot search for usages from this location.\nPlace the caret on the element to find usages for and try again.",
                 cx,
             ),

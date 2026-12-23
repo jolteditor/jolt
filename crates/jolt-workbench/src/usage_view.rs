@@ -13,8 +13,10 @@ pub(crate) mod contents;
 mod filters;
 mod language;
 pub(crate) mod model;
+pub(crate) mod popup;
 mod search;
 mod settings;
+pub(crate) mod snippet;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -160,7 +162,7 @@ impl UsageView {
             // Search Everywhere shows a search without results too.
             tree.set_empty_text(Some(jolt_ui::status_text::NOTHING_TO_SHOW.into()), cx);
             tree.set_cell_width(move |row, window, cx| {
-                width_view.upgrade().map_or(0., |view| view.read(cx).text_cell(row.id, 0., cx).preferred_width(window, cx))
+                width_view.upgrade().map_or(0., |view| view.read(cx).text_cell(row.id, 0., None, cx).preferred_width(window, cx))
             });
             tree.set_dynamic_search_text(move |id: &NodeId, cx| {
                 text_view.upgrade().map(|view| view.read(cx).search_text(*id, cx)).unwrap_or_default()
@@ -232,7 +234,7 @@ impl UsageView {
         let asks = search.find().is_none_or(|request| request.asks);
         // Search Everywhere asks once the limit is reached, the others once it is passed.
         let unasked = RESULTS_LIMIT - usize::from(matches!(search, UsageSearch::Everywhere(_)));
-        let places = if let UsageSearch::Language(usages) = &search { Some(usages.ask(cx)) } else { None };
+        let places = if let UsageSearch::Language(usages) = &search { Some((usages.ask(cx), usages.scope.clone())) } else { None };
         let root = self.root.clone();
         let open = self.area.upgrade().map(|area| area.read(cx).open_text_files(cx)).unwrap_or_default();
         // The search waits while its results are not taken, as while the user is asked about them.
@@ -251,8 +253,8 @@ impl UsageView {
                         false
                     }
                     UsageSearch::Language(_) => {
-                        if let Some((places, in_project)) = places {
-                            usages_at(places.await, &root, in_project, &buffers, &cancel, |usages| report(usages, Vec::new()));
+                        if let Some((places, scope)) = places {
+                            usages_at(places.await, &root, &scope, &buffers, &cancel, |usages| report(usages, Vec::new()));
                         }
                         false
                     }
@@ -835,7 +837,9 @@ impl UsageView {
         })
     }
 
-    fn text_cell(&self, id: NodeId, row_height: f32, cx: &App) -> ColoredCell {
+    /// `forced`: a focused selected row's color in the themes that have one
+    /// (`ColoredTreeCellRenderer.append`).
+    fn text_cell(&self, id: NodeId, row_height: f32, forced: Option<gpui::Hsla>, cx: &App) -> ColoredCell {
         let theme = cx.theme();
         let foreground = tree::foreground(theme);
         // `NamedColorUtil.getInactiveTextColor`.
@@ -875,17 +879,16 @@ impl UsageView {
                 let snippet = usage.merged_snippet.as_ref().filter(|_| row.len() > 1).unwrap_or(&usage.snippet);
                 let cell = if usage.file_icon { cell.icon(crate::project_view::file_icon_for(&usage.path)) } else { cell };
                 let line = Fragment::new(format!("{} ", usage.line + 1), grey).strikeout(excluded);
-                cell.append(line).append_all(snippet.iter().map(|(text, matched)| {
-                    let fragment =
-                        if *matched { Fragment::bold(text.clone(), foreground) } else { Fragment::new(text.clone(), foreground) };
-                    fragment.strikeout(excluded)
+                cell.append(line).append_all(snippet::fragments(snippet, forced, cx).map(|(fragment, matched)| {
+                    fragment.weight(if matched { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).strikeout(excluded)
                 }))
             }
         }
     }
 
     fn cell(&self, id: NodeId, state: CellState, cx: &App) -> CellPainter {
-        let cell = self.text_cell(id, state.row_height, cx);
+        let forced = (state.selected && state.focused).then(|| tree::forced_selection_foreground(cx.theme())).flatten();
+        let cell = self.text_cell(id, state.row_height, forced, cx);
         // `SpeedSearchUtil.applySpeedSearchHighlighting`, in all the text.
         jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref()))
     }
@@ -904,7 +907,7 @@ impl UsageView {
             NodeId::Targets => self.targets_text(cx),
             NodeId::Target(_) => self.target_text(id, cx),
             NodeId::Group(id) => self.model.group(id).map(|node| node.text.clone()).unwrap_or_default(),
-            NodeId::Usage(_) => self.text_cell(id, 0., cx).main_text(usize::MAX),
+            NodeId::Usage(_) => self.text_cell(id, 0., None, cx).main_text(usize::MAX),
         }
     }
 

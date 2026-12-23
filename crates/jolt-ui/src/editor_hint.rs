@@ -30,24 +30,37 @@ const FIT_WIDTH: f32 = 0.8;
 const ICON_SIZE: f32 = 16.;
 const ICON_GAP: f32 = 6.;
 
+/// `HintHint.Status`.
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    Info,
+    Warning,
+    Error,
+}
+
 /// A hint's text and where it goes, with what the mouse did since it showed.
 #[derive(Clone)]
 pub struct EditorHint {
     pub text: SharedString,
     pub position: Position,
-    is_error: bool,
+    status: Status,
     previous: Rc<Cell<Option<(f32, f32)>>>,
     hide_request: Rc<Cell<u64>>,
 }
 
 impl EditorHint {
     pub fn new(text: impl Into<SharedString>, position: Position) -> Self {
-        Self { text: text.into(), position, is_error: false, previous: Default::default(), hide_request: Default::default() }
+        Self { text: text.into(), position, status: Status::Info, previous: Default::default(), hide_request: Default::default() }
     }
 
     /// `HintHint.Status.Error`.
     pub fn error(self) -> Self {
-        Self { is_error: true, ..self }
+        Self { status: Status::Error, ..self }
+    }
+
+    /// `HintHint.Status.Warning`.
+    pub fn warning(self) -> Self {
+        Self { status: Status::Warning, ..self }
     }
 
     /// The balloon in the frame. `line` is the top of the line it is for, at the hint's place in the window; `on_hide`
@@ -65,14 +78,16 @@ impl EditorHint {
         let foreground =
             theme.color_chain(&["Editor.ToolTip.foreground", "ToolTip.foreground"], if theme.is_dark() { 0xBFBFBF } else { 0 });
         let style = BalloonStyle {
-            fill: match self.is_error {
-                true => theme.color_or("Editor.ToolTip.errorBackground", 0),
-                false => theme
+            fill: match self.status {
+                Status::Error => theme.color_or("Editor.ToolTip.errorBackground", 0),
+                Status::Warning => theme.color_or("Editor.ToolTip.warningBackground", 0),
+                Status::Info => theme
                     .color_chain(&["Editor.ToolTip.background", "ToolTip.background"], if theme.is_dark() { 0x3C3F41 } else { 0xF2F2F2 }),
             },
-            border: match self.is_error {
-                true => theme.color_or("Editor.ToolTip.errorBorder", 0),
-                false => theme.color_or("Editor.ToolTip.border", if theme.is_dark() { 0x43454A } else { 0xC9CCD6 }),
+            border: match self.status {
+                Status::Error => theme.color_or("Editor.ToolTip.errorBorder", 0),
+                Status::Warning => theme.color_or("Editor.ToolTip.warningBorder", 0),
+                Status::Info => theme.color_or("Editor.ToolTip.border", if theme.is_dark() { 0x43454A } else { 0xC9CCD6 }),
             },
             arc: corner_radius(PopupCornerType::RoundedMultilineTooltip, cx),
             // `HintHint.applyStatus`.
@@ -95,9 +110,14 @@ impl EditorHint {
         let widths = self.text.lines().map(|line| f32::from(java_string_width(line, &font, size, window)).ceil());
         let width = widths.fold(0., f32::max).min(fit_width);
         // `HintLabel`: the status's icon at the top left, a gap from the text.
-        let icon = if self.is_error { ICON_SIZE + ICON_GAP } else { 0. };
+        let status_icon = match self.status {
+            Status::Info => None,
+            Status::Warning => Some("expui/status/warning.svg"),
+            Status::Error => Some("expui/status/error.svg"),
+        };
+        let icon = if status_icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
         let text_height = height(&layout(&runs, fit_width, size, false, window, cx));
-        let content = (icon + width, if self.is_error { text_height.max(ICON_SIZE) } else { text_height });
+        let content = (icon + width, if status_icon.is_some() { text_height.max(ICON_SIZE) } else { text_height });
         // `HintManagerImpl.getHintPosition`: the other side of the line when the content doesn't fit there.
         let (above, under) = (line.1, line.1 + line_height);
         let y = match self.position {
@@ -112,7 +132,7 @@ impl EditorHint {
         let text = div()
             .relative()
             .child(div().pl(px(icon)).child(WrappedText::new(runs, fit_width, size)))
-            .children(self.is_error.then(|| div().absolute().left_0().top_0().child(crate::icon("expui/status/error.svg"))))
+            .children(status_icon.map(|path| div().absolute().left_0().top_0().child(crate::icon(path))))
             .child(watch)
             .into_any_element();
         balloon::render(&style, &placement, 1., text, window, cx)

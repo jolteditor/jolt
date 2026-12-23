@@ -18,10 +18,8 @@ use jolt_editor::Editor;
 use jolt_ui::popup_menu::ActionTexts;
 
 use super::model::Target;
+use crate::find_files::UsageScope;
 use crate::language_servers::LanguageServers;
-
-/// CoreBundle `psi.search.scope.project`.
-const SCOPE: &str = "Project Files";
 
 #[derive(Clone)]
 pub(crate) struct LanguageUsages {
@@ -31,6 +29,8 @@ pub(crate) struct LanguageUsages {
     pub offset: usize,
     /// The word there.
     pub name: String,
+    /// Where the usages count.
+    pub scope: UsageScope,
     /// The place as `line:column`, both from 1.
     place: String,
     /// Places found already, and what they are (`FindUtil.showInUsageView`).
@@ -45,12 +45,16 @@ impl LanguageUsages {
         let name = jolt_lsp::word_at(document.rope(), offset)?;
         let (line, column) = document.position_of(offset);
         let place = format!("{}:{}", line + 1, column + 1);
-        Some(Self { servers, path: path.to_owned(), offset, name, place, found: None })
+        Some(Self { servers, path: path.to_owned(), offset, name, scope: UsageScope::project(), place, found: None })
+    }
+
+    pub fn in_scope(self, scope: UsageScope) -> Self {
+        Self { scope, ..self }
     }
 
     /// `places` under the title given, instead of the usages.
     pub fn showing(self, places: Vec<jolt_lsp::Target>, title: String) -> Self {
-        Self { found: Some((Arc::new(places), title)), ..self }
+        Self { found: Some((Arc::new(places), title)), scope: UsageScope::everywhere(), ..self }
     }
 
     fn message(key: &str, args: &[&str], cx: &App) -> String {
@@ -67,7 +71,7 @@ impl LanguageUsages {
     pub fn tab_text(&self, cx: &App) -> String {
         match &self.found {
             Some((_, title)) => title.clone(),
-            None => Self::message("find.usages.of.element.in.scope.panel.title", &[&self.name, SCOPE], cx),
+            None => Self::message("find.usages.of.element.in.scope.panel.title", &[&self.name, &self.scope.name], cx),
         }
     }
 
@@ -76,17 +80,13 @@ impl LanguageUsages {
         match &self.found {
             Some((_, title)) => title.clone(),
             // AnalysisBundle `find.usages.panel.title.usages`, UsageViewBundle `usage.view.results.node.scope.in`.
-            None => format!("Usages in {SCOPE}"),
+            None => format!("Usages in {}", self.scope.name),
         }
     }
 
     /// `setSearchString`, for a search that finds nothing.
     pub fn search_text(&self, cx: &App) -> String {
         Self::message("find.usages.of.element.tab.name", &["Usages", &self.name], cx)
-    }
-
-    pub fn scope(&self) -> &'static str {
-        SCOPE
     }
 
     /// What the usages are of (`SearchTarget2UsageTarget`).
@@ -102,11 +102,11 @@ impl LanguageUsages {
         }
     }
 
-    /// Asks the servers for the places, each once; whether only those in the project count.
-    pub fn ask(&self, cx: &App) -> (BoxFuture<'static, Vec<jolt_lsp::Target>>, bool) {
+    /// Asks the servers for the places, each once, those outside the scope too.
+    pub fn ask(&self, cx: &App) -> BoxFuture<'static, Vec<jolt_lsp::Target>> {
         if let Some((places, _)) = &self.found {
             let places = places.to_vec();
-            return (Box::pin(async move { places }), false);
+            return Box::pin(async move { places });
         }
         let servers = self.servers.upgrade();
         let clients = servers.iter().flat_map(|servers| servers.read(cx).clients_of(&self.path));
@@ -125,6 +125,6 @@ impl LanguageUsages {
             }
             places
         };
-        (Box::pin(places), true)
+        Box::pin(places)
     }
 }

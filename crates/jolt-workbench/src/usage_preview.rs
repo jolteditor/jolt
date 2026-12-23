@@ -74,9 +74,22 @@ impl PartialEq for Replacement {
     }
 }
 
+/// `UIUtil.LARGE_VGAP`.
+const VIEWER_INSET: f32 = 12.;
+
+/// How the panel shows the text.
+#[derive(Clone, Copy, PartialEq)]
+enum PreviewKind {
+    /// In an editor that edits the file's document (`isEditor`).
+    Editor,
+    /// In one that only shows it (`setRendererMode`), over the popups' background.
+    Renderer,
+    /// In a viewer, without a line marker area.
+    Viewer,
+}
+
 pub(crate) struct UsagePreview {
-    /// Whether its editors only show the text (`setRendererMode`), over the popups' background.
-    renderer: bool,
+    kind: PreviewKind,
     /// The editors whose documents the preview edits.
     area: WeakEntity<EditorArea>,
     previewed: Previewed,
@@ -95,7 +108,7 @@ pub(crate) struct UsagePreview {
 impl UsagePreview {
     pub fn new(area: WeakEntity<EditorArea>) -> Self {
         Self {
-            renderer: false,
+            kind: PreviewKind::Editor,
             area,
             previewed: Previewed::Nothing,
             replacement: None,
@@ -115,7 +128,12 @@ impl UsagePreview {
     }
 
     pub fn renderer(area: WeakEntity<EditorArea>) -> Self {
-        Self { renderer: true, ..Self::new(area) }
+        Self { kind: PreviewKind::Renderer, ..Self::new(area) }
+    }
+
+    /// A panel made without `isEditor`, whose editors are viewers.
+    pub fn viewer(area: WeakEntity<EditorArea>) -> Self {
+        Self { kind: PreviewKind::Viewer, ..Self::new(area) }
     }
 
     /// Previews other usages (`updateLayout`): their file is read, the same file's editor staying
@@ -198,8 +216,13 @@ impl UsagePreview {
                 let editor = cx.new(|cx| {
                     let mut editor = Editor::new(document.clone(), window, cx);
                     editor.set_kind(jolt_editor::EditorKind::Preview, cx);
-                    if self.renderer {
-                        editor.set_renderer_mode(cx);
+                    match self.kind {
+                        PreviewKind::Editor => {}
+                        PreviewKind::Renderer => editor.set_renderer_mode(cx),
+                        PreviewKind::Viewer => {
+                            editor.set_viewer(true, cx);
+                            editor.hide_line_markers(cx);
+                        }
                     }
                     // The file's undo history with its document (`UndoManager` keeps it by file).
                     if let Some(source) = self.area.upgrade().and_then(|area| area.read(cx).cached_editor(&path)) {
@@ -335,11 +358,13 @@ impl Render for UsagePreview {
         };
         let theme = cx.theme();
         // The panel's background shows behind its text only: an editor has its own.
-        let background = if self.renderer && self.previewed.path().is_none() {
+        let background = if self.kind != PreviewKind::Editor && self.previewed.path().is_none() {
             theme.color_or("Popup.background", 0x2B2D30)
         } else {
             jolt_ui::current_theme::editor::background(theme)
         };
-        div().size_full().relative().bg(background).children(content)
+        // The viewer's border (`UIUtil.LARGE_VGAP`).
+        let left = if self.kind == PreviewKind::Viewer && self.previewed.path().is_some() { VIEWER_INSET } else { 0. };
+        div().size_full().relative().bg(background).pl(gpui::px(left)).children(content)
     }
 }

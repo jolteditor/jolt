@@ -108,6 +108,25 @@ pub fn fitted(origin: Point<Pixels>, size: Size<f32>, parent: &Window, cx: &App)
     bounds.origin
 }
 
+/// The window of a popup the user moves and resizes by its content (`setMovable`, `setResizable`;
+/// see [`crate::window_mouse`]).
+pub fn resizable_options(bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, minimum: Size<f32>) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        display_id,
+        titlebar: None,
+        focus: true,
+        kind: gpui::WindowKind::PopUp,
+        is_movable: false,
+        // The window manager resizes it on Linux (`window_mouse`).
+        is_resizable: cfg!(target_os = "linux"),
+        window_min_size: Some(minimum.map(px)),
+        is_minimizable: false,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
 /// Where `showInCenterOf` puts a popup `size` large, over `owner`, in whole pixels. It centers the
 /// content's preferred size before the window takes over the border, whose room still counts.
 pub fn centered(owner: Bounds<Pixels>, size: Size<f32>, cx: &App) -> Point<Pixels> {

@@ -406,6 +406,9 @@ impl State {
                 // targets [FILE] [implementations]: the list of places a name leads to, from FILE's TEXT|CONTAINER|LOCATION
                 // lines; without FILE, the text that is a link.
                 "targets" => return jolt_workbench::debug_targets(window, args.first().copied(), args.get(1).is_some(), cx),
+                // usages FILE: Show Usages at the caret with FILE's PATH|LINE|COLUMN|LENGTH places (from 0) as what
+                // a server found.
+                "usages" => return jolt_workbench::debug_usages(window, args.first().ok_or("expected FILE")?, cx),
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

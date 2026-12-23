@@ -350,6 +350,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     text (red when nothing matches), blinking caret, "Search" placeholder.
   - The tree keeps focus and its selection stays drawn as focused.
   - Input methods: composed text underlined as JBR underlines it, matched as typed.
+  - Tables share it (`speed_search/host.rs`); the Show Usages popup is the first to use it.
   - Matching as `SpeedSearchComparator(false, true)`, from the selected row down, wrapping;
     centering the match when hidden.
   - Each tree's texts: Project view names; changes trees' `getTextPresentation`; push tree
@@ -768,13 +769,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works**, with a language server that answers:
   - Go to Declaration (⌘B, ⌘-click), Type Declaration (⇧⌘B, ⇧⌘-click) and Implementation (⌥⌘B, ⌥⌘-click), and
     from the menus. Also into files outside the project, such as the standard library. Back returns.
+  - On the declaration itself: its usages, in the [Show Usages popup](#show-usages).
   - The link under the mouse while the modifier is held, and the hand cursor.
   - Several targets: a list with IntelliJ's rows, sorted as it sorts them, with speed search.
   - The implementations list moves by its title, and its button shows them all in the Find tool window.
   - Nothing found: IntelliJ's hints ("Cannot find declaration to go to", "No implementations found").
   - The keymap's mouse shortcuts, so another keymap's clicks work.
 - **Missing:**
-  - Usages when the caret is on the declaration itself; nothing happens there yet.
   - Links inside files outside the project: they aren't opened in the server.
   - Mouse shortcuts on the Keymap page; the "Force touch" shortcut.
   - Files that only the server has (`workspace/textDocumentContent`), document links, Go to Super Method.
@@ -797,8 +798,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     server it shows only a place ("main.rs:4:4").
   - The declaration isn't among the usages, as for Java.
 - **Missing:**
-  - The options dialog (⌥⇧⌘F7, the Settings button, the balloon's link) and other scopes.
-  - Show Usages, the popup (⌥⌘F7), and Highlight Usages in File.
+  - The options dialog (⌥⇧⌘F7, the Settings button, the balloon's link).
+  - Highlight Usages in File.
+  - The hint for a word that isn't a name (a keyword): it says there are no usages.
   - Kinds of usages (calls, reads, writes, imports): all are "Unclassified" but those in comments and
     strings. The filters for read and write access have no effect.
   - Recent Find Usages; find usages of a file from the Project view.
@@ -806,6 +808,29 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   implementations in the tool window. Against the reference, dark: the hint; dark and light: the
   implementations list with its button.
 - **Not checked:** many usages in a large project; other servers; Windows and Linux.
+
+#### Show Usages
+
+- **Works**, with a language server that answers:
+  - The popup (⌥⌘F7, the menus, ⌘B on a declaration): file, line and text in its syntax colors, the path in
+    the bottom row, the caret's own usage tagged "Current".
+  - Every scope of Find in Files, the current file and uncommitted changes too; remembered as Find Usages' scope.
+  - Merging usages on one line, the short file path option, the source preview (a click then selects, a
+    double click or Enter goes there).
+  - The first 100, then "more usages"; "usages outside" a scope searches everywhere.
+  - Pressed again, it searches All Places. ⌥F7 or the pin button moves the usages to the Find tool window.
+  - Hints for no usages, the only usage, and usages all on one line.
+  - Speed search, arrows, Home, End, Enter, Escape, hover selection, resizing, moving by its header.
+- **Differs:** the title is the name and its place; IntelliJ's names the kind ("Method area(int)").
+- **Missing:**
+  - The options dialog behind the gear, and its link in the hints.
+  - The filters hide nothing, as usages have no kinds; so no "filtered out" row, and no imports filter.
+  - The File Structure option, clipping of long paths, local scopes, keeping the preview's proportion.
+- **Checked:** against the reference, dark and light: the list; light: the preview; light: the options menu;
+  dark: the scope menu. With rust-analyzer: the keys and clicks above, "more usages" and timing on this
+  repository (about 1.5 s for 100 usages).
+- **Not checked:** the shadow and borders on screen; near the screen's edges; "usages outside", the "Current"
+  tag and the hints against the reference; other servers; Windows and Linux.
 
 #### Find in Files
 
@@ -840,6 +865,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     long lines cut around the match), its match marked, and the file and line on the right, dimmed
     in a repeated file. The selection is rounded and inset, always painted focused while the window
     is active.
+  - The usages' texts in their syntax colors, here, in the Find tool window and in Search Everywhere.
   - No hover and no hints, as in IntelliJ (its table isn't straight in the viewport).
   - Results in IntelliJ's order: open files first, then by path, line and offset, the first
     result's file kept first.

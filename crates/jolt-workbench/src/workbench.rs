@@ -70,7 +70,7 @@ pub struct Workbench {
     root: PathBuf,
     pub(crate) processes: Entity<crate::background_processes::BackgroundProcesses>,
     pub(crate) progress_panel: Entity<crate::progress_panel::ProgressPanel>,
-    language_servers: Entity<crate::language_servers::LanguageServers>,
+    pub(crate) language_servers: Entity<crate::language_servers::LanguageServers>,
     toolbar: MainToolbarModel,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,

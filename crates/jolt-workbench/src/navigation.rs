@@ -22,9 +22,10 @@ use jolt_lsp::{Destination, Links, Reference, Target};
 use ropey::Rope;
 
 use crate::editor_area::{EditorArea, EditorAreaEvent};
+use crate::find_files::ALL_PLACES;
 use crate::language_servers::LanguageServers;
 use crate::target_popup::{self, TargetPresentation, TargetRows};
-use crate::usage_view::{LanguageUsages, UsageSearch};
+use crate::usage_view::{LanguageUsages, UsageSearch, popup};
 
 /// The navigation of a file's editors.
 pub(crate) struct Navigator {
@@ -143,9 +144,18 @@ impl NavigationProvider for Navigator {
     }
 
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
-        if action == "FindUsages" {
-            return match LanguageUsages::at_caret(self.servers.clone(), &self.path, &editor, cx).filter(|usages| usages.can_run(cx)) {
-                Some(usages) => {
+        if jolt_editor::USAGES.contains(&action) {
+            let usages = LanguageUsages::at_caret(self.servers.clone(), &self.path, &editor, cx).filter(|usages| usages.can_run(cx));
+            let source = self.editors.upgrade().map(|editors| editors.read(cx).search_everywhere(cx).0);
+            return match usages.zip(source) {
+                Some((usages, source)) if action == "ShowUsages" => {
+                    // Again, over the hint that says there are none, in the largest scope.
+                    let again = editor.read(cx).performed_over_hint();
+                    let scope = if again { ALL_PLACES } else { popup::default_scope(&source) };
+                    popup::show(usages, source, scope, self.editors.clone(), editor, window, cx)
+                }
+                Some((usages, source)) => {
+                    let usages = usages.in_scope(source.usage_scope(popup::default_scope(&source)));
                     let search = UsageSearch::Language(usages);
                     self.editors.update(cx, |_, cx| cx.emit(EditorAreaEvent::ShowUsages(search))).unwrap_or_default()
                 }
@@ -179,6 +189,8 @@ impl NavigationProvider for Navigator {
         window
             .spawn(cx, async move |cx| {
                 let found = found.await;
+                // `fallbackToShowUsagesOnSelfDefinition`: the caret is on the declaration itself.
+                let declared = action == "GotoDeclaration" && found.as_ref().is_some_and(|found| found.targets.is_empty());
                 let targets = found.map(|found| found.targets).unwrap_or_default();
                 let texts = if targets.len() > 1 { texts(&targets, &editors, cx).await } else { HashMap::new() };
                 let shown = targets.into_iter().map(|target| {
@@ -194,6 +206,11 @@ impl NavigationProvider for Navigator {
                     // The user has gone on meanwhile, which IntelliJ's modal progress prevents.
                     if !Arc::ptr_eq(&now.0, &before.0) || now.1 != before.1 {
                         return;
+                    }
+                    if let Some(usages) = usages.clone().filter(|usages| declared && usages.can_run(cx)) {
+                        let Some(source) = editors.upgrade().map(|editors| editors.read(cx).search_everywhere(cx).0) else { return };
+                        let scope = popup::default_scope(&source);
+                        return popup::show(usages, source, scope, editors, editor, window, cx);
                     }
                     editors.update(cx, |editors, cx| choose(editors, action, &editor, shown, usages, window, cx)).ok();
                 })

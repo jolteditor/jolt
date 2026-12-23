@@ -14,6 +14,10 @@
 //! its keys (the field is not focusable); its renderers mark the matches
 //! ([`crate::colored_text::ColoredCell::highlight_matches`]).
 
+mod host;
+
+pub use host::{SpeedSearch, SpeedSearchHost, SpeedSearchInput, bind_keys};
+
 use gpui::{AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement, Styled, Window, div, px, size};
 
 use crate::name_matcher::{MinusculeMatcher, build_matcher, name_to_word_list, split_name_into_word_list};
@@ -68,6 +72,8 @@ pub struct Comparator {
 impl Comparator {
     /// `TreeSpeedSearch`'s: `new SpeedSearchComparator(false, true)`.
     pub const TREE: Self = Self { from_beginning: false, camel_case: true };
+    /// `new SpeedSearchComparator(false)`, `SpeedSearchBase`'s own.
+    pub const DEFAULT: Self = Self { from_beginning: false, camel_case: false };
 
     /// `obtainMatcher`: `NameUtil.buildMatcher` (case ignored, no hard separators) for the pattern.
     pub fn matcher(&self, pattern: &str) -> MinusculeMatcher {

@@ -31,6 +31,8 @@ const LAST_GAP: f32 = 1.;
 const BREAKPOINT_ICON_WIDTH: f32 = 14.;
 /// The separator is drawn this far inside the gutter's right edge (`getWhitespaceSeparatorOffset`).
 const SEPARATOR_INSET: f32 = 3.;
+/// The gap after the line numbers without a line marker area (`createNewUILayout`).
+const GAP_WITHOUT_LINE_MARKERS: f32 = 12.;
 /// `GAP_BETWEEN_AREAS`: the gap the layout keeps with text annotations that use a margin.
 const GAP_BETWEEN_AREAS: f32 = 5.;
 
@@ -113,13 +115,28 @@ impl GutterLayout {
         Self { width: self.width - FOLDING_AREA_WIDTH, separator_x: self.separator_x - FOLDING_AREA_WIDTH, ..self }
     }
 
-    /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
-    /// area and the gap after them are left out.
+    /// The layout without the line marker area (`isLineMarkerAreaShown` off) or the folding area, in
+    /// an editor not a file's: the line numbers with a gap on either side.
+    pub fn without_line_markers(self) -> Self {
+        let width = GAP_BEFORE_LINE_NUMBERS + self.line_numbers_width + GAP_WITHOUT_LINE_MARKERS;
+        Self {
+            annotations_width: 0.,
+            line_numbers_x: GAP_BEFORE_LINE_NUMBERS,
+            width,
+            separator_x: width - SEPARATOR_INSET,
+            icons_x: width,
+            icons_width: 0.,
+            ..self
+        }
+    }
+
     /// No gutter, as an editor embedded in a component has (`EditorTextField`).
     pub fn none() -> Self {
         Self { annotations_width: 0., line_numbers_x: 0., line_numbers_width: 0., width: 0., separator_x: 0., icons_x: 0., icons_width: 0. }
     }
 
+    /// The layout without line numbers (`isLineNumbersShown` off): the gap before them, their
+    /// area and the gap after them are left out.
     pub fn without_line_numbers(annotations: Annotations, icons_width: f32, file_editor: bool) -> Self {
         let area = annotations.area_width();
         let gap = if file_editor { GAP_AFTER_ICONS } else { 0. };
@@ -153,6 +170,12 @@ mod tests {
         assert_eq!(layout.width, 67.);
         assert_eq!(layout.separator_x, 64.);
         assert_eq!(layout.line_numbers_x + layout.line_numbers_width, 22.);
+    }
+
+    #[test]
+    fn a_gutter_without_line_markers_matches_intellij() {
+        let layout = GutterLayout::with_icons_area(14., Annotations::default(), 0., false).without_line_markers();
+        assert_eq!((layout.line_numbers_x, layout.separator_x, layout.width), (4., 27., 30.));
     }
 
     #[test]

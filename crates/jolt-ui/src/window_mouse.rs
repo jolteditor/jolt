@@ -91,7 +91,7 @@ pub fn grow_to(minimum: Size<f32>, window: &mut Window, cx: &App) {
 }
 
 /// Moves a window that is at `from` to `to`, both as GPUI has them.
-pub(crate) fn move_window(window: &mut Window, from: Bounds<Pixels>, to: Bounds<Pixels>, cx: &App) {
+pub fn move_window(window: &mut Window, from: Bounds<Pixels>, to: Bounds<Pixels>, cx: &App) {
     match platform::bounds(window) {
         Some(bounds) => {
             let origin = bounds.origin + (to.origin - from.origin).map(f32::from);

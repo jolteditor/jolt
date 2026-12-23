@@ -25,9 +25,7 @@ use std::sync::Arc;
 use jolt_ui::tree::TreeNode;
 
 use super::settings::ViewSettings;
-
-/// A usage's text: its parts, and whether each is a match.
-pub(crate) type Snippet = Vec<(String, bool)>;
+use super::snippet::Snippet;
 
 /// `UsageType`, those plain text searches tell apart (`UsageTypeGroupingRule.getUsageType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

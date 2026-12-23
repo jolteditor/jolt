@@ -7,6 +7,7 @@
 
 use super::*;
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem, present};
+use jolt_ui::speed_search::SpeedSearchHost as _;
 
 /// The options that turn something on and off.
 const TOGGLES: [&str; 13] = [

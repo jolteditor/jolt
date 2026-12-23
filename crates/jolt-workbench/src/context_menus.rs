@@ -168,7 +168,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.set_enabled(true);
         }
         "$Cut" | "$Copy" => item.set_enabled(true),
-        "FindUsages" | "ReformatCode" | "OptimizeImports" => {}
+        "FindUsages" | "ShowUsages" | "ReformatCode" | "OptimizeImports" => {}
         // `SynchronizeCurrentFileAction`: the selected files read again from disk.
         "SynchronizeCurrentFile" => item.set_enabled(true),
         // `RenameElementAction` on a file or folder: the Rename dialog.
@@ -359,7 +359,7 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         "RenameElement" => {}
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.set_enabled(true),
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
-        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" => item.set_enabled(true),
+        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => item.set_enabled(true),
         "GotoSuperMethod"
         | "GotoRelated"
         | "Refactorings.QuickListPopupAction"

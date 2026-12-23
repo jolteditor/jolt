@@ -32,9 +32,10 @@ mod search_state;
 mod text_tab;
 mod validation;
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
+use crate::usage_view::snippet::{self, Snippet};
 use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
-pub(crate) use in_project::{FindRequest, follow_change, usages_at};
+pub(crate) use in_project::{FindRequest, UsageScope, follow_change, usages_at};
 use search_state::SearchState;
 pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextScan, recent_masks};
 use validation::{FileMask, Part, track};
@@ -185,8 +186,7 @@ pub(crate) struct Hit {
     /// The line's further matches, in the same row (`UsageInfo2UsageAdapter.merge`).
     merged: Vec<(usize, usize)>,
     stamp: u64,
-    /// The usage's text, the matches in it marked (`ChunkExtractor`).
-    pub snippet: Vec<(String, bool)>,
+    pub snippet: Snippet,
 }
 
 impl Hit {
@@ -198,59 +198,6 @@ impl Hit {
     fn place(&self) -> Place {
         Place { path: self.path.clone(), range: self.start..self.end, stamp: Some(self.stamp) }
     }
-}
-
-/// `ChunkExtractor.MAX_LINE_LENGTH_TO_SHOW` and the room shown around a usage on a longer line.
-const MAX_LINE_LENGTH_TO_SHOW: usize = 200;
-const OFFSET_BEFORE_TO_SHOW_WHEN_LONG_LINE: usize = 40;
-const OFFSET_AFTER_TO_SHOW_WHEN_LONG_LINE: usize = 100;
-
-/// `ChunkExtractor.extractChunks`: the usage's line, or on a line over 200 characters 40 before
-/// the usage and 100 after it, widened to the words at the ends when the usage starts and ends
-/// with identifier characters; the leading whitespace left out (`isBeginning`). The line's
-/// further matches in that text are marked too (`processIntersectingRange`).
-fn snippet(doc: &Document, line: usize, matches: &[(usize, usize)]) -> Vec<(String, bool)> {
-    let (start, end) = matches[0];
-    let base = doc.char_index(line, 0);
-    let length = doc.line_len(line);
-    let a = start.saturating_sub(base).min(length);
-    let b = end.saturating_sub(base).min(length).max(a);
-    let (mut from, mut to) = (0, length);
-    if length > MAX_LINE_LENGTH_TO_SHOW {
-        from = a.saturating_sub(OFFSET_BEFORE_TO_SHOW_WHEN_LONG_LINE);
-        to = (b + OFFSET_AFTER_TO_SHOW_WHEN_LONG_LINE).min(length);
-        // `StringUtil.isJavaIdentifierStart`.
-        let identifier = |at: usize| doc.char_at(line, at).is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$');
-        if b > a && identifier(a) && identifier(b - 1) {
-            while to < length && identifier(to - 1) {
-                to += 1;
-            }
-            while from > 0 && identifier(from) {
-                from -= 1;
-            }
-            if from != 0 {
-                from += 1;
-            }
-        }
-    }
-    while from < a && doc.char_at(line, from).is_some_and(char::is_whitespace) {
-        from += 1;
-    }
-    let to = to.max(b);
-    let mut chunks = Vec::new();
-    let mut chunk = |x: usize, y: usize, matched: bool| {
-        if x < y {
-            chunks.push((doc.line_slice(line, x, y), matched));
-        }
-    };
-    for &(start, end) in matches {
-        let (a, b) = (start.saturating_sub(base).clamp(from, to), end.saturating_sub(base).min(to));
-        chunk(from, a, false);
-        chunk(a, b, true);
-        from = b.max(a);
-    }
-    chunk(from, to, false);
-    chunks
 }
 
 pub(crate) fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
@@ -631,6 +578,9 @@ impl FileScan {
             }
             let matches = found.len();
             count += matches;
+            if matches > 0 {
+                snippet::parse(&doc);
+            }
             let mut hits: Vec<Hit> = Vec::new();
             let path = Arc::new(path.clone());
             let lines: Vec<_> = found.into_iter().map(|range| (doc.position_of(range.0).0, range)).collect();
@@ -644,7 +594,7 @@ impl FileScan {
                     line,
                     start: ranges[0].0,
                     end: ranges[0].1,
-                    snippet: snippet(&doc, line, &ranges),
+                    snippet: snippet::extract(&doc, line, &ranges),
                     merged: ranges[1..].to_vec(),
                 });
             }
@@ -795,13 +745,13 @@ fn usage_cells(
     let hit = rows.get(row)?;
     let theme = cx.theme();
     let height = f32::from(jolt_ui::current_theme::list::row_height(theme));
-    let foreground = selection.unwrap_or_else(|| jolt_ui::current_theme::table::foreground(theme));
     let info = theme.color_or("Component.infoForeground", 0x999999);
     let (ordinal, repeated) = match selection {
         Some(selection) => (selection, selection),
         None => (info, info.opacity(0.5)),
     };
-    let chunks = hit.snippet.iter().map(|(text, matched)| Fragment::new(text.clone(), foreground).search_match(*matched));
+    // `CellState.modifyAttributes`.
+    let chunks = snippet::fragments(&hit.snippet, selection, cx).map(|(fragment, matched)| fragment.search_match(matched));
     let usage = ColoredCell::new(height).ipad(0., 0.).append_all(chunks);
     // `StringUtil.trimMiddle`.
     let name = jolt_ui::strings::shorten_text_with_ellipsis(&hit.name, 60, 30);
@@ -876,6 +826,7 @@ fn results_table(
         selection_focused: false,
         empty_text_above_center: false,
         list_inset: 0.,
+        hover_selects: false,
     });
     // The table sits in `scrollContent`, a panel with the load-more row, not straight in the
     // viewport, so `TableExpandableItemsHandler.isEnabled` is false: no hints for cut-off usages.
@@ -2935,21 +2886,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usage_text_skips_indent_and_cuts_long_lines_around_the_match() {
-        let doc = Document::from_text("    let x = 1;");
-        let chunks = |doc: &Document, matches: &[(usize, usize)]| snippet(doc, 0, matches);
-        let marked = |chunks: &[(&str, bool)]| chunks.iter().map(|(text, matched)| (text.to_string(), *matched)).collect::<Vec<_>>();
-        assert_eq!(chunks(&doc, &[(8, 9)]), marked(&[("let ", false), ("x", true), (" = 1;", false)]));
-        // Two matches of a line in one row.
-        assert_eq!(chunks(&doc, &[(4, 7), (12, 13)]), marked(&[("let", true), (" x = ", false), ("1", true), (";", false)]));
-        // Over 200 characters: 40 before the match and 100 after, widened to whole words at both
-        // ends when the match starts and ends with identifier characters.
-        let line = format!("{}needle{}", "word ".repeat(50), " tail".repeat(40));
-        let doc = Document::from_text(&line);
-        // 100 after ends inside "tail", so the word's last letter is taken too.
-        assert_eq!(chunks(&doc, &[(250, 256)]), marked(&[(&line[210..250], false), ("needle", true), (&line[256..357], false)]));
-    }
-    #[test]
     fn a_directory_is_searched_with_or_without_its_subdirectories() {
         let root = std::env::temp_dir().join(format!("jolt-find-{}", std::process::id()));
         std::fs::create_dir_all(root.join("inner")).unwrap();
@@ -3034,7 +2970,7 @@ mod tests {
         let hits = scan(root, &buffers, &open, &search, Files::Directory, "*.txt", &AtomicBool::new(false));
         assert_eq!(hits.len(), 2);
         assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
-        assert_eq!(hits[0].snippet, [("é ".to_owned(), false), ("apple".to_owned(), true)]);
+        assert_eq!(snippet::marked(&hits[0].snippet), [("é ", false), ("apple", true)]);
         assert!(scan(root, &buffers, &open, &search, Files::Directory, "", &AtomicBool::new(true)).is_empty());
     }
     #[test]

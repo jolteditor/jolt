@@ -81,6 +81,16 @@ impl SearchSource {
         global.map(|(index, scope)| (index, scope.name.as_str(), scope.icon))
     }
 
+    /// All the scopes, those of parts of files too (`ScopeOption.USAGE_VIEW`).
+    pub fn all_scopes(&self) -> impl Iterator<Item = (usize, &str, Option<&'static str>)> {
+        self.scopes.iter().enumerate().map(|(index, scope)| (index, scope.name.as_str(), scope.icon))
+    }
+
+    /// The scope for the usages of a name.
+    pub fn usage_scope(&self, scope: usize) -> super::UsageScope {
+        super::UsageScope { name: self.scope_name(scope).to_owned(), files: self.files(scope) }
+    }
+
     fn files(&self, scope: usize) -> Files {
         self.scopes.get(scope).map_or(Files::Project, |scope| scope.files.clone())
     }
