@@ -1537,6 +1537,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - Words of the file: in plain text and comments when asked for, and in code without a server while typing too.
   - Cyclic Expand Word (⌥/, and ⌥⇧/ backward): the words of the file that start so, nearest first, then those of the other
     open files. The word it came from is highlighted until the next key.
+  - While a server takes longer than two seconds the list asked for shows empty, with a spinner; typing goes on in it. Then a
+    single suggestion isn't inserted by itself.
   - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
     setting shows it by itself.
   - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
@@ -1550,10 +1552,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - On the settings page: Type-Matching Completion, inserting parentheses, inserting parameter
     names, full signatures (marked). The Inline page is empty.
   - Quick Definition of an item: servers don't say where a suggestion is declared. The light bulb with an item's own
-    actions (⌥⏎ in the list).
+    actions (⌥⏎ in the list) comes with live templates: IntelliJ has such actions only for those and for Java.
   - Suggestions without a server: file names, live templates, text of other strings.
   - Smart Type (⌃⇧Space).
-  - "No suggestions" comes once the server has answered; IntelliJ shows an empty list meanwhile.
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.
   - Icons for colors.

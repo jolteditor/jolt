@@ -1127,11 +1127,11 @@ impl OccurrenceProvider for MadeUpUsages {
     }
 }
 
-/// Suggestions given as LABEL|TAIL|TYPE|KIND, and |SNIPPET for one, for the debug port.
-pub struct MadeUpSuggestions(pub Vec<String>);
+/// Suggestions given as LABEL|TAIL|TYPE|KIND, and |SNIPPET for one, for the debug port, that come after a while.
+pub struct MadeUpSuggestions(pub Vec<String>, pub std::time::Duration);
 
 impl CompletionProvider for MadeUpSuggestions {
-    fn suggest(&self, _: usize, _: bool, _: &mut App) -> Option<Task<CompletionList>> {
+    fn suggest(&self, _: usize, _: bool, cx: &mut App) -> Option<Task<CompletionList>> {
         let items = self.0.iter().map(|line| {
             let mut parts = line.splitn(5, '|').map(|part| gpui::SharedString::from(part.to_owned()));
             let mut next = || parts.next().unwrap_or_default();
@@ -1155,7 +1155,15 @@ impl CompletionProvider for MadeUpSuggestions {
                 text,
             }
         });
-        Some(Task::ready(CompletionList { items: items.collect(), is_incomplete: false }))
+        let found = CompletionList { items: items.collect(), is_incomplete: false };
+        if self.1.is_zero() {
+            return Some(Task::ready(found));
+        }
+        let timer = cx.background_executor().timer(self.1);
+        Some(cx.spawn(async move |_| {
+            timer.await;
+            found
+        }))
     }
 
     fn suggests_after(&self, _: char, _: &App) -> bool {

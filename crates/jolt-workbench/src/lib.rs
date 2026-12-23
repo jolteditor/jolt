@@ -520,7 +520,8 @@ pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) 
 
 /// For the debug port: what the selected editor's list of suggestions shows, the selected one marked, or `FILE`'s lines
 /// (LABEL|TAIL|TYPE|KIND number) as its suggestions from now on.
-pub fn debug_completion(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {
+/// They come `delay` milliseconds after they are asked for.
+pub fn debug_completion(window: &gpui::Window, file: Option<&str>, delay: u64, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
@@ -531,7 +532,8 @@ pub fn debug_completion(window: &gpui::Window, file: Option<&str>, cx: &mut App)
         return Ok(format!("{} items\n{}", items.len(), rows.collect::<Vec<_>>().join("\n")));
     };
     let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
-    let provider = std::rc::Rc::new(language_servers::MadeUpSuggestions(lines.lines().map(str::to_owned).collect()));
+    let lines = lines.lines().map(str::to_owned).collect();
+    let provider = std::rc::Rc::new(language_servers::MadeUpSuggestions(lines, std::time::Duration::from_millis(delay)));
     editor.update(cx, |editor, _| editor.set_completion_provider(Some(provider)));
     Ok("ok".into())
 }

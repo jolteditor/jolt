@@ -32,6 +32,8 @@ use crate::settings::CompletionSettings;
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
 const MAX_PREFERRED_COUNT: usize = 5;
+/// `ide.completion.auto.insert.item.timeout`: the list asked for shows then, whether there is anything in it or not.
+const LONGEST_WAIT: Duration = Duration::from_millis(2000);
 /// `CompletionBundle`'s text.
 const NO_SUGGESTIONS: &str = "No suggestions";
 
@@ -113,6 +115,9 @@ struct Session {
     documented: Option<usize>,
     _documentation: Option<gpui::Task<()>>,
     request: Option<gpui::Task<()>>,
+    /// The list shows without suggestions until there are some.
+    shows_empty: bool,
+    _longest_wait: Option<gpui::Task<()>>,
     scroll: Point<Pixels>,
     _closing: Vec<gpui::Subscription>,
 }
@@ -351,6 +356,19 @@ impl Editor {
         self.open_session(caret, explicit || settings.select_by_characters, window, cx);
         if let Some(session) = &mut self.completion.session {
             (session.explicit, session.request, session.documents) = (explicit, Some(request), settings.documentation);
+            session._longest_wait = explicit.then(|| {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(LONGEST_WAIT).await;
+                    this.update_in(cx, |this, window, cx| {
+                        let session = this.completion.session.as_mut();
+                        if let Some(session) = session.filter(|session| session.lookup.is_none() && session.request.is_some()) {
+                            session.shows_empty = true;
+                            this.show_completion(true, window, cx);
+                        }
+                    })
+                    .ok();
+                })
+            });
         }
     }
 
@@ -430,6 +448,8 @@ impl Editor {
             documented: None,
             _documentation: None,
             request: None,
+            shows_empty: false,
+            _longest_wait: None,
             scroll: self.scroll,
             _closing: vec![keys, activation, moved, blur, release],
         });
@@ -524,7 +544,8 @@ impl Editor {
         };
         let is_new = session.lookup.is_none();
         let waiting = session.request.is_some();
-        if arranged.items.is_empty() {
+        let shows_empty = arranged.items.is_empty() && waiting && session.shows_empty;
+        if arranged.items.is_empty() && !shows_empty {
             if waiting {
                 return;
             }
@@ -533,7 +554,7 @@ impl Editor {
                 return self.complete(false, window, cx);
             }
             // A new list for the text since the last one.
-            let tell = session.explicit && is_new;
+            let tell = session.explicit && (is_new || session.shows_empty);
             if session.list.is_incomplete && session.asked_at != session.caret && self.ask_again(window, cx) {
                 return;
             }
@@ -589,8 +610,15 @@ impl Editor {
             Some(lookup) => lookup.tips(cx),
             None => self.completion_tips(session, &settings, cx),
         };
-        let first = arranged.items[0];
-        let start = self.typed_for(session, &session.list.items[first]).map_or(session.caret, |range| range.start);
+        if shows_empty {
+            // `LookupImpl.addEmptyItem`.
+            rows.push(LookupItem { text: " ".into(), ..LookupItem::default() });
+        }
+        let first = arranged.items.first().map(|first| self.typed_for(session, &session.list.items[*first]));
+        let start = match first {
+            Some(typed) => typed.map_or(session.caret, |range| range.start),
+            None => self.identifier_start(session.caret),
+        };
         let contents = LookupContents {
             items: Rc::new(rows),
             selected: arranged.selected,
@@ -606,6 +634,7 @@ impl Editor {
         let session = self.completion.session.as_mut().expect("just seen");
         session.arranged = arranged;
         session.scroll = self.scroll;
+        session.shows_empty = shows_empty;
         match &session.lookup {
             Some(lookup) => lookup.update(contents, again, anchor, window, cx),
             None => {
@@ -825,6 +854,7 @@ impl Editor {
         let page = lookup.page(cx);
         // `ScrollingUtil`: up and down go round, pages don't.
         let row = match id {
+            "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown" if count == 0 => return Handled::Yes,
             "EditorUp" => (selected + count - 1) % count,
             "EditorDown" => (selected + 1) % count,
             "EditorPageUp" => selected.saturating_sub(page - 1),
@@ -994,7 +1024,13 @@ impl Editor {
     pub(super) fn choose_completion(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
         let Some(session) = self.completion.session.take() else { return };
-        let Some(index) = session.arranged.current() else { return };
+        let Some(index) = session.arranged.current() else {
+            // Only the blank row (`EmptyLookupItem`).
+            if let Some(lookup) = session.lookup {
+                lookup.close(cx);
+            }
+            return cx.notify();
+        };
         let item = session.list.items[index].clone();
         let typed = self.typed_for(&session, &item);
         let details = session.details.get(&index).cloned();
