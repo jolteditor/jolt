@@ -33,13 +33,13 @@ fn offset(doc: &Document, p: Position) -> usize {
     doc.char_index(p.line, p.column)
 }
 
-fn line_end(doc: &Document, line: usize) -> usize {
+pub(crate) fn line_end(doc: &Document, line: usize) -> usize {
     doc.char_index(line, doc.line_len(line))
 }
 
 // Jolt keeps the file's actual line breaks in the rope. IntelliJ has already normalized
 // them to LF by the time the handlers run.
-fn separator(doc: &Document, line: usize) -> String {
+pub(crate) fn separator(doc: &Document, line: usize) -> String {
     doc.text(line_end(doc, line), doc.char_index(line + 1, 0))
 }
 

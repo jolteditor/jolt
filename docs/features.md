@@ -590,6 +590,32 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Duplicate going to the name of a duplicated declaration.
   - Splitting inside an expression doesn't use a continuation indent.
 
+#### Moving statements and elements
+
+- **Works:** by the syntax tree, without a server, in Rust, Go, Java, JavaScript, TypeScript, C, C++, C#, PHP, JSON and Python:
+  - Move Statement takes the whole statement, declaration, `match` arm, `case`, `catch`, field or argument at the caret.
+  - Statements go in and out of blocks and get their indentation; blank lines go by one at a time. They stay in their
+    function. A branch without braces gets them when a statement goes into it.
+  - A `}` on its own line takes the next statement into the block, or leaves the last one out.
+  - Declarations take their doc comments and attributes along, and go in and out of an `impl`, `mod` or nested class
+    where they can be. A method with `self` stays in its `impl`.
+  - Commas are put right, also an enum's `;` in Java.
+  - Python: by the indentation, into and out of `if`, `else`, `def` and the like; `pass` is added or removed.
+  - Move Element Left/Right: arguments, parameters, type arguments, operands, modifiers, tag attributes.
+  - Several carets, selections, undo. Elsewhere Move Statement moves lines.
+- **Checked:** with IntelliJ's own test files: 93 of 118 in Java, 129 of 142 in Python and 15 of 17 in JSON give the same text;
+  the others come from the differences below or are code with syntax errors. In the app against the reference: 24 moves in Java, with the same text and carets. Every
+  line of 120 source files moved both ways: nothing is lost.
+- **Differs:**
+  - No formatter: a statement that stays in its block keeps its indentation, even a wrong one.
+  - Blank lines between fields go by one at a time; IntelliJ asks the code style how many belong there. New braces go on the
+    line before, whatever the style.
+  - Java: an enum without a `;` after its constants is passed, not entered.
+  - An empty last line is no line to move past.
+  - Python's `if a: b` on one line is passed; IntelliJ breaks it up to get in.
+  - Rust: no rule for a block's last expression: moving a statement below it leaves code that doesn't compile.
+- **Missing:** HTML and XML tags, YAML, CSS and the other languages (lines move).
+
 #### Indentation and saving
 
 - **Works:**
@@ -1512,7 +1538,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Problems tool window | Diagnostics for the file and project | Partial | See [Problems tool window](#problems-tool-window) |
 | [Refactorings](#rename-reformat-code-and-optimize-imports) | Rename, extract and others | Partial | Rename, extract and inline by language servers; what else they offer is in ⌥⏎ |
 | [Reformat Code](#rename-reformat-code-and-optimize-imports) | Formatting a file or selection | Partial | By language servers |
-| Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
+| [Structural editing](#moving-statements-and-elements) | Actions that know the code: Move Statement, Move Element | Partial | By tree-sitter; Complete Current Statement and Surround With are missing |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
 

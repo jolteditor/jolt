@@ -27,6 +27,7 @@ mod search_bar;
 mod selection_outline;
 pub mod settings;
 mod smart_keys;
+mod statement_moving;
 mod text_actions;
 pub mod text_field;
 

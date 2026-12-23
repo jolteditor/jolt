@@ -6,6 +6,7 @@ mod elements;
 mod folding;
 mod keys;
 mod language;
+mod moving;
 mod typing;
 
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
 pub use keys::{Keys, is_comment, is_more_telling, is_string};
 pub use language::Language;
+pub use moving::{Between, Indent, Moved, Movement, element_movement};
 pub use typing::{Literal, Typing};
 
 /// Embedded texts in embedded texts are followed this deep (Markdown, its HTML, its scripts).

@@ -137,6 +137,8 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
     match id {
         "MoveLineUp"
         | "MoveLineDown"
+        | "MoveStatementUp"
+        | "MoveStatementDown"
         | "EditorJoinLines"
         | "EditorMatchBrace"
         | "EditorCodeBlockStart"
@@ -159,6 +161,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorResetFontSize"
         | "EditorResetFontSizeGlobal" => {}
         "FillParagraph" => item.enabled = editor.can_fill,
+        "MoveElementLeft" | "MoveElementRight" => item.enabled = editor.can_move_element,
         "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" | "ShowErrorDescription" => {}
         "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
@@ -301,6 +304,7 @@ mod tests {
             redo: true,
             multiple_lines: true,
             can_fill: false,
+            can_move_element: true,
             refactorings: Default::default(),
             structure: false,
             hierarchies: (false, false),

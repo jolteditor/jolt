@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::line_actions::{self, Replacement};
+use crate::statement_moving::{self, PARSE_BUDGET};
 
 /// The caret moves that every caret makes, with and without selecting.
 const MOVES: &[&str] = &[
@@ -311,6 +312,40 @@ impl Editor {
             let primary = carets.len() - 1;
             self.put_carets(carets, primary);
             self.move_caret(self.caret, cx);
+        }
+    }
+
+    /// Move Statement and Move Element, at each caret.
+    pub(super) fn move_structure(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.viewer || self.one_line {
+            return;
+        }
+        self.block_to_carets();
+        let last = std::cell::RefCell::new(None);
+        match id {
+            "MoveElementLeft" | "MoveElementRight" => {
+                let left = id == "MoveElementLeft";
+                self.change_each_caret(
+                    !left,
+                    |doc, caret, selection| statement_moving::element_change(doc, caret, selection, left),
+                    |_, _, at| at,
+                    cx,
+                );
+            }
+            _ => {
+                let down = id == "MoveStatementDown";
+                self.change_each_caret(
+                    down,
+                    |doc, caret, selection| {
+                        doc.parse(Some(PARSE_BUDGET));
+                        let (replacement, places) = statement_moving::change(doc, caret, selection, down)?.into_parts();
+                        *last.borrow_mut() = Some(places);
+                        Some(replacement)
+                    },
+                    |_, _, at| last.borrow().as_ref().map_or(at, |places| places.moved(at)),
+                    cx,
+                );
+            }
         }
     }
 

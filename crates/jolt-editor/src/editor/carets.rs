@@ -268,10 +268,12 @@ impl Editor {
             | "EditorEnter"
             | "EditorStartNewLine" => self.many_edit(id, "", cx),
             "$Undo" | "$Redo" | "CompareClipboard" | "PasteMultiple" => return false,
-            _ => {
+            // The others are not the editor's.
+            _ if ACTIONS.contains(&id) => {
                 self.secondary.clear();
                 return false;
             }
+            _ => return false,
         }
         true
     }

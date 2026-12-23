@@ -161,6 +161,10 @@ pub const ACTIONS: &[&str] = &[
     "EditorToggleShowIndentLines",
     "MoveLineUp",
     "MoveLineDown",
+    "MoveStatementUp",
+    "MoveStatementDown",
+    "MoveElementLeft",
+    "MoveElementRight",
     "EditorMatchBrace",
     "EditorCodeBlockStart",
     "EditorCodeBlockEnd",
@@ -342,6 +346,8 @@ pub struct EditMenuState {
     pub multiple_lines: bool,
     /// Fill Paragraph knows the language: only plain text.
     pub can_fill: bool,
+    /// Whether there is an element to move among others.
+    pub can_move_element: bool,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
     pub refactorings: renaming::Refactorings,
@@ -2363,6 +2369,7 @@ impl Editor {
             undo: !self.undo.is_empty(),
             redo: !self.redo.is_empty(),
             can_fill: self.document.syntax().is_none(),
+            can_move_element: crate::statement_moving::has_elements(&self.document, self.caret, self.selection()),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
             refactorings: self.refactorings(cx),
@@ -3256,6 +3263,12 @@ impl Editor {
             return;
         }
         if base == "EditorIndentSelection" {
+            return;
+        }
+        if matches!(base, "MoveStatementUp" | "MoveStatementDown" | "MoveElementLeft" | "MoveElementRight") {
+            if self.embedded.is_none() {
+                self.move_structure(base, cx);
+            }
             return;
         }
         if self.embedded.is_none() && (self.change_lines_of_carets(base, cx) || self.multi_action(base, cx)) {
