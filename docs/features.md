@@ -25,14 +25,14 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
 which a plugin in `plugins/` names.
 
-| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion, navigation, rename, formatting |
-|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Todo |
-| Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo |
-| Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo |
-| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No |
-| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No |
-| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No |
+| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion | Navigation, rename, formatting |
+|---|---|---|---|---|---|---|---|
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Todo |
+| Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
+| Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
+| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
+| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No |
+| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No |
 
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
@@ -45,7 +45,7 @@ which a plugin in `plugins/` names.
 - **Python:** the type checker isn't chosen. Ruff and Pyright check unsaved text too. Not tried in Jolt.
 
 More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
-[Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
+[Completion](#completion), [Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
 
 ## Platform
 
@@ -1023,7 +1023,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Syntax highlighting](#syntax-highlighting) | Coloring code by language | Partial | tree-sitter (`jolt-syntax`), by the color scheme's keys |
 | Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | From tree-sitter or LSP semantic tokens |
 | Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
-| Completion | Code insight in the editor | Todo | Through LSP |
+| Completion | Suggestions while typing and by ⌃Space | Partial | From language servers (see [Completion](#completion)) |
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | Problems tool window | Diagnostics for the file and project | Todo | The empty tool window exists |
 | Refactorings | Rename, extract and others | Todo | LSP code actions and rename |
@@ -1031,6 +1031,45 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Structural editing | PSI-based actions such as syntax-aware Move Statement | Unsupported | Needs PSI; revisit per action when servers expose the data |
 | Indexing and cache management | Index status and Invalidate Caches | Unsupported | Language servers manage their own indexes |
 | Project Structure | SDK and module configuration | Unsupported | Build tools and language servers own this |
+
+#### Completion
+
+`completion.rs` in `jolt-lsp`, `editor/completion.rs` and `editor/snippet.rs` in `jolt-editor`,
+`lookup_popup.rs` in `jolt-ui`, `language_servers.rs` in `jolt-workbench`.
+
+- **Works:**
+  - The list opens by typing a letter or one of the server's characters (`.` and `::` in Rust), and by
+    ⌃Space. A single suggestion asked for is inserted at once.
+  - Matching by parts of words, the first letter's case counting; IntelliJ's order: what starts with
+    the text first, then the server's order.
+  - ↑, ↓, Page Up, Page Down, Escape; Enter inserts, Tab replaces the rest of the word, ⌃. adds a dot;
+    Backspace, ← and → narrow and widen. A click selects, a double click inserts. Once an item is chosen by
+    hand, `.`, `,`, `;`, `(` and the like insert it too.
+  - What comes with an item: imports elsewhere in the file, in the same undo step; the server's command.
+  - Snippets: Tab and Enter go to the next place, ⇧Tab to the one before, Escape ends it.
+  - At every caret where the same text is typed.
+  - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
+    setting shows it by itself.
+  - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
+- **Missing:**
+  - The Code Completion settings page. Its options are kept (`CompletionSettings`), but only the order can
+    be changed in the app.
+  - Quick Definition; the light bulb with an item's own actions (⌥⏎ in the list).
+  - The rest of a selected item that is too wide, shown past the list's edge.
+  - Resizing the list by its corner; tips in its bottom line.
+  - Suggestions without a server: words of the file, file names, live templates.
+  - Smart Type (⌃⇧Space) and Cyclic Expand Word (⌥/).
+  - "No suggestions" comes once the server has answered; IntelliJ shows an empty list meanwhile.
+  - Snippets: other places with the same number don't follow the first, a list of choices takes its
+    first, variables and transformations have no value; several carets get plain text.
+  - Icons for colors.
+- **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
+  than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
+  functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets.
+- **Differs:** in a list both longer than eleven rows and cut at 500 pixels, IntelliJ draws the types
+  14 pixels further right, under the scroll bar. The list moves along when the editor scrolls.
+- **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
+  against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
 
 #### Quick fixes and context actions
 
@@ -1324,7 +1363,7 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server, except documentation and quick fixes: completion, navigation and so on.
+  - Everything that asks a server, except completion, documentation and quick fixes: navigation and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the

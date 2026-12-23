@@ -30,12 +30,14 @@
 //! so the cost does not grow with the file.
 
 mod carets;
+pub(crate) mod completion;
 pub(crate) mod context_actions;
 pub(crate) mod diagnostics;
 pub(crate) mod find_next;
 mod highlighting;
 pub(crate) mod hover_popup;
 mod projection;
+mod snippet;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -174,6 +176,9 @@ pub const ACTIONS: &[&str] = &[
     "ExpandCollapseToggleAction",
     "EditorToggleColumnMode",
     "ShowIntentionActions",
+    "CodeCompletion",
+    "EditorLookupUp",
+    "EditorLookupDown",
     "Generate",
     "ReplaceInPath",
     "FindInPath",
@@ -223,6 +228,8 @@ pub enum EditorEvent {
     MousePressed,
     /// The find bar's search, for the Find tool window (`FindUtil.findAllAndShow`).
     FindAll(String, crate::search::SearchOptions),
+    /// A page of the Settings dialog, by its id.
+    OpenSettings(&'static str),
 }
 
 impl gpui::EventEmitter<EditorEvent> for Editor {}
@@ -268,6 +275,9 @@ pub struct Editor {
     /// The hint showing, the character offset it is for, and what hides it on a key.
     hint: Option<(EditorHint, usize, gpui::Subscription)>,
     hover: hover_popup::HoverPopups,
+    completion: completion::Completion,
+    /// The snippets being filled in, one inside another.
+    templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
@@ -466,6 +476,8 @@ struct Colors {
     current_match_frame: Hsla,
     selected_match_frame: Hsla,
     status_hover: Hsla,
+    /// The outlines of a snippet's places: the current one's and the others'.
+    templates: [Option<Hsla>; 2],
     status_pressed: Hsla,
     status_button_radius: Pixels,
 }
@@ -491,6 +503,8 @@ impl Colors {
             selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
             search_result: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.background).map(hsla),
             search_result_text: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.foreground).map(hsla),
+            templates: ["LIVE_TEMPLATE_ATTRIBUTES", "LIVE_TEMPLATE_INACTIVE_SEGMENT"]
+                .map(|key| theme.scheme_attributes(key).and_then(|attributes| attributes.effect_color).map(hsla)),
             search_result_frame: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
             // `JBColor.WHITE`: the list's background in a dark theme.
             selected_match_frame: if theme.is_dark() { theme.color_or("List.background", 0x2B2D30) } else { gpui::white() },
@@ -583,6 +597,8 @@ struct Frame {
     selected_matches: Vec<(Position, Position)>,
     excluded_matches: Vec<(Position, Position)>,
     current_match: Option<(Position, Position)>,
+    /// The places of a snippet, with their outlines' colors.
+    templates: Vec<([Span; 1], Hsla)>,
     /// Rounded selection and highlighting (`EditorSettings.rounded_highlighting`).
     rounded: bool,
     annotation: Option<(Rc<GutterAnnotation>, Vec<f32>)>,
@@ -913,6 +929,8 @@ impl Editor {
             column_mode: false,
             hint: None,
             hover: Default::default(),
+            completion: Default::default(),
+            templates: Vec::new(),
             action_provider: None,
             focus_handle,
             scroll: Point::default(),
@@ -1261,6 +1279,7 @@ impl Editor {
 
     fn move_caret(&mut self, position: Position, cx: &mut Context<Self>) {
         self.hint = None;
+        self.completion_disturbed(cx);
         let line = position.line.min(self.document.line_count().saturating_sub(1));
         let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
         self.caret = Position { line, column };
@@ -2353,6 +2372,29 @@ impl Editor {
         self.redo.clear();
     }
 
+    /// Inserts typed text in place of the range or the selection, at every caret.
+    fn replace_typed(&mut self, range: Option<std::ops::Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        if range.is_none() && !self.secondary.is_empty() {
+            return self.many_edit("type", text, cx);
+        }
+        if self.marked.is_none()
+            && range.is_none()
+            && let Some(block) = self.block()
+        {
+            return self.replace_lines(block.replace(&self.document, text, false, false), cx);
+        }
+        let (start, end) = match range {
+            Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
+            None => self.marked.unwrap_or_else(|| self.selected_chars()),
+        };
+        self.marked = None;
+        if self.column_mode && start == end && self.caret.column > self.document.line_len(self.caret.line) {
+            let padding = " ".repeat(self.caret.column - self.document.line_len(self.caret.line));
+            return self.edit(start, end, &(padding + text), true, cx);
+        }
+        self.edit(start, end, text, true, cx);
+    }
+
     fn apply(&mut self, start: usize, end: usize, text: &str, after: Option<(Position, Option<Position>)>, cx: &mut Context<Self>) {
         self.secondary.clear();
         let (edit_start, edit_end) = (self.position_of(start), self.position_of(end));
@@ -2380,6 +2422,7 @@ impl Editor {
         // `updateExcluded`.
         self.excluded = moved_ranges(&self.excluded, &change);
         self.move_diagnostics(&change);
+        self.templates_changed(start, end, change.inserted);
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {
             Rc::make_mut(annotation).edit(first_line, last_line, inserted_lines);
@@ -2471,6 +2514,23 @@ impl Editor {
     }
 
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        match self.completion_action(&action.id, window, cx) {
+            completion::Handled::Yes => {}
+            completion::Handled::Follow => {
+                self.guard_completion(true);
+                self.perform_action(action, window, cx);
+                self.guard_completion(false);
+                self.follow_completion(window, cx);
+            }
+            completion::Handled::No => {
+                if !self.template_action(&action.id, cx) {
+                    self.perform_action(action, window, cx);
+                }
+            }
+        }
+    }
+
+    fn perform_action(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let id = action.id.as_ref();
         if matches!(id, "EditorSelectWord" | "EditorUnSelectWord") {
             self.expand_selection(id == "EditorUnSelectWord", cx);
@@ -2844,6 +2904,14 @@ impl Editor {
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
         let span = |(a, b)| (pos(a), pos(b));
+        let colors = Colors::new(theme);
+        let outlined = self.template_outlines().into_iter();
+        let templates = outlined
+            .filter_map(|(range, key)| {
+                let color = colors.templates[usize::from(key == "LIVE_TEMPLATE_INACTIVE_SEGMENT")]?;
+                Some(([span((self.position_of(range.start), self.position_of(range.end)))], color))
+            })
+            .collect();
         Frame {
             thumbnail: false,
             line_height: metrics.line_height_px(),
@@ -2855,7 +2923,7 @@ impl Editor {
             caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
-            colors: Colors::new(theme),
+            colors,
             font: self.font(cx).0,
             font_size: self.font(cx).1,
             metrics,
@@ -2878,6 +2946,7 @@ impl Editor {
             selected_matches: search.selected.into_iter().map(span).collect(),
             excluded_matches: search.excluded.into_iter().map(span).collect(),
             current_match: search.current.map(span),
+            templates,
             rounded: EditorSettings::get(cx).rounded_highlighting,
             annotation: self.annotation.clone(),
             line_status: self.line_status.clone(),
@@ -3025,6 +3094,7 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_selection(cx);
+        self.completion_watch(window, cx);
         self.update_search_marks(cx);
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {
@@ -3581,7 +3651,8 @@ impl Frame {
             let current = self.current_match.as_ref().map(|current| (std::slice::from_ref(current), self.colors.current_match_frame, 1.));
             // `EditorLivePreviewPresentation.selectionAttributes`.
             let selected = (&self.selected_matches[..], self.colors.selected_match_frame, 1.);
-            for (ranges, color, radius) in frames.into_iter().chain([selected]).chain(current) {
+            let templates = self.templates.iter().map(|(range, color)| (&range[..], *color, 0.));
+            for (ranges, color, radius) in frames.into_iter().chain([selected]).chain(current).chain(templates) {
                 for &(start, mut end) in ranges {
                     // A whole line with its line break is outlined as the line alone.
                     if end == (Position { line: start.line + 1, column: 0 }) && start.column == 0 {
@@ -4263,26 +4334,11 @@ impl EntityInputHandler for Editor {
         self.marked = None;
     }
 
-    fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
-        if range.is_none() && !self.secondary.is_empty() {
-            return self.many_edit("type", text, cx);
+    fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if range.is_none() && self.marked.is_none() {
+            return self.type_text(text, window, cx);
         }
-        if self.marked.is_none()
-            && range.is_none()
-            && let Some(block) = self.block()
-        {
-            return self.replace_lines(block.replace(&self.document, text, false, false), cx);
-        }
-        let (start, end) = match range {
-            Some(range) => (self.document.utf16_to_char(range.start), self.document.utf16_to_char(range.end)),
-            None => self.marked.unwrap_or_else(|| self.selected_chars()),
-        };
-        self.marked = None;
-        if self.column_mode && start == end && self.caret.column > self.document.line_len(self.caret.line) {
-            let padding = " ".repeat(self.caret.column - self.document.line_len(self.caret.line));
-            return self.edit(start, end, &(padding + text), true, cx);
-        }
-        self.edit(start, end, text, true, cx);
+        self.replace_typed(range, text, cx);
     }
 
     fn replace_and_mark_text_in_range(

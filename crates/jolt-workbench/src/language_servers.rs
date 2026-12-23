@@ -7,6 +7,7 @@
 // - platform/lsp-impl/src/impl/documentSync/LspDocumentSyncManager.kt
 // - platform/lsp/src/api/LspClientDescriptor.kt
 // - platform/lsp/src/api/LspCrashPolicy.kt
+// - platform/lsp/src/api/customization/LspCompletionCustomizer.kt
 // - platform/lsp/src/api/customization/LspIntentionAction.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/ShowIntentionsPass.java (getActionsToShow)
 
@@ -20,8 +21,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Task, Window};
-use jolt_editor::{ActionProvider, ActionRequest, ContextAction, DocumentationProvider, HoverDocumentation, Severity};
-use jolt_lsp::types::MessageType;
+use jolt_editor::{
+    ActionProvider, ActionRequest, CompletionDetails, CompletionItem, CompletionList, CompletionProvider, ContextAction,
+    DocumentationProvider, HoverDocumentation, Severity,
+};
+use jolt_lsp::types::{CompletionItemKind, MessageType};
 use jolt_lsp::{Action, Client, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
 use jolt_plugins::{Command, Plugin, Project, ServerSource};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
@@ -192,13 +196,15 @@ impl LanguageServers {
             }
         }
         for (path, editor) in new_editors {
-            let (this, file) = (cx.weak_entity(), path.clone());
+            let (this, file, hovered) = (cx.weak_entity(), path.clone(), path.clone());
             let documentation: DocumentationProvider =
-                Rc::new(move |offset, cx| this.update(cx, |this, cx| this.documentation(&file, offset, cx)).ok().flatten());
+                Rc::new(move |offset, cx| this.update(cx, |this, cx| this.documentation(&hovered, offset, cx)).ok().flatten());
             let this = cx.weak_entity();
             let actions: ActionProvider =
                 Rc::new(move |request, cx| this.update(cx, |this, cx| this.actions(&path, request, cx)).ok().flatten());
+            let completion = Rc::new(Suggestions { servers: cx.weak_entity(), path: file });
             editor.update(cx, |editor, _| {
+                editor.set_completion_provider(Some(completion));
                 editor.set_documentation_provider(Some(documentation));
                 editor.set_action_provider(Some(actions));
             });
@@ -641,6 +647,138 @@ impl LanguageServers {
 }
 
 /// A server's documentation for the pane that shows it.
+/// The servers' suggestions in a file.
+struct Suggestions {
+    servers: gpui::WeakEntity<LanguageServers>,
+    path: PathBuf,
+}
+
+impl CompletionProvider for Suggestions {
+    fn suggest(&self, offset: usize, typed: bool, cx: &mut App) -> Option<Task<CompletionList>> {
+        let servers = self.servers.upgrade()?;
+        let running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
+        let asked: Vec<_> =
+            running.filter_map(|running| Some((running.client.clone(), running.client.suggestions(&self.path, offset, typed)?))).collect();
+        let path = self.path.clone();
+        (!asked.is_empty()).then(|| {
+            cx.spawn(async move |_| {
+                let mut list = CompletionList::default();
+                for (client, asked) in asked {
+                    let found = asked.await;
+                    list.is_incomplete |= found.is_incomplete;
+                    list.items.extend(found.items.into_iter().map(|suggestion| completion_item(&client, &path, suggestion)));
+                }
+                list
+            })
+        })
+    }
+
+    fn suggests_after(&self, character: char, cx: &App) -> bool {
+        self.servers.upgrade().is_some_and(|servers| {
+            let mut running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
+            running.any(|running| running.client.suggests_after(character))
+        })
+    }
+}
+
+/// Suggestions given as LABEL|TAIL|TYPE|KIND, for the debug port.
+pub struct MadeUpSuggestions(pub Vec<String>);
+
+impl CompletionProvider for MadeUpSuggestions {
+    fn suggest(&self, _: usize, _: bool, _: &mut App) -> Option<Task<CompletionList>> {
+        let items = self.0.iter().map(|line| {
+            let mut parts = line.split('|').map(|part| gpui::SharedString::from(part.to_owned()));
+            let mut next = || parts.next().unwrap_or_default();
+            let (text, tail, type_text, kind) = (next(), next(), next(), next());
+            let kind = serde_json::from_str::<CompletionItemKind>(&kind).ok();
+            CompletionItem {
+                tail,
+                type_text,
+                icon: kind.and_then(completion_icon).map(Into::into),
+                bold: kind == Some(CompletionItemKind::KEYWORD),
+                strikeout: kind == Some(CompletionItemKind::VALUE),
+                match_text: text.clone(),
+                sort_text: None,
+                before: None,
+                after: (0, 0),
+                insert: text.clone(),
+                is_snippet: false,
+                details: Rc::new(|_| None),
+                text,
+            }
+        });
+        Some(Task::ready(CompletionList { items: items.collect(), is_incomplete: false }))
+    }
+
+    fn suggests_after(&self, _: char, _: &App) -> bool {
+        false
+    }
+}
+
+/// `LspCompletionSupport.createLookupElement`.
+fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestion) -> CompletionItem {
+    let text = |text: Option<&str>| gpui::SharedString::from(text.unwrap_or_default().to_owned());
+    let kind = suggestion.kind();
+    let (client, path) = (client.clone(), path.to_owned());
+    CompletionItem {
+        text: text(Some(suggestion.label())),
+        tail: text(suggestion.tail()),
+        type_text: text(suggestion.type_text()),
+        icon: kind.and_then(completion_icon).map(Into::into),
+        bold: kind == Some(CompletionItemKind::KEYWORD),
+        strikeout: suggestion.is_deprecated(),
+        match_text: text(Some(suggestion.match_text())),
+        sort_text: suggestion.sort_text().map(|sort| sort.to_owned().into()),
+        before: suggestion.before,
+        after: suggestion.after,
+        insert: suggestion.text.clone().into(),
+        is_snippet: suggestion.is_snippet,
+        details: Rc::new(move |cx| {
+            let asked = client.suggestion_details(&path, &suggestion)?;
+            let client = client.clone();
+            Some(cx.spawn(async move |_| {
+                let details = asked.await;
+                let run = details.command.map(|command| {
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        let (ran, client) = (client.execute_command(command.clone()), client.clone());
+                        cx.background_spawn(async move {
+                            if let Err(error) = ran.await {
+                                log::warn!("{client}: a suggestion's command failed: {error}");
+                            }
+                        })
+                        .detach();
+                    }) as Rc<dyn Fn(&mut Window, &mut App)>
+                });
+                CompletionDetails { documentation: Some(shown_documentation(details.documentation)), edits: details.edits, run }
+            }))
+        }),
+    }
+}
+
+/// `LspCompletionSupport.getIcon`.
+fn completion_icon(kind: CompletionItemKind) -> Option<&'static str> {
+    use jolt_ui::icons::{file_types, nodes};
+    Some(match kind {
+        CompletionItemKind::TEXT => nodes::WORD,
+        CompletionItemKind::METHOD => nodes::METHOD,
+        CompletionItemKind::FUNCTION => nodes::FUNCTION,
+        CompletionItemKind::CONSTRUCTOR | CompletionItemKind::CLASS => nodes::CLASS,
+        CompletionItemKind::FIELD => nodes::FIELD,
+        CompletionItemKind::VARIABLE => nodes::VARIABLE,
+        CompletionItemKind::INTERFACE => nodes::INTERFACE,
+        CompletionItemKind::PROPERTY => nodes::PROPERTY,
+        CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER => nodes::ENUM,
+        CompletionItemKind::SNIPPET => nodes::TEMPLATE,
+        CompletionItemKind::FILE => file_types::ANY_TYPE,
+        CompletionItemKind::FOLDER => nodes::FOLDER,
+        CompletionItemKind::CONSTANT => nodes::CONSTANT,
+        CompletionItemKind::STRUCT => file_types::JSON_OBJECT,
+        CompletionItemKind::TYPE_PARAMETER => nodes::TYPE,
+        // `AllIcons.Actions.Colors` comes with style sheets' servers.
+        _ => return None,
+    })
+}
+
 pub fn shown_documentation(found: jolt_lsp::Documentation) -> jolt_ui::documentation_pane::Documentation {
     let jolt_lsp::Documentation { path, definition, language, description, markdown } = found;
     jolt_ui::documentation_pane::Documentation { path, definition, language, description, markdown }

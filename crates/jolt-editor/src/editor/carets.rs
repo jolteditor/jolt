@@ -9,6 +9,14 @@
 
 use super::*;
 
+/// One of several replacements made together.
+pub(super) struct Change {
+    pub range: std::ops::Range<usize>,
+    pub text: String,
+    /// Where in the text a caret goes, if one does.
+    pub caret: Option<usize>,
+}
+
 impl Editor {
     pub(super) fn ranges(&self) -> Vec<Span> {
         let mut ranges = self.secondary.clone();
@@ -159,22 +167,29 @@ impl Editor {
                 end = change.end;
                 insert = change.text;
             }
-            changes.push((start, end, insert));
+            let caret = Some(insert.chars().count());
+            changes.push(Change { range: start..end, text: insert, caret });
         }
-        // Apply simultaneous changes in document order as one undoable replacement.
-        let first = changes[0].0;
+        self.replace_at_carets(changes, id == "type" && !text.contains('\n'), cx);
+    }
+
+    /// Applies simultaneous changes, in document order, as one undoable replacement. False if they
+    /// change nothing.
+    pub(super) fn replace_at_carets(&mut self, changes: Vec<Change>, typing: bool, cx: &mut Context<Self>) -> bool {
+        let first = changes[0].range.start;
         let mut cursor = first;
         let mut value = String::new();
         let mut offsets = vec![];
         let mut pos = first;
-        for (a, b, s) in changes {
+        for Change { range: std::ops::Range { start: a, end: b }, text: s, caret } in changes {
             if a < cursor {
                 continue;
             }
             value.push_str(&self.document.text(cursor, a));
             value.push_str(&s);
-            pos += a - cursor + s.chars().count();
-            offsets.push(pos);
+            pos += a - cursor;
+            offsets.extend(caret.map(|caret| pos + caret));
+            pos += s.chars().count();
             cursor = b;
         }
         let mut after = (*self.document).clone();
@@ -189,13 +204,13 @@ impl Editor {
         carets.dedup();
         let primary = carets.pop().unwrap();
         if self.document.text(first, cursor) == value {
-            return;
+            return false;
         }
         self.edit_with_caret(first, cursor, value, false, Some((primary, None)), cx);
         self.secondary = carets.into_iter().map(|p| (p, p)).collect();
         let mut edit = self.undo.pop().expect("changed text recorded above");
         edit.extra_after = self.secondary.clone();
-        edit.typing = id == "type" && !text.contains('\n');
+        edit.typing = typing;
         // Consecutive typing replaces the span from the first through the last caret.
         // Preserve the first edit's original selection and all intervening text for undo.
         if edit.typing
@@ -213,6 +228,7 @@ impl Editor {
         } else {
             self.undo.push(edit);
         }
+        true
     }
 
     pub(super) fn multi_action(&mut self, id: &str, extend: bool, cx: &mut Context<Self>) -> bool {

@@ -1,0 +1,960 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/LookupImpl.java
+// - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/LookupTypedHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/LookupActionHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/BackspaceHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/actions/ChooseItemAction.java
+// - platform/lang-impl/src/com/intellij/codeInsight/completion/CodeCompletionHandlerBase.java
+// - platform/lang-impl/src/com/intellij/codeInsight/completion/CompletionProgressIndicator.java
+// - platform/lang-impl/src/com/intellij/codeInsight/completion/DefaultCharFilter.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/CompletionAutoPopupHandler.java
+// - platform/analysis-impl/src/com/intellij/codeInsight/completion/BaseCompletionLookupArranger.java
+// - platform/analysis-impl/src/com/intellij/codeInsight/completion/impl/CamelHumpMatcher.java
+// - platform/lsp-impl/src/impl/features/completion/LspCompletionItemInsertHandler.kt
+
+//! Code completion: suggestions for what is being typed, in a list under the caret.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use jolt_ui::documentation_pane::Documentation;
+use jolt_ui::lookup_popup::{Anchor, Lookup, LookupContents, LookupEvent, LookupItem};
+use jolt_ui::name_matcher::{MatcherBuilder, MatchingMode, MinusculeMatcher};
+use jolt_ui::popup_menu::ActionKeystrokes;
+
+use super::carets::Change;
+use super::snippet::Snippet;
+use super::*;
+use crate::settings::CompletionSettings;
+
+/// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
+const MAX_PREFERRED_COUNT: usize = 5;
+/// `CompletionBundle`'s text.
+const NO_SUGGESTIONS: &str = "No suggestions";
+
+/// Something to insert (`LookupElement`), its places counted from the one asked about.
+#[derive(Clone)]
+pub struct CompletionItem {
+    pub text: SharedString,
+    pub tail: SharedString,
+    pub type_text: SharedString,
+    pub icon: Option<SharedString>,
+    pub bold: bool,
+    pub strikeout: bool,
+    /// What the typed text is compared to.
+    pub match_text: SharedString,
+    pub sort_text: Option<SharedString>,
+    /// How many characters before the place it replaces; else the identifier there.
+    pub before: Option<usize>,
+    /// How many after the place it replaces when inserted, and when it replaces.
+    pub after: (usize, usize),
+    pub insert: SharedString,
+    pub is_snippet: bool,
+    /// Finds the rest of what is known of it.
+    pub details: Rc<dyn Fn(&mut App) -> Option<gpui::Task<CompletionDetails>>>,
+}
+
+/// What is asked for when an item is selected.
+#[derive(Clone, Default)]
+pub struct CompletionDetails {
+    pub documentation: Option<Documentation>,
+    /// Edits elsewhere that come with it, in order.
+    pub edits: Vec<(Range<usize>, String)>,
+    /// To run once it is inserted.
+    pub run: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct CompletionList {
+    pub items: Vec<CompletionItem>,
+    /// Typing on needs a new list.
+    pub is_incomplete: bool,
+}
+
+/// Suggests what to type.
+pub trait CompletionProvider {
+    /// Suggestions at an offset, if there is anyone to ask. `typed` tells that typing asks.
+    fn suggest(&self, offset: usize, typed: bool, cx: &mut App) -> Option<gpui::Task<CompletionList>>;
+    /// Whether typing a character that is not part of an identifier asks too.
+    fn suggests_after(&self, character: char, cx: &App) -> bool;
+}
+
+#[derive(Default)]
+pub(super) struct Completion {
+    provider: Option<Rc<dyn CompletionProvider>>,
+    session: Option<Session>,
+    /// The session changes the text or the caret itself (`performGuardedChange`).
+    guarded: bool,
+}
+
+/// `CompletionProgressIndicator` with its `LookupImpl`.
+struct Session {
+    /// The user asked for it, not typing.
+    explicit: bool,
+    /// `LookupFocusDegree.FOCUSED`, else `SEMI_FOCUSED`.
+    focused: bool,
+    touched: bool,
+    /// The documentation of what is selected shows: by itself, or asked for.
+    documents: bool,
+    caret: usize,
+    asked_at: usize,
+    list: CompletionList,
+    arranged: Arranged,
+    lookup: Option<Lookup>,
+    details: HashMap<usize, (CompletionDetails, usize)>,
+    /// The item whose documentation shows or will.
+    documented: Option<usize>,
+    _documentation: Option<gpui::Task<()>>,
+    request: Option<gpui::Task<()>>,
+    scroll: Point<Pixels>,
+    _closing: Vec<gpui::Subscription>,
+}
+
+/// The items to show, as indexes of the list, and the selected one's place.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Arranged {
+    items: Vec<usize>,
+    selected: usize,
+}
+
+impl Arranged {
+    fn current(&self) -> Option<usize> {
+        self.items.get(self.selected).copied()
+    }
+}
+
+pub(super) enum Handled {
+    Yes,
+    No,
+    /// The action does its work, then the list follows.
+    Follow,
+}
+
+fn is_identifier_part(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// `CamelHumpMatcher`.
+struct PrefixMatcher {
+    prefix: String,
+    matcher: MinusculeMatcher,
+    any_case: MinusculeMatcher,
+}
+
+impl PrefixMatcher {
+    fn new(prefix: String, case: MatchingMode) -> Self {
+        // `applyMiddleMatching`.
+        let pattern = if prefix.is_empty() { String::new() } else { format!("*{}", prefix.replace('.', ". ").trim()) };
+        let matcher = MatcherBuilder::new(&pattern).with_matching_mode(case).build();
+        Self { prefix, matcher, any_case: MatcherBuilder::new(&pattern).build() }
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        if name.starts_with('_') {
+            let first = |text: &str| text.chars().find(|character| *character != '_');
+            let differs = |a: char, b: char| a.is_lowercase() != b.is_lowercase() || a.is_uppercase() != b.is_uppercase();
+            if first(name).zip(first(&self.prefix)).is_some_and(|(a, b)| differs(a, b)) {
+                return false;
+            }
+        }
+        self.matcher.matches(name)
+    }
+
+    fn is_start_match(&self, name: &str) -> bool {
+        let underscores = name.chars().take_while(|character| *character == '_').count();
+        self.any_case.matching_fragments(name).is_some_and(|fragments| fragments.first().is_none_or(|first| underscores >= first.start))
+    }
+
+    fn degree(&self, name: &str) -> i32 {
+        let underscores = name.chars().take_while(|character| *character == '_').count();
+        if underscores > 0
+            && let Some(first) = self.any_case.matching_fragments(name).as_deref().and_then(<[_]>::first)
+            && (1..=underscores).contains(&first.start)
+        {
+            let rest: String = name.chars().skip(first.start).collect();
+            return self.any_case.matching_degree_with_start_case(&rest, true) - 1;
+        }
+        self.matcher.matching_degree_with_start_case(name, true)
+    }
+}
+
+/// `doArrangeItems`: the items that match, in order. `typed` tells the text typed for an item, `before` is
+/// what was shown, and with `again` the selection is made anew unless the user made it.
+fn arrange(
+    items: &[CompletionItem],
+    typed: impl Fn(&CompletionItem) -> Option<String>,
+    before: &Arranged,
+    touched: bool,
+    again: bool,
+    settings: &CompletionSettings,
+) -> Arranged {
+    let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
+    // How well each matches: `middleMatching`, the server's order and `prefix`.
+    struct Match {
+        index: usize,
+        /// `isPrefixItem`: it is what is typed, as it is or but for the case.
+        exact: bool,
+        whole: bool,
+        start_match: bool,
+        degree: i32,
+        name: String,
+    }
+    let mut found = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let matcher = matchers.entry(item.before).or_insert_with(|| typed(item).map(|typed| PrefixMatcher::new(typed, settings.case)));
+        let Some(matcher) = matcher else { continue };
+        let name = item.match_text.as_ref();
+        if !matcher.matches(name) {
+            continue;
+        }
+        let prefix = &matcher.prefix;
+        found.push(Match {
+            index,
+            exact: name == prefix,
+            whole: name.to_lowercase() == prefix.to_lowercase(),
+            start_match: matcher.is_start_match(name),
+            degree: matcher.degree(name),
+            name: item.text.to_lowercase(),
+        });
+    }
+    let presentation = |a: &Match, b: &Match| b.start_match.cmp(&a.start_match).then_with(|| a.name.cmp(&b.name));
+    found.sort_by(presentation);
+    let names: Vec<usize> = found.iter().map(|found| found.index).collect();
+    let sort_text = |found: &Match| items[found.index].sort_text.clone();
+    // An item without a place in the server's order goes last (`null` weights).
+    found.sort_by(|a, b| {
+        b.start_match
+            .cmp(&a.start_match)
+            .then_with(|| match (sort_text(a), sort_text(b)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                (a, b) => a.is_none().cmp(&b.is_none()),
+            })
+            .then_with(|| b.degree.cmp(&a.degree))
+    });
+    let by_relevance: Vec<usize> = found.iter().map(|found| found.index).collect();
+    let mut model: Vec<usize> = Vec::new();
+    let mut seen = vec![false; items.len()];
+    let matching: Vec<bool> = {
+        let mut matching = vec![false; items.len()];
+        by_relevance.iter().for_each(|index| matching[*index] = true);
+        matching
+    };
+    let mut add = |model: &mut Vec<usize>, index: usize| {
+        if matching.get(index) == Some(&true) && !std::mem::replace(&mut seen[index], true) {
+            model.push(index);
+        }
+    };
+    found.iter().filter(|found| found.exact).for_each(|found| add(&mut model, found.index));
+    found.iter().filter(|found| found.whole).for_each(|found| add(&mut model, found.index));
+    for index in &by_relevance {
+        if model.len() >= MAX_PREFERRED_COUNT {
+            break;
+        }
+        add(&mut model, *index);
+    }
+    let current = before.current();
+    if let Some(current) = current.filter(|_| !touched) {
+        add(&mut model, current);
+    }
+    by_relevance.iter().for_each(|index| add(&mut model, *index));
+    let shown = if settings.sort_by_name { names } else { model };
+    // `getItemToSelect`.
+    let place = |index: usize| shown.iter().position(|shown| *shown == index);
+    let kept = current.filter(|_| touched || !again).and_then(place);
+    let best = found.iter().find(|found| found.exact).or(found.first()).map(|found| found.index);
+    let selected = kept.or_else(|| best.and_then(place)).unwrap_or(0);
+    Arranged { items: shown, selected }
+}
+
+/// What a typed character does while the list shows (`CharFilter.Result`).
+#[derive(Debug, PartialEq, Eq)]
+enum Typed {
+    AddToPrefix,
+    SelectAndFinish,
+    Hide,
+}
+
+impl Editor {
+    pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
+        self.completion.provider = provider;
+    }
+
+    /// Whether the list of suggestions shows, and the texts in it with the selected one's place.
+    pub fn completion_state(&self) -> Option<(Vec<SharedString>, usize)> {
+        let session = self.completion.session.as_ref().filter(|session| session.lookup.is_some())?;
+        Some((session.arranged.items.iter().map(|index| session.list.items[*index].text.clone()).collect(), session.arranged.selected))
+    }
+
+    fn identifier_start(&self, offset: usize) -> usize {
+        let position = self.position_of(offset);
+        let line: Vec<char> = self.document.line_slice(position.line, 0, position.column).chars().collect();
+        offset - line.iter().rev().take_while(|character| is_identifier_part(**character)).count()
+    }
+
+    fn identifier_end(&self, offset: usize) -> usize {
+        let position = self.position_of(offset);
+        let end = self.document.line_len(position.line);
+        let line = self.document.line_slice(position.line, position.column, end);
+        offset + line.chars().take_while(|character| is_identifier_part(*character)).count()
+    }
+
+    /// `CodeCompletionHandlerBase.invokeCompletion`.
+    pub(super) fn complete(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_completion(cx);
+        if self.viewer || self.is_composing() {
+            return;
+        }
+        let caret = self.caret_offset();
+        let Some(request) = self.ask_for_completion(explicit, window, cx) else {
+            if explicit {
+                self.information_hint(NO_SUGGESTIONS, cx);
+            }
+            return;
+        };
+        self.close_hover(cx);
+        let this = cx.weak_entity();
+        let owner = window.window_handle();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let taken = window.window_handle() == owner
+                && this.update(cx, |this, cx| this.completion_key(&event.keystroke, window, cx)).unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.close_completion(cx);
+            }
+        });
+        let origin = window.bounds().origin;
+        let moved = cx.observe_window_bounds(window, move |this, window, cx| {
+            if window.bounds().origin != origin {
+                this.close_completion(cx);
+            }
+        });
+        let blur = cx.on_blur(&self.focus_handle.clone(), window, |this, _, cx| this.close_completion(cx));
+        let release = cx.on_release(|this, cx| {
+            if let Some(lookup) = this.completion.session.take().and_then(|session| session.lookup) {
+                lookup.close(cx);
+            }
+        });
+        let settings = CompletionSettings::get(cx);
+        self.completion.session = Some(Session {
+            explicit,
+            focused: explicit || settings.select_by_characters,
+            touched: false,
+            documents: settings.documentation,
+            caret,
+            asked_at: caret,
+            list: CompletionList::default(),
+            arranged: Arranged::default(),
+            lookup: None,
+            details: HashMap::new(),
+            documented: None,
+            _documentation: None,
+            request: Some(request),
+            scroll: self.scroll,
+            _closing: vec![keys, activation, moved, blur, release],
+        });
+    }
+
+    /// Asks for suggestions at the caret, if there is anyone to ask.
+    fn ask_for_completion(&self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
+        let caret = self.caret_offset();
+        let provider = self.completion.provider.clone()?;
+        Some(cx.spawn_in(window, async move |this, cx| {
+            // What is asked hears of the text's last change first.
+            let asked = this.update(cx, |_, cx| provider.suggest(caret, !explicit, cx)).ok().flatten();
+            let found = match asked {
+                Some(asked) => asked.await,
+                None => CompletionList::default(),
+            };
+            // The session owns this task: what replaces it starts once it is done.
+            this.update_in(cx, |_, window, cx| {
+                cx.defer_in(window, move |this, window, cx| this.completion_found(caret, found, window, cx));
+            })
+            .ok();
+        }))
+    }
+
+    /// Asks again for the session; whether there was anyone to ask.
+    fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(explicit) = self.completion.session.as_ref().map(|session| session.explicit) else { return false };
+        let request = self.ask_for_completion(explicit, window, cx);
+        let asked = request.is_some();
+        if let Some(session) = self.completion.session.as_mut().filter(|_| asked) {
+            session.request = request;
+        }
+        asked
+    }
+
+    fn completion_found(&mut self, asked_at: usize, found: CompletionList, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.completion.session else { return };
+        session.request = None;
+        // What was shown, by its texts, as the items are new ones.
+        let place = |index: usize| {
+            let old = session.list.items.get(index)?;
+            found.items.iter().position(|new| new.text == old.text && new.tail == old.tail && new.type_text == old.type_text)
+        };
+        let selected = session.arranged.current().and_then(place);
+        let arranged = Arranged { items: selected.into_iter().collect(), selected: 0 };
+        session.touched &= selected.is_some();
+        let old = std::mem::take(&mut session.details);
+        session.details = old.into_iter().filter_map(|(index, details)| Some((place(index)?, details))).collect();
+        session.documented = session.documented.and_then(place);
+        session.arranged = arranged;
+        session.asked_at = asked_at;
+        session.list = found;
+        self.show_completion(true, window, cx);
+    }
+
+    /// The typed text that `item` replaces, up to the caret.
+    fn typed_for(&self, session: &Session, item: &CompletionItem) -> Option<Range<usize>> {
+        let start = match item.before {
+            Some(before) => session.asked_at.checked_sub(before)?,
+            None => self.identifier_start(session.asked_at.min(session.caret)),
+        };
+        (start <= session.caret).then_some(start..session.caret)
+    }
+
+    /// Arranges the items and shows them, or ends the session if there are none (`updateLookup`,
+    /// `hideAutopopupIfMeaningless`). `again` tells that what is typed has changed.
+    fn show_completion(&mut self, again: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.completion.session else { return };
+        let typed = |item: &CompletionItem| {
+            let range = self.typed_for(session, item)?;
+            Some(self.document.text(range.start, range.end))
+        };
+        let settings = CompletionSettings::get(cx);
+        let arranged =
+            arrange(&session.list.items, typed, &session.arranged, session.touched, again || session.lookup.is_none(), &settings);
+        let is_new = session.lookup.is_none();
+        let waiting = session.request.is_some();
+        if arranged.items.is_empty() {
+            if waiting {
+                return;
+            }
+            // A new list for the text since the last one.
+            let tell = session.explicit && is_new;
+            if session.list.is_incomplete && session.asked_at != session.caret && self.ask_again(window, cx) {
+                return;
+            }
+            self.close_completion(cx);
+            if tell {
+                self.information_hint(NO_SUGGESTIONS, cx);
+            }
+            return;
+        }
+        let whole = |index: &usize| {
+            let item = &session.list.items[*index];
+            !item.is_snippet && typed(item).is_some_and(|typed| typed == item.insert.as_ref())
+        };
+        if !waiting && !session.explicit && !session.touched && arranged.items.iter().all(whole) {
+            return self.close_completion(cx);
+        }
+        // `shouldAutoComplete`.
+        if let ([only], true, true, false) = (&arranged.items[..], is_new && settings.insert_single, session.explicit, waiting) {
+            let item = &session.list.items[*only];
+            let starts = typed(item).is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
+            if starts && self.identifier_end(session.caret) == session.caret {
+                let session = self.completion.session.as_mut().expect("just seen");
+                session.arranged = arranged;
+                return self.choose_completion(false, window, cx);
+            }
+        }
+        let rows = arranged.items.iter().map(|index| {
+            let item = &session.list.items[*index];
+            LookupItem {
+                text: item.text.clone(),
+                bold: item.bold,
+                strikeout: item.strikeout,
+                matched: Vec::new(),
+                tail: item.tail.clone(),
+                type_text: item.type_text.clone(),
+                icon: item.icon.clone(),
+            }
+        });
+        let mut rows: Vec<LookupItem> = rows.collect();
+        // `renderItemName`: by the first letter's case, then in any.
+        let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
+        for (row, index) in rows.iter_mut().zip(&arranged.items) {
+            let item = &session.list.items[*index];
+            let matcher = matchers
+                .entry(item.before)
+                .or_insert_with(|| typed(item).filter(|typed| !typed.is_empty()).map(|typed| PrefixMatcher::new(typed, settings.case)));
+            if let Some(matcher) = matcher {
+                let found = matcher.matcher.matching_fragments(&row.text).or_else(|| matcher.any_case.matching_fragments(&row.text));
+                row.matched = found.unwrap_or_default();
+            }
+        }
+        let first = arranged.items[0];
+        let start = self.typed_for(session, &session.list.items[first]).map_or(session.caret, |range| range.start);
+        let contents = LookupContents {
+            items: Rc::new(rows),
+            selected: arranged.selected,
+            focused: session.focused,
+            by_name: settings.sort_by_name,
+            documents: settings.documentation,
+            calculating: waiting,
+        };
+        let anchor = self.completion_anchor(start, window, cx);
+        let session = self.completion.session.as_mut().expect("just seen");
+        session.arranged = arranged;
+        session.scroll = self.scroll;
+        match &session.lookup {
+            Some(lookup) => lookup.update(contents, again, anchor, window, cx),
+            None => {
+                let this = cx.weak_entity();
+                let owner = window.window_handle();
+                let on_event = Rc::new(move |event, cx: &mut App| {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        drop(owner.update(cx, |_, window, cx| this.update(cx, |this, cx| this.on_completion_event(event, window, cx))))
+                    });
+                });
+                let (font, size) = self.font(cx);
+                let lookup = Lookup::open(contents, anchor, font, size, on_event, window, cx);
+                self.completion.session.as_mut().expect("just seen").lookup = Some(lookup);
+            }
+        }
+        self.document_completion(window, cx);
+        cx.notify();
+    }
+
+    fn completion_anchor(&self, start: usize, window: &Window, cx: &App) -> Anchor {
+        let position = self.position_of(start);
+        let position = self.projection(cx).as_ref().map_or(position, |projection| projection.visual(position));
+        let (bounds, _) = self.painted.get();
+        let line_height = self.metrics(cx).line_height_px();
+        let y = bounds.origin.y + line_height * (position.line + 1) as f32 - self.scroll.y;
+        Anchor { at: point(self.x_of(position, window, cx).floor(), y), line_height }
+    }
+
+    /// Asks for the selected item's details, and shows its documentation after a while, or at once while
+    /// another's shows (`autoShowDocumentationOnItemChange`).
+    fn document_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.completion.session else { return };
+        let (Some(current), Some(lookup)) = (session.arranged.current(), &session.lookup) else { return };
+        if session.documented == Some(current) {
+            return;
+        }
+        session.documented = Some(current);
+        let delay = if lookup.shows_documentation() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(CompletionSettings::get(cx).documentation_delay_ms)
+        };
+        let caret = session.caret;
+        let known = session.details.contains_key(&current);
+        let details = (!known).then(|| session.list.items[current].details.clone());
+        session._documentation = Some(cx.spawn_in(window, async move |this, cx| {
+            let timer = cx.background_executor().timer(delay);
+            let asked = details.and_then(|details| this.update(cx, |_, cx| details(cx)).ok().flatten());
+            if let Some(asked) = asked {
+                let details = asked.await;
+                let stored = this.update(cx, |this, _| {
+                    let session = this.completion.session.as_mut().filter(|session| session.documented == Some(current));
+                    session.map(|session| session.details.insert(current, (details, caret)))
+                });
+                if !matches!(stored, Ok(Some(_))) {
+                    return;
+                }
+            }
+            timer.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(session) = &this.completion.session else { return };
+                let is_wanted = session.documents && session.documented == Some(current);
+                let Some(lookup) = session.lookup.as_ref().filter(|_| is_wanted) else { return };
+                let documentation = session.details.get(&current).and_then(|(details, _)| details.documentation.as_ref());
+                lookup.show_documentation(
+                    documentation.map(|found| (found, highlighting::code_spans as jolt_ui::highlight_hover_popup::Highlight)),
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+        }));
+    }
+
+    fn on_completion_event(&mut self, event: LookupEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            LookupEvent::Selected(row) => self.select_completion(row, window, cx),
+            LookupEvent::Chosen(row) => {
+                self.select_completion(row, window, cx);
+                self.choose_completion(false, window, cx);
+            }
+            LookupEvent::SortByName(by_name) => {
+                let settings = CompletionSettings { sort_by_name: by_name, ..CompletionSettings::get(cx) };
+                cx.set_global(settings);
+                self.show_completion(false, window, cx);
+            }
+            LookupEvent::Document => self.document_now(window, cx),
+            LookupEvent::Settings => {
+                self.close_completion(cx);
+                cx.emit(EditorEvent::OpenSettings("editor.preferences.completion"));
+            }
+        }
+    }
+
+    /// `QuickJavaDoc` while the list shows: the documentation shows at once and follows the selection.
+    fn document_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.completion.session else { return };
+        session.documents = true;
+        let details = session.arranged.current().and_then(|current| session.details.get(&current));
+        if let Some((details, lookup)) = details.zip(session.lookup.as_ref()) {
+            let documentation = details.0.documentation.as_ref();
+            lookup.show_documentation(
+                documentation.map(|found| (found, highlighting::code_spans as jolt_ui::highlight_hover_popup::Highlight)),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn select_completion(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.completion.session else { return };
+        session.arranged.selected = row.min(session.arranged.items.len().saturating_sub(1));
+        (session.touched, session.focused) = (true, true);
+        if let Some(lookup) = &session.lookup {
+            lookup.select(session.arranged.selected, cx);
+        }
+        self.document_completion(window, cx);
+    }
+
+    /// `hideLookup`.
+    pub(super) fn close_completion(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.completion.session.take() {
+            if let Some(lookup) = session.lookup {
+                lookup.close(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The text or the caret changes: the session ends unless it does so itself (`canHideOnChange`).
+    pub(super) fn completion_disturbed(&mut self, cx: &mut Context<Self>) {
+        if !self.completion.guarded {
+            self.close_completion(cx);
+        }
+    }
+
+    /// Shortcuts that only the list has.
+    fn completion_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(lookup) = self.completion.session.as_ref().and_then(|session| session.lookup.as_ref()) else { return false };
+        if lookup.key(key, cx) {
+            return true;
+        }
+        let matches = |id: &str| ActionKeystrokes::matches(id, key, cx);
+        if matches("EditorChooseLookupItemReplace") {
+            self.choose_completion(true, window, cx);
+        } else if matches("EditorChooseLookupItem") {
+            self.choose_completion(false, window, cx);
+        } else if matches("EditorChooseLookupItemDot") {
+            self.choose_completion(false, window, cx);
+            self.type_text(".", window, cx);
+        } else if matches("QuickJavaDoc") {
+            self.document_now(window, cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The editor's actions while the list shows (`LookupActionHandler`, `BackspaceHandler`).
+    pub(super) fn completion_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Handled {
+        if id == "CodeCompletion" {
+            if self.completion.provider.is_none() {
+                cx.propagate();
+            } else {
+                self.complete(true, window, cx);
+            }
+            return Handled::Yes;
+        }
+        let Some(session) = &self.completion.session else { return Handled::No };
+        let (count, selected) = (session.arranged.items.len(), session.arranged.selected);
+        let Some(lookup) = &session.lookup else {
+            // It has nothing to show yet.
+            if id == "EditorEscape" {
+                self.close_completion(cx);
+            }
+            return if id == "EditorBackSpace" && self.selection().is_none() { Handled::Follow } else { Handled::No };
+        };
+        let page = lookup.page(cx);
+        // `ScrollingUtil`: up and down go round, pages don't.
+        let row = match id {
+            "EditorUp" => (selected + count - 1) % count,
+            "EditorDown" => (selected + 1) % count,
+            "EditorPageUp" => selected.saturating_sub(page - 1),
+            "EditorPageDown" => (selected + page - 1).min(count - 1),
+            "EditorEscape" => {
+                self.close_completion(cx);
+                return Handled::Yes;
+            }
+            "EditorBackSpace" | "EditorLeft" | "EditorRight" if self.selection().is_none() => return Handled::Follow,
+            // `EditorLookupUp` and `EditorLookupDown`: the caret goes instead.
+            "EditorLookupUp" | "EditorLookupDown" => {
+                self.close_completion(cx);
+                return Handled::No;
+            }
+            _ => return Handled::No,
+        };
+        self.select_completion(row, window, cx);
+        Handled::Yes
+    }
+
+    /// Lets the session change the text or the caret.
+    pub(super) fn guard_completion(&mut self, guarded: bool) {
+        self.completion.guarded = guarded && self.completion.session.is_some();
+    }
+
+    /// The list follows what is before the caret now (`appendPrefix`, `truncatePrefix`).
+    pub(super) fn follow_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.caret_offset();
+        let Some(session) = &mut self.completion.session else { return };
+        let was = std::mem::replace(&mut session.caret, caret);
+        // `BackspaceHandler.truncatePrefix` keeps the selection of a list asked for.
+        session.touched |= session.explicit && caret < was;
+        let start = self.identifier_start(caret);
+        let Some(session) = &self.completion.session else { return };
+        // The place where it started, or what an identifier can't have.
+        let origin =
+            session.arranged.current().and_then(|index| session.list.items.get(index)).and_then(|item| self.typed_for(session, item));
+        let origin = origin.map_or(self.identifier_start(session.asked_at.min(caret)), |range| range.start);
+        let left = caret < origin || session.asked_at > caret && session.list.items.is_empty() && start == caret;
+        let added = (caret > was).then(|| self.document.text(was, caret)).unwrap_or_default();
+        if left || !added.chars().all(|character| is_identifier_part(character) || character == '-') {
+            return self.close_completion(cx);
+        }
+        if caret < session.asked_at && session.asked_at - caret > 0 && session.request.is_some() && session.lookup.is_none() {
+            // Suggestions for text that is gone.
+            let explicit = session.explicit;
+            return self.complete(explicit, window, cx);
+        }
+        // `restartCompletionOnAnyPrefixChange`.
+        if session.list.is_incomplete {
+            self.ask_again(window, cx);
+        }
+        self.show_completion(true, window, cx);
+    }
+
+    /// `DefaultCharFilter.acceptChar`, for a list that shows.
+    fn typed_in_completion(&self, session: &Session, character: char, cx: &App) -> Typed {
+        if is_identifier_part(character) {
+            return Typed::AddToPrefix;
+        }
+        match character {
+            '-' => {
+                let case = CompletionSettings::get(cx).case;
+                let matches = |index: &usize| {
+                    let item = &session.list.items[*index];
+                    self.typed_for(session, item).is_some_and(|range| {
+                        PrefixMatcher::new(self.document.text(range.start, range.end) + "-", case).matches(&item.match_text)
+                    })
+                };
+                if session.arranged.items.iter().any(matches) { Typed::AddToPrefix } else { Typed::Hide }
+            }
+            '.' | ',' | ';' | '=' | ' ' | ':' | '(' if session.focused => Typed::SelectAndFinish,
+            _ => Typed::Hide,
+        }
+    }
+
+    /// Types text, with the suggestions that come with it (`TypedAction`).
+    pub(super) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut characters = text.chars();
+        let (Some(character), None) = (characters.next(), characters.next()) else {
+            self.close_completion(cx);
+            return self.replace_typed(None, text, cx);
+        };
+        let shown = self.completion.session.as_ref();
+        let typed = match shown {
+            Some(session) if session.lookup.is_some() => self.typed_in_completion(session, character, cx),
+            Some(_) if is_identifier_part(character) => Typed::AddToPrefix,
+            _ => Typed::Hide,
+        };
+        match typed {
+            Typed::AddToPrefix => {
+                self.guard_completion(true);
+                self.replace_typed(None, text, cx);
+                self.guard_completion(false);
+                return self.follow_completion(window, cx);
+            }
+            Typed::SelectAndFinish => self.choose_completion(false, window, cx),
+            Typed::Hide => self.close_completion(cx),
+        }
+        self.replace_typed(None, text, cx);
+        // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
+        let Some(provider) = self.completion.provider.clone().filter(|_| !self.viewer) else { return };
+        let caret = self.caret_offset();
+        let asks = if is_identifier_part(character) {
+            let start = self.position_of(self.identifier_start(caret));
+            // A number.
+            !self.document.char_at(start.line, start.column).is_some_and(|first| first.is_ascii_digit())
+        } else {
+            provider.suggests_after(character, cx)
+        };
+        if asks && CompletionSettings::get(cx).auto_popup {
+            self.complete(false, window, cx);
+        }
+    }
+
+    /// Inserts the selected item (`finishLookup`); with `replace` the rest of the identifier goes.
+    pub(super) fn choose_completion(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let caret = self.caret_offset();
+        let Some(session) = self.completion.session.take() else { return };
+        let Some(index) = session.arranged.current() else { return };
+        let item = session.list.items[index].clone();
+        let typed = self.typed_for(&session, &item);
+        let details = session.details.get(&index).cloned();
+        if let Some(lookup) = session.lookup {
+            lookup.close(cx);
+        }
+        let Some(typed) = typed else { return };
+        let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
+        let snippet = if item.is_snippet { Snippet::parse(&item.insert) } else { Snippet::default() };
+        let insert = if item.is_snippet { snippet.text.clone() } else { item.insert.to_string() };
+        let main = typed.start..end.min(self.document.len_chars());
+
+        // The other carets, where the same is typed.
+        let prefix = self.document.text(typed.start, caret);
+        let mut changes = vec![Change { range: main.clone(), text: insert.clone(), caret: Some(insert.chars().count()) }];
+        for (_, other) in self.secondary.clone() {
+            let other = self.char_index(other);
+            let start = other.checked_sub(typed.len()).filter(|start| self.document.text(*start, other) == prefix).unwrap_or(other);
+            let change = Change { range: start..other, text: insert.clone(), caret: Some(insert.chars().count()) };
+            if changes.iter().all(|known| known.range.end <= change.range.start || change.range.end <= known.range.start) {
+                changes.push(change);
+            }
+        }
+        let alone = changes.len() == 1;
+        let apart = |range: &Range<usize>, changes: &[Change]| {
+            changes.iter().all(|known| range.end <= known.range.start || known.range.end <= range.start)
+        };
+        // Edits for the text when they were asked for; what has been typed since is at that place.
+        let moved = |range: &Range<usize>, asked_at: usize| {
+            let offset = |offset: usize| if offset >= asked_at { (offset + caret).saturating_sub(asked_at) } else { offset };
+            offset(range.start)..offset(range.end)
+        };
+        if let Some((details, asked_at)) = &details {
+            for (range, text) in &details.edits {
+                let range = moved(range, *asked_at);
+                if apart(&range, &changes) {
+                    changes.push(Change { range, text: text.clone(), caret: None });
+                }
+            }
+        }
+        changes.sort_by_key(|change| (change.range.start, change.range.end));
+        self.anchor = None;
+        if !self.replace_at_carets(changes, false, cx) {
+            // It is all there.
+            self.move_caret(self.position_of(main.start + insert.chars().count()), cx);
+        }
+        if alone && item.is_snippet {
+            let at = self.caret_offset() - insert.chars().count();
+            self.start_template(at, &snippet, cx);
+        }
+        let run = |details: CompletionDetails, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(run) = details.run {
+                window.defer(cx, move |window, cx| run(window, cx));
+            }
+        };
+        match details {
+            Some((details, _)) => run(details, window, cx),
+            // Chosen before the server told of it: what comes with it follows.
+            None => {
+                let Some(asked) = (item.details)(cx) else { return };
+                cx.spawn_in(window, async move |this, cx| {
+                    let details = asked.await;
+                    this.update_in(cx, |this, window, cx| {
+                        // They are for the text with the item or without it, which is the same before it.
+                        let edits: Vec<_> = details.edits.iter().filter(|(range, _)| range.end <= main.start).cloned().collect();
+                        this.replace_ranges(&edits, cx);
+                        run(details, window, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Moves the list with the text as the view scrolls, and closes it once its line is out of view.
+    pub(super) fn completion_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.completion.session else { return };
+        if session.scroll == self.scroll || session.lookup.is_none() {
+            return;
+        }
+        cx.defer_in(window, |this, window, cx| {
+            let caret = this.caret_offset();
+            let line = this.completion_anchor(caret, window, cx);
+            let (bounds, _) = this.painted.get();
+            if line.at.y <= bounds.top() || line.at.y - line.line_height >= bounds.bottom() {
+                this.close_completion(cx);
+            } else {
+                this.show_completion(false, window, cx);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(text: &str, sort: &str) -> CompletionItem {
+        CompletionItem {
+            text: text.to_owned().into(),
+            tail: "".into(),
+            type_text: "".into(),
+            icon: None,
+            bold: false,
+            strikeout: false,
+            match_text: text.to_owned().into(),
+            sort_text: Some(sort.to_owned().into()),
+            before: None,
+            after: (0, 0),
+            insert: text.to_owned().into(),
+            is_snippet: false,
+            details: Rc::new(|_| None),
+        }
+    }
+
+    fn texts(items: &[CompletionItem], arranged: &Arranged) -> Vec<String> {
+        arranged.items.iter().map(|index| items[*index].text.to_string()).collect()
+    }
+
+    fn arranged(items: &[CompletionItem], typed: &str) -> Arranged {
+        arrange(items, |_| Some(typed.to_owned()), &Arranged::default(), false, true, &CompletionSettings::default())
+    }
+
+    #[test]
+    fn matching_ones_are_in_order() {
+        let items = [item("unwrap", "2"), item("into_wrap", "1"), item("wrap", "3"), item("Wrap", "0"), item("other", "0")];
+        let found = arranged(&items, "wrap");
+        // The whole word first, then the server's order. The first letter's case counts.
+        assert_eq!(texts(&items, &found), ["wrap", "into_wrap", "unwrap"]);
+        assert_eq!(found.selected, 0);
+        assert_eq!(texts(&items, &arranged(&items, "Wr")), ["Wrap"]);
+        assert_eq!(texts(&items, &arranged(&items, "")), ["other", "Wrap", "into_wrap", "unwrap", "wrap"]);
+        assert!(arranged(&items, "xyz").items.is_empty());
+    }
+
+    #[test]
+    fn a_choice_stays_while_typing() {
+        let items = [item("aab", "0"), item("abb", "1"), item("abc", "2")];
+        let mut before = arranged(&items, "a");
+        before.selected = 2;
+        let next = |touched| arrange(&items, |_| Some("ab".to_owned()), &before, touched, true, &CompletionSettings::default());
+        assert_eq!(next(true).current(), Some(2));
+        assert_eq!(next(false).current(), Some(1));
+    }
+
+    #[test]
+    fn by_name() {
+        let items = [item("b", "0"), item("A", "1"), item("c", "2")];
+        let settings = CompletionSettings { sort_by_name: true, ..Default::default() };
+        let found = arrange(&items, |_| Some(String::new()), &Arranged::default(), false, true, &settings);
+        assert_eq!(texts(&items, &found), ["A", "b", "c"]);
+        assert_eq!(found.selected, 1);
+    }
+}

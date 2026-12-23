@@ -1202,3 +1202,24 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   lengths without a unit stay; the ⋮ button covers the text under it.
 - **Jolt:** `css` in `crates/jolt-ui/src/documentation_pane.rs`.
 - **Fork:** plain lengths, and room for the button.
+
+### Completion heeds the first letter's case
+
+- **IntelliJ:** "string" doesn't suggest `String` unless "Match case" is off
+  (`CodeInsightSettings.COMPLETION_CASE_SENSITIVE`, `FIRST_LETTER`).
+- **Jolt:** `CompletionSettings::case` in `crates/jolt-editor/src/settings.rs`.
+- **Fork:** match in any case, and put the names in the typed case first.
+
+### Completion hides an item's documentation
+
+- **IntelliJ:** documentation beside the list is off by default (`AUTO_POPUP_JAVADOC_INFO`); F1 shows it.
+- **Jolt:** `CompletionSettings::documentation`.
+- **Fork:** on by default, as in most editors.
+
+### The list of suggestions counts its insets twice
+
+- **IntelliJ:** an item's width has the row's borders, the labels' and a bold "W" added
+  (`LookupCellRenderer.calculateWidth`), then the text's indent once more (`LookupUi`), and its trimming
+  ignores the row's own insets, so the list is wider than its widest item.
+- **Jolt:** `Style::item_width` and `LookupView::bounds` in `crates/jolt-ui/src/lookup_popup.rs`.
+- **Fork:** as wide as the widest row.

@@ -8,6 +8,7 @@
 mod checked_text;
 mod client;
 mod code_actions;
+mod completion;
 mod documentation;
 mod documents;
 mod position;
@@ -17,6 +18,7 @@ mod uri;
 
 pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, State};
 pub use code_actions::{Action, FileChange, file_changes, text_edits};
+pub use completion::{Suggestion, SuggestionDetails, Suggestions};
 pub use documentation::Documentation;
 pub use documents::Highlighting;
 pub use lsp_types as types;

@@ -317,6 +317,24 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     Ok("ok".into())
 }
 
+/// For the debug port: what the selected editor's list of suggestions shows, the selected one marked, or `FILE`'s lines
+/// (LABEL|TAIL|TYPE|KIND number) as its suggestions from now on.
+pub fn debug_completion(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    let Some(file) = file else {
+        let Some((items, selected)) = editor.read(cx).completion_state() else { return Ok("none".into()) };
+        let rows = items.iter().enumerate().take(30).map(|(index, item)| format!("{}{item}", if index == selected { "> " } else { "  " }));
+        return Ok(format!("{} items\n{}", items.len(), rows.collect::<Vec<_>>().join("\n")));
+    };
+    let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+    let provider = std::rc::Rc::new(language_servers::MadeUpSuggestions(lines.lines().map(str::to_owned).collect()));
+    editor.update(cx, |editor, _| editor.set_completion_provider(Some(provider)));
+    Ok("ok".into())
+}
+
 /// For the debug port: makes the Markdown in `file` the documentation of everything in the selected
 /// editor of `window`, as a server would answer it; without a file there is none.
 pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {

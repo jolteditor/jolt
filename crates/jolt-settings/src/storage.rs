@@ -13,7 +13,8 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
-use jolt_editor::EditorSettings;
+use jolt_editor::{CompletionSettings, EditorSettings};
+use jolt_ui::name_matcher::MatchingMode;
 
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
 use crate::theme_sync::ThemeSync;
@@ -168,6 +169,23 @@ pub fn load(cx: &mut App) {
         cx.set_global(settings);
         cx.set_global(options);
     }
+    if let Some(Value::Object(completion)) = options.get("completion") {
+        let defaults = CompletionSettings::default();
+        let flag = |key: &str, default| completion.get(key).and_then(Value::as_bool).unwrap_or(default);
+        cx.set_global(CompletionSettings {
+            case: match completion.get("matchCase").and_then(Value::as_str) {
+                Some("none") => MatchingMode::IgnoreCase,
+                Some("all") => MatchingMode::MatchCase,
+                _ => defaults.case,
+            },
+            sort_by_name: flag("sortByName", defaults.sort_by_name),
+            auto_popup: flag("autoPopup", defaults.auto_popup),
+            select_by_characters: flag("selectByCharacters", defaults.select_by_characters),
+            insert_single: flag("insertSingle", defaults.insert_single),
+            documentation: flag("documentation", defaults.documentation),
+            documentation_delay_ms: completion.get("documentationDelay").and_then(Value::as_u64).unwrap_or(defaults.documentation_delay_ms),
+        });
+    }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
     }
@@ -309,6 +327,26 @@ pub fn save(cx: &App) {
     editor.insert("rightMargin".into(), json!(settings.right_margin));
     editor.insert("roundedHighlighting".into(), json!(settings.rounded_highlighting));
     options.insert("editor".into(), Value::Object(editor));
+    let completion = CompletionSettings::get(cx);
+    if completion != CompletionSettings::default() {
+        let case = match completion.case {
+            MatchingMode::IgnoreCase => "none",
+            MatchingMode::FirstLetter => "firstLetter",
+            MatchingMode::MatchCase => "all",
+        };
+        options.insert(
+            "completion".into(),
+            json!({
+                "matchCase": case,
+                "sortByName": completion.sort_by_name,
+                "autoPopup": completion.auto_popup,
+                "selectByCharacters": completion.select_by_characters,
+                "insertSingle": completion.insert_single,
+                "documentation": completion.documentation,
+                "documentationDelay": completion.documentation_delay_ms,
+            }),
+        );
+    }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));
     }

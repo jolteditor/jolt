@@ -223,7 +223,7 @@ impl Editor {
     }
 
     /// The place in the window of a visual position's left (`visualPositionToXY`).
-    fn x_of(&self, position: Position, window: &Window, cx: &App) -> Pixels {
+    pub(super) fn x_of(&self, position: Position, window: &Window, cx: &App) -> Pixels {
         let (bounds, _) = self.painted.get();
         let metrics = self.metrics(cx);
         let projection = self.projection(cx);

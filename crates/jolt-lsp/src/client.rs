@@ -834,6 +834,7 @@ fn client_capabilities() -> ClientCapabilities {
                 code_description_support: Some(true),
                 data_support: Some(true),
             }),
+            completion: Some(crate::completion::capabilities()),
             hover: Some(HoverClientCapabilities {
                 dynamic_registration: Some(false),
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),

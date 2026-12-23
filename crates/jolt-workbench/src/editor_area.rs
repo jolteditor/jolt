@@ -735,6 +735,10 @@ impl EditorArea {
                     }
                     // `trackMouseClick`: a press in the editor closes the marker popup.
                     EditorEvent::MousePressed => this.close_line_status_popup(cx),
+                    EditorEvent::OpenSettings(page) => {
+                        let name = this.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        jolt_settings::open_at(Some((name.into(), this.root.clone())), page, cx);
+                    }
                     EditorEvent::FindAll(text, options) => {
                         let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if *e == editor);
                         let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));

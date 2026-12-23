@@ -23,6 +23,7 @@ pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
 pub use document::{Document, Opened};
+pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ContextAction, ShowQuickFixes};
 pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
@@ -33,5 +34,5 @@ pub use search_bar::{
     ACTIONS as SEARCH_BAR_ACTIONS, FIELD_KEY_CONTEXT as SEARCH_BAR_FIELD_KEY_CONTEXT, FindHistory, FindSettings,
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
-pub use settings::EditorSettings;
+pub use settings::{CompletionSettings, EditorSettings};
 pub use text_field::{EditorTextField, Outline};

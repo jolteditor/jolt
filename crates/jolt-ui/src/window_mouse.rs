@@ -90,6 +90,17 @@ pub fn grow_to(minimum: Size<f32>, window: &mut Window, cx: &App) {
     }
 }
 
+/// Moves a window that is at `from` to `to`, both as GPUI has them.
+pub(crate) fn move_window(window: &mut Window, from: Bounds<Pixels>, to: Bounds<Pixels>, cx: &App) {
+    match platform::bounds(window) {
+        Some(bounds) => {
+            let origin = bounds.origin + (to.origin - from.origin).map(f32::from);
+            platform::set_bounds(window, Bounds::new(origin, to.size.map(f32::from)), cx)
+        }
+        None => window.resize(to.size),
+    }
+}
+
 /// The zones along the window's edges, over its content (`IdeGlassPane.addMousePreprocessor`), and
 /// the drags `mouse` has started. Goes last in the window's root, which must be positioned.
 pub fn resize_zones(mouse: &Entity<WindowMouse>, minimum: Size<f32>) -> impl IntoElement {

@@ -219,3 +219,18 @@ platform/icons/src/expui/actions/shortcutFilter.svg
 platform/icons/src/expui/general/close.svg
 platform/icons/src/expui/status/warningOutline.svg
 platform/icons/src/general/mouse.svg
+
+# Kinds of suggestions (`LspCompletionSupport.getIcon`)
+platform/icons/src/expui/nodes/word.svg
+platform/icons/src/expui/nodes/method.svg
+platform/icons/src/expui/nodes/function.svg
+platform/icons/src/expui/nodes/class.svg
+platform/icons/src/expui/nodes/field.svg
+platform/icons/src/expui/nodes/variable.svg
+platform/icons/src/expui/nodes/interface.svg
+platform/icons/src/expui/nodes/property.svg
+platform/icons/src/expui/nodes/enum.svg
+platform/icons/src/expui/nodes/template.svg
+platform/icons/src/expui/nodes/constant.svg
+platform/icons/src/expui/nodes/type.svg
+platform/icons/src/expui/json/object.svg

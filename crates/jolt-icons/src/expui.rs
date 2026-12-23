@@ -31,6 +31,7 @@ icons! {
     }
     general {
         SEARCH_20 = "expui/general/search@20x20.svg",
+        SETTINGS = "expui/general/settings.svg",
         SETTINGS_20 = "expui/general/settings@20x20.svg",
         WINDOWS_MENU_20 = "expui/general/windowsMenu@20x20.svg",
         MORE_HORIZONTAL_20 = "expui/general/moreHorizontal@20x20.svg",
@@ -67,6 +68,18 @@ icons! {
     nodes {
         FOLDER = "expui/nodes/folder.svg",
         MODULE = "expui/nodes/module.svg",
+        WORD = "expui/nodes/word.svg",
+        METHOD = "expui/nodes/method.svg",
+        FUNCTION = "expui/nodes/function.svg",
+        CLASS = "expui/nodes/class.svg",
+        FIELD = "expui/nodes/field.svg",
+        VARIABLE = "expui/nodes/variable.svg",
+        INTERFACE = "expui/nodes/interface.svg",
+        PROPERTY = "expui/nodes/property.svg",
+        ENUM = "expui/nodes/enum.svg",
+        TEMPLATE = "expui/nodes/template.svg",
+        CONSTANT = "expui/nodes/constant.svg",
+        TYPE = "expui/nodes/type.svg",
         MODULE_8X8 = "expui/nodes/module8x8.svg",
         SOURCE_ROOT = "expui/nodes/sourceRoot.svg",
         EXCLUDE_ROOT = "expui/nodes/excludeRoot.svg",
@@ -75,6 +88,7 @@ icons! {
     file_types {
         TEXT = "expui/fileTypes/text.svg",
         UNKNOWN = "expui/fileTypes/unknown.svg",
+        JSON_OBJECT = "expui/json/object.svg",
         ANY_TYPE = "expui/fileTypes/anyType.svg",
         JSON = "expui/fileTypes/json.svg",
         TOML = "expui/fileTypes/toml.svg",

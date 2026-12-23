@@ -52,6 +52,7 @@ pub mod link_label;
 pub mod linked_label;
 pub mod list_popup;
 pub mod list_selection;
+pub mod lookup_popup;
 pub mod mnemonic;
 pub mod name_matcher;
 pub mod notification_balloon;

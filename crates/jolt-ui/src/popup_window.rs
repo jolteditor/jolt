@@ -205,3 +205,88 @@ pub(crate) fn configure_mouse(window: &Window, corner: PopupCornerType, border: 
         crate::drag_image::border_layer(window, 1., color);
     }
 }
+
+/// A popup's window that never takes the focus and that can move and change its size while it shows.
+pub struct PopupHost(std::rc::Rc<RefCell<HostState>>);
+
+struct HostState {
+    window: Option<gpui::AnyWindowHandle>,
+    /// Where it should be, and where its window has been put.
+    bounds: Bounds<Pixels>,
+    shown: Bounds<Pixels>,
+    closed: bool,
+}
+
+impl PopupHost {
+    /// Shows `content` at `bounds` on the screen, which have the room for a border the content draws
+    /// ([`default_content_border`]).
+    pub fn open<V: gpui::Render + 'static>(content: gpui::Entity<V>, bounds: Bounds<Pixels>, cx: &mut App) -> Self {
+        let state = std::rc::Rc::new(RefCell::new(HostState { window: None, bounds, shown: bounds, closed: false }));
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            focus: false,
+            kind: gpui::WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+        let task = cx.open_window(options, move |window, cx| {
+            configure(window, PopupCornerType::RoundedWindow, root_border(cx), cx);
+            make_unfocusable(window);
+            content
+        });
+        let host = Self(state.clone());
+        cx.spawn(async move |cx| {
+            let Ok(window) = task.await else { return };
+            let closed = {
+                let mut state = state.borrow_mut();
+                state.window = Some(window.into());
+                state.closed
+            };
+            cx.update(|cx| if closed { Self(state).close(cx) } else { Self(state).follow(cx) });
+        })
+        .detach();
+        host
+    }
+
+    /// Where it is on the screen.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.0.borrow().bounds
+    }
+
+    /// Moves it.
+    pub fn place(&self, bounds: Bounds<Pixels>, cx: &mut App) {
+        self.0.borrow_mut().bounds = bounds;
+        self.follow(cx);
+    }
+
+    fn follow(&self, cx: &mut App) {
+        let (window, from, to) = {
+            let mut state = self.0.borrow_mut();
+            let (from, to) = (state.shown, state.bounds);
+            let Some(window) = state.window.filter(|_| from != to) else { return };
+            state.shown = to;
+            (window, from, to)
+        };
+        // The window may be what asks for it.
+        cx.defer(move |cx| drop(window.update(cx, |_, window, cx| crate::window_mouse::move_window(window, from, to, cx))));
+    }
+
+    pub fn window(&self) -> Option<gpui::AnyWindowHandle> {
+        self.0.borrow().window
+    }
+
+    pub fn close(&self, cx: &mut App) {
+        let window = {
+            let mut state = self.0.borrow_mut();
+            state.closed = true;
+            state.window.take()
+        };
+        if let Some(window) = window {
+            cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
+        }
+    }
+}

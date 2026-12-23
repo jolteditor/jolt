@@ -44,6 +44,12 @@ pub struct Documentation {
     pub markdown: bool,
 }
 
+impl Documentation {
+    pub fn is_empty(&self) -> bool {
+        self.definition.is_none() && self.description.trim().is_empty()
+    }
+}
+
 /// The look of a part of some code, by its bytes.
 pub struct CodeSpan {
     pub range: Range<usize>,
