@@ -126,6 +126,16 @@ mod tests {
         assert!(server.documentation_has_path);
     }
 
+    #[test]
+    fn go_plugin() {
+        let go = bundled().iter().find(|plugin| plugin.name() == "go").unwrap();
+        let patterns: Vec<_> = go.servers().iter().flat_map(|server| server.file_patterns.clone()).collect();
+        assert_eq!(patterns, ["*.go", "go.mod", "go.work"]);
+        let project = Project { root: "/no/such/folder".into(), find_files: Arc::new(|_| Vec::new()) };
+        assert_eq!(go.initialization_options("gopls", &project).unwrap().as_deref(), Some(r#"{"semanticTokens":true}"#));
+        assert!(matches!(go.locate("other", &project).unwrap(), ServerSource::Unavailable(_)));
+    }
+
     /// The workspaces that the Rust plugin gives rust-analyzer for a project with these files.
     fn workspaces(files: &[(&str, &str)]) -> Option<String> {
         static LAST: AtomicUsize = AtomicUsize::new(0);

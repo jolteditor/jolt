@@ -27,19 +27,27 @@ pub(crate) struct Names {
 fn keys(kind: &str, modifiers: &[&str]) -> Option<Keys> {
     const IDENTIFIER: &str = "DEFAULT_IDENTIFIER";
     let is = |modifier: &str| modifiers.contains(&modifier);
+    // `int` and `nil` in Go, which are colored as words of the language.
+    if is("defaultLibrary") && matches!(kind, "type" | "variable") {
+        return None;
+    }
     let declared = is("declaration") || is("definition");
     // Links and code in documentation comments, which keep the comment's color.
     if is("documentation") || is("injected") {
         return None;
     }
     Some(match kind {
-        "namespace" | "event" => &[IDENTIFIER],
+        // Plain in the syntax too, but for those that gopls finds in the texts of imports, which stay texts.
+        "namespace" => return None,
+        "event" => &[IDENTIFIER],
         "class" | "enum" | "struct" | "type" | "typeAlias" | "union" if declared => &["DEFAULT_CLASS_NAME", IDENTIFIER],
         "class" | "enum" | "struct" | "type" | "typeAlias" | "union" => &["DEFAULT_CLASS_REFERENCE", IDENTIFIER],
         "interface" => &["DEFAULT_INTERFACE_NAME", IDENTIFIER],
         "typeParameter" => &["TYPE_PARAMETER_NAME_ATTRIBUTES", IDENTIFIER],
         "parameter" if is("mutable") => &["DEFAULT_REASSIGNED_PARAMETER", "DEFAULT_PARAMETER", IDENTIFIER],
         "parameter" => &["DEFAULT_PARAMETER", IDENTIFIER],
+        // gopls has no kind for constants.
+        "variable" if is("readonly") => &["DEFAULT_CONSTANT", IDENTIFIER],
         "variable" if is("mutable") => &["DEFAULT_REASSIGNED_LOCAL_VARIABLE", "DEFAULT_LOCAL_VARIABLE", IDENTIFIER],
         "variable" => &["DEFAULT_LOCAL_VARIABLE", IDENTIFIER],
         "const" | "constParameter" | "static" => &["DEFAULT_CONSTANT", IDENTIFIER],
@@ -72,5 +80,8 @@ mod tests {
         assert_eq!(first("function", &["public"]), Some("DEFAULT_FUNCTION_CALL"));
         assert_eq!(first("struct", &["documentation"]), None);
         assert_eq!(first("keyword", &[]), None);
+        assert_eq!(first("variable", &["readonly"]), Some("DEFAULT_CONSTANT"));
+        assert_eq!(first("variable", &["readonly", "defaultLibrary"]), None);
+        assert_eq!(first("function", &["defaultLibrary"]), Some("DEFAULT_FUNCTION_CALL"));
     }
 }

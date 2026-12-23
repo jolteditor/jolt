@@ -3,6 +3,7 @@
 // - platform/lsp-impl/src/impl/features/quickFix/LspQuickFixSet.kt
 // - platform/lsp-impl/src/impl/features/intention/LspIntentionActionService.kt
 // - platform/lsp-impl/src/impl/features/LspExecuteCommand.kt
+// - platform/lsp-impl/src/impl/features/formatter/LspImportOptimizer.kt
 // - platform/lsp/src/api/customization/LspIntentionAction.kt
 
 //! What a server offers to do at a place: fixes for its diagnostics and other actions
@@ -155,6 +156,32 @@ impl Client {
         let found = self.code_actions(path, lsp_range(&text, &range), context)?;
         // Quick fixes come with their problems.
         Some(async move { offered(found.await, |action| !action.kind.as_ref().is_some_and(is_quick_fix), MAX_INTENTIONS) })
+    }
+
+    /// Whether the server says that it organizes imports (`supportsExplicitlyCodeActionOfKind`).
+    pub fn organizes_imports(&self) -> bool {
+        let is_known = |kind: &CodeActionKind| {
+            let rest = kind.as_str().strip_prefix(CodeActionKind::SOURCE_ORGANIZE_IMPORTS.as_str());
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        self.action_kinds().flatten().is_some_and(|kinds| kinds.iter().any(is_known))
+    }
+
+    /// Asks how to organize an open file's imports; none if they need nothing.
+    pub fn organize_imports(&self, path: &Path) -> Option<impl Future<Output = Option<Action>> + Send + use<>> {
+        self.organizes_imports().then_some(())?;
+        let context = CodeActionContext {
+            diagnostics: Vec::new(),
+            only: Some(vec![CodeActionKind::SOURCE_ORGANIZE_IMPORTS]),
+            trigger_kind: Some(CodeActionTriggerKind::INVOKED),
+        };
+        // The range doesn't matter.
+        let found = self.code_actions(path, lsp_types::Range::default(), context)?;
+        // As in IntelliJ, several to choose from count as none.
+        Some(async move {
+            let mut found = offered(found.await, |_| true, 2);
+            if found.len() == 1 { found.pop() } else { None }
+        })
     }
 
     fn code_actions(

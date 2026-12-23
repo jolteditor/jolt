@@ -14,7 +14,7 @@ use super::context_actions::offset_after;
 use super::*;
 
 /// The actions that change code by what it means.
-pub const REFACTORINGS: [&str; 2] = ["ReformatCode", "RenameElement"];
+pub const REFACTORINGS: [&str; 3] = ["ReformatCode", "RenameElement", "OptimizeImports"];
 
 /// With more places to change at once they change as one: each change takes its time, but one over
 /// all of them loses the problems shown between them until the server's next answer.

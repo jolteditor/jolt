@@ -1070,6 +1070,10 @@ fn language_id(path: &Path) -> String {
     if name.ends_with(".blade.php") {
         return "blade".into();
     }
+    // gopls's names for them.
+    if matches!(name.as_str(), "go.mod" | "go.sum" | "go.work") {
+        return name;
+    }
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     let id = match extension.as_str() {
         // IntelliJ sends the extension, which rust-analyzer happens to accept; the protocol says this.
@@ -1123,6 +1127,7 @@ mod tests {
         assert_eq!(id("/a/x.blade.php"), "blade");
         assert_eq!(id("/a/x.tsx"), "typescriptreact");
         assert_eq!(id("/a/x.go"), "go");
+        assert_eq!(id("/a/go.mod"), "go.mod");
         assert_eq!(id("/a/Makefile"), "");
     }
 

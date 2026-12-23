@@ -131,9 +131,23 @@ fn symbols(response: WorkspaceSymbolResponse) -> Vec<Symbol> {
             })
             .collect(),
     };
+    let found = found.into_iter().map(split_name);
     let mut seen = HashSet::new();
     let place = |symbol: &Symbol| symbol.range.map(|range| (range.start.line, range.start.character));
-    found.into_iter().filter(|symbol| seen.insert((symbol.path.clone(), place(symbol), symbol.name.clone()))).collect()
+    found.filter(|symbol| seen.insert((symbol.path.clone(), place(symbol), symbol.name.clone()))).collect()
+}
+
+/// gopls puts a member's type before its name, which then isn't found from its start.
+fn split_name(mut symbol: Symbol) -> Symbol {
+    if matches!(symbol.kind, SymbolKind::METHOD | SymbolKind::FIELD)
+        && let Some((of, name)) = symbol.name.rsplit_once('.')
+        && !of.is_empty()
+        && !name.is_empty()
+    {
+        symbol.container = Some(symbol.container.map_or_else(|| of.to_owned(), |container| format!("{container}.{of}")));
+        symbol.name = name.to_owned();
+    }
+    symbol
 }
 
 #[cfg(test)]
@@ -157,5 +171,8 @@ mod tests {
         let new = json!([{"name": "Two", "kind": 5, "location": {"uri": "file:///p/b.rs"}, "tags": [1]}]);
         let found = symbols(serde_json::from_value(new).unwrap());
         assert_eq!(found.iter().map(|two| (two.range, two.deprecated)).collect::<Vec<_>>(), [(None, true)]);
+        let member = json!([{"name": "Circle.Area", "kind": 6, "location": place, "containerName": "b.com/shapes"}]);
+        let found = symbols(serde_json::from_value(member).unwrap());
+        assert_eq!((found[0].name.as_str(), found[0].container.as_deref()), ("Area", Some("b.com/shapes.Circle")));
     }
 }

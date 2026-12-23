@@ -35,6 +35,8 @@ interface host {
   which: func(name: string) -> option<string>;
   // Whether the command runs in the project and exits with 0 in a few seconds.
   probe: func(command: command) -> bool;
+  // What the command writes to its standard output, if it does the same.
+  output: func(command: command) -> option<string>;
   // The project's files with this name, as paths from its folder with `/` between names, without
   // excluded and hidden ones.
   find-files: func(name: string) -> list<string>;

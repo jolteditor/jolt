@@ -76,7 +76,10 @@ impl Suggestion {
 
     /// `getTypeText`.
     pub fn type_text(&self) -> Option<&str> {
-        self.item.label_details.as_ref().and_then(|details| details.description.as_deref()).or(self.item.detail.as_deref())
+        let details = self.item.label_details.as_ref();
+        // gopls's detail repeats the signature that the tail shows, which IntelliJ then shows twice.
+        let is_shown = |detail: &&str| self.tail().is_some_and(|tail| !tail.is_empty() && detail.ends_with(tail));
+        details.and_then(|details| details.description.as_deref()).or(self.item.detail.as_deref().filter(|detail| !is_shown(detail)))
     }
 
     pub fn kind(&self) -> Option<CompletionItemKind> {

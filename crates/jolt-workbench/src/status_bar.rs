@@ -44,7 +44,8 @@ pub(crate) enum Widget {
     Position(SharedString),
     Endings(&'static str),
     Encoding(&'static str),
-    Indent(&'static str),
+    /// The columns of a level, or none for a tab.
+    Indent(Option<usize>),
     ReadOnly(bool),
 }
 
@@ -207,7 +208,13 @@ fn widget(
             let path = if locked { "expui/general/locked.svg" } else { "expui/general/unlocked.svg" };
             (item, div().flex().items_center().child(icon(path)).into_any_element())
         }
-        Widget::Endings(text) | Widget::Encoding(text) | Widget::Indent(text) => {
+        Widget::Endings(_) | Widget::Encoding(_) | Widget::Indent(_) => {
+            let text: SharedString = match widget {
+                Widget::Endings(text) | Widget::Encoding(text) => text.into(),
+                // `IndentStatusBarUIContributor.getIndentInfo`.
+                Widget::Indent(Some(columns)) => code_style_message("indent.status.bar.spaces", &[&columns.to_string()], cx),
+                _ => code_style_message("indent.status.bar.tab", &[], cx),
+            };
             let mut item = div();
             if !matches!(widget, Widget::Indent(_)) {
                 let lines = matches!(widget, Widget::Endings(_));
@@ -215,8 +222,8 @@ fn widget(
                     editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
                 });
             }
-            let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
-            // `IndentStatusBarWidget`'s popup and the file's detected indent aren't ported.
+            let label = text_at_baseline(text.clone(), metrics.string_y(height), metrics);
+            // `CodeStyleStatusBarWidget`'s popup isn't ported.
             let unported = matches!(widget, Widget::Indent(_));
             let help = match widget {
                 // `LineSeparatorPanel`: the separator escaped (`StringUtil.escapeLineBreak`).
@@ -231,11 +238,7 @@ fn widget(
                 // `EncodingPanel.getWidgetState`.
                 Widget::Encoding(text) => ide_message("status.bar.text.file.encoding", &[text], cx),
                 // `IndentStatusBarUIContributor.createTooltip`.
-                _ => format!(
-                    "{} {text}",
-                    jolt_ui::popup_menu::ActionTexts::message("messages.CodeStyleBundle", "indent.status.bar.indent.tooltip", &[], cx)
-                        .unwrap_or_default()
-                ),
+                _ => format!("{} {text}", code_style_message("indent.status.bar.indent.tooltip", &[], cx)),
             };
             (
                 jolt_ui::help_tooltip::HelpTooltip::new(help).install_on(item.id(id), id, window, cx),
@@ -269,6 +272,11 @@ fn widget(
 /// Single-line text placed so its baseline is `baseline` pixels below the top of its row.
 fn text_at_baseline(text: SharedString, baseline: i32, metrics: &FontMetrics) -> impl IntoElement {
     div().flex_none().whitespace_nowrap().mt(metrics.top_for_baseline(baseline)).line_height(metrics.line_height()).child(text)
+}
+
+/// A message of CodeStyleBundle.
+fn code_style_message(key: &str, args: &[&str], cx: &App) -> SharedString {
+    jolt_ui::popup_menu::ActionTexts::message("messages.CodeStyleBundle", key, args, cx).unwrap_or_default()
 }
 
 /// A message of UIBundle.

@@ -65,13 +65,18 @@ fn follow(names: &mut Vec<Span>, change: &crate::DocumentChange) {
     names.truncate(kept);
 }
 
-/// `spans` with `names` in their place, both in the text's order, in `range`.
+/// `spans` with `names` in their place, both in the text's order, in `range`. Names in comments keep the
+/// comment's color.
 pub(super) fn merged(spans: Vec<Span>, names: &[Span], range: Range<usize>) -> Vec<Span> {
     let first = names.partition_point(|name| name.range.end <= range.start);
     let names = names[first..].iter().take_while(|name| name.range.start < range.end);
     let mut result = Vec::with_capacity(spans.len());
     let mut spans = std::collections::VecDeque::from(spans);
     for name in names {
+        let under = spans.iter().find(|span| span.range.end > name.range.start);
+        if under.is_some_and(|span| span.range.start <= name.range.start && jolt_syntax::is_comment(span.keys)) {
+            continue;
+        }
         while let Some(span) = spans.pop_front_if(|span| span.range.start < name.range.end) {
             if span.range.start < name.range.start {
                 result.push(Span { range: span.range.start..span.range.end.min(name.range.start), keys: span.keys });
@@ -178,6 +183,8 @@ mod tests {
         let found = merged(spans(&[0..4, 5..12, 14..16], A), &spans(&[1..2, 6..8, 12..13, 14..16, 30..31], B), 0..20);
         let expected = [(0..1, A), (1..2, B), (2..4, A), (5..6, A), (6..8, B), (8..12, A), (12..13, B), (14..16, B)];
         assert_eq!(found, expected.map(|(range, keys)| Span { range, keys }));
+        let comment = spans(&[0..9], &["DEFAULT_LINE_COMMENT"]);
+        assert_eq!(merged(comment.clone(), &spans(&[2..4, 6..8], B), 0..20), comment);
     }
 
     #[test]

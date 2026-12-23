@@ -76,16 +76,16 @@ impl EditorArea {
         // A comparison isn't a text editor, whose state the widgets show (`StatusBarUtil.getCurrentTextEditor`).
         let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| !tab.is_diff()) else { return vec![] };
         let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
-        let position = match content {
-            TabContent::Editor(editor) => editor.read(cx).position_text(),
-            TabContent::Notice(_) | TabContent::Diff(_) => String::new(),
+        let (position, indent) = match content {
+            TabContent::Editor(editor) => (editor.read(cx).position_text(), editor.read(cx).document().indent_style()),
+            TabContent::Notice(_) | TabContent::Diff(_) => (String::new(), (4, false)),
         };
         let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
         let mut widgets = vec![
             Widget::Position(position.into()),
             Widget::Endings(fmt.endings.label()),
             Widget::Encoding(fmt.encoding.label()),
-            Widget::Indent("4 spaces"),
+            Widget::Indent((!indent.1).then_some(indent.0)),
         ];
         if let Some(stamp) = tab.stamp {
             widgets.push(Widget::ReadOnly(stamp.readonly));

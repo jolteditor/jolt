@@ -218,6 +218,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoTypeDeclaration",
     "GotoImplementation",
     "ReformatCode",
+    "OptimizeImports",
     "RenameElement",
     "FindUsages",
     "ShowUsages",
@@ -308,7 +309,7 @@ pub struct EditMenuState {
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
     /// Whether something can reformat the file, and rename things in it.
-    pub refactorings: [bool; 2],
+    pub refactorings: [bool; renaming::REFACTORINGS.len()],
     pub in_search_field: bool,
 }
 

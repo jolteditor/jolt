@@ -2,8 +2,10 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{self, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -52,7 +54,11 @@ impl host::Host for Host {
     }
 
     fn probe(&mut self, command: Command) -> bool {
-        self.project.as_ref().is_some_and(|project| runs(&command, &project.root, PROBE_TIMEOUT))
+        self.project.as_ref().is_some_and(|project| output(&command, &project.root, PROBE_TIMEOUT).is_some())
+    }
+
+    fn output(&mut self, command: Command) -> Option<String> {
+        String::from_utf8(output(&command, &self.project.as_ref()?.root, PROBE_TIMEOUT)?).ok()
     }
 
     fn find_files(&mut self, name: String) -> Vec<String> {
@@ -99,27 +105,37 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Whether the command exits with 0 in time. One that takes longer is stopped.
-fn runs(command: &Command, root: &Path, timeout: Duration) -> bool {
+/// What the command writes, if it exits with 0 in time. One that takes longer is stopped.
+fn output(command: &Command, root: &Path, timeout: Duration) -> Option<Vec<u8>> {
     let child = process::Command::new(&command.program)
         .args(&command.args)
         .envs(jolt_env::variables())
         .envs(command.env.iter().map(|(name, value)| (name, value)))
         .current_dir(root)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
-    let Ok(mut child) = child else { return false };
+    let mut child = child.ok()?;
+    let stdout = child.stdout.take()?;
+    // Read on the side: a command that writes much waits for that. One that leaves another behind holding the
+    // output isn't waited for longer than it may take.
+    let (sender, read) = mpsc::channel();
+    thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stdout.take(MAX_FILE_SIZE).read_to_end(&mut text);
+        let _ = sender.send(text);
+    });
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) if status.success() => return read.recv_timeout(timeout.saturating_sub(start.elapsed())).ok(),
+            Ok(Some(_)) => return None,
             Ok(None) if start.elapsed() < timeout => thread::sleep(PROBE_POLL),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
@@ -140,7 +156,9 @@ mod tests {
     #[test]
     fn probes() {
         let root = Path::new("/");
-        let runs = |command, seconds| runs(&command, root, Duration::from_secs_f32(seconds));
+        let runs = |command, seconds| output(&command, root, Duration::from_secs_f32(seconds)).is_some();
+        let written = output(&command("/bin/sh", &["-c", "echo $JOLT_TEST"]), root, Duration::from_secs(10));
+        assert_eq!(written.as_deref(), Some(&b"3\n"[..]));
         assert!(runs(command("/bin/sh", &["-c", "exit 0"]), 10.));
         assert!(!runs(command("/bin/sh", &["-c", "exit 1"]), 10.));
         assert!(runs(command("/bin/sh", &["-c", "test $JOLT_TEST = 3 && test $PWD = /"]), 10.));

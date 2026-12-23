@@ -166,6 +166,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
         "ReformatCode" => item.enabled = editor.refactorings[0],
         "RenameElement" => item.enabled = editor.refactorings[1],
+        "OptimizeImports" => item.enabled = editor.refactorings[2],
         "$SearchWeb" => item.enabled = editor.selection,
         "CopyAsPlainText" => item.visible = editor.selection,
         "CopyAsRichText" => item.visible = editor.selection && !editor.rich_copy,
@@ -241,7 +242,7 @@ mod tests {
             redo: true,
             multiple_lines: true,
             can_fill: false,
-            refactorings: [false; 2],
+            refactorings: [false; 3],
             comments: (true, false),
             in_search_field: false,
         };

@@ -1,10 +1,12 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/features/formatter/LspFormattingService.kt
+// - platform/lsp-impl/src/impl/features/formatter/LspImportOptimizer.kt
 // - platform/lsp-impl/src/impl/features/rename/LspRenameHandler.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/actions/OptimizeImportsAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/actions/ReformatCodeAction.java
 
-//! Reformat Code and Rename in an editor, through the file's language servers. The first server
+//! Reformat Code, Optimize Imports and Rename in an editor, through the file's language servers. The first server
 //! that can do it does.
 
 use std::path::PathBuf;
@@ -12,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::Either;
-use gpui::{App, Context, Entity, Task, WeakEntity, Window};
+use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity, Window};
 use jolt_editor::{Editor, RefactoringProvider};
 use jolt_lsp::{Client, FileChange};
 
@@ -65,6 +67,56 @@ impl Refactorer {
             .detach();
     }
 
+    fn optimize_imports(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let Some((run, client)) = self.client(Client::organizes_imports, cx) else { return };
+        let Some(asked) = client.organize_imports(&self.path) else { return };
+        let answer = {
+            let client = client.clone();
+            async move {
+                match asked.await {
+                    Some(action) => client.resolve_action(action).await,
+                    None => Ok((Vec::new(), None)),
+                }
+            }
+        };
+        let (servers, path, version) = (self.servers.clone(), self.path.clone(), client.version(&self.path));
+        let title = code_insight_message("process.optimize.imports", cx);
+        let Some(asked) = self.wait_for(&format!("{title}\u{2026}"), answer, cx) else { return };
+        window
+            .spawn(cx, async move |cx| {
+                let Some(answer) = asked.await else { return };
+                cx.update(|window, cx| {
+                    let answer = if client.version(&path) == version { answer } else { Err(CHANGED.into()) };
+                    let (changes, command) = match answer {
+                        Ok((changes, command)) => (Ok(changes), command),
+                        Err(error) => (Err(error), None),
+                    };
+                    let is_done = changes.is_ok();
+                    let is_nothing = |change: &FileChange| matches!(change, FileChange::Edit { edits, .. } if edits.is_empty());
+                    let is_same = command.is_none() && changes.as_ref().is_ok_and(|changes| changes.iter().all(is_nothing));
+                    let changes = changes.map(|changes| if is_same { Vec::new() } else { changes });
+                    apply(&servers, run, &title, false, changes, &editor, window, cx);
+                    if let Some(command) = command {
+                        // What it changes comes as an event.
+                        let ran = client.execute_command(command);
+                        cx.background_spawn(async move {
+                            if let Err(error) = ran.await {
+                                log::warn!("{client}: organizing imports failed: {error}");
+                            }
+                        })
+                        .detach();
+                    }
+                    if is_done {
+                        let hint = if is_same { "hint.text.no.unused.imports.found" } else { "hint.text.imports.optimized" };
+                        let hint = code_insight_message(hint, cx);
+                        editor.update(cx, |editor, cx| editor.information_hint(hint, cx));
+                    }
+                })
+                .ok();
+            })
+            .detach();
+    }
+
     fn start_renaming(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
         let Some((_, client)) = self.client(Client::renames, cx) else { return };
         let state = |editor: &Editor| (editor.document().clone(), editor.caret_offset());
@@ -112,13 +164,18 @@ impl Refactorer {
 
 impl RefactoringProvider for Refactorer {
     fn can_do(&self, action: &str, cx: &App) -> bool {
-        self.client(|client| if action == "RenameElement" { client.renames() } else { client.formats() || client.formats_ranges() }, cx)
-            .is_some()
+        let can = |client: &Client| match action {
+            "RenameElement" => client.renames(),
+            "OptimizeImports" => client.organizes_imports(),
+            _ => client.formats() || client.formats_ranges(),
+        };
+        self.client(can, cx).is_some()
     }
 
     fn refactor(&self, action: &'static str, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
         match action {
             "RenameElement" => self.start_renaming(editor, window, cx),
+            "OptimizeImports" => self.optimize_imports(editor, window, cx),
             _ => self.reformat(editor, window, cx),
         }
     }
@@ -140,6 +197,11 @@ impl RefactoringProvider for Refactorer {
             })
             .detach();
     }
+}
+
+/// A message of CodeInsightBundle.
+fn code_insight_message(key: &str, cx: &App) -> String {
+    jolt_ui::popup_menu::ActionTexts::message("messages.CodeInsightBundle", key, &[], cx).unwrap_or_default().to_string()
 }
 
 /// Makes the changes of an answer, or shows what went wrong (`showErrorHint`).

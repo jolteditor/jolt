@@ -2124,7 +2124,7 @@ impl EditorArea {
         });
         let initial = selection.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty() && !text.contains('\n'));
         let current = current.map(|tab| tab.path.as_path());
-        let documents = self.cached_documents(cx);
+        let documents = self.all_documents(cx);
         let source = crate::find_files::SearchSource::new(self.root.clone(), open, documents, &self.history.recent, current);
         (source, self.find_model.clone(), initial)
     }

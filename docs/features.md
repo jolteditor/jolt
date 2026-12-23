@@ -28,7 +28,7 @@ which a plugin in `plugins/` names.
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
 | Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
-| Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
+| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered |
 | Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
 | HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No |
@@ -41,7 +41,8 @@ which a plugin in `plugins/` names.
   - Accepted for now. Saving when idle ([Autosave](#autosave)) shows them sooner, at the cost of writing
     half-finished code. Checking unsaved text in a folder of links to the project's files worked in a
     trial with `cargo check` alone; it isn't built.
-- **Go:** gopls checks unsaved text itself, so it should not have Rust's limit. Not tried in Jolt.
+- **Go:** gopls checks unsaved text itself, so it doesn't have Rust's limit. Jolt finds it on the `PATH` or where
+  `go install` puts it, and otherwise offers to install it.
 - **Python:** the type checker isn't chosen. Ruff and Pyright check unsaved text too. Not tried in Jolt.
 
 More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
@@ -430,7 +431,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     last task's end close it; Tab and Space reach the cancel buttons.
 - **Missing:**
   - Breadcrumbs don't follow the focused component (a tree's selection) and can't be clicked.
-  - The indent widget always shows 4 spaces and can't be clicked.
+  - The indent widget shows what the file uses, but can't be clicked.
   - Right-click menu listed but not working.
   - Only language servers and their installation show as background tasks; Git's, search's and
     others don't yet.
@@ -1488,7 +1489,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   screen's edges and to the list's left, wrapped lines in it (the screen was asleep); the list in light
   against the reference, a fix too long for the popup, a list near the screen's bottom, a server's command, Windows and Linux.
 
-#### Rename and Reformat Code
+#### Rename, Reformat Code and Optimize Imports
 
 `refactoring.rs` in `jolt-lsp` and `jolt-workbench`, `editor/renaming.rs` in `jolt-editor`, ported from
 `LspRenameHandler`, `InplaceRefactoring`, `TemplateState` and `LspFormattingService`.
@@ -1501,13 +1502,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - An edit elsewhere ends it and leaves what was typed, as one step to undo.
   - What the server says against a name or place shows in a hint above the caret.
   - Reformat Code (⌥⌘L, the Code menu): the whole file, with the file's own indent size, as one step to undo.
-  - Both are disabled where no server can do them, and with several carets. A slow answer shows as a process
+  - Optimize Imports (⌃⌥O, the Code menu), where the server organizes imports (gopls does): unused ones go,
+    missing ones come, the rest is sorted. A hint says whether anything changed.
+  - They are disabled where no server can do them, and with several carets. A slow answer shows as a process
     that can be cancelled.
 - **Missing:**
   - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
   - Renaming files along with what is in them, and telling servers of files renamed in the Project view.
   - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on save, on paste, and folders.
-  - Optimize Imports: rust-analyzer doesn't offer it.
+  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On save, on paste, and on folders for any language.
   - Extract, inline, move and Change Signature from the Refactor menu, and Refactor This.
 - **Differs:**
   - The name's other places follow the typing, as IntelliJ does for Java. For language servers it changes
@@ -1519,7 +1522,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The box and the tints pixel by pixel against IntelliJ's rename of a Java variable, before and after
     typing: they differ only in text smoothing.
   - With rust-analyzer: in one file and across two, undo, Escape, an edit elsewhere, a bad name, an empty
-    name, a keyword; 2,000 uses of a name; the file open in two editors side by side.
+    name, a keyword; 2,000 uses of a name; with gopls: each of the three, and undo; the file open in two editors side by side.
 - **Not checked:** dark themes, a name on a wrapped or folded line.
 
 #### Errors in the editor
@@ -1824,7 +1827,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 ## Language server client
 
 `jolt-lsp`, ported from `platform/lsp-impl`, and `language_servers.rs` in `jolt-workbench`, which
-runs the servers that the plugins name. So far that is rust-analyzer.
+runs the servers that the plugins name. So far those are rust-analyzer and gopls.
 
 - **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
   follow edits, requests with cancellation, progress, messages for the user. In the app:
@@ -1851,7 +1854,8 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
   - Sockets instead of standard streams, the server log view.
 - **Differs:** Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
-- **Checked:** against rust-analyzer 1.100.1, on a small project and on Jolt itself
+- **Checked:** gopls 0.25.0, on a small project: errors, fixes, completion with imports, parameters, documentation,
+  usages, symbols, colors, renaming and reformatting. rust-analyzer 1.100.1, on a small project and on Jolt itself
   (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`). In the app: starting, edits, undo,
   saves, a crash, quitting, an untrusted project, a failed installation.
 - **Not checked:** an installation that succeeds; running on Windows and Linux; other servers.
@@ -2131,7 +2135,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 
 | Plugin | What it is | Status | Notes |
 |---|---|---|---|
-| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it. Each language's own logic comes from a WebAssembly plugin (`plugins/`); the Rust one finds rust-analyzer, but nothing starts it yet |
+| `lsp.ui` | Settings page for configuring language servers | Todo | Jolt's LSP support needs a page like it. Each language's own logic comes from a WebAssembly plugin (`plugins/`); the Rust and Go ones find rust-analyzer and gopls |
 | `peek-definition` | Shows a definition in a popup | Todo | Through LSP |
 | `IntelliLang` | Language injection, such as SQL inside strings | Unsupported | Needs PSI; some language servers handle embedded languages |
 | `completion-ml-ranking`, `turboComplete` | Machine-learned completion ranking and speedups | Unsupported | Work on IntelliJ's own completion; language servers rank theirs |
