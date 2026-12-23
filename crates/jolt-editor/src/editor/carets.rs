@@ -137,11 +137,6 @@ impl Editor {
                         end = self.document.char_index(b.line + 1, 0)
                     }
                     "EditorDelete" | "$Delete" => end = (end + 1).min(self.document.len_chars()),
-                    "EditorToggleCase" => {
-                        let (x, y) = self.word_at(a);
-                        start = self.char_index(x);
-                        end = self.char_index(y);
-                    }
                     "EditorDeleteToWordStart" => start = self.word_start_to_delete(a, cx),
                     "EditorDeleteToWordEnd" => end = self.word_end_to_delete(b, cx),
                     _ => {}
@@ -158,10 +153,6 @@ impl Editor {
                     end = start;
                 }
                 insert = format!("\n{indent}");
-            }
-            if id == "EditorToggleCase" {
-                let value = self.document.text(start, end);
-                insert = if value == value.to_lowercase() { value.to_uppercase() } else { value.to_lowercase() };
             }
             if id == "EditorDuplicate" {
                 let change = crate::line_actions::duplicate(&self.document, b, (a != b).then_some((a, b)));
@@ -292,7 +283,6 @@ impl Editor {
             | "EditorTab"
             | "EditorEnter"
             | "EditorStartNewLine"
-            | "EditorToggleCase"
             | "EditorDuplicate" => self.many_edit(id, "", cx),
             "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorLineStart" | "EditorLineEnd" | "EditorNextWord"
             | "EditorPreviousWord"

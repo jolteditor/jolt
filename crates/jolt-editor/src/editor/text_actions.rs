@@ -155,7 +155,7 @@ impl Editor {
     }
 
     /// Column mode's selection as one for each line, as they are in IntelliJ.
-    fn block_to_carets(&mut self) {
+    pub(super) fn block_to_carets(&mut self) {
         let Some(block) = self.block() else { return };
         let line = self.caret.line;
         let span = |line| {
@@ -335,6 +335,62 @@ impl Editor {
             })
             .collect();
         self.replace_at_carets(changes, false, cx);
+    }
+
+    /// `ToggleCaseAction`: what is selected, or what Extend Selection first selects, at every caret in one direction.
+    pub(super) fn toggle_case(&mut self, cx: &mut Context<Self>) {
+        self.document.parse(Some(highlighting::PARSE_BUDGET));
+        self.block_to_carets();
+        let camel = SmartKeysSettings::get(cx).camel_words;
+        // Each with whether its caret is at its start.
+        let own = (self.anchor.unwrap_or(self.caret), self.caret);
+        let mut ranges: Vec<_> = self
+            .secondary
+            .iter()
+            .chain([&own])
+            .map(|(anchor, caret)| {
+                let (anchor, caret) = (self.char_index(*anchor), self.char_index(*caret));
+                if anchor == caret {
+                    (crate::extend_selection::extended(&self.document, caret, caret..caret, camel), Some(caret))
+                } else {
+                    (anchor.min(caret)..anchor.max(caret), (caret < anchor).then_some(caret))
+                }
+            })
+            .collect();
+        ranges.sort_by_key(|(range, _)| range.start);
+        ranges.dedup_by(|next, last| next.0.start < last.0.end);
+        let doc = &self.document;
+        let lower = ranges.iter().any(|(range, _)| crate::line_actions::in_case(doc, range, true) != doc.text(range.start, range.end));
+        let mut carets = Vec::new();
+        let mut added = 0isize;
+        let edits: Vec<_> = ranges
+            .into_iter()
+            .map(|(range, caret)| {
+                let text = crate::line_actions::in_case(doc, &range, lower);
+                let start = range.start.saturating_add_signed(added);
+                added += text.chars().count() as isize - range.len() as isize;
+                let end = range.end.saturating_add_signed(added);
+                let caret = caret.map_or(end, |caret| (caret - range.start + start).min(end));
+                carets.push(if caret == start { (end, start) } else { (start, end) });
+                (range, text)
+            })
+            .collect();
+        let Some((range, text)) = crate::line_actions::merged(doc, &edits) else { return };
+        let mut after = (**doc).clone();
+        after.replace(range.start, range.end, &text);
+        let position = |offset| {
+            let (line, column) = after.position_of(offset);
+            Position { line, column }
+        };
+        let carets: Vec<_> = carets.into_iter().map(|(a, b)| (position(a), position(b))).collect();
+        if !self.replace_and_place(range, text, carets.clone(), false, cx)
+            && let Some((last, others)) = carets.split_last()
+        {
+            // Nothing to change is selected all the same.
+            self.secondary = others.to_vec();
+            self.anchor = Some(last.0);
+            self.move_caret(last.1, cx);
+        }
     }
 
     fn convert_indents(&mut self, range: Range<usize>, tabs: bool, cx: &mut Context<Self>) {

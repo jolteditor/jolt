@@ -82,6 +82,8 @@ impl Editor {
                         "MoveLineDown",
                         "EditorSelectWord",
                         "EditorSortLines",
+                        "EditorUnSelectWord",
+                        "EditorCloneCaretBelow",
                     ];
                     match MORE.get(key as usize - 0xe000) {
                         Some(id) => id,

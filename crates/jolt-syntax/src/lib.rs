@@ -2,6 +2,7 @@
 //! grammars (a deliberate difference: see `docs/architecture.md`). The colors are still the editor
 //! color scheme's, by IntelliJ's keys.
 
+mod elements;
 mod keys;
 mod language;
 mod typing;
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
+pub use elements::{Element, ElementKind};
 pub use keys::{Keys, is_comment, is_string};
 pub use language::Language;
 pub use typing::{Literal, Typing};

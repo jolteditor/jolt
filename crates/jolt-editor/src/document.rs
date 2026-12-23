@@ -201,6 +201,14 @@ impl Document {
         literals
     }
 
+    /// The escapes in strings in the characters `range`.
+    pub fn escapes(&self, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let bytes = self.rope.char_to_byte(range.start)..self.rope.char_to_byte(range.end);
+        let escapes = syntax.escapes(bytes).into_iter().filter(|escape| escape.end <= self.rope.len_bytes());
+        escapes.map(|escape| self.rope.byte_to_char(escape.start)..self.rope.byte_to_char(escape.end)).collect()
+    }
+
     /// The columns of an indentation level, and whether it is a tab, as the text has it.
     pub fn indent_style(&self) -> (usize, bool) {
         crate::smart_keys::indent_style(self, self.syntax.as_ref().map(|syntax| syntax.language().typing()))

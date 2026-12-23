@@ -823,6 +823,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `fill_paragraph` in `crates/jolt-editor/src/text_actions.rs`.
 - **Fork:** end at the last line with text.
 
+### Extend Selection takes the whole text from the last paragraph
+
+- **IntelliJ:** `NaturalLanguageTextSelectioner.findParagraphRange` compares the missing end of the last paragraph (-1) with
+  its start and gives up, so that the paragraph is never selected by itself. `DocCommentSelectioner` starts a one-line doc
+  comment's text at the asterisks: `** Adds. `.
+- **Jolt:** `paragraph` and `doc_comment_text` in `extend_selection.rs`.
+- **Fork:** the last paragraph; the text without asterisks.
+
 ### Convert Indents counts from where the selection starts
 
 - **IntelliJ:** `ConvertIndentsUtil.processIndents` measures the first line's indentation from the selection's start

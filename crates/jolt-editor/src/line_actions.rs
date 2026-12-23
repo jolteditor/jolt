@@ -213,15 +213,20 @@ pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, id:
     Some(Replacement { start: doc.char_index(first, 0), end: line_end(doc, last), text, caret: target, anchor })
 }
 
-pub(crate) fn toggle_case(doc: &Document, caret: Position, (a, b): (Position, Position)) -> Replacement {
-    let (start, end) = (offset(doc, a), offset(doc, b));
-    let original = doc.text(start, end);
-    let lower = original.to_lowercase();
-    let text = if lower == original { original.to_uppercase() } else { lower };
-    let last = text.rsplit(['\n', '\r']).next().unwrap_or_default();
-    let b = Position { line: b.line, column: last.chars().count() + if a.line == b.line { a.column } else { 0 } };
-    let (anchor, caret) = if caret == a { (b, a) } else { (a, b) };
-    Replacement { start, end, text, caret, anchor: Some(anchor) }
+/// `ToggleCaseAction.toCase`: not the escapes in strings.
+pub(crate) fn in_case(doc: &Document, range: &std::ops::Range<usize>, lower: bool) -> String {
+    let changed = |text: String| if lower { text.to_lowercase() } else { text.to_uppercase() };
+    let mut escapes = doc.escapes(range.clone());
+    escapes.sort_by_key(|escape| escape.start);
+    let mut text = String::new();
+    let mut at = range.start;
+    for escape in escapes {
+        let (start, end) = (escape.start.clamp(at, range.end), escape.end.clamp(at, range.end));
+        text += &changed(doc.text(at, start));
+        text += &doc.text(start, end);
+        at = end;
+    }
+    text + &changed(doc.text(at, range.end))
 }
 
 pub(crate) fn transform(doc: &Document, caret: Position, selection: Selection, id: &str) -> Option<Replacement> {
@@ -355,9 +360,11 @@ mod tests {
     }
 
     #[test]
-    fn toggle_case_keeps_a_reversed_selection_as_it_expands() {
-        let doc = Document::from_text("aß");
-        let change = toggle_case(&doc, pos(0, 1), (pos(0, 1), pos(0, 2)));
-        assert_eq!(result(doc, change), ("aSS".into(), pos(0, 1), Some(pos(0, 3))));
+    fn escapes_keep_their_case() {
+        let mut doc = Document::from_text("let a = \"b\\nc\";");
+        assert_eq!(in_case(&doc, &(8..14), false), "\"B\\NC\"");
+        doc.set_language(std::path::Path::new("a.rs"));
+        doc.parse(None);
+        assert_eq!(in_case(&doc, &(8..14), false), "\"B\\nC\"");
     }
 }

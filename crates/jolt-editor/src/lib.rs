@@ -6,6 +6,7 @@ mod column;
 pub mod document;
 mod editor;
 mod error_stripe;
+mod extend_selection;
 #[cfg(feature = "debug-port")]
 pub use error_stripe::AnimationTrace;
 mod braces;

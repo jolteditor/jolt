@@ -93,7 +93,7 @@ pub enum Literal {
 }
 
 /// Whether a node is a whole string, character or comment; its grammars' names for them.
-fn literal(node: Node) -> Option<Literal> {
+pub(crate) fn literal(node: Node) -> Option<Literal> {
     if !node.is_named() {
         return None;
     }
@@ -107,7 +107,7 @@ fn literal(node: Node) -> Option<Literal> {
 }
 
 /// Whether a node in a string is code.
-fn is_interpolation(node: Node) -> bool {
+pub(crate) fn is_interpolation(node: Node) -> bool {
     matches!(node.kind(), "interpolation" | "template_substitution" | "command_substitution")
 }
 
@@ -119,6 +119,21 @@ impl Syntax {
             collect(tree.root_node(), &range, &mut found);
         }
         found.retain(|(literal, _)| literal.end <= rope.len_bytes());
+        found
+    }
+
+    /// The escapes in strings that touch the bytes `range`.
+    pub fn escapes(&self, range: Range<usize>) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        let mut open: Vec<Node> = self.tree().map(|tree| tree.root_node()).into_iter().collect();
+        while let Some(node) = open.pop() {
+            if node.kind().contains("escape") {
+                found.push(node.byte_range());
+            } else {
+                let mut cursor = node.walk();
+                open.extend(node.children(&mut cursor).filter(|child| child.start_byte() < range.end && child.end_byte() > range.start));
+            }
+        }
         found
     }
 

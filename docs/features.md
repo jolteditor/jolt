@@ -503,7 +503,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Indent guides, whitespace and sticky lines](#indent-guides-whitespace-and-sticky-lines) | Editor decorations | Partial |
 | [Line operations](#line-operations) | Move, duplicate, join, split, sort and change case | Partial |
 | [Clipboard history](#clipboard-history) | Paste from earlier copies | Partial |
-| [Extend Selection](#extend-selection) | Grow and shrink the selection | Partial |
+| [Extend Selection](#extend-selection) | Grow and shrink the selection | Works |
 | [Editor tabs and splits](#editor-tabs-and-splits) | Tabs, preview tabs, pinning, splits, detached windows | Partial |
 | [Encodings and line separators](#encodings-and-line-separators) | Detecting and preserving encodings and separators | Partial |
 | [Saving and recovery](#saving-and-recovery) | Saving, external change detection, crash recovery | Partial |
@@ -557,7 +557,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Joining a declaration with its assignment, removing braces, joining strings (IntelliJ's Java rules).
   - Duplicate going to the name of a duplicated declaration.
-  - Toggle Case leaves escapes in strings alone in IntelliJ.
   - Splitting inside an expression doesn't use a continuation indent.
 
 #### Indentation and saving
@@ -680,8 +679,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Multiple carets and column selection
 
 - **Missing:**
-  - Shift+arrows and other selecting moves, page moves, Move Line, Sort Lines and Extend Selection drop all but one
-    caret.
+  - Shift+arrows and other selecting moves, page moves, Move Line and Sort Lines drop all but one caret.
   - Alt+drag and middle-button column selection, Add Carets to Ends of Selected Lines.
 
 #### Find and replace
@@ -762,9 +760,20 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Extend Selection
 
-- **Works:** word, line, paragraph, file.
-- **Missing:** sentences, bracket and quote contents, the trimmed line (IntelliJ's plain text
-  rules); syntax-aware selection needs LSP selection ranges.
+- **Works:**
+  - In code: hump, word, then each larger part of the syntax tree, whole lines where a part has them for itself.
+    - Strings and lists without their brackets, calls with their names, ends of qualified names.
+    - Statements up to blank lines, `if` with and without `else`, `for` headers, cases with their labels.
+    - Declarations with their comments and attributes, then with the blank lines after them.
+  - In prose and comments: what is in quotes or brackets, sentences, paragraphs.
+  - White space around the caret; several carets; Shrink Selection goes the same way back.
+- **Checked:** against the reference, step by step from about 180 places in Java and 52 in plain text; shrinking in 189
+  cases, but for a doc comment's `/**`.
+- **Differs:** the caret moves to the selection's end; in IntelliJ it stays.
+- **Missing:**
+  - `int x, y;` as one field and a comment after a block on its line (IntelliJ's Java parser has them so).
+  - Tags and signs in doc comments; the lines of an indent guide from white space beside it.
+- **Not checked:** other languages have no reference; their steps come from the same rules.
 
 #### Editor tabs and splits
 

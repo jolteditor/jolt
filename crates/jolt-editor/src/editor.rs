@@ -406,7 +406,8 @@ pub struct Editor {
     reveal_column: bool,
     /// Text being composed by an input method, as character indexes.
     marked: Option<(usize, usize)>,
-    expansion: Vec<((usize, usize), Position, Option<Position>)>,
+    /// What Extend Selection has selected, each with where its caret was before.
+    expansion: Vec<(std::ops::Range<usize>, usize)>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// The find bar's search over this editor.
@@ -2738,52 +2739,32 @@ impl Editor {
 
     /// Runs an editor action (`PerformAction` with one of [`ACTIONS`]).
     // Plain text selection ranges. Language-specific ranges belong to the language server.
+    /// Extend and Shrink Selection, at every caret.
     fn expand_selection(&mut self, shrink: bool, cx: &mut Context<Self>) {
-        if self.column_mode || !self.secondary.is_empty() {
-            return;
-        }
-        let (lo, hi) = self.selected_chars();
-        if self.expansion.last().is_some_and(|entry| entry.0 != (lo, hi)) {
-            self.expansion.clear();
-        }
-        if shrink {
-            if let Some((_, caret, anchor)) = self.expansion.pop() {
-                self.anchor = anchor;
-                self.move_caret(caret, cx);
-            } else {
-                self.anchor = None;
-                cx.notify();
-            }
-            return;
-        }
-        let (a, b) = self.word_at(self.position_of(lo));
+        self.document.parse(Some(highlighting::PARSE_BUDGET));
+        self.block_to_carets();
         let camel = crate::SmartKeysSettings::get(cx).camel_words;
-        let hump = if camel { self.hump_at(self.position_of(lo)) } else { (a, b) };
-        let first = self.position_of(lo).line;
-        let last = self.position_of(hi.saturating_sub(1).max(lo)).line;
-        let start = self.document.char_index(first, 0);
-        let end = self.document.char_index(last, self.document.line_len(last));
-        let mut l = first;
-        let mut r = last;
-        while l > 0 && !self.document.line(l - 1).trim().is_empty() {
-            l -= 1
-        }
-        while r + 1 < self.document.line_count() && !self.document.line(r + 1).trim().is_empty() {
-            r += 1
-        }
-        let ranges = [
-            (self.char_index(hump.0), self.char_index(hump.1)),
-            (self.char_index(a), self.char_index(b)),
-            (start, end),
-            (start, (end + 1).min(self.document.len_chars())),
-            (self.document.char_index(l, 0), self.document.char_index(r, self.document.line_len(r))),
-            (0, self.document.len_chars()),
-        ];
-        if let Some((a, b)) = ranges.into_iter().find(|&(a, b)| a <= lo && hi <= b && (a < lo || hi < b)) {
-            self.expansion.push(((a, b), self.caret, self.anchor));
-            self.anchor = Some(self.position_of(a));
-            self.move_caret(self.position_of(b), cx);
-        }
+        let expansion = std::mem::take(&mut self.expansion);
+        let grown = |(a, b): Span| {
+            let selection = self.char_index(a)..self.char_index(b);
+            // In IntelliJ the caret stays where it was.
+            let caret = expansion.iter().find(|entry| entry.0 == selection).map_or(selection.end, |entry| entry.1);
+            let next = if !shrink {
+                crate::extend_selection::extended(&self.document, caret, selection, camel)
+            } else {
+                crate::extend_selection::shrunk(&self.document, caret, selection, camel).unwrap_or(caret..caret)
+            };
+            (next, caret)
+        };
+        let secondary: Vec<_> = self.secondary.iter().map(|span| grown(*span)).collect();
+        let own = grown(self.selection().unwrap_or((self.caret, self.caret)));
+        self.secondary = secondary.iter().map(|(range, _)| (self.position_of(range.start), self.position_of(range.end))).collect();
+        self.secondary.dedup();
+        self.anchor = (!own.0.is_empty()).then(|| self.position_of(own.0.start));
+        self.without_scrolling(|this| this.move_caret(this.position_of(own.0.end), cx));
+        self.expansion = secondary;
+        self.expansion.push(own);
+        cx.notify();
     }
 
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -2879,6 +2860,12 @@ impl Editor {
                 return self.move_to_block_edge(base == "EditorCodeBlockEnd", extend, cx);
             }
             _ => {}
+        }
+        if base == "EditorToggleCase" && self.block().is_none_or(|block| block.left == block.right) {
+            if !self.viewer {
+                self.toggle_case(cx);
+            }
+            return;
         }
         if self.embedded.is_none() && self.text_action(base, extend, window, cx) {
             return;
@@ -2977,12 +2964,7 @@ impl Editor {
                 }
                 // Materialize independent carets when a line break or a word
                 // deletion makes the resulting positions non-rectangular.
-                "EditorEnter"
-                | "EditorStartNewLine"
-                | "EditorDeleteToWordStart"
-                | "EditorDeleteToWordEnd"
-                | "EditorToggleCase"
-                | "EditorDuplicate" => {
+                "EditorEnter" | "EditorStartNewLine" | "EditorDeleteToWordStart" | "EditorDeleteToWordEnd" | "EditorDuplicate" => {
                     let span = |line| {
                         (
                             crate::column::position(&self.document, line, block.left),
@@ -3150,10 +3132,6 @@ impl Editor {
                     self.replace_lines(change, cx);
                 }
                 return;
-            }
-            "EditorToggleCase" => {
-                let range = selection.unwrap_or_else(|| self.word_at(self.caret));
-                return self.replace_lines(crate::line_actions::toggle_case(&self.document, self.caret, range), cx);
             }
             "EditorEnter" => {
                 // The new line keeps the indentation of the caret's line.
