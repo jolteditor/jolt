@@ -135,6 +135,10 @@ impl Editor {
             self.hover.pending = None;
             return;
         }
+        if self.hover_hint(event, window, cx) {
+            self.hover.pending = None;
+            return;
+        }
         // `isPopupDisabled`: another app, or a popup, has the focus.
         let offset = Some(event)
             .filter(|event| window.is_window_active() && event.pressed_button.is_none() && !event.modifiers.modified())
@@ -231,10 +235,25 @@ impl Editor {
         if line >= document.line_count() {
             return None;
         }
+        if self.is_over_hint(point, window, cx) {
+            return None;
+        }
         let position = self.position_at(point, window, cx);
         let visual = projection.as_ref().map_or(position, |projection| projection.visual(position));
         let past = point.x - self.x_of(visual, window, cx);
         (visual.column < document.line_len(line) || f32::from(past) < metrics.space_width / 2.).then(|| self.char_index(position))
+    }
+
+    /// Shows documentation of something at an offset that is no text.
+    pub(super) fn show_documentation_at(
+        &mut self,
+        offset: usize,
+        documentation: Documentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let documentation = Some(HoverDocumentation { range: offset..offset, documentation });
+        self.show_hover(Hover { offset, documentation, fix: FirstFix::None, keep: false, stripe: None }, window, cx);
     }
 
     /// The place in the window of a visual position's left (`visualPositionToXY`).
@@ -245,7 +264,7 @@ impl Editor {
         let document = projection.as_ref().map_or(&self.document, |projection| &projection.doc);
         let (font, size) = self.font(cx);
         let left = self.text_left(bounds, &self.gutter(cx), cx) - self.scroll.x;
-        left + x_for_column(document, position.line, position.column, &metrics, font, size, window)
+        left + x_for_column(document, position.line, position.column, &metrics, font, size, self.gaps(position.line, cx), window)
     }
 
     /// `showInfoTooltip`: shows the problem at an offset, its quick fix and the documentation.

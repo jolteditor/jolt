@@ -219,6 +219,8 @@ pub struct GeneralSettings {
     pub wrap_extra_indent: u32,
     /// Wraps have their signs on every line, not only the caret's (`IS_ALL_SOFTWRAPS_SHOWN`).
     pub all_wrap_signs: bool,
+    /// Hints between the characters of the text (`InlayHintsSettings.hintsEnabledGlobally`).
+    pub inlay_hints: bool,
     /// The wheel changes the font's size (`IS_WHEEL_FONTCHANGE_ENABLED`), in all editors with the second (`IS_WHEEL_FONTCHANGE_PERSISTENT`).
     pub wheel_zooms: bool,
     pub wheel_zooms_all: bool,
@@ -246,6 +248,7 @@ impl Default for GeneralSettings {
             wrap_at_indent: true,
             wrap_extra_indent: 0,
             all_wrap_signs: false,
+            inlay_hints: true,
             wheel_zooms: false,
             wheel_zooms_all: false,
             drag_text: true,

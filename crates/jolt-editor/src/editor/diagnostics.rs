@@ -306,7 +306,8 @@ impl Editor {
             let caret = self.shown_caret(self.projection(cx).as_deref());
             let y = f32::from(self.metrics(cx).line_height_px()) * caret.line as f32 - f32::from(self.scroll.y);
             let text_left = if mirrored { f32::from(mirrored_text_inset(cx)) } else { gutter_width };
-            let x = text_left + self.metrics(cx).space_width * caret.column as f32 - f32::from(self.scroll.x);
+            let hints = self.hints_width_before(caret, cx);
+            let x = text_left + self.metrics(cx).space_width * caret.column as f32 + hints - f32::from(self.scroll.x);
             let left = if mirrored { 0. } else { f32::from(bounds.size.width) - width };
             bounds.size.width > px(0.) && (0. ..height + 2. * (border + inset)).contains(&y) && (left..left + width).contains(&x)
         };
@@ -578,7 +579,7 @@ impl Frame {
         line: usize,
         top: Pixels,
         text_x: Pixels,
-        x_for_column: impl Fn(usize) -> Pixels,
+        x_for_column: impl Fn(usize, bool) -> Pixels,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -612,13 +613,13 @@ impl Frame {
             text_effect::paint(segment.effect, origin, left, right, baseline, segment.color, effect_metrics, window, cx);
         };
         for segment in segments {
-            let left = f32::from(x_for_column(segment.from) - text_x);
-            let right = f32::from(x_for_column(segment.to) - text_x);
+            let left = f32::from(x_for_column(segment.from, segment.from < segment.to) - text_x);
+            let right = f32::from(x_for_column(segment.to, false) - text_x);
             paint(left, right, segment, window);
         }
         // `paintEffectsAfterEndOfLine`.
         for segment in after_end {
-            let left = f32::from(x_for_column(segment.from) - text_x);
+            let left = f32::from(x_for_column(segment.from, true) - text_x);
             paint(left, left + self.metrics.space_width - 1., segment, window);
         }
     }

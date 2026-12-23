@@ -1,0 +1,678 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lsp-impl/src/impl/features/inlayHint/LspInlayHintRendering.kt
+// - platform/lsp-impl/src/impl/features/inlayCommon/LspInlayApplier.kt
+// - platform/lsp/src/api/customization/LspInlayHintCustomizer.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/hints/presentation/PresentationFactory.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/hints/presentation/InlayTextMetrics.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/hints/presentation/RoundWithBackgroundPresentation.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/hints/presentation/TextInlayPresentation.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/InlayModelImpl.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/CaretImpl.java (`moveCaretRelatively`, `onInlayAdded`, `onInlayRemoved`)
+
+//! Hints between the characters of the text, such as types that aren't written. They are no part of the text: a line
+//! shown has gaps for them, which the caret stops on both sides of.
+
+use std::ops::Range;
+
+use gpui::Modifiers;
+use jolt_ui::documentation_pane::Documentation;
+use jolt_ui::popup_menu::ActionClicks;
+use jolt_ui::text_metrics::java_string_width;
+
+use super::*;
+
+/// `LspInlayHintSupport.getMaxInlayHintChars`, for all of a hint's parts together.
+const MAX_CHARS: usize = 42;
+const ELLIPSIS: &str = "...";
+/// `INLAY_HINT_PADDING`: the space around a hint, on the sides that have it.
+const PADDING: f32 = 4.;
+/// `PresentationFactory.roundWithBackground`: the insets at the sides and half the arc.
+const INSET: f32 = 7.;
+const RADIUS: f32 = 4.;
+/// `RoundWithBackgroundPresentation.backgroundAlpha`.
+const BACKGROUND_ALPHA: f32 = 0.55;
+/// `smallText`: the insets above and under the text.
+const TEXT_INSET: i32 = 1;
+/// `LspInlayApplier.BULK_THRESHOLD`: more changes at once leave the caret alone.
+const BULK_THRESHOLD: usize = 100;
+/// As for the names' colors.
+const DELAY: Duration = Duration::from_millis(300);
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+const RETRIES: usize = 5;
+
+/// A hint before the character at `offset`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlayHint {
+    pub offset: usize,
+    pub parts: Vec<SharedString>,
+    /// Whether there is space before and after it.
+    pub padding: (bool, bool),
+    /// What the provider knows it by.
+    pub id: usize,
+}
+
+/// Knows the hints in the file.
+pub trait InlayHintProvider {
+    /// The hints in the text's order; none if they can't be told now. None at all if there is no one to ask.
+    fn hints(&self, cx: &mut App) -> Option<gpui::Task<Option<Vec<InlayHint>>>>;
+    /// What to show for a part of a hint, or for all of it.
+    fn tooltip(&self, id: usize, part: Option<usize>, cx: &mut App) -> Option<gpui::Task<Option<Documentation>>>;
+    /// Whether a part of a hint leads somewhere, as far as is known.
+    fn leads(&self, id: usize, part: usize, cx: &App) -> bool;
+    /// Goes to where a part of a hint leads.
+    fn open(&self, id: usize, part: usize, window: &mut Window, cx: &mut App);
+}
+
+#[derive(Default)]
+pub(super) struct InlayHints {
+    provider: Option<Rc<dyn InlayHintProvider>>,
+    hints: Rc<Vec<InlayHint>>,
+    widths: std::cell::RefCell<Option<(gpui::Font, Pixels, Rc<Vec<f32>>)>>,
+    /// The text last asked about.
+    asked: Option<ropey::Rope>,
+    failures: usize,
+    request: Option<gpui::Task<()>>,
+    /// How many of the hints at the caret's place are before it (`myVisualColumnAdjustment`).
+    past: Option<(Position, usize)>,
+    /// The hint under the mouse and the part of it.
+    hovered: Option<(usize, Option<usize>)>,
+    /// The part under the mouse shown as a link.
+    link: Option<(usize, usize)>,
+}
+
+/// The parts of a hint as shown, and the place among its parts of each: none for the ellipsis of a cut one.
+fn shown_parts(hint: &InlayHint) -> Vec<(SharedString, Option<usize>)> {
+    let count = |text: &str| text.encode_utf16().count();
+    if let [only] = &hint.parts[..] {
+        return match count(only) > MAX_CHARS {
+            true => vec![(format!("{}{ELLIPSIS}", only.chars().take(MAX_CHARS).collect::<String>()).into(), Some(0))],
+            false => vec![(only.clone(), Some(0))],
+        };
+    }
+    let mut length = 0;
+    let mut shown = Vec::new();
+    for (index, part) in hint.parts.iter().enumerate() {
+        length += count(part);
+        if length > MAX_CHARS {
+            shown.push((ELLIPSIS.into(), None));
+            break;
+        }
+        shown.push((part.clone(), Some(index)));
+    }
+    shown
+}
+
+/// The hints at a place, by their numbers.
+fn at(hints: &[InlayHint], offset: usize) -> Range<usize> {
+    hints.partition_point(|hint| hint.offset < offset)..hints.partition_point(|hint| hint.offset <= offset)
+}
+
+/// Moves the hints with a change of the text (`RangeMarkerImpl` of an empty range). `past` are those before the caret at
+/// the place of an insertion, if it is made there: the others stay after what is typed.
+fn follow(hints: &mut Vec<InlayHint>, start: usize, end: usize, inserted: usize, past: Option<usize>) {
+    let first = at(hints, start);
+    let kept_before = past.filter(|_| start == end).map_or(first.end, |past| (first.start + past).min(first.end));
+    let mut index = 0;
+    hints.retain_mut(|hint| {
+        let number = index;
+        index += 1;
+        if number < kept_before {
+            return true;
+        }
+        if start < hint.offset && hint.offset < end {
+            return false;
+        }
+        hint.offset = hint.offset - (end - start) + inserted;
+        true
+    });
+}
+
+/// A hint in a line shown: before which column, and how wide it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Gap {
+    pub column: usize,
+    pub width: f32,
+    /// Which hint it is.
+    pub hint: usize,
+}
+
+/// The hints of a text and their widths.
+#[derive(Clone, Default)]
+pub(super) struct ShownHints {
+    pub hints: Rc<Vec<InlayHint>>,
+    widths: Rc<Vec<f32>>,
+}
+
+impl ShownHints {
+    /// The hints in a line of `shown`, which is `source` or what `view` shows of it.
+    pub fn gaps(&self, line: usize, source: &Document, shown: &Document, view: Option<&projection::Projection>) -> Vec<Gap> {
+        // Only a part of a long line is laid out.
+        if self.hints.is_empty() || line >= shown.line_count() || shown.line_len(line) > LONG_LINE {
+            return Vec::new();
+        }
+        let start = shown.char_index(line, 0);
+        let range = start..start + shown.line_len(line);
+        let known = view.map_or(range.clone(), |view| view.source_range(range));
+        let first = self.hints.partition_point(|hint| hint.offset < known.start);
+        let hints = self.hints.iter().zip(&*self.widths).enumerate().skip(first);
+        let hints = hints.take_while(|(_, (hint, _))| hint.offset <= known.end);
+        let gaps = hints.filter_map(|(number, (hint, width))| {
+            let (line_of, column) = source.position_of(hint.offset);
+            let place = Position { line: line_of, column };
+            let shown = view.map_or(place, |view| view.visual(place));
+            // One in folded text isn't shown.
+            let folded = view.is_some_and(|view| view.logical(shown) != place);
+            (shown.line == line && !folded).then_some(Gap { column: shown.column, width: *width, hint: number })
+        });
+        gaps.collect()
+    }
+}
+
+/// How hints are drawn: `InlayTextMetricsStorage` for small text.
+#[derive(Clone)]
+pub(super) struct HintStyle {
+    font: gpui::Font,
+    size: Pixels,
+    /// The text's box and its baseline in it (`fontHeight`, `fontBaseline`).
+    height: i32,
+    baseline: i32,
+    metrics: FontMetrics,
+    color: Hsla,
+    background: Option<Hsla>,
+    link_color: Hsla,
+    /// The hint's part shown as a link.
+    pub link: Option<(usize, usize)>,
+}
+
+impl HintStyle {
+    fn font(editor: &Editor, cx: &App) -> (gpui::Font, Pixels) {
+        let size = (f32::from(editor.font_size(cx)) - 1.).max(1.);
+        (jolt_ui::fonts::ui_font(&cx.theme().ui_font_family), px(size))
+    }
+
+    pub fn new(editor: &Editor, cx: &App) -> Self {
+        let theme = cx.theme();
+        let (font, size) = Self::font(editor, cx);
+        let text_system = cx.text_system();
+        let id = text_system.resolve_font(&font);
+        // `GlyphVector.getVisualBounds`.
+        let ink = |text: &str| {
+            let glyphs = text.chars().filter_map(|ch| text_system.typographic_bounds(id, size, ch).ok());
+            let (bottom, top) = glyphs.fold((f32::MAX, f32::MIN), |(bottom, top), glyph| {
+                let low = f32::from(glyph.origin.y);
+                (bottom.min(low), top.max(low + f32::from(glyph.size.height)))
+            });
+            (top - bottom).max(0.).ceil() as i32
+        };
+        let attributes = theme.scheme_attributes("INLAY_DEFAULT");
+        let color = |of: fn(&jolt_theme::TextAttributes) -> Option<jolt_theme::Color>| attributes.as_ref().and_then(|a| of(a)).map(hsla);
+        let text = color(|attributes| attributes.foreground).unwrap_or_else(|| hsla(jolt_theme::Color::from_rgb(0x7a7a7a)));
+        let link = theme.scheme_attributes("CTRL_CLICKABLE").and_then(|attributes| attributes.foreground).map(hsla);
+        Self {
+            height: ink("Albpq@"),
+            baseline: ink("Alb"),
+            metrics: FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx),
+            color: text,
+            background: color(|attributes| attributes.background).map(|color| Hsla { a: color.a * BACKGROUND_ALPHA, ..color }),
+            link_color: link.unwrap_or(text),
+            link: editor.inlay_hints.link,
+            font,
+            size,
+        }
+    }
+
+    /// Draws a hint at `x` in a line whose top is `top`.
+    pub fn paint(&self, number: usize, hint: &InlayHint, x: f32, top: f32, line_height: i32, window: &mut Window, cx: &mut App) {
+        let left = x.trunc() + if hint.padding.0 { PADDING } else { 0. };
+        // `offsetFromTop`, from the text's height without the insets.
+        let top = top as i32 + (line_height - self.height) / 2;
+        let parts: Vec<_> = shown_parts(hint)
+            .into_iter()
+            .map(|(text, part)| {
+                let width = f32::from(java_string_width(&text, &self.font, self.size, window));
+                (text, part, width)
+            })
+            .collect();
+        let width = 2. * INSET + parts.iter().map(|part| part.2).sum::<f32>();
+        if let Some(background) = self.background {
+            let bounds = Bounds::new(point(px(left), px(top as f32)), size(px(width), px((self.height + 2 * TEXT_INSET) as f32)));
+            window.paint_quad(fill(bounds, background).corner_radii(px(RADIUS)));
+        }
+        let mut x = left + INSET;
+        for (text, part, width) in parts {
+            let color = if part.is_some_and(|part| self.link == Some((number, part))) { self.link_color } else { self.color };
+            let run =
+                TextRun { len: text.len(), font: self.font.clone(), color, background_color: None, underline: None, strikethrough: None };
+            let shaped = window.text_system().shape_line(text, self.size, &[run], None);
+            let origin = point(px(x), self.metrics.top_for_baseline(top + TEXT_INSET + self.baseline));
+            shaped.paint(origin, self.metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+            x += width;
+        }
+    }
+}
+
+impl Editor {
+    pub fn set_inlay_hint_provider(&mut self, provider: Option<Rc<dyn InlayHintProvider>>) {
+        self.inlay_hints = InlayHints { provider, ..InlayHints::default() };
+        self.layout.forget();
+    }
+
+    /// Asks again though the text is the same.
+    pub fn refresh_inlay_hints(&mut self, cx: &mut Context<Self>) {
+        (self.inlay_hints.asked, self.inlay_hints.failures) = (None, 0);
+        cx.notify();
+    }
+
+    /// For the debug port: each hint's offset and text, then how many of those at the caret are before it.
+    /// With `shown`, shows those instead.
+    pub fn debug_inlay_hints(&mut self, shown: &str, cx: &mut Context<Self>) -> String {
+        if !shown.is_empty() {
+            let parse = |hint: &str| {
+                let mut fields = hint.splitn(4, ' ');
+                let mut next = || fields.next().unwrap_or_default();
+                let (offset, left, right, text) = (next(), next(), next(), next());
+                let padding = (left != "0", right != "0");
+                Some(InlayHint { offset: offset.parse().ok()?, parts: vec![text.to_owned().into()], padding, id: usize::MAX })
+            };
+            self.show_inlay_hints(shown.split(';').filter_map(parse).collect(), cx);
+        }
+        let hints = self.inlay_hints.hints.iter().map(|hint| format!("{} {:?}", hint.offset, hint.parts.concat()));
+        format!("{}; past={}", hints.collect::<Vec<_>>().join(", "), self.past_hints())
+    }
+
+    /// The hints shown.
+    pub fn inlay_hints(&self) -> &[InlayHint] {
+        &self.inlay_hints.hints
+    }
+
+    pub(super) fn take_inlay_hints(&mut self, source: &Self) {
+        self.inlay_hints.hints = source.inlay_hints.hints.clone();
+        self.inlay_hints.widths.take();
+        self.inlay_hints.past = None;
+    }
+
+    /// The hints and their widths, for laying lines out.
+    pub(super) fn shown_hints(&self, cx: &App) -> ShownHints {
+        let hints = self.inlay_hints.hints.clone();
+        // A rectangle's columns are those of the text.
+        if hints.is_empty() || self.column_mode {
+            return ShownHints::default();
+        }
+        let (font, size) = HintStyle::font(self, cx);
+        let mut known = self.inlay_hints.widths.borrow_mut();
+        if let Some((known_font, known_size, widths)) = &*known
+            && (known_font, *known_size) == (&font, size)
+        {
+            return ShownHints { hints, widths: widths.clone() };
+        }
+        let width = |hint: &InlayHint| {
+            let text: f32 = shown_parts(hint).iter().map(|(text, _)| f32::from(java_string_width(text, &font, size, cx))).sum();
+            let padding = [hint.padding.0, hint.padding.1].map(|has| if has { PADDING } else { 0. });
+            text + 2. * INSET + padding[0] + padding[1]
+        };
+        let widths: Rc<Vec<f32>> = Rc::new(hints.iter().map(width).collect());
+        *known = Some((font, size, widths.clone()));
+        ShownHints { hints, widths }
+    }
+
+    /// The hints' places and widths in columns, for wrapping lines.
+    pub(super) fn hint_columns(&self, cx: &App) -> Vec<projection::Hint> {
+        let shown = self.shown_hints(cx);
+        let space = self.metrics(cx).space_width;
+        shown.hints.iter().zip(&*shown.widths).map(|(hint, width)| (hint.offset, (width / space).ceil() as usize)).collect()
+    }
+
+    /// The hints in a line shown.
+    pub(super) fn gaps(&self, line: usize, cx: &App) -> Vec<Gap> {
+        let hints = self.shown_hints(cx);
+        if hints.hints.is_empty() {
+            return Vec::new();
+        }
+        let view = self.projection(cx);
+        hints.gaps(line, &self.document, view.as_ref().map_or(&self.document, |view| &view.doc), view.as_deref())
+    }
+
+    /// How much the hints before a place shown move it to the right, not counting those right at it.
+    pub(super) fn hints_width_before(&self, shown: Position, cx: &App) -> f32 {
+        self.gaps(shown.line, cx).iter().filter(|gap| gap.column < shown.column).map(|gap| gap.width).sum()
+    }
+
+    /// How many of the hints at the caret's place are before it.
+    pub(super) fn past_hints(&self) -> usize {
+        self.inlay_hints.past.filter(|(caret, _)| *caret == self.caret).map_or(0, |(_, past)| past)
+    }
+
+    pub(super) fn set_past_hints(&mut self, past: usize) {
+        self.inlay_hints.past = (past > 0).then_some((self.caret, past));
+    }
+
+    fn hints_at_caret(&self) -> usize {
+        if self.column_mode { 0 } else { at(&self.inlay_hints.hints, self.caret_offset()).len() }
+    }
+
+    /// Puts the caret after the hints at its place.
+    pub(super) fn go_past_hints(&mut self) {
+        self.set_past_hints(self.hints_at_caret());
+    }
+
+    /// `moveCaretRelatively` beside a hint, each of which is as a character of its own. Whether the caret moved so.
+    pub(super) fn cross_hint(&mut self, right: bool, cx: &mut Context<Self>) -> bool {
+        let (past, count) = (self.past_hints(), self.hints_at_caret());
+        let past = match right {
+            true if past < count => past + 1,
+            false if past > 0 => past - 1,
+            _ => return false,
+        };
+        self.anchor = None;
+        self.move_caret(self.caret, cx);
+        self.preferred_column = None;
+        self.set_past_hints(past);
+        cx.notify();
+        true
+    }
+
+    /// `moveCaretRelatively` by rows in a text with hints, which keeps the caret at one x (`myDesiredX`) rather than in one
+    /// column. Whether it did.
+    pub(super) fn move_by_rows(&mut self, action: &str, page: usize, extend: bool, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.inlay_hints.hints.is_empty() || self.column_mode {
+            return false;
+        }
+        let view = self.projection(cx);
+        let shown = self.shown_caret(view.as_deref());
+        let (bounds, _) = self.painted.get();
+        let left = |this: &Self, cx: &App| this.text_left(bounds, &this.gutter(cx), cx) - this.scroll.x;
+        let known = self.preferred_x.filter(|_| self.preferred_column.is_some());
+        let x = known.unwrap_or_else(|| {
+            let gaps = self.gaps(shown.line, cx).into_iter().filter(|gap| gap.column == shown.column);
+            let hints: f32 = gaps.take(self.past_hints()).map(|gap| gap.width).sum();
+            self.x_of(shown, window, cx) - left(self, cx) + px(hints)
+        });
+        let (paged, up) = (action.contains("Page"), action.ends_with("Up"));
+        if paged {
+            self.scroll_page(!up, cx);
+        }
+        let distance = if paged { page } else { 1 };
+        let last = view.as_ref().map_or(&self.document, |view| &view.doc).line_count() - 1;
+        let target = if up { shown.line.checked_sub(distance) } else { Some(shown.line + distance).filter(|row| *row <= last) };
+        let (to, past) = match target {
+            Some(row) => {
+                let document = view.as_ref().map_or(&self.document, |view| &view.doc);
+                let (font, size) = self.font(cx);
+                let (column, past) = column_for_x(document, row, x, &self.metrics(cx), font, size, self.gaps(row, cx), window);
+                (Position { line: row, column }, past)
+            }
+            None if up => (Position::default(), 0),
+            None => {
+                let document = view.as_ref().map_or(&self.document, |view| &view.doc);
+                (Position { line: last, column: document.line_len(last) }, usize::MAX)
+            }
+        };
+        match &view {
+            Some(view) => self.set_shown_caret(view, to, extend, cx),
+            None => self.set_caret(to, extend, cx),
+        }
+        self.set_past_hints(past.min(self.hints_at_caret()));
+        self.preferred_column = Some(to.column);
+        self.preferred_x = Some(x);
+        true
+    }
+
+    /// Moves the hints with a change of the text; before the caret moves.
+    pub(super) fn move_inlay_hints(&mut self, start: usize, end: usize, inserted: usize) {
+        if self.inlay_hints.hints.is_empty() {
+            return;
+        }
+        let past = (self.caret_offset() == start && !self.column_mode).then(|| self.past_hints());
+        follow(Rc::make_mut(&mut self.inlay_hints.hints), start, end, inserted, past);
+        self.inlay_hints.widths.take();
+        self.inlay_hints.link = None;
+    }
+
+    /// `CaretImpl`'s side of the hints after a deletion: `before` is how many there were at its start, and `after` at its end.
+    pub(super) fn side_after_deletion(&mut self, before: usize, after: usize) {
+        self.set_past_hints(if after == 0 { self.hints_at_caret() } else { before });
+    }
+
+    /// How many hints are at an offset.
+    pub(super) fn count_hints(&self, offset: usize) -> usize {
+        at(&self.inlay_hints.hints, offset).len()
+    }
+
+    fn are_hints_shown(&self, cx: &App) -> bool {
+        cx.try_global::<crate::GeneralSettings>().is_none_or(|settings| settings.inlay_hints)
+    }
+
+    /// `LspInlayApplier.applyToEditor`.
+    fn show_inlay_hints(&mut self, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        let same = |a: &InlayHint, b: &InlayHint| (a.offset, &a.parts, a.padding) == (b.offset, &b.parts, b.padding);
+        let known = &self.inlay_hints.hints;
+        let is_same = known.len() == hints.len() && known.iter().zip(&hints).all(|(a, b)| same(a, b));
+        if !is_same {
+            // An added hint puts a caret at its place after it (`onInlayAdded`), unless there are many.
+            let caret = self.caret_offset();
+            let (old, new) = (&known[at(known, caret)], &hints[at(&hints, caret)]);
+            let added = new.iter().any(|hint| !old.iter().any(|known| same(known, hint)));
+            let changes = known.len().abs_diff(hints.len());
+            let past = if added && changes <= BULK_THRESHOLD { new.len() } else { self.past_hints().min(new.len()) };
+            self.set_past_hints(past);
+        }
+        self.inlay_hints.hints = Rc::new(hints);
+        if !is_same {
+            self.inlay_hints.widths.take();
+            self.inlay_hints.link = None;
+            self.layout.forget();
+            cx.notify();
+        }
+    }
+
+    /// Asks about the text shown, if it isn't the one asked about before.
+    pub(super) fn watch_inlay_hints(&mut self, cx: &mut Context<Self>) {
+        let Some(provider) = self.inlay_hints.provider.clone() else { return };
+        if !self.are_hints_shown(cx) {
+            self.inlay_hints.asked = None;
+            self.inlay_hints.request = None;
+            if !self.inlay_hints.hints.is_empty() {
+                self.show_inlay_hints(Vec::new(), cx);
+            }
+            return;
+        }
+        if self.inlay_hints.asked.as_ref().is_some_and(|text| text.is_instance(self.document.rope())) {
+            return;
+        }
+        let delay = if self.inlay_hints.failures > 0 {
+            RETRY_DELAY
+        } else if self.inlay_hints.asked.is_some() {
+            DELAY
+        } else {
+            Duration::ZERO
+        };
+        let text = self.document.rope().clone();
+        self.inlay_hints.asked = Some(text.clone());
+        self.inlay_hints.request = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok(Some(asked)) = this.update(cx, |_, cx| provider.hints(cx)) else { return };
+            let hints = asked.await;
+            this.update(cx, |this, cx| {
+                if !text.is_instance(this.document.rope()) {
+                    return;
+                }
+                match hints {
+                    Some(hints) => {
+                        this.inlay_hints.failures = 0;
+                        this.show_inlay_hints(hints, cx);
+                    }
+                    None if this.inlay_hints.failures < RETRIES => {
+                        this.inlay_hints.failures += 1;
+                        this.inlay_hints.asked = None;
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether a point in the window is in the room a hint takes in its line, which is no text (`EditorUtil.isPointOverText`).
+    pub(super) fn is_over_hint(&self, at: Point<Pixels>, window: &Window, cx: &App) -> bool {
+        self.find_hint(at, window, cx).is_some()
+    }
+
+    /// The hint whose text is at a point in the window, and the part of it.
+    fn hint_under(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<(usize, Option<usize>)> {
+        self.find_hint(at, window, cx)?
+    }
+
+    /// The hint at a point; none within it but beside its text.
+    #[allow(clippy::option_option)]
+    fn find_hint(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<Option<(usize, Option<usize>)>> {
+        let (bounds, _) = self.painted.get();
+        if self.inlay_hints.hints.is_empty() || !bounds.contains(&at) || at.x < self.text_left(bounds, &self.gutter(cx), cx) {
+            return None;
+        }
+        let line_height = self.metrics(cx).line_height;
+        let y = f32::from(at.y - bounds.origin.y + self.scroll.y);
+        let line = (y / line_height as f32).floor() as usize;
+        let gaps = self.gaps(line, cx);
+        let style = HintStyle::new(self, cx);
+        let top = (line as i32 * line_height + (line_height - style.height) / 2) as f32;
+        let mut earlier: Option<Gap> = None;
+        let mut left = 0.;
+        for gap in gaps {
+            // Hints at one place follow each other.
+            left = match earlier {
+                Some(before) if before.column == gap.column => left + before.width,
+                _ => f32::from(self.x_of(Position { line, column: gap.column }, window, cx)),
+            };
+            earlier = Some(gap);
+            let hint = &self.inlay_hints.hints[gap.hint];
+            let mut x = left.trunc() + if hint.padding.0 { PADDING } else { 0. } + INSET;
+            let within = left <= f32::from(at.x) && f32::from(at.x) < left + gap.width;
+            if !within {
+                continue;
+            }
+            if y < top || y >= top + (style.height + 2 * TEXT_INSET) as f32 {
+                return Some(None);
+            }
+            for (text, part) in shown_parts(hint) {
+                let end = x + f32::from(java_string_width(&text, &style.font, style.size, window));
+                if (x..end).contains(&f32::from(at.x)) {
+                    return Some(Some((gap.hint, part)));
+                }
+                x = end;
+            }
+            return Some(None);
+        }
+        None
+    }
+
+    /// The part of a hint that a click with these keys would follow (`isControlDown`).
+    fn hint_link(&self, at: Point<Pixels>, modifiers: Modifiers, window: &Window, cx: &App) -> Option<(usize, usize)> {
+        let clicked = ActionClicks::actions(modifiers, MouseButton::Left, 1, cx);
+        if !modifiers.modified() || !clicked.iter().any(|action| action == "GotoDeclaration") {
+            return None;
+        }
+        let (hint, part) = self.hint_under(at, window, cx)?;
+        let part = part?;
+        let provider = self.inlay_hints.provider.as_ref()?;
+        provider.leads(self.inlay_hints.hints[hint].id, part, cx).then_some((hint, part))
+    }
+
+    /// Whether the mouse is over a hint's part that is a link now.
+    pub(super) fn is_over_hint_link(&self) -> bool {
+        self.inlay_hints.link.is_some()
+    }
+
+    pub(super) fn update_hint_link(&mut self, at: Point<Pixels>, modifiers: Modifiers, window: &Window, cx: &mut Context<Self>) {
+        let link = self.hint_link(at, modifiers, window, cx);
+        if self.inlay_hints.link != link {
+            self.inlay_hints.link = link;
+            cx.notify();
+        }
+    }
+
+    /// `PresentationFactory.reference`: with the keys of Go to Declaration a click follows the part under the mouse, and the
+    /// middle button does without them. Whether it did.
+    pub(super) fn press_hint(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let followed = if event.button == MouseButton::Middle && !event.modifiers.modified() {
+            let provider = self.inlay_hints.provider.as_ref();
+            let part = self.hint_under(event.position, window, cx).and_then(|(hint, part)| Some((hint, part?)));
+            part.filter(|(hint, part)| provider.is_some_and(|provider| provider.leads(self.inlay_hints.hints[*hint].id, *part, cx)))
+        } else {
+            self.hint_link(event.position, event.modifiers, window, cx)
+        };
+        let Some(((hint, part), provider)) = followed.zip(self.inlay_hints.provider.clone()) else { return false };
+        let id = self.inlay_hints.hints[hint].id;
+        self.inlay_hints.link = None;
+        cx.notify();
+        window.defer(cx, move |window, cx| provider.open(id, part, window, cx));
+        true
+    }
+
+    /// The mouse moved: shows the tooltip of the hint under it. Whether there is one.
+    pub(super) fn hover_hint(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let over = self.hint_under(event.position, window, cx).filter(|_| event.pressed_button.is_none());
+        let known = std::mem::replace(&mut self.inlay_hints.hovered, over);
+        let Some((hint, part)) = over else { return false };
+        if known == over {
+            return true;
+        }
+        self.close_hover(cx);
+        let (id, offset) = (self.inlay_hints.hints[hint].id, self.inlay_hints.hints[hint].offset);
+        let asked =
+            self.inlay_hints.provider.clone().filter(|_| window.is_window_active()).and_then(|provider| provider.tooltip(id, part, cx));
+        if let Some(asked) = asked {
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(documentation) = asked.await else { return };
+                this.update_in(cx, |this, window, cx| {
+                    if this.inlay_hints.hovered == over {
+                        this.show_documentation_at(offset, documentation, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hint(offset: usize, parts: &[&str]) -> InlayHint {
+        InlayHint { offset, parts: parts.iter().map(|part| part.to_string().into()).collect(), padding: (false, false), id: 0 }
+    }
+
+    fn after(start: usize, end: usize, inserted: usize, past: Option<usize>) -> Vec<usize> {
+        let mut hints = [2, 5, 5, 9].map(|offset| hint(offset, &["a"])).to_vec();
+        follow(&mut hints, start, end, inserted, past);
+        hints.into_iter().map(|hint| hint.offset).collect()
+    }
+
+    #[test]
+    fn hints_follow_the_text() {
+        assert_eq!(after(0, 0, 3, None), [5, 8, 8, 12]);
+        assert_eq!(after(6, 8, 0, None), [2, 5, 5, 7]);
+        // What is typed goes where the caret is among the hints of its place, and else after them.
+        assert_eq!(after(5, 5, 1, Some(0)), [2, 6, 6, 10]);
+        assert_eq!(after(5, 5, 1, Some(1)), [2, 5, 6, 10]);
+        assert_eq!(after(5, 5, 1, Some(2)), [2, 5, 5, 10]);
+        assert_eq!(after(5, 5, 1, None), [2, 5, 5, 10]);
+        // Those within deleted text go with it, not those at its ends.
+        assert_eq!(after(4, 6, 0, None), [2, 7]);
+        assert_eq!(after(5, 9, 0, None), [2, 5, 5, 5]);
+        assert_eq!(after(2, 5, 1, None), [2, 3, 3, 7]);
+    }
+
+    #[test]
+    fn long_hints_are_cut() {
+        let shown =
+            |parts: &[&str]| shown_parts(&hint(0, parts)).into_iter().map(|(text, part)| (text.to_string(), part)).collect::<Vec<_>>();
+        assert_eq!(shown(&[": i32"]), [(": i32".to_owned(), Some(0))]);
+        assert_eq!(shown(&[&"a".repeat(43)]), [("a".repeat(42) + "...", Some(0))]);
+        assert_eq!(shown(&[": ", &"a".repeat(41), "b"]), [(": ".to_owned(), Some(0)), ("...".to_owned(), None)]);
+    }
+}

@@ -25,14 +25,14 @@ the reference build) and **Differs** (known differences that aren't gaps to fill
 What Jolt does for each language. The colors come from tree-sitter, the rest from the language's server,
 which a plugin in `plugins/` names.
 
-| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting |
-|---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports |
-| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered |
-| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection |
-| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
-| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No |
-| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No |
+| Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion and parameter info | Navigation, rename, formatting | Inlay hints |
+|---|---|---|---|---|---|---|---|---|
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming; reformatting whole files. rust-analyzer can't reformat a selection or organize imports | Types and parameter names |
+| Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants |
+| Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names |
+| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No |
+| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No |
+| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No |
 
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
@@ -515,7 +515,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Editor context menu](#editor-context-menu) | Right-click menu in the editor | Partial |
 | [Gutter menu](#gutter-menu) | Right-click menu in the gutter | Partial |
 | [Editor settings](#editor-settings) | Editor, appearance and font pages | Partial |
-| Inlay hints | Inline type and parameter hints | Todo (through LSP) |
+| [Inlay hints](#inlay-hints) | Inline type and parameter hints | Partial |
 | Image viewer | Opening images in the editor | Todo |
 
 #### Text editing
@@ -801,6 +801,31 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   themselves.
 - **Missing:** showing whitespace in wrapped rows marks their indentation too; an edit with folded text, or in a split
   editor, wraps the whole text again.
+
+#### Inlay hints
+
+The language servers' hints, such as `: usize` after a name or `radius:` before an argument
+(`inlay_hints.rs` in `jolt-lsp`, `jolt-editor` and `jolt-workbench`).
+
+- **Works:**
+  - Hints of all the file's servers. They follow edits until the server answers again, and are shown in every
+    split and in wrapped lines.
+  - A hint is one stop for Left and Right, and typing goes before or after it, depending on the caret's
+    side. A click puts the caret on the nearer side.
+  - ⌘ over a part that leads somewhere shows it as a link; ⌘-click opens it, such as a type's declaration.
+  - A server's tooltip for a hint or a part of it.
+  - Toggle Inlay Hints Globally, from Find Action.
+  - gopls sends none unless asked. Jolt asks for parameter names, type arguments and the values of constants, not
+    for the types of variables or fields.
+- **Missing:**
+  - The Inlay Hints settings page, choosing kinds of hints per language, and the menu on a hint.
+  - With several carets, or with a selection, a caret has no side of a hint.
+  - Hints in column selection mode and in very long lines.
+- **Differs:** tooltips show in the documentation popup, not in a hint balloon.
+- **Checked:** boxes, text places and the text after them against the reference, light: only the smoothing of the
+  letters differs.
+- **Not checked:** dark, hovered links and the places where lines wrap against the reference; tooltips in the app, as
+  none of the servers sent any.
 
 #### Indent guides, whitespace and sticky lines
 
@@ -1888,8 +1913,7 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Asking a server for symbols of the file, call and type hierarchies,
-    inlay hints, code lenses, folding, and formatting while typing.
+  - Asking a server for call and type hierarchies, code lenses, folding, and formatting while typing.
   - Downloading a server: Download opens its page in the browser.
   - Settings for servers, servers of one's own. Without them a server's row in the widget's popup does
     nothing, and has no settings button.

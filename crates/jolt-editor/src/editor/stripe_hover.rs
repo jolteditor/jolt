@@ -413,7 +413,7 @@ impl Editor {
             }
             // Past the end of its line, or past the one before it.
             let line = visual(end).line;
-            let x = x_for_column(document, line, document.line_len(line), &metrics, font.clone(), size, window);
+            let x = x_for_column(document, line, document.line_len(line), &metrics, font.clone(), size, self.gaps(line, cx), window);
             let x = f32::from(x).trunc() + R * 3. / 2.;
             let right = messages.iter().filter(|message| message.line == line).map(|message| message.x + message.width + 3. * R);
             let width = f32::from(java_string_width(&text, &font, message_size, window));

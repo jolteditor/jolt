@@ -63,6 +63,9 @@ impl Guest for Go {
 
     fn initialization_options(_server: String) -> Option<String> {
         // gopls says what names are only if asked to.
-        Some(serde_json::json!({ "semanticTokens": true }).to_string())
+        // Its hints are all off by default: those on are the names of parameters and what it works out by itself, not what
+        // the line tells anyway.
+        let hints = serde_json::json!({ "parameterNames": true, "constantValues": true, "functionTypeParameters": true });
+        Some(serde_json::json!({ "semanticTokens": true, "hints": hints }).to_string())
     }
 }

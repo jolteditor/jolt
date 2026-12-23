@@ -459,6 +459,11 @@ impl State {
                 "eoffset" => return jolt_workbench::debug_view(window, cx),
                 // visual: the rows and columns of its carets, and how many rows there are.
                 "visual" => return jolt_workbench::debug_shown_carets(window, cx),
+                // hints [OFFSET LEFT RIGHT TEXT;…]: the hints between the selected editor's characters, and how many of those
+                // at the caret are before it; or shows these, with the padding LEFT and RIGHT, or none (`hints clear`).
+                "hints" => {
+                    return jolt_workbench::debug_inlay_hints(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
+                }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.

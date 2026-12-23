@@ -105,6 +105,8 @@ pub enum Event {
     Progress(String, Option<Progress>),
     /// What names are may have changed in any file (`workspace/semanticTokens/refresh`).
     NamesChanged,
+    /// The hints between characters may have changed in any file (`workspace/inlayHint/refresh`).
+    HintsChanged,
     /// A message for the user (`window/showMessage`).
     Message(MessageType, String),
     /// The server asks to change files (`workspace/applyEdit`): answer with
@@ -674,6 +676,10 @@ impl Client {
                 self.emit(Event::NamesChanged);
                 Some(Value::Null)
             }
+            request::InlayHintRefreshRequest::METHOD => {
+                self.emit(Event::HintsChanged);
+                Some(Value::Null)
+            }
             request::ShowMessageRequest::METHOD => {
                 let params: ShowMessageRequestParams = from_value(params).ok()?;
                 self.emit(Event::Message(params.typ, params.message));
@@ -898,6 +904,7 @@ fn client_capabilities() -> ClientCapabilities {
                 ..WorkspaceSymbolClientCapabilities::default()
             }),
             semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities { refresh_support: Some(true) }),
+            inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
             workspace_edit: Some(WorkspaceEditClientCapabilities {
                 document_changes: Some(true),
                 resource_operations: Some(vec![
@@ -960,6 +967,7 @@ fn client_capabilities() -> ClientCapabilities {
                 honors_change_annotations: Some(false),
             }),
             semantic_tokens: Some(crate::semantic_tokens::capabilities()),
+            inlay_hint: Some(crate::inlay_hints::capabilities()),
             formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
             rename: Some(RenameClientCapabilities {

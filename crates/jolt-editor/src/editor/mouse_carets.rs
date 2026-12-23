@@ -107,13 +107,16 @@ impl Editor {
         let line = row.min(doc.line_count() - 1);
         let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
         let (font, size) = self.font(cx);
-        let index = column_for_x(doc, line, x, &metrics, font, size, window);
+        let gaps = self.gaps(line, cx);
+        let hints: f32 = gaps.iter().map(|gap| gap.width).sum();
+        let (index, _) = column_for_x(doc, line, x, &metrics, font, size, gaps, window);
         let visual = Position { line, column: index };
         let logical = projection.as_ref().map_or(visual, |view| view.logical(visual));
         let column = visual_column(&self.document.line_slice(logical.line, 0, logical.column));
         let shown = visual_column(&doc.line_slice(line, 0, index)) as isize;
         // Past the end, the nearest column.
-        let nearest = if index == doc.line_len(line) { (f32::from(x.max(px(0.))) / metrics.space_width).round() as isize } else { shown };
+        let nearest =
+            if index == doc.line_len(line) { ((f32::from(x) - hints).max(0.) / metrics.space_width).round() as isize } else { shown };
         let nearest = nearest.max(shown);
         (logical.line, column.saturating_add_signed(nearest - shown))
     }

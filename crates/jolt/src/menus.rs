@@ -40,6 +40,7 @@ const IMPLEMENTED: &[&str] = &[
     "GotoNextBookmarkInEditor",
     "GotoPreviousBookmarkInEditor",
     "ReopenClosedTab",
+    "ToggleInlayHintsGloballyAction",
     "EditorToggleShowWhitespaces",
     "EditorToggleShowIndentLines",
     "EditorGutterToggleGlobalLineNumbers",
@@ -372,6 +373,9 @@ fn editor_option<'a>(id: &str, settings: &'a mut jolt_editor::EditorSettings) ->
 
 /// `ToggleAction.isSelected`, for a toggle the app runs itself.
 fn is_on(id: &str, cx: &App) -> bool {
+    if id == "ToggleInlayHintsGloballyAction" {
+        return jolt_editor::GeneralSettings::get(cx).inlay_hints;
+    }
     editor_option(id, &mut jolt_editor::EditorSettings::get(cx)).is_some_and(|on| *on)
 }
 
@@ -392,6 +396,13 @@ fn perform(id: &str, cx: &mut App) {
             let project = jolt_workbench::OpenProjects::find(cx.active_window().map(|window| window.window_id()), cx)
                 .map(|project| (project.name, project.root));
             jolt_settings::open(project, cx);
+        }
+        "ToggleInlayHintsGloballyAction" => {
+            let mut settings = jolt_editor::GeneralSettings::get(cx);
+            settings.inlay_hints = !settings.inlay_hints;
+            cx.set_global(settings);
+            jolt_settings::save(cx);
+            cx.refresh_windows();
         }
         // `ToggleLineNumbersAction` from the gutter's Appearance menu: the option of every editor.
         "EditorToggleShowWhitespaces"

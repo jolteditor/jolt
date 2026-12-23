@@ -249,7 +249,7 @@ impl Frame {
         Position { line, column }
     }
 
-    pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> ShapedLine {
+    pub(super) fn shape_line(&self, line: usize, display: &DisplayLine, styles: &[Styled], window: &Window) -> LaidOut {
         let run = |len, style: Option<&Styled>| {
             let mut font = self.font.clone();
             match style.map(|style| style.font_style).unwrap_or_default() {
@@ -288,7 +288,7 @@ impl Frame {
         if done < display.text.len() || runs.is_empty() {
             runs.push(run(display.text.len() - done, None));
         }
-        window.text_system().shape_line(display.text.clone().into(), self.font_size, &runs, None)
+        display.shape(self.font_size, &runs, window)
     }
 }
 

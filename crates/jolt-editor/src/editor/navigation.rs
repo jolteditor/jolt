@@ -89,6 +89,7 @@ impl Editor {
 
     /// `CtrlMouseHandler2.mouseMoved`.
     pub(super) fn on_link_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_hint_link(event.position, event.modifiers, window, cx);
         if event.pressed_button.is_some() || self.navigation.provider.is_none() {
             return;
         }
@@ -98,7 +99,8 @@ impl Editor {
     }
 
     /// `keyPressed` and `keyReleased`: other keys may make it another action's link.
-    pub(super) fn on_link_keys(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_link_keys(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_hint_link(window.mouse_position(), event.modifiers, window, cx);
         let Some(link) = &self.navigation.link else { return };
         match action_of(event.modifiers, MouseButton::Left, cx) {
             Some(action) if action == link.action => {}

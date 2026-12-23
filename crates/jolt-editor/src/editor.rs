@@ -44,6 +44,7 @@ pub(crate) mod font_size;
 mod glide;
 mod highlighting;
 pub(crate) mod hover_popup;
+pub(crate) mod inlay_hints;
 pub(crate) mod inspection_popup;
 mod light_bulb;
 mod line_ends;
@@ -86,6 +87,7 @@ use crate::gutter::{GutterLayout, string_width};
 use crate::metrics::{DEFAULT_LINE_SPACING, EditorMetrics};
 use crate::replacement::ReplacementPreview;
 use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
+use inlay_hints::Gap;
 use jolt_ui::balloon::Position as HintPosition;
 use jolt_ui::editor_hint::EditorHint;
 
@@ -442,6 +444,9 @@ pub struct Editor {
     /// Where the caret is, and where in the rows shown, while it is in the space beside a wrap: a wrapped row's end, past it, or in
     /// the next one's indentation.
     beside_wrap: Option<(Position, Position)>,
+    inlay_hints: inlay_hints::InlayHints,
+    /// Where the caret stays in moves up and down past hints, from the text's left; only while `preferred_column` is set.
+    preferred_x: Option<Pixels>,
     caret_memory: Vec<((Position, Position), each_caret::CaretMemory)>,
     /// An action runs for one of several carets.
     for_each_caret: bool,
@@ -751,6 +756,12 @@ struct Frame {
     has_link: bool,
     line_height: Pixels,
     projection: Option<Rc<projection::Projection>>,
+    /// The text that `document` shows.
+    source: Arc<Document>,
+    hints: inlay_hints::ShownHints,
+    hint_style: Option<inlay_hints::HintStyle>,
+    /// How many of the hints at the caret's place are before it.
+    caret_past_hints: usize,
     secondary: Vec<Span>,
     embedded: Option<SharedString>,
     document: Arc<Document>,
@@ -1206,6 +1217,8 @@ impl Editor {
             anchor: None,
             preferred_column: None,
             beside_wrap: None,
+            inlay_hints: Default::default(),
+            preferred_x: None,
             caret_memory: Vec::new(),
             for_each_caret: false,
             drag: None,
@@ -1284,6 +1297,7 @@ impl Editor {
         self.document = source.document.clone();
         self.diagnostics = source.diagnostics.clone();
         self.take_names(source);
+        self.take_inlay_hints(source);
         self.undo.clone_from(&source.undo);
         self.redo.clone_from(&source.redo);
         self.changed_lines = source.changed_lines.clone();
@@ -1573,6 +1587,7 @@ impl Editor {
         let column = if self.column_mode { position.column } else { position.column.min(self.document.line_len(line)) };
         self.caret = Position { line, column };
         self.beside_wrap = None;
+        self.set_past_hints(0);
         self.layout.reveal(self.caret_offset());
         self.scroll_to_caret(cx);
         self.restart_blink(cx);
@@ -2127,7 +2142,7 @@ impl Editor {
             let position = self.position_of(offset);
             let position = view.as_ref().map_or(position, |p| p.visual(position));
             let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
-            let x = crate::line_actions::visual_column(&line) as f32 * metrics.space_width;
+            let x = crate::line_actions::visual_column(&line) as f32 * metrics.space_width + self.hints_width_before(position, cx);
             (x.trunc(), (position.line as i32 * metrics.line_height) as f32)
         };
         let (start, end) = (xy(preview.start), xy(preview.end));
@@ -2308,7 +2323,8 @@ impl Editor {
         let visual =
             crate::line_actions::visual_column(&view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(caret.line, 0, caret.column));
         // `visualPositionToXY`, in whole pixels.
-        let x = width + px((visual as f32 * metrics.space_width).trunc()) - self.scroll.x;
+        let hints = self.hints_width_before(caret, cx);
+        let x = width + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
         let y = metrics.line_height_px() * (caret.line + 1) as f32 - self.scroll.y;
         if x < width || x >= bounds.size.width || y < px(0.) || y - metrics.line_height_px() >= bounds.size.height {
             return bounds.origin + point(width + (bounds.size.width - width) / 3., bounds.size.height / 2.);
@@ -2368,7 +2384,8 @@ impl Editor {
         let position = self.position_of(offset.min(self.document.len_chars()));
         let position = view.as_ref().map_or(position, |p| p.visual(position));
         let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
-        let x = (crate::line_actions::visual_column(&line) as f32 * metrics.space_width).trunc();
+        let hints = self.hints_width_before(position, cx);
+        let x = (crate::line_actions::visual_column(&line) as f32 * metrics.space_width + hints).trunc();
         (x, (position.line as i32 * metrics.line_height) as f32)
     }
 
@@ -2406,6 +2423,11 @@ impl Editor {
 
     /// The text position under a window point.
     fn position_at(&self, point: Point<Pixels>, window: &Window, cx: &App) -> Position {
+        self.place_under(point, window, cx).0
+    }
+
+    /// The text position under a window point, and how many of the hints there are left of it.
+    fn place_under(&self, point: Point<Pixels>, window: &Window, cx: &App) -> (Position, usize) {
         let metrics = self.metrics(cx);
         let (bounds, _) = self.painted.get();
         let gutter = self.gutter(cx);
@@ -2415,13 +2437,13 @@ impl Editor {
         let line = ((y / metrics.line_height_px()).floor().max(0.) as usize).min(doc.line_count() - 1);
         let x = point.x - self.text_left(bounds, &gutter, cx) + self.scroll.x;
         let (font, size) = self.font(cx);
-        let mut column = column_for_x(doc, line, x, &metrics, font, size, window);
+        let (mut column, past_hints) = column_for_x(doc, line, x, &metrics, font, size, self.gaps(line, cx), window);
         if self.column_mode && column == self.document.line_len(line) {
             let end = crate::line_actions::visual_column(&self.document.line(line));
             column += ((f32::from(x) / metrics.space_width).round() as usize).saturating_sub(end);
         }
         let p = Position { line, column };
-        projection.map_or(p, |view| view.logical(p))
+        (projection.map_or(p, |view| view.logical(p)), past_hints)
     }
 
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2466,8 +2488,11 @@ impl Editor {
             cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y), width: bounds.origin.x + bounds.size.width - x });
             return;
         }
+        if self.press_hint(event, window, cx) {
+            return;
+        }
         self.press_link(event, window, cx);
-        let position = self.position_at(event.position, window, cx);
+        let (position, past_hints) = self.place_under(event.position, window, cx);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
         if self.press_carets(event, window, cx) {
@@ -2500,6 +2525,7 @@ impl Editor {
                 let extend = shift && !control && !alt && !platform;
                 self.without_scrolling(|this| this.set_caret(position, extend, cx));
                 self.beside_wrap = self.wrapped_end_at(event.position, cx).map(|end| (self.caret, end));
+                self.set_past_hints(past_hints);
                 self.drag = Some(Granularity::Character);
             }
         }
@@ -2789,10 +2815,14 @@ impl Editor {
         self.wrap_occurrence = false;
         self.expansion.clear();
         self.forget_clones("");
+        let deletes = text.is_empty() && start < end && (start..=end).contains(&self.caret_offset());
+        let hints_beside = (self.count_hints(start), self.count_hints(end));
+        self.move_inlay_hints(start, end, text.chars().count());
         self.layout.edit(start, end, text);
         self.tab_outs_changed(start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
-        self.layout.rewrap(&self.document, start, end, text.chars().count(), projection::wrap_indent(cx));
+        let hints = self.hint_columns(cx);
+        self.layout.rewrap(&self.document, start, end, text.chars().count(), projection::wrap_indent(cx), &hints);
         let inserted_lines = text.matches('\n').count();
         self.changed_lines.changed(first_line, last_line, inserted_lines);
         let change = crate::DocumentChange {
@@ -2829,6 +2859,9 @@ impl Editor {
         self.anchor = anchor;
         self.preferred_column = None;
         self.move_caret(caret, cx);
+        if deletes && self.caret_offset() == start {
+            self.side_after_deletion(hints_beside.0, hints_beside.1);
+        }
         // The find bar's results follow the text (`LivePreviewController` document listener).
         self.find_again();
         if let Some(state) = self.search.as_mut() {
@@ -3189,6 +3222,11 @@ impl Editor {
             Position { line, column: preferred.min(this.document.line_len(line)) }
         };
         if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
+            && self.move_by_rows(base, page, extend, window, cx)
+        {
+            return;
+        }
+        if matches!(base, "EditorUp" | "EditorDown" | "EditorPageUp" | "EditorPageDown")
             && let Some(view) = self.projection(cx)
         {
             let paged = base.contains("Page");
@@ -3223,6 +3261,17 @@ impl Editor {
             && self.cross_wrap(base == "EditorRight", extend, cx)
         {
             return;
+        }
+        if !extend && selection.is_none() && self.secondary.is_empty() && matches!(base, "EditorLeft" | "EditorRight") {
+            if self.cross_hint(base == "EditorRight", cx) {
+                return;
+            }
+            // Back over a character: to after the hints before it.
+            if base == "EditorLeft" && column > 0 {
+                self.preferred_column = None;
+                self.set_caret(Position { line, column: column - 1 }, false, cx);
+                return self.go_past_hints();
+            }
         }
         let target = match base {
             "EditorToggleColumnMode" => {
@@ -3275,6 +3324,9 @@ impl Editor {
                 let (target, shown) = self.line_end(cx);
                 self.preferred_column = None;
                 self.set_caret(target, extend, cx);
+                if target.column == self.document.line_len(target.line) {
+                    self.go_past_hints();
+                }
                 return self.put_beside_wrap(shown, cx);
             }
             "EditorTextStart" => Position::default(),
@@ -3459,11 +3511,15 @@ impl Editor {
             })
             .collect();
         Frame {
-            has_link: self.link().is_some(),
+            has_link: self.link().is_some() || self.is_over_hint_link(),
             thumbnail: false,
             excerpt: self.excerpt,
             line_height: metrics.line_height_px(),
             projection: projection.clone(),
+            source: self.document.clone(),
+            hint_style: (!self.inlay_hints().is_empty()).then(|| inlay_hints::HintStyle::new(self, cx)),
+            hints: self.shown_hints(cx),
+            caret_past_hints: if self.drop_caret.is_some() { 0 } else { self.past_hints() },
             embedded: self.embedded.clone(),
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
@@ -3683,6 +3739,7 @@ impl Render for Editor {
         self.watch_parameters(window, cx);
         self.watch_occurrences(cx);
         self.watch_names(cx);
+        self.watch_inlay_hints(cx);
         self.update_search_marks(cx);
         if self.center_pending {
             if self.painted.get().0.size.height > px(0.) {
@@ -3756,6 +3813,8 @@ impl Render for Editor {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
+                    // The listeners of a drag come with the next frame, which a quick click doesn't wait for.
+                    this.release_kept(cx);
                     if this.end_drag() {
                         cx.notify();
                     }
@@ -4249,11 +4308,17 @@ impl Frame {
                 styles = highlighting::recolored(styles, matches, color);
             }
             for line in first..last {
-                let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
+                let display = self.display_line(line, text_area.size.width);
                 let shaped = self.shape_line(line, &display, &styles, window);
                 let x = text_x + display.x;
                 widest = widest.max(display.x + shaped.width);
-                let x_for_column = |column: usize| text_x + display.x_for_column(column, &shaped, &self.metrics);
+                let x_for_column = |column: usize, past_hints: bool| {
+                    text_x
+                        + match past_hints {
+                            true => display.x_past_hints(column, &shaped, &self.metrics),
+                            false => display.x_for_column(column, &shaped, &self.metrics),
+                        }
+                };
                 self.paint_diagnostic_effects(line, line_top(line), text_x, x_for_column, window, cx);
                 if !embedded && settings.whitespaces {
                     let source =
@@ -4265,7 +4330,7 @@ impl Frame {
                             continue;
                         }
                         let col = display.first_column + i;
-                        let start = x + display.x_for_column(col, &shaped, &self.metrics);
+                        let start = x + display.x_past_hints(col, &shaped, &self.metrics);
                         let end = x + display.x_for_column(col + 1, &shaped, &self.metrics);
                         let top = line_top(line);
                         let pos = Position { line, column: col };
@@ -4298,7 +4363,13 @@ impl Frame {
                 }
                 let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
                 let origin = point(x, text_metrics.top_for_baseline(baseline));
-                shaped.paint(origin, text_metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+                shaped.paint(origin, text_metrics.line_height(), window, cx);
+                if let Some(style) = &self.hint_style {
+                    for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {
+                        let (left, top) = (f32::from(text_x + left), f32::from(line_top(line)));
+                        style.paint(gap.hint, &self.hints.hints[gap.hint], left, top, self.metrics.line_height, window, cx);
+                    }
+                }
                 for sign in wrap_signs.iter().filter(|sign| sign.line == line) {
                     let Some(symbol) = self.document.char_at(line, sign.column) else { continue };
                     let symbol = self.shape(symbol.to_string().into(), self.font_size, sign_color, window);
@@ -4315,7 +4386,9 @@ impl Frame {
                 }
                 if self.caret_visible && (line == self.caret.line || self.block.is_some_and(|b| (b.first..=b.last).contains(&line))) {
                     let col = self.block.map_or(self.caret.column, |b| crate::column::position(&self.document, line, b.lead).column);
-                    caret_x.push((line, x + display.x_for_column(col, &shaped, &self.metrics)));
+                    let gaps = display.gaps.iter().filter(|gap| gap.column == col).take(self.caret_past_hints);
+                    let hints = px(gaps.map(|gap| gap.width).sum());
+                    caret_x.push((line, x + display.x_for_column(col, &shaped, &self.metrics) + hints));
                 }
             }
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
@@ -4436,21 +4509,18 @@ impl Frame {
                 for (row, line) in lines.into_iter().enumerate() {
                     let top = bounds.top() + line_height * row as f32;
                     window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
-                    let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
+                    let display = self.display_line(line, text_area.size.width);
                     let styles = self.syntax_styles(line..line + 1, text_area.size.width, cx);
                     let shaped = self.shape_line(line, &display, &styles, window);
                     let base = f32::from(top) as i32 + self.metrics.ascent;
                     window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
-                        shaped
-                            .paint(
-                                point(text_x + display.x, text_metrics.top_for_baseline(base)),
-                                text_metrics.line_height(),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            )
-                            .ok();
+                        let origin = point(text_x + display.x, text_metrics.top_for_baseline(base));
+                        shaped.paint(origin, text_metrics.line_height(), window, cx);
+                        for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {
+                            let Some(style) = &self.hint_style else { break };
+                            let (left, top) = (f32::from(text_x + left), f32::from(top));
+                            style.paint(gap.hint, &self.hints.hints[gap.hint], left, top, self.metrics.line_height, window, cx);
+                        }
                     });
                 }
             }
@@ -4668,13 +4738,31 @@ impl Frame {
             if line >= self.document.line_count() {
                 break;
             }
-            let display = DisplayLine::new(&self.document, line, self.scroll.x, text_area.size.width, &self.metrics);
-            let shaped = self.shape(display.text.clone().into(), self.font_size, self.colors.text, window);
+            let display = self.display_line(line, text_area.size.width);
+            let run = TextRun {
+                len: display.text.len(),
+                font: self.font.clone(),
+                color: self.colors.text,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = display.shape(self.font_size, &[run], window);
             let from = if line == start.line { start.column } else { 0 };
             let to = if line == end.line { end.column } else { self.document.line_len(line) };
             let stub = if line < end.line { self.metrics.space_width } else { 0. };
-            let left = f32::from(text_x + display.x_for_column(from, &shaped, &self.metrics));
-            let right = f32::from(text_x + display.x_for_column(to, &shaped, &self.metrics)) + stub;
+            // From after the hints at the range's start to before those at its end.
+            let left = if line == start.line && start < end {
+                display.x_past_hints(from, &shaped, &self.metrics)
+            } else {
+                display.x_for_column(from, &shaped, &self.metrics)
+            };
+            let right = if line < end.line {
+                display.x_past_hints(to, &shaped, &self.metrics)
+            } else {
+                display.x_for_column(to, &shaped, &self.metrics)
+            };
+            let (left, right) = (f32::from(text_x + left), f32::from(text_x + right) + stub);
             let top = f32::from(bounds.origin.y + line_height * line as f32 - self.scroll.y);
             rows.push(Row { top: snap(top), bottom: snap(top + f32::from(self.line_height)), left: snap(left), right: snap(right) });
         }
@@ -4744,6 +4832,12 @@ impl Frame {
                 window.paint_path(path, color);
             }
         });
+    }
+
+    /// A line and the hints in it.
+    fn display_line(&self, line: usize, width: Pixels) -> DisplayLine {
+        let gaps = self.hints.gaps(line, &self.source, &self.document, self.projection.as_deref());
+        DisplayLine::new(&self.document, line, self.scroll.x, width, &self.metrics, gaps)
     }
 
     fn shape(&self, text: SharedString, font_size: Pixels, color: Hsla, window: &Window) -> ShapedLine {
@@ -4927,10 +5021,45 @@ struct DisplayLine {
     /// The byte offset in `text` of each source character from `first_column`, and the end.
     starts: Vec<usize>,
     long: bool,
+    /// The hints in the line, by column.
+    gaps: Vec<Gap>,
+}
+
+/// A line's text laid out: the pieces between its hints, each with where it starts in the text and in the line.
+struct LaidOut {
+    pieces: Vec<(usize, Pixels, ShapedLine)>,
+    width: Pixels,
+}
+
+impl LaidOut {
+    fn paint(&self, origin: Point<Pixels>, line_height: Pixels, window: &mut Window, cx: &mut App) {
+        for (_, x, piece) in &self.pieces {
+            piece.paint(point(origin.x + *x, origin.y), line_height, TextAlign::Left, None, window, cx).ok();
+        }
+    }
+
+    /// The x of a byte of the text, before or after the hints there.
+    fn x_for_index(&self, index: usize, past_hints: bool) -> Pixels {
+        let after = self.pieces.partition_point(|(start, ..)| if past_hints { *start <= index } else { *start < index });
+        let (start, x, piece) = &self.pieces[after.saturating_sub(1)];
+        *x + piece.x_for_index(index - start)
+    }
+}
+
+/// The runs of `text[from..to]`.
+fn runs_within(runs: &[TextRun], from: usize, to: usize) -> Vec<TextRun> {
+    let mut start = 0;
+    let parts = runs.iter().filter_map(|run| {
+        let range = start.max(from)..(start + run.len).min(to);
+        start += run.len;
+        (range.start < range.end || run.len == 0).then(|| TextRun { len: range.end.saturating_sub(range.start), ..run.clone() })
+    });
+    let parts: Vec<_> = parts.collect();
+    if parts.is_empty() { runs.first().map(|run| TextRun { len: 0, ..run.clone() }).into_iter().collect() } else { parts }
 }
 
 impl DisplayLine {
-    fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics) -> Self {
+    fn new(document: &Document, line: usize, scroll_x: Pixels, width: Pixels, metrics: &EditorMetrics, gaps: Vec<Gap>) -> Self {
         let len = document.line_len(line);
         let long = len > LONG_LINE;
         let (first_column, end) = shown_columns(len, scroll_x, width, metrics);
@@ -4951,22 +5080,101 @@ impl DisplayLine {
         }
         starts.push(text.len());
         let x = px(first_column as f32 * metrics.space_width);
-        Self { text, x, first_column, starts, long }
+        Self { text, x, first_column, starts, long, gaps }
     }
 
-    /// The x of the caret before `column`, from the line start.
-    fn x_for_column(&self, column: usize, shaped: &ShapedLine, metrics: &EditorMetrics) -> Pixels {
+    /// Lays the text out, apart where hints are.
+    fn shape(&self, size: Pixels, runs: &[TextRun], window: &Window) -> LaidOut {
+        let shape = |from: usize, to: usize| {
+            window.text_system().shape_line(self.text[from..to].to_owned().into(), size, &runs_within(runs, from, to), None)
+        };
+        if self.gaps.is_empty() {
+            let piece = window.text_system().shape_line(self.text.clone().into(), size, runs, None);
+            return LaidOut { width: piece.width, pieces: vec![(0, px(0.), piece)] };
+        }
+        let mut pieces = Vec::new();
+        let (mut from, mut x) = (0, px(0.));
+        for gaps in self.gaps.chunk_by(|a, b| a.column == b.column) {
+            let to = self.starts[gaps[0].column.min(self.starts.len() - 1)];
+            let piece = shape(from, to);
+            let next = x + piece.width + px(gaps.iter().map(|gap| gap.width).sum());
+            pieces.push((from, x, piece));
+            (from, x) = (to, next);
+        }
+        let last = shape(from, self.text.len());
+        let width = x + last.width;
+        pieces.push((from, x, last));
+        LaidOut { pieces, width }
+    }
+
+    /// The hints and where each starts, from the line start.
+    fn placed_gaps<'a>(&'a self, shaped: &'a LaidOut, metrics: &'a EditorMetrics) -> impl Iterator<Item = (Gap, Pixels)> + 'a {
+        self.gaps.chunk_by(|a, b| a.column == b.column).flat_map(move |gaps| {
+            let mut x = self.x_for_column(gaps[0].column, shaped, metrics);
+            gaps.iter().map(move |gap| {
+                let left = x;
+                x += px(gap.width);
+                (*gap, left)
+            })
+        })
+    }
+
+    /// The x of the caret before `column` and the hints there, from the line start.
+    fn x_for_column(&self, column: usize, shaped: &LaidOut, metrics: &EditorMetrics) -> Pixels {
+        self.x(column, false, shaped, metrics)
+    }
+
+    /// The x after the hints at `column`.
+    fn x_past_hints(&self, column: usize, shaped: &LaidOut, metrics: &EditorMetrics) -> Pixels {
+        self.x(column, true, shaped, metrics)
+    }
+
+    fn x(&self, column: usize, past_hints: bool, shaped: &LaidOut, metrics: &EditorMetrics) -> Pixels {
         if self.long && (column < self.first_column || column >= self.first_column + self.starts.len()) {
             return px(column as f32 * metrics.space_width);
         }
         let index = self.starts[(column - self.first_column).min(self.starts.len() - 1)];
         let virtual_spaces = column.saturating_sub(self.first_column + self.starts.len() - 1);
-        self.x + shaped.x_for_index(index) + px(virtual_spaces as f32 * metrics.space_width)
+        self.x + shaped.x_for_index(index, past_hints || virtual_spaces > 0) + px(virtual_spaces as f32 * metrics.space_width)
     }
 
-    /// The column nearest to `x`, from the line start.
-    fn column_for_x(&self, x: Pixels, shaped: &ShapedLine) -> usize {
-        let index = jolt_ui::text_metrics::closest_index(shaped, x - self.x);
+    /// The column nearest to `x`, from the line start, and how many of the hints there are left of it.
+    fn column_for_x(&self, x: Pixels, shaped: &LaidOut) -> (usize, usize) {
+        let x = x - self.x;
+        for (index, (start, left, piece)) in shaped.pieces.iter().enumerate() {
+            let next = shaped.pieces.get(index + 1);
+            let at = self.column_of(start + jolt_ui::text_metrics::closest_index(piece, x - *left));
+            let Some((next_start, next_left, _)) = next else {
+                let past = if index > 0 && at == self.column_of(*start) { self.gaps_at(at) } else { 0 };
+                return (at, past);
+            };
+            let end = *left + piece.width;
+            if x < end {
+                let past = if index > 0 && at == self.column_of(*start) && start != next_start { self.gaps_at(at) } else { 0 };
+                return (at, past);
+            }
+            if x < *next_left {
+                // Each hint is as a character: nearer to its left side or its right.
+                let column = self.column_of(*next_start);
+                let mut edge = end;
+                let gaps = self.gaps.iter().filter(|gap| gap.column == column);
+                let past = gaps.take_while(|gap| {
+                    let middle = edge + px(gap.width / 2.);
+                    edge += px(gap.width);
+                    x >= middle
+                });
+                return (column, past.count());
+            }
+        }
+        (self.first_column, 0)
+    }
+
+    fn gaps_at(&self, column: usize) -> usize {
+        self.gaps.iter().filter(|gap| gap.column == column).count()
+    }
+
+    /// The column nearest to a byte of the text.
+    fn column_of(&self, index: usize) -> usize {
         let next = self.starts.partition_point(|&start| start < index);
         let column = match next {
             0 => 0,
@@ -4992,9 +5200,10 @@ fn column_for_x(
     metrics: &EditorMetrics,
     font: gpui::Font,
     size: Pixels,
+    gaps: Vec<Gap>,
     window: &Window,
-) -> usize {
-    let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics);
+) -> (usize, usize) {
+    let display = DisplayLine::new(document, line, x.max(px(0.)), px(0.), metrics, gaps);
     let run = TextRun {
         len: display.text.len(),
         font,
@@ -5003,8 +5212,9 @@ fn column_for_x(
         underline: None,
         strikethrough: None,
     };
-    let shaped = window.text_system().shape_line(display.text.clone().into(), size, &[run], None);
-    display.column_for_x(x.max(px(0.)), &shaped).min(document.line_len(line))
+    let shaped = display.shape(size, &[run], window);
+    let (column, past_hints) = display.column_for_x(x.max(px(0.)), &shaped);
+    (column.min(document.line_len(line)), past_hints)
 }
 
 /// Where a column of a line starts, from the text's left.
@@ -5015,9 +5225,10 @@ fn x_for_column(
     metrics: &EditorMetrics,
     font: gpui::Font,
     size: Pixels,
+    gaps: Vec<Gap>,
     window: &Window,
 ) -> Pixels {
-    let display = DisplayLine::new(document, line, px(column as f32 * metrics.space_width), px(0.), metrics);
+    let display = DisplayLine::new(document, line, px(column as f32 * metrics.space_width), px(0.), metrics, gaps);
     let run = TextRun {
         len: display.text.len(),
         font,
@@ -5026,7 +5237,7 @@ fn x_for_column(
         underline: None,
         strikethrough: None,
     };
-    let shaped = window.text_system().shape_line(display.text.clone().into(), size, &[run], None);
+    let shaped = display.shape(size, &[run], window);
     display.x_for_column(column, &shaped, metrics)
 }
 
@@ -5110,7 +5321,9 @@ impl EntityInputHandler for Editor {
         let position = self.position_of(self.document.utf16_to_char(range_utf16.start));
         let metrics = self.metrics(cx);
         let gutter = self.gutter(cx);
-        let x = self.text_left(element_bounds, &gutter, cx) + px(position.column as f32 * metrics.space_width) - self.scroll.x;
+        let x = self.text_left(element_bounds, &gutter, cx)
+            + px(position.column as f32 * metrics.space_width + self.hints_width_before(position, cx))
+            - self.scroll.x;
         let y = element_bounds.origin.y + metrics.line_height_px() * position.line as f32 - self.scroll.y;
         Some(Bounds::new(point(x, y), size(px(metrics.space_width), metrics.line_height_px())))
     }

@@ -37,6 +37,7 @@ pub use editor::diagnostics::{Diagnostic, Severity, Tag};
 pub use editor::excerpt::Excerpt;
 pub use editor::font_size::FontSizeToReset;
 pub use editor::hover_popup::{DocumentationProvider, HoverDocumentation};
+pub use editor::inlay_hints::{InlayHint, InlayHintProvider};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};

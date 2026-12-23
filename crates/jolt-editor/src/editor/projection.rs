@@ -55,6 +55,10 @@ impl Layout {
             if right { (r.start == offset).then_some(r.end) } else { (r.end == offset).then_some(r.start) }
         })
     }
+    /// The width of something in the lines changed.
+    pub fn forget(&mut self) {
+        self.cache.get_mut().take();
+    }
     pub fn edit(&mut self, start: usize, end: usize, inserted: &str) {
         self.before_edit = self.cache.get_mut().take();
         if self.folds.is_empty() {
@@ -79,9 +83,9 @@ impl Layout {
 impl Layout {
     /// After an edit that replaced `start..end` by `inserted` characters: wraps the lines it changed only, unless
     /// something is folded.
-    pub fn rewrap(&mut self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent) {
+    pub fn rewrap(&mut self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent, hints: &[Hint]) {
         let Some(before) = self.before_edit.take().filter(|before| before.width > 0 && before.folds.0.is_empty()) else { return };
-        *self.cache.get_mut() = Some(Rc::new(before.rewrapped(source, start, end, inserted, indent)));
+        *self.cache.get_mut() = Some(Rc::new(before.rewrapped(source, start, end, inserted, indent, hints)));
     }
 }
 
@@ -148,26 +152,32 @@ pub(super) struct Projection {
     wraps: Map,
 }
 
+/// Something before a character that takes room but is no text: where it is, and how many columns wide.
+pub(super) type Hint = (usize, usize);
+
 /// Where lines are wrapped, and how many columns the rows after are indented by.
-fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, indent: Indent) -> Vec<(usize, usize)> {
+fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, indent: Indent, hints: &[Hint]) -> Vec<(usize, usize)> {
     let mut breaks = Vec::new();
     if width == 0 {
         return breaks;
     }
     for line in lines {
+        let base = doc.char_index(line, 0);
+        let hints = &hints[hints.partition_point(|hint| hint.0 < base)..];
+        let hints = &hints[..hints.partition_point(|hint| hint.0 <= base + doc.line_len(line))];
         // `skipFittingLines`: even one of tabs only fits.
-        if doc.line_len(line) * TAB_SIZE <= width {
+        if doc.line_len(line) * TAB_SIZE + hints.iter().map(|hint| hint.1).sum::<usize>() <= width {
             continue;
         }
         let row: Vec<_> = doc.line(line).chars().collect();
-        let base = doc.char_index(line, 0);
+        let hint_before = |column: usize| hints.iter().filter(|hint| hint.0 == base + column).map(|hint| hint.1).sum::<usize>();
         let mut first = 0;
         let mut row_indent = None;
         while first < row.len() {
             let mut x = row_indent.map_or(0, |indent| indent + 1);
             let mut limit = first;
             for (i, &c) in row.iter().enumerate().skip(first) {
-                x += if c == '\t' { TAB_SIZE - x % TAB_SIZE } else { 1 };
+                x += hint_before(i) + if c == '\t' { TAB_SIZE - x % TAB_SIZE } else { 1 };
                 if x > width {
                     break;
                 }
@@ -221,16 +231,17 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, 
 
 /// How many lines `doc` has when wrapped at `width` columns.
 pub(super) fn wrapped_lines(doc: &Document, width: usize, indent: Indent) -> usize {
-    doc.line_count() + wrap_offsets(doc, 0..doc.line_count(), width, &Map::default(), indent).len()
+    doc.line_count() + wrap_offsets(doc, 0..doc.line_count(), width, &Map::default(), indent, &[]).len()
 }
 
 impl Projection {
-    fn build(source: Arc<Document>, width: usize, regions: &[(Range<usize>, bool)], indent: Indent) -> Self {
+    fn build(source: Arc<Document>, width: usize, regions: &[(Range<usize>, bool)], indent: Indent, hints: &[Hint]) -> Self {
         let mut folds = Map::default();
         let mut wraps = Map::default();
         let folded = folds.replace(&source, regions.iter().filter(|r| r.1).map(|r| (r.0.clone(), PLACEHOLDER.to_owned())));
         let doc = folded.as_ref().unwrap_or(&source);
-        let breaks = wrap_offsets(doc, 0..doc.line_count(), width, &folds, indent);
+        let hints: Vec<_> = hints.iter().map(|&(at, columns)| (folds.forward(at), columns)).collect();
+        let breaks = wrap_offsets(doc, 0..doc.line_count(), width, &folds, indent, &hints);
         let doc = wraps
             .replace(doc, breaks.into_iter().map(|(at, indent)| (at..at, wrap_text(indent))))
             .or(folded)
@@ -238,7 +249,7 @@ impl Projection {
             .unwrap_or_else(|| source.clone());
         Self { doc, source, width, folds, wraps }
     }
-    fn rewrapped(&self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent) -> Self {
+    fn rewrapped(&self, source: &Arc<Document>, start: usize, end: usize, inserted: usize, indent: Indent, hints: &[Hint]) -> Self {
         let (first, _) = source.position_of(start);
         let (last, _) = source.position_of(start + inserted);
         let (from, to) = (source.char_index(first, 0), source.char_index(last, source.line_len(last)));
@@ -248,7 +259,7 @@ impl Projection {
         let mut wraps = Map(self.wraps.0[..self.wraps.0.partition_point(|(at, _)| at.start < from)].to_vec());
         let mut text = String::new();
         let (mut done, mut length) = (from, shown_from);
-        for (at, indent) in wrap_offsets(source, first..last + 1, self.width, &Map::default(), indent) {
+        for (at, indent) in wrap_offsets(source, first..last + 1, self.width, &Map::default(), indent, hints) {
             let sign = wrap_text(indent);
             text.push_str(&source.text(done, at));
             text.push_str(&sign);
@@ -371,7 +382,8 @@ impl Editor {
         };
         let mut cache = self.layout.cache.borrow_mut();
         if cache.as_ref().is_none_or(|p| p.width != width) {
-            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &self.layout.folds, wrap_indent(cx))));
+            let hints = if width > 0 { self.hint_columns(cx) } else { Vec::new() };
+            *cache = Some(Rc::new(Projection::build(self.document.clone(), width, &self.layout.folds, wrap_indent(cx), &hints)));
         }
         cache.clone()
     }
@@ -430,7 +442,7 @@ mod tests {
     #[test]
     fn source_ranges_as_shown() {
         let source = Arc::new(Document::from_text("abcdefghij"));
-        let p = Projection::build(source, 7, &[(2..7, true)], None);
+        let p = Projection::build(source, 7, &[(2..7, true)], None, &[]);
         let shown = |r| p.shown_ranges(r).into_iter().map(|r| p.doc.text(r.start, r.end)).collect::<Vec<_>>();
         assert_eq!(p.doc.contents(), "ab⤦\n⤥...hij");
         assert_eq!(shown(0..10), ["ab", "hij"]);
@@ -441,11 +453,15 @@ mod tests {
 
     #[test]
     fn wrapped_rows_start_at_the_text() {
-        let wrapped = |text: &str, indent| Projection::build(Arc::new(Document::from_text(text)), 12, &[], indent).doc.contents();
+        let wrapped = |text: &str, indent| Projection::build(Arc::new(Document::from_text(text)), 12, &[], indent, &[]).doc.contents();
         assert_eq!(wrapped("  one two three four", Some(0)), "  one two ⤦\n  ⤥three ⤦\n  ⤥four");
         assert_eq!(wrapped("  one two three", Some(2)), "  one two ⤦\n    ⤥three");
         assert_eq!(wrapped("  one two three", None), "  one two ⤦\n⤥three");
         assert_eq!(wrapped("\tone three\n", Some(0)), "\tone ⤦\n    ⤥three\n");
+        // What is no text takes room too, in the row of the character after it.
+        let hints = [(6, 4)];
+        let hinted = Projection::build(Arc::new(Document::from_text("  one two three")), 12, &[], None, &hints);
+        assert_eq!(hinted.doc.contents(), "  one ⤦\n⤥two ⤦\n⤥three");
         // A line wrapped in its indentation has none to keep.
         assert_eq!(wrapped("            ab", Some(0)), "           ⤦\n⤥ ab");
         // An indentation wider than the view still leaves room for a character.
@@ -459,11 +475,11 @@ mod tests {
         for (start, end) in (0..length).flat_map(|start| [0, 1, 9, 40].map(|n| (start, (start + n).min(length)))) {
             for new in ["", "x", " a longer piece of text", "\n", "b c\n  d e f g h i j k l m n\n"] {
                 let mut source = Document::from_text(text);
-                let before = Projection::build(Arc::new(source.clone()), 12, &[], Some(0));
+                let before = Projection::build(Arc::new(source.clone()), 12, &[], Some(0), &[]);
                 source.replace(start, end, new);
                 let source = Arc::new(source);
-                let whole = Projection::build(source.clone(), 12, &[], Some(0));
-                let part = before.rewrapped(&source, start, end, new.chars().count(), Some(0));
+                let whole = Projection::build(source.clone(), 12, &[], Some(0), &[]);
+                let part = before.rewrapped(&source, start, end, new.chars().count(), Some(0), &[]);
                 assert_eq!(part.doc.contents(), whole.doc.contents(), "{start}..{end} {new:?}");
                 assert_eq!(part.wraps.0, whole.wraps.0, "{start}..{end} {new:?}");
             }
@@ -473,7 +489,7 @@ mod tests {
     #[test]
     fn wraps_keep_source_offsets() {
         let doc = Arc::new(Document::from_text("😀abc def ghi\r\nx"));
-        let p = Projection::build(doc.clone(), 7, &[], None);
+        let p = Projection::build(doc.clone(), 7, &[], None, &[]);
         assert_eq!(p.doc.line(0), "😀abc ⤦");
         assert_eq!(p.number(1), None);
         for i in 0..doc.len_chars() {
@@ -489,7 +505,7 @@ mod tests {
         let mut layout = Layout::default();
         layout.folds.push((1..5, true));
         layout.edit(0, 0, "😀");
-        let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &layout.folds, None);
+        let p = Projection::build(Arc::new(Document::from_text("😀ab\ncd!\nf")), 0, &layout.folds, None, &[]);
         assert_eq!(p.doc.line(0), "😀a...!");
         assert_eq!(p.number(1), Some(2));
         assert_eq!(p.logical(Position { line: 0, column: 5 }), Position { line: 1, column: 2 });
