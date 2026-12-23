@@ -419,6 +419,11 @@ impl State {
                     let (name, edit) = line.split_once(' ').and_then(|(_, rest)| rest.split_once('|')).ok_or("expected NAME|EDIT")?;
                     return jolt_workbench::debug_changes(window, name, edit, cx);
                 }
+                // settingsid ID: the Settings dialog at the page of a configurable's id.
+                "settingsid" => {
+                    let id = args.first().ok_or("expected ID")?.to_string();
+                    jolt_settings::open_at(None, id.leak(), cx);
+                }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
                     let id = args.first().ok_or("expected ID")?;

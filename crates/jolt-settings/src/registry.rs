@@ -115,6 +115,9 @@ const PAGES: &[PageDecl] = &[
     page("editor.preferences.appearance", "preferences.editor", 0, APPLICATION, "tab.editor.settings.appearance"),
     page("editor.breadcrumbs", "preferences.editor", 0, APPLICATION, "configurable.breadcrumbs"),
     page("editor.preferences.completion", "preferences.editor", 0, APPLICATION, "title.code.completion"),
+    // `CompletionConfigurable.getConfigurables`: in the order they are declared, not by name.
+    page("editor.preferences.completion.popup", "editor.preferences.completion", 1, APPLICATION, "title.code.completion.popup"),
+    page("editor.preferences.completion.inline", "editor.preferences.completion", 0, APPLICATION, "title.code.completion.inline"),
     page("editor.preferences.folding", "preferences.editor", 0, APPLICATION, "group.code.folding"),
     page("editor.preferences.tabs", "preferences.editor", 0, APPLICATION, "configurable.editor.tabs.display.name"),
     page("editor.preferences.gutterIcons", "preferences.editor", 0, IDE, "configurable.GutterIconsConfigurable.display.name"),

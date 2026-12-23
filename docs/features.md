@@ -1130,9 +1130,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Documentation beside the list with F1 or from the list's menu, then for each item selected. A
     setting shows it by itself.
   - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
+  - Settings > Editor > General > Code Completion > Popup: matching case, inserting a single suggestion,
+    the order, opening while typing, inserting by characters, the documentation and its delay.
 - **Missing:**
-  - The Code Completion settings page. Its options are kept (`CompletionSettings`), but only the order can
-    be changed in the app.
+  - On the settings page: Type-Matching Completion, inserting parentheses, parameter info (marked). The
+    Inline page is empty.
   - Quick Definition; the light bulb with an item's own actions (⌥⏎ in the list).
   - The rest of a selected item that is too wide, shown past the list's edge.
   - Resizing the list by its corner; tips in its bottom line.
@@ -1446,7 +1448,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 8 of 61 pages (Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 10 of 63 pages (Code Completion and its Popup, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   Default Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.

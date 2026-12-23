@@ -2,6 +2,7 @@
 # page names and group descriptions.
 ApplicationBundle
 CodeInsightBundle
+CompletionBundle
 DiffBundle
 ExternalSystemBundle
 FileTypesBundle

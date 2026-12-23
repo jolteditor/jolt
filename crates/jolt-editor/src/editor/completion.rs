@@ -592,7 +592,7 @@ impl Editor {
             LookupEvent::Document => self.document_now(window, cx),
             LookupEvent::Settings => {
                 self.close_completion(cx);
-                cx.emit(EditorEvent::OpenSettings("editor.preferences.completion"));
+                cx.emit(EditorEvent::OpenSettings("editor.preferences.completion.popup"));
             }
         }
     }

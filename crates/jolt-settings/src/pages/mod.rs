@@ -1,6 +1,7 @@
 //! The settings pages Jolt has ported, by their configurable ids.
 
 mod appearance;
+mod completion;
 mod default_exclusions;
 mod editor_appearance;
 mod tabs;
@@ -16,6 +17,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity};
 use crate::SettingsDialog;
 
 pub use appearance::{AppearanceOptions, AppearancePage};
+pub use completion::{CompletionPage, CompletionPopupPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};
 pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_shows_intention_preview, shows_intention_preview};
 pub use font::FontPage;
@@ -31,6 +33,8 @@ pub enum Page {
     EditorAppearance(Entity<EditorAppearancePage>),
     Font(Entity<FontPage>),
     Git(Entity<GitPage>),
+    Completion(Entity<CompletionPage>),
+    CompletionPopup(Entity<CompletionPopupPage>),
     General(Entity<GeneralPage>),
     DefaultExclusions(Entity<DefaultExclusionsPage>),
 }
@@ -48,12 +52,14 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 7] = [
+    let pages: [(&'static str, SearchHits); 9] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
         ("editor.preferences.fonts.default", font::search_hits),
         ("vcs.Git", git::search_hits),
+        (completion::ID, completion::search_hits),
+        (completion::POPUP_ID, completion::popup_search_hits),
         (general::ID, general::search_hits),
         (default_exclusions::ID, default_exclusions::search_hits),
     ];
@@ -75,6 +81,8 @@ pub fn is_ported(id: &str) -> bool {
             | "editor.preferences.appearance"
             | "editor.preferences.fonts.default"
             | "vcs.Git"
+            | completion::ID
+            | completion::POPUP_ID
             | general::ID
             | default_exclusions::ID
     )
@@ -90,6 +98,8 @@ impl Page {
             "editor.preferences.appearance" => Some(Self::EditorAppearance(cx.new(EditorAppearancePage::new))),
             "editor.preferences.fonts.default" => Some(Self::Font(cx.new(FontPage::new))),
             general::ID => Some(Self::General(cx.new(GeneralPage::new))),
+            completion::ID => Some(Self::Completion(cx.new(|_| CompletionPage))),
+            completion::POPUP_ID => Some(Self::CompletionPopup(cx.new(CompletionPopupPage::new))),
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
             default_exclusions::ID => Some(Self::DefaultExclusions(cx.new(DefaultExclusionsPage::new))),
             _ => None,
@@ -107,6 +117,8 @@ impl Page {
             Self::Appearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Tabs(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::CompletionPopup(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::Completion(page) => cx.subscribe(page, |dialog, _, event: &completion::GoToPage, cx| dialog.select(event.0, cx)).detach(),
             Self::General(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Keymap(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Font(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
@@ -120,6 +132,8 @@ impl Page {
             Self::Appearance(page) => page.clone().into(),
             Self::Tabs(page) => page.clone().into(),
             Self::EditorAppearance(page) => page.clone().into(),
+            Self::CompletionPopup(page) => page.clone().into(),
+            Self::Completion(page) => page.clone().into(),
             Self::General(page) => page.clone().into(),
             Self::Keymap(page) => page.clone().into(),
             Self::Font(page) => page.clone().into(),
@@ -134,6 +148,8 @@ impl Page {
             Self::Appearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Tabs(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::CompletionPopup(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::Completion(_) => {}
             Self::General(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Keymap(page) => page.update(cx, |page, _| page.set_width(width)),
@@ -149,6 +165,8 @@ impl Page {
             Self::Appearance(page) => page.read(cx).preferred_width(),
             Self::Tabs(page) => page.read(cx).preferred_width(),
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
+            Self::CompletionPopup(page) => page.read(cx).preferred_width(),
+            Self::Completion(_) => 0.,
             Self::General(page) => page.read(cx).preferred_width(),
             Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) => 0.,
         }
@@ -157,7 +175,13 @@ impl Page {
     pub fn margin(&self) -> Margin {
         match self {
             Self::Tabs(_) => Margin::Dsl,
-            Self::Appearance(_) | Self::EditorAppearance(_) | Self::General(_) | Self::Git(_) | Self::DefaultExclusions(_) => Margin::Dsl,
+            Self::Completion(_)
+            | Self::CompletionPopup(_)
+            | Self::Appearance(_)
+            | Self::EditorAppearance(_)
+            | Self::General(_)
+            | Self::Git(_)
+            | Self::DefaultExclusions(_) => Margin::Dsl,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) | Self::Keymap(_) => Margin::None,
         }
@@ -168,6 +192,8 @@ impl Page {
             Self::Appearance(page) => page.read(cx).is_modified(cx),
             Self::Tabs(page) => page.read(cx).is_modified(cx),
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
+            Self::CompletionPopup(page) => page.read(cx).is_modified(cx),
+            Self::Completion(_) => false,
             Self::General(page) => page.read(cx).is_modified(cx),
             Self::Keymap(page) => page.read(cx).is_modified(cx),
             Self::Font(page) => page.read(cx).is_modified(cx),
@@ -181,6 +207,8 @@ impl Page {
             Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Tabs(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::CompletionPopup(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::Completion(_) => {}
             Self::General(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Keymap(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.apply(cx)),
@@ -194,6 +222,8 @@ impl Page {
             Self::Appearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Tabs(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::CompletionPopup(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::Completion(_) => {}
             Self::General(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Keymap(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Font(page) => page.update(cx, |page, cx| page.reset(cx)),

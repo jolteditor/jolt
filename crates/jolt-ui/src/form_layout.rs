@@ -17,6 +17,8 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Wi
 pub const SMALL_GAP: f32 = 6.;
 pub const DEFAULT_GAP: f32 = 16.;
 pub const COMPONENT_GAP: f32 = 6.;
+/// `horizontalCommentGap`: from a component to the comment beside it (`Cell.commentRight`).
+pub const COMMENT_GAP: f32 = 12.;
 pub const INDENT: f32 = 24.;
 /// `TopGap.SMALL`/`BottomGap.SMALL` and `MEDIUM`.
 pub const SMALL_ROW_GAP: f32 = 8.;
@@ -157,6 +159,31 @@ impl Cell {
         let width = f32::from(java_string_width(&plain, &font, theme.ui_font_size - px(1.), window));
         let (element, height) = comment(text, cx);
         Self::new(element, width, height, Padding::default(), None)
+    }
+
+    /// A comment beside a component (`Cell.commentRight`), on its baseline; the component's gap is
+    /// [`COMMENT_GAP`].
+    pub fn comment_right(text: &str, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size - px(1.), gpui::FontWeight::NORMAL, cx);
+        Self { baseline: Some(metrics.ascent), ..Self::comment(text, window, cx) }
+    }
+
+    /// `Row.link`: an `ActionLink`, with a pixel of focus insets at its sides
+    /// (`DefaultLinkButtonUI.focusInsets`).
+    pub fn link(
+        id: &'static str,
+        text: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        let text = text.into();
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let (width, height) = crate::link_label::LinkLabel::size(&text, false, window, cx);
+        let link = crate::link_label::LinkLabel::new(id, text.clone()).on_click(on_click);
+        Self::new(div().px(px(1.)).child(link), width + 2., height, Padding::default(), Some(metrics.ascent)).searchable(text)
     }
 
     pub fn combo(element: impl IntoElement, width: f32) -> Self {
