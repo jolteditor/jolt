@@ -181,6 +181,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoDeclarationOnly",
     "GotoTypeDeclaration",
     "GotoImplementation",
+    "FindUsages",
     "CodeCompletion",
     "EditorLookupUp",
     "EditorLookupDown",
@@ -2590,7 +2591,7 @@ impl Editor {
             self.whole_occurrence = false;
             self.wrap_occurrence = false;
         }
-        if let Some(action) = navigation::NAVIGATION.into_iter().find(|action| *action == id) {
+        if let Some(action) = navigation::NAVIGATION.into_iter().chain(navigation::USAGES).find(|action| *action == id) {
             if self.embedded.is_some() || self.one_line {
                 return cx.propagate();
             }

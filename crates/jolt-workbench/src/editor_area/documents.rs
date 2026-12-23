@@ -33,15 +33,22 @@ impl EditorArea {
         }
     }
 
-    /// The texts of the files whose documents may differ from the disk.
+    /// The texts of the files that have a document without a tab.
     pub(crate) fn cached_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
-        self.documents
-            .iter()
-            .filter_map(|tab| match &tab.content {
-                TabContent::Editor(editor) => Some((tab.path.clone(), editor.read(cx).document().clone())),
-                _ => None,
-            })
-            .collect()
+        Self::texts(self.documents.iter(), cx)
+    }
+
+    /// The texts of all files with a document, which may differ from the disk.
+    pub(crate) fn all_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
+        Self::texts(self.tabs.iter().chain(&self.documents), cx)
+    }
+
+    fn texts<'a>(tabs: impl Iterator<Item = &'a EditorTab>, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
+        tabs.filter_map(|tab| match &tab.content {
+            TabContent::Editor(editor) => Some((tab.path.clone(), editor.read(cx).document().clone())),
+            _ => None,
+        })
+        .collect()
     }
 
     /// The text files open in tabs, in the tabs' order, which a search goes through first.

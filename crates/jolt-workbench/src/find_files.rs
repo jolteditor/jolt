@@ -34,7 +34,7 @@ mod validation;
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
-pub(crate) use in_project::{FindRequest, follow_change};
+pub(crate) use in_project::{FindRequest, follow_change, usages_at};
 use search_state::SearchState;
 pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextScan, recent_masks};
 use validation::{FileMask, Part, track};

@@ -50,14 +50,15 @@ pub(crate) struct TargetPresentation {
     pub location_icon: Option<&'static str>,
 }
 
-/// Shows the list at the caret of `editor`; `choose` gets the place in `targets` of the one chosen.
+/// Shows the list at the caret of `editor`; `choose` gets the place in `targets` of the one chosen,
+/// or none for the button that opens them all in the Find tool window, which implementations have.
 pub(crate) fn show(
     area: &mut EditorArea,
     editor: &Entity<Editor>,
     title: SharedString,
     rows: TargetRows,
     targets: &[TargetPresentation],
-    choose: impl Fn(&mut EditorArea, usize, &mut Window, &mut Context<EditorArea>) + 'static,
+    choose: impl Fn(&mut EditorArea, Option<usize>, &mut Window, &mut Context<EditorArea>) + 'static,
     window: &mut Window,
     cx: &mut Context<EditorArea>,
 ) {
@@ -65,8 +66,18 @@ pub(crate) fn show(
         let editor = editor.read(cx);
         (editor.popup_position(cx), editor.popup_line_top(cx))
     };
-    let style = ListStyle { speed_search: true, above: Some(line_top.into()), chooser: true, ..ListStyle::default() };
-    let list_width = Rc::new(Cell::new(TitlePanel::new(title.clone(), true).preferred_width(window, cx)));
+    let could_pin = rows == TargetRows::Implementations;
+    let style = ListStyle {
+        speed_search: true,
+        above: Some(line_top.into()),
+        chooser: true,
+        html_title: could_pin,
+        movable: could_pin,
+        could_pin,
+        ..ListStyle::default()
+    };
+    let button = if could_pin { TitlePanel::button_width(window, cx) } else { 0. };
+    let list_width = Rc::new(Cell::new(TitlePanel::new(title.clone(), true).html(could_pin).preferred_width(window, cx) + button));
     let entries = targets.iter().enumerate().map(|(index, target)| {
         // `speedSearchText`, and `GotoTargetHandler`'s filter without the container.
         let text = match &target.container {
@@ -77,8 +88,10 @@ pub(crate) fn show(
     });
     let entries = entries.collect();
     let choose = move |area: &mut EditorArea, id: SharedString, window: &mut Window, cx: &mut Context<EditorArea>| {
-        if let Ok(index) = id.parse() {
-            choose(area, index, window, cx);
+        if id == jolt_ui::list_popup::PIN {
+            choose(area, None, window, cx);
+        } else if let Ok(index) = id.parse() {
+            choose(area, Some(index), window, cx);
         }
     };
     ContextMenu::show_list_with(area, |area| &mut area.context_menu, Some(title), entries, position, style, choose, window, cx);

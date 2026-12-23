@@ -269,6 +269,9 @@ type IconClickHandler = std::rc::Rc<dyn Fn(&SharedString, &mut App) -> Option<It
 /// Runs a keymap action bound in the popup's key context, telling whether it ran it.
 type ActionHandler = std::rc::Rc<dyn Fn(&str, &mut App) -> bool>;
 
+/// What the title's button chooses in a list that has it.
+pub const PIN: &str = "$pin";
+
 pub enum ListPopupEvent {
     Chosen(SharedString),
     Dismissed,
@@ -306,6 +309,12 @@ pub struct ListStyle {
     /// A `PopupChooserBuilder`'s list, whose title has the empty icon of `ComponentPopupBuilder`'s
     /// popups.
     pub chooser: bool,
+    /// The title is HTML in IntelliJ, which measures it differently.
+    pub html_title: bool,
+    /// The title moves the popup (`setMovable`).
+    pub movable: bool,
+    /// `setCouldPin`: a button in the title chooses [`PIN`].
+    pub could_pin: bool,
     /// A step of a popup that has a parent (`WizardPopup`'s child): Left closes it, as Escape does.
     pub nested: bool,
     /// `ActionSelectionAid.NUMBERING`: the items numbered 1 to 9, then 0, in a column before their
@@ -1013,6 +1022,22 @@ impl ListPopup {
         Some(header + before + f32::from(self.scroll.offset().y))
     }
 
+    /// `AbstractPopup.init`'s `InplaceButton` with the pin callback.
+    fn render_pin(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "show.in.find.window.button.name", &[], cx);
+        let button = div()
+            .id("list-popup-pin")
+            .w(px(ICON_SIZE))
+            .h_full()
+            .flex()
+            .items_center()
+            // It takes the press, so that it doesn't move the popup.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ListPopupEvent::Chosen(PIN.into()))))
+            .child(icon("expui/general/openInToolWindow.svg"));
+        crate::help_tooltip::HelpTooltip::new(name.unwrap_or_default()).install_on(button, "list-popup-pin-tooltip", window, cx)
+    }
+
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(ListEntry::Item(item)) = self.entries.get(index)
             && item.enabled
@@ -1230,7 +1255,10 @@ impl ListPopup {
                 ListEntry::Separator => None,
             })
             .fold(0., f32::max);
-        let title = self.title.as_ref().map_or(0., |title| TitlePanel::new(title.clone(), self.style.chooser).preferred_width(window, cx));
+        let title = self.title.as_ref().map_or(0., |title| {
+            let button = if self.style.could_pin { TitlePanel::button_width(window, cx) } else { 0. };
+            TitlePanel::new(title.clone(), self.style.chooser).html(self.style.html_title).preferred_width(window, cx) + button
+        });
         let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
         let (filter, height) = if self.search.is_some() {
             {
@@ -1646,7 +1674,15 @@ impl Render for ListPopup {
                 }
             })
             .collect();
-        let header = self.title.clone().map(|title| TitlePanel::new(title, self.style.chooser).render(width, window, cx));
+        let header = self.title.clone().map(|title| {
+            let mut panel = TitlePanel::new(title, self.style.chooser).html(self.style.html_title);
+            if self.style.could_pin {
+                panel = panel.button(self.render_pin(window, cx));
+            }
+            let panel = panel.render(width, window, cx);
+            let moves = |panel: gpui::Div| panel.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());
+            if self.style.movable { moves(panel) } else { panel }
+        });
         let filter = self.search.clone().map(|field| {
             let (outer, input, height) = search_geometry(cx);
             let search = crate::field_extensions::Extension::search(false);

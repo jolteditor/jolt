@@ -13,7 +13,6 @@ use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::tool_window_balloon::{BalloonLink, MessageType};
 
 use super::*;
-use crate::find_files::FindRequest;
 use crate::usage_view::{UsageSearch, UsageView, ViewSettings};
 
 fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
@@ -71,7 +70,7 @@ impl Workbench {
                     tool.on_stripe = false;
                 }
             }
-            UsageViewsEvent::Notify { request, nothing, skipped } => self.notify_by_find_balloon(request.clone(), *nothing, *skipped, cx),
+            UsageViewsEvent::Notify { search, nothing, skipped } => self.notify_by_find_balloon(search, *nothing, *skipped, cx),
             UsageViewsEvent::View(view, event) => self.usage_view_event(view.clone(), event.clone(), window, cx),
         }
         cx.notify();
@@ -152,10 +151,14 @@ impl Workbench {
     /// `SearchForUsagesRunnable.endSearchForUsages` and `notifyByFindBalloon`: a balloon at the Find
     /// button says that there is no usage, with a link to the search's popup, and that some were
     /// left out, with a link to a search that takes them.
-    fn notify_by_find_balloon(&mut self, request: FindRequest, nothing: bool, skipped: bool, cx: &mut Context<Self>) {
+    fn notify_by_find_balloon(&mut self, search: &UsageSearch, nothing: bool, skipped: bool, cx: &mut Context<Self>) {
         let (mut text, mut links) = (String::new(), Vec::new());
         if nothing {
-            text = format!("{}\n{}", request.search_text(cx), message(USAGES, "search.result.nothing.in.0", &[&request.scope], cx));
+            let (searched, scope) = search.nothing_found_texts(cx);
+            text = format!("{searched}\n{}", message(USAGES, "search.result.nothing.in.0", &[&scope], cx));
+        }
+        // Find Usages' options have no dialog yet.
+        if nothing && let Some(request) = search.find() {
             let action = if request.replace { "ReplaceInPath" } else { "FindInPath" };
             let suffix = ActionShortcuts::text(action, cx).map(|shortcut| format!("\u{a0}({shortcut})")).unwrap_or_default();
             let editors = self.editors.downgrade();
@@ -169,7 +172,7 @@ impl Workbench {
                 }),
             });
         }
-        if skipped {
+        if skipped && let Some(request) = search.find().cloned() {
             let views = self.usage_views.downgrade();
             links.push(BalloonLink {
                 prefix: format!("{} ", message(USAGES, "message.occurrences.in.project.configuration.files.are.skipped", &[], cx)).into(),

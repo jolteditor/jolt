@@ -27,7 +27,7 @@ which a plugin in `plugins/` names.
 
 | Language | Colors | Server | Errors | Quick fixes | Documentation on hover | Completion | Navigation, rename, formatting |
 |---|---|---|---|---|---|---|---|
-| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations |
+| Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages |
 | Go | Yes | Todo: gopls | Todo | Todo | Todo | Todo | Todo |
 | Python | Yes | Todo: a type checker, and Ruff | Todo | Todo | Todo | Todo | Todo |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No |
@@ -680,7 +680,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Project view](#project-view) | Project tree, nesting, compact folders, file operations | Partial |
 | File structure | Structure popup and tool window | Todo (LSP document symbols) |
 | [Go to declaration](#go-to-declaration) | Going from a name to its declaration, type or implementations | Partial |
-| Find usages, go to symbol | Code navigation | Todo (through LSP) |
+| [Find Usages](#find-usages) | A name's usages in the Find tool window | Partial |
+| Go to symbol | Code navigation | Todo (through LSP) |
 
 #### Search Everywhere
 
@@ -769,11 +770,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     from the menus. Also into files outside the project, such as the standard library. Back returns.
   - The link under the mouse while the modifier is held, and the hand cursor.
   - Several targets: a list with IntelliJ's rows, sorted as it sorts them, with speed search.
+  - The implementations list moves by its title, and its button shows them all in the Find tool window.
   - Nothing found: IntelliJ's hints ("Cannot find declaration to go to", "No implementations found").
   - The keymap's mouse shortcuts, so another keymap's clicks work.
 - **Missing:**
   - Usages when the caret is on the declaration itself; nothing happens there yet.
-  - The implementations list: its button to the Find tool window, and moving it by its title.
   - Links inside files outside the project: they aren't opened in the server.
   - Mouse shortcuts on the Keymap page; the "Force touch" shortcut.
   - Files that only the server has (`workspace/textDocumentContent`), document links, Go to Super Method.
@@ -781,7 +782,30 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   library, Back. Against the reference, dark and light: both lists, their speed search with and without a
   match, the error hint, the link's colors.
 - **Not checked:** the lists' focused colors against the reference (it can't take the focus in the
-  background); their shadows on screen; Windows and Linux.
+  background); their shadows on screen; dragging the implementations list; Windows and Linux.
+
+#### Find Usages
+
+- **Works**, with a language server that answers:
+  - Find Usages (⌥F7, the editor's menu): the usages in the project, in a tab of the
+    [Find tool window](#find-tool-window) with everything it has (grouping, preview, excluding).
+  - Rerun, which follows the name as its file is edited; unsaved text counts.
+  - The name searched for, under Targets, leads back to where it was searched from.
+  - No usages: a balloon. No name at the caret: IntelliJ's hint.
+- **Differs:**
+  - The texts are those IntelliJ has for Java ("Usages of area", "area in Project Files"). For a language
+    server it shows only a place ("main.rs:4:4").
+  - The declaration isn't among the usages, as for Java.
+- **Missing:**
+  - The options dialog (⌥⇧⌘F7, the Settings button, the balloon's link) and other scopes.
+  - Show Usages, the popup (⌥⌘F7), and Highlight Usages in File.
+  - Kinds of usages (calls, reads, writes, imports): all are "Unclassified" but those in comments and
+    strings. The filters for read and write access have no effect.
+  - Recent Find Usages; find usages of a file from the Project view.
+- **Checked:** with rust-analyzer: one, several and no usages, no name, a rerun after an unsaved edit,
+  implementations in the tool window. Against the reference, dark: the hint; dark and light: the
+  implementations list with its button.
+- **Not checked:** many usages in a large project; other servers; Windows and Linux.
 
 #### Find in Files
 
@@ -1385,7 +1409,8 @@ runs the servers that the plugins name. So far that is rust-analyzer.
   - Programs get the login shell's environment, also when Jolt is started from the Dock
     (`jolt-env`).
 - **Missing:**
-  - Everything that asks a server, except completion, documentation, quick fixes and going to a declaration: usages, renaming, formatting and so on.
+  - Everything that asks a server, except completion, documentation, quick fixes, going to a
+    declaration and finding usages: renaming, formatting and so on.
   - Downloading a server: Download opens its page in the browser.
   - The language server widget (state, restart, log), settings for servers, servers of one's own.
   - A Cargo workspace added while Jolt runs is loaded only after the project is reopened; only the

@@ -4,11 +4,12 @@
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java (the caption)
 
 //! A popup's title (`TitlePanel` as `setPopupTitle` sets it up in the New UI): the title in bold,
-//! centered between the header's side insets as a `JLabel` centers it, under its top inset.
+//! centered between the header's side insets as a `JLabel` centers it, under its top inset, and the
+//! button at its right, if it has one (`CaptionPanel.setButtonComponent`).
 
-use gpui::{App, Div, FontWeight, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
-use crate::text_metrics::java_string_width;
+use crate::text_metrics::{java_string_width, java_text_width};
 use crate::{ActiveTheme, FontMetrics};
 
 /// `Popup.Header.insets`.
@@ -17,6 +18,9 @@ const BOTTOM: i32 = 10;
 const SIDE: i32 = 10;
 /// The label's gap after an icon, which `JLabel` keeps even for an empty one.
 const ICON_GAP: i32 = 4;
+/// The button's panel: its border, and before the 16 pixel icon a label of one space.
+const BUTTON_BORDER: i32 = 4;
+const BUTTON_ICON: i32 = 16;
 
 pub struct TitlePanel {
     title: SharedString,
@@ -24,17 +28,39 @@ pub struct TitlePanel {
     /// room but adds the label's icon gap; list popups give it none.
     empty_icon: bool,
     active: bool,
+    html: bool,
+    button: Option<AnyElement>,
 }
 
 impl TitlePanel {
     pub fn new(title: impl Into<SharedString>, empty_icon: bool) -> Self {
-        Self { title: title.into(), empty_icon, active: true }
+        Self { title: title.into(), empty_icon, active: true, html: false, button: None }
     }
 
     /// `setActive`: whether the popup's window is the active one.
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
+    }
+
+    /// Whether IntelliJ writes the title as HTML, whose view is as wide as the text rounded up.
+    pub fn html(mut self, html: bool) -> Self {
+        self.html = html;
+        self
+    }
+
+    /// `setButtonComponent` with an `InplaceButton`: `button`, as wide as its 16
+    /// pixel icon and as high as it is given.
+    pub fn button(mut self, button: impl IntoElement) -> Self {
+        self.button = Some(button.into_any_element());
+        self
+    }
+
+    /// The width a button takes at the title's right.
+    pub fn button_width(window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let space = java_string_width(" ", &crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window);
+        (2 * BUTTON_BORDER + BUTTON_ICON) as f32 + f32::from(space)
     }
 
     fn bold(cx: &App) -> (gpui::Font, FontMetrics) {
@@ -50,13 +76,18 @@ impl TitlePanel {
 
     fn label_width(&self, window: &Window, cx: &App) -> i32 {
         let (font, _) = Self::bold(cx);
-        let text = f32::from(java_string_width(&self.title, &font, cx.theme().ui_font_size, window)) as i32;
+        let size = cx.theme().ui_font_size;
+        let text = if self.html {
+            java_text_width(&self.title, &font, size, window).ceil() as i32
+        } else {
+            f32::from(java_string_width(&self.title, &font, size, window)) as i32
+        };
         text + if self.empty_icon { ICON_GAP } else { 0 }
     }
 
     /// The width the title asks of its popup.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        (2 * SIDE + self.label_width(window, cx)) as f32
+        (2 * SIDE + self.label_width(window, cx)) as f32 + if self.button.is_some() { Self::button_width(window, cx) } else { 0. }
     }
 
     /// The header, `width` wide.
@@ -65,7 +96,8 @@ impl TitlePanel {
         let height = TOP + metrics.height + BOTTOM;
         // `SwingUtilities.layoutCompoundLabel`: the icon and text, as one, centered in the view,
         // each half taken as an integer.
-        let view = width as i32 - 2 * SIDE;
+        let button_width = if self.button.is_some() { Self::button_width(window, cx) } else { 0. };
+        let view = (width - button_width) as i32 - 2 * SIDE;
         let gap = if self.empty_icon { ICON_GAP } else { 0 };
         let x = SIDE + gap + view / 2 - self.label_width(window, cx) / 2;
         // `JBUI.CurrentTheme.Popup.headerForeground`.
@@ -74,16 +106,25 @@ impl TitlePanel {
         } else {
             cx.theme().color_chain(&["Popup.Header.inactiveForeground", "Label.disabledForeground"], 0x5A5D63)
         };
-        div().h(px(height as f32)).w(px(width)).relative().child(
-            div()
-                .absolute()
-                .left(px(x as f32))
-                .top(metrics.top_for_baseline(metrics.label_baseline(TOP, metrics.height)))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .font_weight(FontWeight::BOLD)
-                .text_color(color)
-                .child(self.title),
-        )
+        div()
+            .h(px(height as f32))
+            .w(px(width))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(metrics.top_for_baseline(metrics.label_baseline(TOP, metrics.height)))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(color)
+                    .child(self.title),
+            )
+            .children(self.button.map(|button| {
+                // As high as the title but for its panel's border; its icon is in the middle (`CenteredIcon`).
+                let right = (SIDE + BUTTON_BORDER) as f32;
+                div().absolute().right(px(right)).top(px(BUTTON_BORDER as f32)).h(px((height - 2 * BUTTON_BORDER) as f32)).child(button)
+            }))
     }
 }

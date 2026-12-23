@@ -62,8 +62,9 @@ pub(crate) struct Usage {
     pub snippet: Snippet,
     /// The line's text with all its usages marked, for the first of several on a line.
     pub merged_snippet: Option<Snippet>,
-    /// A file found itself, not a text in it: its row has the file's icon (`computeIcon`).
-    pub whole_file: bool,
+    /// The row has the file's icon: a file found itself, not a text in it (`computeIcon`), or a
+    /// language server's usage (`LspUsage`).
+    pub file_icon: bool,
     pub excluded: bool,
 }
 
@@ -107,6 +108,8 @@ pub(crate) struct GroupNode {
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
     pub path: Arc<PathBuf>,
+    /// Where in the file going to it leads.
+    pub offset: usize,
     pub name: String,
     pub location: Option<String>,
     pub folder: bool,
@@ -149,6 +152,15 @@ impl UsageModel {
     pub fn add_targets(&mut self, more: Vec<Target>) {
         if let Targets::Found(targets) = &mut self.targets {
             targets.extend(more);
+        }
+    }
+
+    /// The place of the one target a search has moved.
+    pub fn move_target(&mut self, offset: usize) {
+        if let Targets::Found(targets) = &mut self.targets
+            && let [target] = &mut targets[..]
+        {
+            target.offset = offset;
         }
     }
 
@@ -484,7 +496,7 @@ mod tests {
             kind,
             snippet: Vec::new(),
             merged_snippet: None,
-            whole_file: false,
+            file_icon: false,
             excluded: false,
         }
     }

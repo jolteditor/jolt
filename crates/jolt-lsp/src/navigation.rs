@@ -211,7 +211,7 @@ impl Client {
         !matches!(self.capabilities().references_provider, None | Some(OneOf::Left(false)))
     }
 
-    /// Asks for the usages of the thing at `offset` of an open file, its declaration included.
+    /// Asks for the usages of the thing at `offset` of an open file, without its declaration.
     pub fn usages(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Vec<Target>> + Send + use<>> {
         if !self.finds_usages() {
             return None;
@@ -220,7 +220,7 @@ impl Client {
             text_document_position: self.place(path, &self.text(path)?, offset)?,
             work_done_progress_params: WorkDoneProgressParams::default(),
             partial_result_params: PartialResultParams::default(),
-            context: ReferenceContext { include_declaration: true },
+            context: ReferenceContext { include_declaration: false },
         });
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("usages: {error}")).ok().flatten().unwrap_or_default();

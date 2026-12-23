@@ -15,7 +15,6 @@ use gpui::{
 
 use super::{UsageSearch, UsageView, UsageViewEvent};
 use crate::editor_area::EditorArea;
-use crate::find_files::FindRequest;
 
 pub(crate) struct UsageTab {
     pub view: Entity<UsageView>,
@@ -31,7 +30,7 @@ pub(crate) enum UsageViewsEvent {
     Hide,
     /// A search has something to say in a balloon: that it found nothing, or that it left out usages
     /// in the project's configuration files, or both.
-    Notify { request: FindRequest, nothing: bool, skipped: bool },
+    Notify { search: UsageSearch, nothing: bool, skipped: bool },
     /// A view's own event, for the frame.
     View(Entity<UsageView>, UsageViewEvent),
 }
@@ -75,7 +74,6 @@ impl UsageViews {
     }
 
     fn view_event(&mut self, view: Entity<UsageView>, event: &UsageViewEvent, cx: &mut Context<Self>) {
-        let request = view.read(cx).searches_for().find().cloned();
         match event {
             UsageViewEvent::Found => {
                 self.add_started(&view, cx);
@@ -83,21 +81,19 @@ impl UsageViews {
             }
             UsageViewEvent::Finished(count, skipped) => {
                 let nothing = *count == 0;
-                match request {
-                    // `showUsages`: Search Everywhere shows its view whatever was found.
-                    None => {
-                        self.add_started(&view, cx);
+                let search = view.read(cx).searches_for().clone();
+                // `showUsages`: Search Everywhere shows its view whatever was found.
+                if search.shows_nothing_found() {
+                    self.add_started(&view, cx);
+                    cx.emit(UsageViewsEvent::Show(true));
+                } else {
+                    if nothing {
+                        self.starting.retain(|(tab, _)| tab.view != view);
+                    } else {
                         cx.emit(UsageViewsEvent::Show(true));
                     }
-                    Some(request) => {
-                        if nothing {
-                            self.starting.retain(|(tab, _)| tab.view != view);
-                        } else {
-                            cx.emit(UsageViewsEvent::Show(true));
-                        }
-                        if nothing || *skipped {
-                            cx.emit(UsageViewsEvent::Notify { request, nothing, skipped: *skipped });
-                        }
+                    if nothing || *skipped {
+                        cx.emit(UsageViewsEvent::Notify { search, nothing, skipped: *skipped });
                     }
                 }
             }

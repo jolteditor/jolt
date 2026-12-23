@@ -8,9 +8,9 @@
 //! A search in files for the Find tool window: everything it finds, without the popup's pages.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::App;
@@ -18,7 +18,7 @@ use jolt_editor::search::{Search, SearchOptions};
 use jolt_editor::{Document, DocumentChange};
 use jolt_ui::popup_menu::ActionTexts;
 
-use super::{Buffers, FileScan, Files, FindModel, snippet};
+use super::{Buffers, FileScan, Files, FindModel, load, snippet};
 use crate::usage_view::model::{Usage, UsageKind};
 
 /// How long a file's syntax tree may take to tell comments and strings.
@@ -180,11 +180,11 @@ impl FindRequest {
                     kind: UsageKind::Unclassified,
                     snippet: hit.snippet,
                     merged_snippet: None,
-                    whole_file: self.search.is_none(),
+                    file_icon: self.search.is_none(),
                     excluded: false,
                 })
                 .collect();
-            doc.parse(Some(PARSE_BUDGET));
+            parse(&doc);
             for usage in &mut usages {
                 // `ChunkExtractor.processTokens` looks no further than the first line.
                 let line_end = doc.char_index(usage.line, doc.line_len(usage.line)).max(usage.range.start);
@@ -195,6 +195,69 @@ impl FindRequest {
         });
         scan.finds_in_skipped(buffers, self.search.as_deref(), cancel)
     }
+}
+
+/// Usages at the places a language server found (`LspReferencesQuery`), each file's given to
+/// `report`: all of them, or only those in the project's files.
+pub(crate) fn usages_at(
+    places: Vec<jolt_lsp::Target>,
+    project: &Path,
+    in_project: bool,
+    buffers: &Buffers,
+    cancel: &AtomicBool,
+    mut report: impl FnMut(Vec<Usage>),
+) {
+    let excluded = crate::project_view::exclusions(project);
+    let mut files: std::collections::BTreeMap<PathBuf, Vec<jolt_lsp::types::Range>> = Default::default();
+    for place in places {
+        if !in_project || (place.path.starts_with(project) && !excluded.is_excluded(&place.path, false)) {
+            files.entry(place.path).or_default().push(place.range);
+        }
+    }
+    // What `FileScan::name_files` does for a search.
+    let names: std::collections::HashSet<_> = files.keys().filter_map(|path| path.file_name()).collect();
+    let mut same = if files.is_empty() { Vec::new() } else { Files::Project.list(project, project) };
+    same.retain(|path| path.file_name().is_some_and(|name| names.contains(name)) && !excluded.is_excluded(path, false));
+    for (path, ranges) in &files {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(doc) = load(path, buffers) else { continue };
+        let mut ranges: Vec<_> = ranges.iter().filter_map(|range| jolt_lsp::to_range(doc.rope(), *range)).collect();
+        ranges.sort_by_key(|range| (range.start, range.end));
+        ranges.dedup();
+        parse(&doc);
+        let name: Arc<str> = crate::unique_names::unique_name(project, path, same.iter().map(PathBuf::as_path)).into();
+        let shared = Arc::new(path.clone());
+        let usage = |range: Range<usize>| {
+            let line = doc.position_of(range.start).0;
+            let line_end = doc.char_index(line, doc.line_len(line)).max(range.start);
+            Usage {
+                id: 0,
+                path: shared.clone(),
+                name: name.clone(),
+                line,
+                kind: kind_of(&doc, range.start..range.end.min(line_end)),
+                snippet: snippet(&doc, line, &[(range.start, range.end)]),
+                range,
+                merged_snippet: None,
+                file_icon: true,
+                excluded: false,
+            }
+        };
+        let mut usages: Vec<_> = ranges.into_iter().map(usage).collect();
+        merge_snippets(&doc, &mut usages);
+        report(usages);
+    }
+}
+
+/// Makes the text's syntax tree. The limit leaves out loading the language, which happens once:
+/// [`Document::parse`] with a limit does nothing until then.
+fn parse(doc: &Document) {
+    if let Some(syntax) = doc.syntax() {
+        syntax.language().prepare();
+    }
+    doc.parse(Some(PARSE_BUDGET));
 }
 
 /// `UsageTypeGroupingRule.getUsageType` from the text's highlighting: a comment's or a string's
@@ -246,4 +309,39 @@ pub(crate) fn follow_change(usages: &mut Vec<Usage>, doc: &Document, change: &Do
         usage.snippet = snippet(doc, usage.line, &[(usage.range.start, usage.range.end)]);
     }
     merge_snippets(doc, usages);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_lsp::types::{Position, Range as Span};
+
+    #[test]
+    fn places_become_usages_of_the_unsaved_text() {
+        let folder = std::env::temp_dir().join(format!("jolt-usages-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("deep")).unwrap();
+        let (first, second) = (folder.join("one.rs"), folder.join("deep/one.rs"));
+        std::fs::write(&first, "old\n").unwrap();
+        std::fs::write(&second, "// name\n").unwrap();
+        let buffers = Buffers::from([(first.clone(), Arc::new(Document::from_text("\nname(name)\n")))]);
+        let place = |path: &Path, line, start| jolt_lsp::Target {
+            path: path.to_owned(),
+            range: Span::new(Position::new(line, start), Position::new(line, start + 4)),
+        };
+        let outside = place(Path::new("/elsewhere/one.rs"), 0, 0);
+        let places = vec![place(&first, 1, 5), place(&second, 0, 3), place(&first, 1, 0), outside];
+        let mut found = Vec::new();
+        usages_at(places, &folder, true, &buffers, &AtomicBool::new(false), |usages| found.extend(usages));
+        let shown: Vec<_> = found.iter().map(|usage| (&*usage.name, usage.line, usage.range.clone(), usage.kind)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("deep/one.rs", 0, 3..7, UsageKind::Comment),
+                ("one.rs", 1, 1..5, UsageKind::Unclassified),
+                ("one.rs", 1, 6..10, UsageKind::Unclassified),
+            ]
+        );
+        assert!(found[1].merged_snippet.is_some() && found[2].merged_snippet.is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

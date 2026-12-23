@@ -21,9 +21,10 @@ use jolt_editor::{Editor, NavigationProvider};
 use jolt_lsp::{Destination, Links, Reference, Target};
 use ropey::Rope;
 
-use crate::editor_area::EditorArea;
+use crate::editor_area::{EditorArea, EditorAreaEvent};
 use crate::language_servers::LanguageServers;
 use crate::target_popup::{self, TargetPresentation, TargetRows};
+use crate::usage_view::{LanguageUsages, UsageSearch};
 
 /// The navigation of a file's editors.
 pub(crate) struct Navigator {
@@ -142,6 +143,15 @@ impl NavigationProvider for Navigator {
     }
 
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        if action == "FindUsages" {
+            return match LanguageUsages::at_caret(self.servers.clone(), &self.path, &editor, cx).filter(|usages| usages.can_run(cx)) {
+                Some(usages) => {
+                    let search = UsageSearch::Language(usages);
+                    self.editors.update(cx, |_, cx| cx.emit(EditorAreaEvent::ShowUsages(search))).unwrap_or_default()
+                }
+                None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, cx)),
+            };
+        }
         let implementations = action == "GotoImplementation";
         let found: Option<Task<Option<Reference>>> = if implementations {
             self.ask(action, offset, cx).map(|(_, asked)| {
@@ -165,6 +175,7 @@ impl NavigationProvider for Navigator {
         };
         let before = state(&editor, cx);
         let (editors, root) = (self.editors.clone(), self.root.clone());
+        let usages = LanguageUsages::at_caret(self.servers.clone(), &self.path, &editor, cx);
         window
             .spawn(cx, async move |cx| {
                 let found = found.await;
@@ -184,7 +195,7 @@ impl NavigationProvider for Navigator {
                     if !Arc::ptr_eq(&now.0, &before.0) || now.1 != before.1 {
                         return;
                     }
-                    editors.update(cx, |editors, cx| choose(editors, action, &editor, shown, window, cx)).ok();
+                    editors.update(cx, |editors, cx| choose(editors, action, &editor, shown, usages, window, cx)).ok();
                 })
                 .ok();
             })
@@ -197,6 +208,7 @@ fn choose(
     action: &'static str,
     editor: &Entity<Editor>,
     targets: Vec<(Target, TargetPresentation)>,
+    usages: Option<LanguageUsages>,
     window: &mut Window,
     cx: &mut Context<EditorArea>,
 ) {
@@ -216,9 +228,19 @@ fn choose(
         "GotoTypeDeclaration" => ("Choose Type".into(), TargetRows::Declarations),
         _ => ("Choose Declaration".into(), TargetRows::Declarations),
     };
-    let choose = move |editors: &mut EditorArea, index: usize, window: &mut Window, cx: &mut Context<EditorArea>| {
-        if let Some(target) = targets.get(index) {
-            editors.navigate_to_target(target, window, cx);
+    let choose = move |editors: &mut EditorArea, index: Option<usize>, window: &mut Window, cx: &mut Context<EditorArea>| {
+        match (index, &usages) {
+            (Some(index), _) => {
+                if let Some(target) = targets.get(index) {
+                    editors.navigate_to_target(target, window, cx);
+                }
+            }
+            // `setCouldPin`: CodeInsightBundle `goto.implementation.findUsages.title`.
+            (None, Some(usages)) => {
+                let search = usages.clone().showing(targets.clone(), format!("Implementations of {}", usages.name));
+                cx.emit(EditorAreaEvent::ShowUsages(UsageSearch::Language(search)));
+            }
+            (None, None) => {}
         }
     };
     target_popup::show(editors, editor, title.into(), rows, &shown, choose, window, cx);

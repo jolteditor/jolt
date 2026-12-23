@@ -92,7 +92,8 @@ impl EditorHint {
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
         let fit_width = (pane.0 * FIT_WIDTH).trunc();
         let runs = vec![Run::new(self.text.clone(), font.clone(), foreground)];
-        let width = f32::from(java_string_width(&self.text, &font, size, window)).ceil().min(fit_width);
+        let widths = self.text.lines().map(|line| f32::from(java_string_width(line, &font, size, window)).ceil());
+        let width = widths.fold(0., f32::max).min(fit_width);
         // `HintLabel`: the status's icon at the top left, a gap from the text.
         let icon = if self.is_error { ICON_SIZE + ICON_GAP } else { 0. };
         let text_height = height(&layout(&runs, fit_width, size, false, window, cx));

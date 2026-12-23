@@ -281,8 +281,9 @@ pub(crate) enum SaveReason {
 pub enum EditorAreaEvent {
     /// A file's text changed, in the editor given.
     DocumentChanged(PathBuf, Entity<Editor>, jolt_editor::DocumentChange),
-    /// Find in Files' "Open in Find Window": the search to show there.
-    ShowUsages(crate::find_files::FindRequest),
+    /// A search to show in the Find tool window: Find in Files' "Open in Find Window", or the usages
+    /// of a name.
+    ShowUsages(crate::usage_view::UsageSearch),
     /// A file was saved.
     Saved(PathBuf),
     /// A file's document was read again, or replaced.
@@ -744,7 +745,7 @@ impl EditorArea {
                         let tab = this.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows));
                         let Some(path) = tab.map(|tab| tab.path.clone()) else { return };
                         let request = crate::find_files::FindRequest::in_file(path, this.root.clone(), text.clone(), *options, cx);
-                        cx.emit(EditorAreaEvent::ShowUsages(request));
+                        cx.emit(EditorAreaEvent::ShowUsages(crate::usage_view::UsageSearch::Find(request)));
                     }
                     EditorEvent::LineStatusPopup { range, anchor, width } => {
                         let (range, anchor, width) = (*range, *anchor, *width);
@@ -2112,7 +2113,7 @@ impl EditorArea {
                 FindEvent::ShowUsages(request) => {
                     // The editor has the focus until the Find tool window takes it.
                     this.focus_active(window, cx);
-                    cx.emit(EditorAreaEvent::ShowUsages(request.clone()));
+                    cx.emit(EditorAreaEvent::ShowUsages(crate::usage_view::UsageSearch::Find(request.clone())));
                 }
                 FindEvent::Close => this.focus_active(window, cx),
                 // `navigateToSelectedUsage`: the first usage navigated to, the others highlighted in

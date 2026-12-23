@@ -454,9 +454,9 @@ impl Workbench {
         });
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
-            crate::editor_area::EditorAreaEvent::ShowUsages(request) => {
+            crate::editor_area::EditorAreaEvent::ShowUsages(search) => {
                 let new_tab = crate::find_files::opens_new_tab(cx);
-                this.usage_views.update(cx, |views, cx| views.find(crate::usage_view::UsageSearch::Find(request.clone()), new_tab, cx));
+                this.usage_views.update(cx, |views, cx| views.find(search.clone(), new_tab, cx));
             }
             crate::editor_area::EditorAreaEvent::DocumentChanged(path, editor, change) => {
                 let views: Vec<_> = this.usage_views.read(cx).views().cloned().collect();

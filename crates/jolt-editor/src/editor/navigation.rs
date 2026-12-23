@@ -18,13 +18,16 @@ use super::*;
 /// The actions that lead somewhere from a place in the text.
 pub const NAVIGATION: [&str; 4] = ["GotoDeclaration", "GotoDeclarationOnly", "GotoTypeDeclaration", "GotoImplementation"];
 
+/// The actions that look for the usages of a name.
+pub const USAGES: [&str; 1] = ["FindUsages"];
+
 /// Finds what the names in a text stand for.
 pub trait NavigationProvider {
     /// The text at `offset` that `action` would lead away from (`getCtrlMouseData`), if it is
     /// known that it leads anywhere. None if there is no one to ask.
     fn link(&self, action: &'static str, offset: usize, cx: &mut App) -> Option<Task<Option<Range<usize>>>>;
 
-    /// Performs one of the [`NAVIGATION`] actions at `offset`.
+    /// Performs one of the [`NAVIGATION`] or [`USAGES`] actions at `offset`.
     fn go(&self, action: &'static str, offset: usize, editor: Entity<Editor>, window: &mut Window, cx: &mut App);
 }
 
@@ -148,6 +151,11 @@ impl Editor {
     pub fn nowhere_to_go(&mut self, action: &str, cx: &mut Context<Self>) {
         match action {
             "GotoDeclaration" | "GotoDeclarationOnly" => self.information_hint("Cannot find declaration to go to", cx),
+            // FindBundle `find.no.usages.at.cursor.error`.
+            "FindUsages" => self.error_hint(
+                "Cannot search for usages from this location.\nPlace the caret on the element to find usages for and try again.",
+                cx,
+            ),
             "GotoImplementation" => self.error_hint("No implementations found", cx),
             _ => {}
         }

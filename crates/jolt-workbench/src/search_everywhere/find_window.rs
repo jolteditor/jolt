@@ -82,5 +82,5 @@ fn target(path: &Path, folder: bool, root: &Path) -> Target {
         true => jolt_ui::icons::nodes::FOLDER,
         false => crate::file_type::of_file(path).icon,
     };
-    Target { path: Arc::new(path.to_owned()), location: folder.then(|| path.display().to_string()), name, folder, icon }
+    Target { path: Arc::new(path.to_owned()), offset: 0, location: folder.then(|| path.display().to_string()), name, folder, icon }
 }

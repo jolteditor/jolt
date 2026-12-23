@@ -11,6 +11,7 @@
 
 pub(crate) mod contents;
 mod filters;
+mod language;
 pub(crate) mod model;
 mod search;
 mod settings;
@@ -36,9 +37,10 @@ use jolt_ui::tree::{AutoScrollToSource, CellPainter, CellState, Tree, TreeEvent,
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction, action_toolbar::ActionToolbar, splitter::Splitter};
 
 use crate::editor_area::EditorArea;
-use crate::find_files::{Buffers, FileChange, FindRequest, Place, changes, follow_change};
+use crate::find_files::{Buffers, FileChange, FindRequest, Place, changes, follow_change, usages_at};
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use filters::{FILTERS, Filters};
+pub(crate) use language::LanguageUsages;
 use model::{Group, NodeId, Target, Usage, UsageModel};
 pub(crate) use search::UsageSearch;
 pub(crate) use settings::ViewSettings;
@@ -210,7 +212,7 @@ impl UsageView {
 
     /// The files' documents where they may differ from the disk.
     fn buffers(&self, cx: &App) -> Arc<Buffers> {
-        Arc::new(self.area.upgrade().map(|area| area.read(cx).cached_documents(cx).into_iter().collect()).unwrap_or_default())
+        Arc::new(self.area.upgrade().map(|area| area.read(cx).all_documents(cx).into_iter().collect()).unwrap_or_default())
     }
 
     /// `MergeSameLineUsagesAction`'s setting, which a replace has no use for
@@ -228,8 +230,10 @@ impl UsageView {
         cx.notify();
         let (search, cancel, buffers) = (self.search.clone(), self.cancel.clone(), self.buffers(cx));
         let asks = search.find().is_none_or(|request| request.asks);
-        // Search Everywhere asks once the limit is reached, Find in Files once it is passed.
-        let unasked = RESULTS_LIMIT - usize::from(search.find().is_none());
+        // Search Everywhere asks once the limit is reached, the others once it is passed.
+        let unasked = RESULTS_LIMIT - usize::from(matches!(search, UsageSearch::Everywhere(_)));
+        let places = if let UsageSearch::Language(usages) = &search { Some(usages.ask(cx)) } else { None };
+        let root = self.root.clone();
         let open = self.area.upgrade().map(|area| area.read(cx).open_text_files(cx)).unwrap_or_default();
         // The search waits while its results are not taken, as while the user is asked about them.
         let (sender, found) = async_channel::bounded::<(Vec<Usage>, Vec<Target>)>(64);
@@ -244,6 +248,12 @@ impl UsageView {
                     UsageSearch::Find(request) => request.run(&open, &buffers, &cancel, |usages| report(usages, Vec::new())),
                     UsageSearch::Everywhere(results) => {
                         results.run(&open, &buffers, &cancel, report).await;
+                        false
+                    }
+                    UsageSearch::Language(_) => {
+                        if let Some((places, in_project)) = places {
+                            usages_at(places.await, &root, in_project, &buffers, &cancel, |usages| report(usages, Vec::new()));
+                        }
                         false
                     }
                 }
@@ -497,7 +507,7 @@ impl UsageView {
                 Group::File(path) => Some(((**path).clone(), 0)),
                 _ => None,
             },
-            NodeId::Target(_) => self.target(node).map(|target| ((*target.path).clone(), 0)),
+            NodeId::Target(_) => self.target(node).map(|target| ((*target.path).clone(), target.offset)),
             NodeId::Targets => None,
         }
     }
@@ -570,6 +580,13 @@ impl UsageView {
 
     /// The document of `path` changed: the usages in it follow.
     pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+        if let UsageSearch::Language(usages) = &mut self.search
+            && usages.path == path
+            && let Some(place) = jolt_editor::apply_change(usages.offset..usages.offset, change)
+        {
+            usages.offset = place.start;
+            self.model.move_target(place.start);
+        }
         if self.model.usages().iter().any(|usage| usage.path.as_path() == path) {
             let document = source.read(cx).document().clone();
             self.model.update_file(path, |usages| follow_change(usages, &document, change));
@@ -651,8 +668,7 @@ impl UsageView {
     pub fn perform(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let toggle = |cx: &mut Context<Self>, change: fn(&mut ViewSettings)| ViewSettings::update(cx, change);
         match id {
-            // `canPerformReRun`: the results of Search Everywhere have no search to run again.
-            "UsageView.Rerun" | "Rerun" if self.search.find().is_some() => self.search(cx),
+            "UsageView.Rerun" | "Rerun" if self.search.can_run_again(cx) => self.search(cx),
             "NextOccurence" => return self.step(true, cx),
             "PreviousOccurence" => return self.step(false, cx),
             "UsageView.Exclude" | "$Delete" => self.exclude(true, cx),
@@ -793,7 +809,7 @@ impl UsageView {
             match item.id.as_ref() {
                 "UsageView.Rerun" => {
                     item.set_enabled(true);
-                    return self.search.find().is_some();
+                    return self.search.can_run_again(cx);
                 }
                 "EditSource" => {
                     item.set_enabled(navigates);
@@ -857,7 +873,7 @@ impl UsageView {
                 let row = self.model.row(id);
                 let Some(usage) = row.first() else { return cell };
                 let snippet = usage.merged_snippet.as_ref().filter(|_| row.len() > 1).unwrap_or(&usage.snippet);
-                let cell = if usage.whole_file { cell.icon(crate::project_view::file_icon_for(&usage.path)) } else { cell };
+                let cell = if usage.file_icon { cell.icon(crate::project_view::file_icon_for(&usage.path)) } else { cell };
                 let line = Fragment::new(format!("{} ", usage.line + 1), grey).strikeout(excluded);
                 cell.append(line).append_all(snippet.iter().map(|(text, matched)| {
                     let fragment =
@@ -895,7 +911,7 @@ impl UsageView {
     /// `UsageViewPresentation.getTargetsNodeText`.
     fn targets_text(&self, cx: &App) -> String {
         match &self.search {
-            UsageSearch::Find(_) => message("node.targets", &[], cx).to_string(),
+            UsageSearch::Find(_) | UsageSearch::Language(_) => message("node.targets", &[], cx).to_string(),
             UsageSearch::Everywhere(_) => {
                 ActionTexts::message("messages.IdeBundle", "searcheverywhere.found.targets.title", &[], cx).unwrap_or_default().to_string()
             }
@@ -931,7 +947,7 @@ impl UsageView {
         let theme = cx.theme();
         let pressed = theme.color_or("ActionButton.pressedBackground", 0x4E5157);
         let mut toolbar = ActionToolbar::new("usage-view-toolbar").vertical();
-        if find.is_some() {
+        if self.search.can_run_again(cx) {
             toolbar = toolbar.button(
                 ActionButton::new("usages-rerun", "expui/general/refresh.svg")
                     .action("UsageView.Rerun", TOOLBAR)
@@ -961,7 +977,7 @@ impl UsageView {
                     HelpTooltip::new(message("action.text.usage.view.settings", &[], cx))
                         .shortcut(ActionShortcuts::text(settings_action, cx)),
                 );
-            // Find Usages needs a language server.
+            // Find Usages' options have no dialog yet.
             let settings = if find.is_some() { settings.on_click(action(settings_action)) } else { settings.unported() };
             toolbar = toolbar.button(settings).separator();
         }

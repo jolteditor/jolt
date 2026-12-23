@@ -160,6 +160,11 @@ impl Language {
         self.config.get().is_some()
     }
 
+    /// Compiles the rules, unless they are already.
+    pub fn prepare(&'static self) {
+        self.config();
+    }
+
     /// The compiled rules, made the first time they are needed.
     pub(crate) fn config(&'static self) -> Option<&'static Config> {
         self.config.get_or_init(|| self.compile().inspect_err(|error| log::error!("{} rules: {error}", self.name)).ok()).as_ref()
