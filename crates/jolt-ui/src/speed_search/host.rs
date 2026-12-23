@@ -63,12 +63,12 @@ impl SpeedSearch {
         self.popup.as_ref().and(self.matcher.as_ref()).map(|(_, matcher)| matcher.clone())
     }
 
-    /// `SpeedSearchComparator.obtainMatcher`, kept for the renderers.
     pub(crate) fn popup_mut(&mut self) -> Option<&mut SearchPopup> {
         self.popup.as_mut()
     }
 
-    pub(crate) fn matcher(&mut self, pattern: &str) -> Rc<MinusculeMatcher> {
+    /// `SpeedSearchComparator.obtainMatcher`, kept for the renderers.
+    pub fn matcher(&mut self, pattern: &str) -> Rc<MinusculeMatcher> {
         if let Some((recent, matcher)) = &self.matcher
             && recent == pattern
         {

@@ -17,13 +17,26 @@ const RECENT_LOCATIONS: usize = 25;
 #[derive(Default)]
 pub(super) struct History {
     pub recent: Vec<PathBuf>,
+    /// The files last edited, the newest first (`RECENTLY_EDITED`).
+    pub changed: Vec<PathBuf>,
     pub bookmarks: Vec<Location>,
 }
 impl History {
     pub fn visit(&mut self, path: &Path) {
-        self.recent.retain(|p| p != path);
-        self.recent.insert(0, path.to_owned());
-        self.recent.truncate(RECENT_FILES);
+        Self::put_first(&mut self.recent, path);
+    }
+
+    pub fn edited(&mut self, path: &Path) {
+        Self::put_first(&mut self.changed, path);
+    }
+
+    fn put_first(files: &mut Vec<PathBuf>, path: &Path) {
+        if files.first().is_some_and(|first| first == path) {
+            return;
+        }
+        files.retain(|p| p != path);
+        files.insert(0, path.to_owned());
+        files.truncate(RECENT_FILES);
     }
 }
 pub(super) fn view(content: &TabContent, cx: &App) -> Option<(usize, f32, f32)> {
@@ -56,7 +69,7 @@ impl EditorArea {
             KEY,
             json!({
                 "tabs":tabs, "active":active, "layout":self.groups.layout, "next":self.groups.next,
-                "selected":self.groups.selected, "recent":self.history.recent, "bookmarks":self.history.bookmarks,
+                "selected":self.groups.selected, "recent":self.history.recent, "changed":self.history.changed, "bookmarks":self.history.bookmarks,
                 "back":self.places.back_places().take(RECENT_LOCATIONS).collect::<Vec<_>>(),
                 "closed":self.closed.iter().rev().take(RECENT_FILES).collect::<Vec<_>>(),
             }),
@@ -109,6 +122,7 @@ impl EditorArea {
         }
         self.normalize_groups();
         self.history.recent = serde_json::from_value(data["recent"].clone()).unwrap_or_default();
+        self.history.changed = serde_json::from_value(data["changed"].clone()).unwrap_or_default();
         self.history.bookmarks = serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default();
         self.places.restore(serde_json::from_value(data["back"].clone()).unwrap_or_default());
         self.closed = data["closed"]
@@ -157,6 +171,80 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first.
+    pub(crate) fn switcher_items(
+        &self,
+        recent: bool,
+        problems: &std::collections::BTreeMap<PathBuf, Vec<jolt_lsp::types::Diagnostic>>,
+        cx: &App,
+    ) -> crate::switcher::Items {
+        use crate::switcher::FileItem;
+        let open: Vec<&PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| &tab.path).collect();
+        let item = |path: &PathBuf| {
+            let theme = cx.theme();
+            FileItem {
+                name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into(),
+                folder: String::new(),
+                icon: crate::project_view::file_icon_for(path),
+                color: crate::commit_view::FileStatuses::of(path, cx).map(|status| crate::commit_view::status_color(status, theme)),
+                background: self.is_path_non_project(path).then(|| crate::project_view::non_project_color(cx)),
+                has_problems: problems.contains_key(path),
+                path: path.clone(),
+            }
+        };
+        let history = self.history.recent.iter().filter(|path| if recent { path.is_file() } else { open.contains(path) });
+        let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
+        let mut files: Vec<_> = history.chain(missing).map(item).collect();
+        if !recent && files.len() < 2 {
+            // Too few tabs to switch between: the files that were open too.
+            files = self.history.recent.iter().filter(|path| path.is_file()).map(item).collect();
+        }
+        let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone());
+        crate::switcher::Items {
+            files,
+            edited: self.history.changed.iter().filter(|path| path.is_file()).map(item).collect(),
+            tools: Vec::new(),
+            current,
+        }
+    }
+
+    /// Opens what was chosen in Recent Files (`navigate`).
+    pub(crate) fn open_from_switcher(
+        &mut self,
+        paths: Vec<PathBuf>,
+        open: crate::switcher::OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::switcher::OpenIn;
+        self.remember(cx);
+        if open == OpenIn::RightSplit {
+            return self.open_all_in_right_split(paths, window, cx);
+        }
+        for path in paths.into_iter().filter(|path| path.is_file()) {
+            self.open_at_path(path, OpenMode::Focus, window, cx);
+            if let Some(index) = self.active.filter(|_| open == OpenIn::NewWindow) {
+                self.detach(index, None, window, cx);
+            }
+        }
+    }
+
+    /// `SwitcherPanel.closeTabOrToolWindow`: takes the file off the recent ones and closes its tabs.
+    pub(crate) fn close_recent(&mut self, path: &Path, edited: bool, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(index) = self.tabs.iter().position(|tab| tab.path == path && !tab.is_diff()) {
+            let count = (self.tabs.len(), self.tabs[index].mirrors.len());
+            self.close_tab(index, window, cx);
+            let left = self.tabs.get(index).map_or(0, |tab| tab.mirrors.len());
+            if count == (self.tabs.len(), left) {
+                break;
+            }
+        }
+        let files = if edited { &mut self.history.changed } else { &mut self.history.recent };
+        files.retain(|other| other != path);
+        self.persist(cx);
+        cx.notify();
+    }
+
     pub(crate) fn navigation_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let here = self.active.and_then(|i| {
             let t = &self.tabs[i];
@@ -182,16 +270,6 @@ impl EditorArea {
                     self.toggle_bookmark(loc, cx);
                 }
                 return true;
-            }
-            "RecentFiles" => {
-                targets.extend(
-                    self.history
-                        .recent
-                        .iter()
-                        .filter(|p| p.is_file() && here.as_ref().is_none_or(|(current, _)| *p != current))
-                        .map(|p| (p.clone(), None)),
-                );
-                "Recent Files"
             }
             "RecentLocations" => {
                 for place in self.places.back_places().chain(self.places.forward_places()).take(RECENT_LOCATIONS) {

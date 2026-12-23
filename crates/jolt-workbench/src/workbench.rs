@@ -131,6 +131,8 @@ pub struct Workbench {
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
+    /// Recent Files or the Switcher, while it shows.
+    switcher: Option<Entity<crate::switcher::Switcher>>,
     problems_view: Entity<crate::problems_view::ProblemsView>,
     structure_view: Entity<crate::structure_view::StructureView>,
     problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
@@ -592,6 +594,7 @@ impl Workbench {
             tool_window_balloon,
             usage_views,
             hierarchy_views,
+            switcher: None,
             problems_view,
             structure_view,
             problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
@@ -855,7 +858,86 @@ impl Workbench {
         }
     }
 
+    /// `ShowRecentFilesAction`, `ShowRecentlyEditedFilesAction` and `ShowSwitcherForwardAction`.
+    fn show_switcher(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::switcher::{self, ToolItem};
+        // The keys held show the Switcher until they are let go; chosen in a menu it stays.
+        let held = Some(gpui::Modifiers { shift: false, function: false, ..jolt_ui::popup_window::held_modifiers(window, cx) });
+        let held = held.filter(|held| id == "Switcher" && held.modified());
+        let forward = !jolt_ui::popup_window::held_modifiers(window, cx).shift;
+        if let Some(shown) = self.switcher.clone() {
+            return shown.update(cx, |shown, cx| match shown.is_recent() {
+                true => shown.toggle_only_edited(cx),
+                false => shown.go(forward, cx),
+            });
+        }
+        let problems = self.language_servers.read(cx).project_errors();
+        let mut items = self.editors.read(cx).switcher_items(id != "Switcher", &problems, cx);
+        let action_id = |id: &str| format!("Activate{}ToolWindow", id.replace(' ', ""));
+        items.tools = self
+            .tool_windows
+            .iter()
+            .filter(|tw| tw.on_stripe && self.available(tw))
+            .map(|tw| ToolItem {
+                id: tw.id,
+                title: tw.title.clone(),
+                icon: tw.small_icon,
+                shortcut: jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx),
+                mnemonic: None,
+            })
+            .collect();
+        // `ActivateToolWindowAction.getMnemonicForToolWindow`: the digit of its shortcut.
+        let digit = |id: &str| {
+            let stroke = |key: char| gpui::Keystroke {
+                modifiers: if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::alt() },
+                key: key.to_string(),
+                key_char: None,
+            };
+            let action = action_id(id);
+            ('0'..='9').find(|&key| jolt_ui::popup_menu::ActionKeystrokes::matches(&action, &stroke(key), cx))
+        };
+        switcher::assign_mnemonics(&mut items.tools, digit);
+        let popup = switcher::show(self.root.clone(), items, id == "RecentChangedFiles", held, forward, window, cx);
+        cx.subscribe_in(&popup, window, |this, _, event, window, cx| this.switcher_chose(event, window, cx)).detach();
+        self.switcher = Some(popup);
+    }
+
+    fn switcher_chose(&mut self, event: &crate::switcher::SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::switcher::SwitcherEvent;
+        match event {
+            SwitcherEvent::Closed => {
+                // Kept until what was chosen, which it tells next, has arrived.
+                let popup = self.switcher.take();
+                cx.defer(move |_| drop(popup));
+            }
+            SwitcherEvent::Open(paths, open) => {
+                let (paths, open) = (paths.clone(), *open);
+                self.editors.update(cx, |editors, cx| editors.open_from_switcher(paths, open, window, cx));
+            }
+            SwitcherEvent::ShowTool(id) => self.show_tool_window(id, window, cx),
+            SwitcherEvent::HideTool(id) => {
+                if self.tool_windows.iter().any(|tw| tw.id == *id && tw.visible) {
+                    self.hide_tool_window(id, window, cx);
+                }
+            }
+            SwitcherEvent::CloseFile(path, edited) => {
+                self.editors.update(cx, |editors, cx| editors.close_recent(path, *edited, window, cx));
+            }
+            SwitcherEvent::Locations(_) => {
+                self.editors.update(cx, |editors, cx| editors.navigation_action("RecentLocations", window, cx));
+            }
+            SwitcherEvent::FindFile(text) => {
+                self.search_everywhere_for("FileSearchEverywhereContributor", Some(text.clone()), window, cx);
+            }
+        }
+    }
+
     pub(crate) fn show_search_everywhere(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_everywhere_for(tab, None, window, cx);
+    }
+
+    /// Shows Search Everywhere with `text`, or with the editor's selection.
+    fn search_everywhere_for(&mut self, tab: &str, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
         let on_choice: crate::search_everywhere::OnChoice = std::rc::Rc::new(move |choice, cx| {
@@ -868,7 +950,7 @@ impl Workbench {
         let (source, model, initial) = self.editors.read(cx).search_everywhere(cx);
         let area = self.editors.downgrade();
         let servers = self.language_servers.downgrade();
-        crate::search_everywhere::show(tab, initial, source, servers, model, area, on_choice, window, cx);
+        crate::search_everywhere::show(tab, text.or(initial), source, servers, model, area, on_choice, window, cx);
     }
 
     fn side_button_pressed(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2688,6 +2770,7 @@ impl Workbench {
             "GotoClass" => self.show_search_everywhere("ClassSearchEverywhereContributor", window, cx),
             "GotoSymbol" => self.show_search_everywhere("SymbolSearchEverywhereContributor", window, cx),
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
+            "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
             "CallHierarchy" | "TypeHierarchy" => return self.browse_hierarchy(id == "TypeHierarchy", window, cx),

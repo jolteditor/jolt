@@ -41,6 +41,8 @@ pub struct Fragment {
     pub strikeout: bool,
     /// `STYLE_ITALIC`.
     pub italic: bool,
+    /// `STYLE_WAVED` in this color.
+    pub wave: Option<Hsla>,
 }
 
 impl Fragment {
@@ -54,6 +56,7 @@ impl Fragment {
             search_match: false,
             strikeout: false,
             italic: false,
+            wave: None,
         }
     }
 
@@ -67,6 +70,7 @@ impl Fragment {
             search_match: false,
             strikeout: false,
             italic: false,
+            wave: None,
         }
     }
 
@@ -96,6 +100,11 @@ impl Fragment {
 
     pub fn italic(mut self, italic: bool) -> Self {
         self.italic = italic;
+        self
+    }
+
+    pub fn wave(mut self, color: Hsla) -> Self {
+        self.wave = Some(color);
         self
     }
 
@@ -142,6 +151,29 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
             let (offset, thickness) = metrics.strikeout(&theme.ui_font_family, theme.ui_font_size, window.scale_factor());
             div().absolute().left(px(x)).top(px(metrics.exact_ascent() - offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
+        // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline.
+        let wave = fragment.wave.map(|color| {
+            let family = theme.ui_font_family.clone();
+            let font = FontMetrics::new(&family, theme.ui_font_size, fragment.weight, cx);
+            let (font_size, baseline) = (theme.ui_font_size, font.exact_ascent() + 1.);
+            let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
+                let descent = font.descent.max(2) as f32;
+                let metrics = crate::text_effect::Metrics { family: &family, font_size, font, descent };
+                let (left, top) = (f32::from(bounds.left()), f32::from(bounds.top()));
+                crate::text_effect::paint(
+                    crate::text_effect::Effect::WaveUnderscore,
+                    left,
+                    0.,
+                    f32::from(bounds.size.width),
+                    top + baseline,
+                    color,
+                    metrics,
+                    window,
+                    cx,
+                );
+            };
+            gpui::canvas(|_, _, _| {}, paint).absolute().left(px(x)).top_0().w(px(width)).h_full()
+        });
         row = row
             .child(
                 div()
@@ -160,7 +192,8 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
                     .child(fragment.text),
             )
             .children(underline)
-            .children(strikeout);
+            .children(strikeout)
+            .children(wave);
         x += width;
     }
     row
@@ -195,6 +228,8 @@ pub struct ColoredCell {
     height: f32,
     /// `myIpad`'s left and right insets.
     ipad: (f32, f32),
+    /// `setIconTextGap`.
+    icon_gap: f32,
     /// The component's border's insets at the sides, which only the text keeps clear of.
     border: f32,
 }
@@ -209,6 +244,7 @@ impl ColoredCell {
             fragments: Vec::new(),
             height,
             ipad: (IPAD_LEFT, IPAD_LEFT),
+            icon_gap: ICON_TEXT_GAP,
             border: 0.,
         }
     }
@@ -216,6 +252,12 @@ impl ColoredCell {
     /// `setIpad`: the room at the left and the right.
     pub fn ipad(mut self, left: f32, right: f32) -> Self {
         self.ipad = (left, right);
+        self
+    }
+
+    /// `setIconTextGap`: the room between the icon and the text.
+    pub fn icon_gap(mut self, gap: f32) -> Self {
+        self.icon_gap = gap;
         self
     }
 
@@ -307,16 +349,16 @@ impl ColoredCell {
 
     /// Where the text starts in the cell.
     pub fn text_x(has_icon: bool) -> f32 {
-        Self::text_x_after(IPAD_LEFT, has_icon.then_some(ICON_SIZE))
+        Self::text_x_after(IPAD_LEFT, has_icon.then_some(ICON_SIZE), ICON_TEXT_GAP)
     }
 
-    fn text_x_after(ipad: f32, icon: Option<f32>) -> f32 {
-        ipad + icon.map_or(0., |icon| icon + ICON_TEXT_GAP) + TEXT_BORDER
+    fn text_x_after(ipad: f32, icon: Option<f32>, gap: f32) -> f32 {
+        ipad + icon.map_or(0., |icon| icon + gap) + TEXT_BORDER
     }
 
     /// Where the text starts in this cell.
     pub fn text_left(&self) -> f32 {
-        Self::text_x_after(self.ipad.0, self.icon_slot.or(self.icon.is_some().then_some(ICON_SIZE))) + self.border
+        Self::text_x_after(self.ipad.0, self.icon_slot.or(self.icon.is_some().then_some(ICON_SIZE)), self.icon_gap) + self.border
     }
 
     /// The cell's preferred height (`SimpleColoredComponent.computePreferredHeight`) without an

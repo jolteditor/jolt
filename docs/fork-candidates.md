@@ -1390,3 +1390,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   the region's start (`CaretImpl.moveCaretRelatively`).
 - **Jolt:** steps over the placeholder at once (`jolt-editor/src/editor/folding.rs`).
 - **Fork:** done already; nothing to keep.
+
+### The Switcher offers keys that do something else
+
+- **IntelliJ:** means to keep the keys that move in the lists from the tool windows, but takes the marks it leaves for them for
+  free keys (`addForbiddenMnemonics`, `addShortcut` in `frontendSwitcherItemsCollector.kt`): Notifications shows N, and ⌃N
+  moves down on macOS.
+- **Jolt:** the same (`assign_mnemonics` in `crates/jolt-workbench/src/switcher.rs`).
+- **Fork:** leave those keys out.
+
+### Recent Files' tool window list only gets wider
+
+- **IntelliJ:** the pane keeps the widest width it had (`SwitcherScrollPane.getPreferredSize`), and an empty list asks for 256
+  pixels (`JList.getPreferredScrollableViewportSize`): a search that leaves no tool window widens it for good.
+- **Jolt:** the same (`Switcher::tools_width`).
+- **Fork:** keep the width of the full list.

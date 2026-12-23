@@ -380,13 +380,15 @@ impl EditorArea {
     /// `NonProjectFilesScope`: an excluded file or one outside the project, but no scratch file
     /// and nothing that isn't a file (`EditorTabColorProviderImpl` gives its tab the scope's color).
     fn is_non_project(&self, tab: &EditorTab) -> bool {
-        let path = self.root.join(&tab.path);
-        !tab.is_diff()
-            && if path.starts_with(&self.root) {
-                self.exclusions.is_excluded(&path, false)
-            } else {
-                !crate::project_view::scratch_dir().is_some_and(|scratches| path.starts_with(scratches))
-            }
+        !tab.is_diff() && self.is_path_non_project(&self.root.join(&tab.path))
+    }
+
+    fn is_path_non_project(&self, path: &Path) -> bool {
+        if path.starts_with(&self.root) {
+            self.exclusions.is_excluded(path, false)
+        } else {
+            !crate::project_view::scratch_dir().is_some_and(|scratches| path.starts_with(scratches))
+        }
     }
 
     /// Shows the change at `index` of `chain` in a comparison tab: its preview's for a changes

@@ -70,6 +70,7 @@ use filter::{Hidden, OpenFilter};
 pub(crate) use find_window::TabResults;
 use history::HistoryIterator;
 use rows::Row;
+pub(crate) use rows::user_home_relative;
 use symbols::SymbolItem;
 pub(crate) use symbols::icon as symbol_icon;
 

@@ -1457,12 +1457,17 @@ What the language servers tell about a declaration, in a row of its own above it
 
 - **Works:** Back, Forward, Last and Next Edit Location, by menu, shortcut and the mouse's side buttons; Next and
   Previous Method, from the language server's symbols; Next and Previous Change.
-- **Checked:** the caret after 14 mixed jumps in a file, against the reference.
+  - Recent Files (⌘E) and Recently Changed Files: the tool windows and the files side by side, Show edited only (⌘E
+    again), speed search over both, opening in a tab, a right split (⇧Enter, the row's icon) or a new window (⇧F4),
+    several files at once, Delete closing a file or hiding a tool window, F2 to the next file with errors.
+  - The Switcher (⌃Tab): goes when Control is let go; a tool window's key opens it.
+- **Checked:** the caret after 14 mixed jumps in a file, against the reference; Recent Files light and dark, searching,
+  with and without matches, hovered, selected in each list, and the Switcher: size, place and pixels.
 - **Differs:** Next Method follows IntelliJ's rule for Java in every language.
 - **Missing:**
-  - Recent Files and Recent Locations are plain lists: no Switcher, code snippets or changed-only
-    filter.
-  - Recently Changed Files.
+  - Recent Locations is a plain list: no code snippets or changed-only filter.
+  - Hierarchy isn't among the Switcher's tool windows, having no stripe button until it is used.
+- **Not checked:** the wave under files with errors; the window's edges on screen; Windows and Linux keys.
 
 #### Bookmarks
 

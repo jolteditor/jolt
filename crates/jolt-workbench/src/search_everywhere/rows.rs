@@ -356,7 +356,7 @@ fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> CellPainter
 }
 
 /// `FileUtil.getLocationRelativeToUserHome`.
-pub(super) fn user_home_relative(path: &Path) -> String {
+pub(crate) fn user_home_relative(path: &Path) -> String {
     match std::env::home_dir().as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         _ => path.display().to_string(),

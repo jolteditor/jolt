@@ -325,6 +325,7 @@ impl State {
                     let modifiers =
                         Modifiers { shift: held("shift"), control: held("ctrl"), alt: held("alt"), platform: held("cmd"), function: false };
                     self.held = modifiers;
+                    cx.set_global(jolt_ui::popup_window::HeldByDebugPort(modifiers));
                     let event = gpui::ModifiersChangedEvent { modifiers, capslock: Default::default() };
                     window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
                 }

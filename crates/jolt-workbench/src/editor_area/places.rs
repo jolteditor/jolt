@@ -51,6 +51,7 @@ impl EditorArea {
 
     /// Notes where the text of the active editor changed.
     pub(super) fn note_change(&mut self, path: &Path, cx: &App) {
+        self.history.edited(path);
         if let Some(place) = self.place(cx).filter(|place| place.path == path) {
             self.places.changed(place);
         }

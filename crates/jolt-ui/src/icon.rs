@@ -33,6 +33,8 @@ use crate::{ActiveTheme, Theme};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct Style {
     disabled: bool,
+    /// Its drawing for dark themes whatever the theme (`IconLoader.getDarkIcon`).
+    dark: bool,
     /// Drawn as a stroke icon in this color (`toStrokeIcon`), as `0xRRGGBBAA`.
     stroke: Option<u32>,
     /// In shades of this color (`IconUtil.colorize`), as `0xRRGGBBAA`.
@@ -62,7 +64,7 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
         // Check boxes take the theme's palette by element id, switches the colors their elements
         // name; other icons by color.
-        None => jolt_icons::load(path, theme.is_dark()).map(|svg| match checkbox_palette {
+        None => jolt_icons::load(path, theme.is_dark() || style.dark).map(|svg| match checkbox_palette {
             Some(checkbox) => jolt_icons::checkbox::patch_ids(&svg, checkbox).into_owned().into(),
             None if jolt_icons::toggle::in_scope(path) => {
                 let colors = theme.defaults();
@@ -310,6 +312,12 @@ impl Icon {
 
     /// Adds a dot in `color` at the top right, the icon cut out around it
     /// (`IconManager.withIconBadge`). The dot reaches past the icon, which grows by that.
+    /// `IconLoader.getDarkIcon`: as in a dark theme, for a selection's background.
+    pub fn dark(mut self) -> Self {
+        self.style.dark = true;
+        self
+    }
+
     pub fn badge(mut self, color: Hsla) -> Self {
         self.style.badge = Some(color_to_u32(color));
         self

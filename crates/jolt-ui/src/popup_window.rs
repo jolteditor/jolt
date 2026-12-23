@@ -203,6 +203,20 @@ pub fn owns_popup(window: WindowId) -> bool {
     OWNERS.with_borrow(|owners| owners.contains(&window))
 }
 
+/// The modifier keys the debug port holds down, which the system knows nothing of.
+#[derive(Clone, Copy, Default)]
+pub struct HeldByDebugPort(pub gpui::Modifiers);
+
+impl gpui::Global for HeldByDebugPort {}
+
+/// The modifier keys held as `window` shows, also those pressed before it opened.
+pub fn held_modifiers(window: &Window, cx: &App) -> gpui::Modifiers {
+    match cx.try_global::<HeldByDebugPort>() {
+        Some(HeldByDebugPort(held)) if held.modified() => *held,
+        _ => window.modifiers(),
+    }
+}
+
 /// `Window.isActive`: whether a frame or dialog has the focus, or a popup it owns does. A popup's
 /// window (a plain `Window`) is never the active one: its nearest owner that is a frame or a
 /// dialog stays so, though its components lose the focus.

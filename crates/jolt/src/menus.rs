@@ -26,6 +26,8 @@ const IMPLEMENTED: &[&str] = &[
     "Synchronize",
     "ChangeFileEncodingAction",
     "RecentFiles",
+    "RecentChangedFiles",
+    "Switcher",
     "GotoAction",
     "GotoFile",
     "GotoClass",
@@ -132,6 +134,8 @@ fn install(cx: &mut App) {
     collect_ids(&system.registry.menu(MAIN_MENU), &mut ids);
     // The app menu's own items, which macOS puts outside the main menu.
     ids.insert("ShowSettings".to_owned());
+    // In no menu.
+    ids.insert("Switcher".to_owned());
     ids.extend(overrides.0.keys().filter(|id| !jolt_editor::ACTIONS.contains(&id.as_str())).cloned());
     // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
     // dynamic Tool Windows group holds.

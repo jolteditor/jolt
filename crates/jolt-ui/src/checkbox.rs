@@ -51,6 +51,8 @@ pub struct CheckBox {
     checked: bool,
     enabled: bool,
     focused: bool,
+    /// `setFocusable`.
+    focusable: bool,
     /// The focus handle its owner focuses, if it has one; else the box keeps one of its own.
     focus: Option<FocusHandle>,
     radio: bool,
@@ -82,6 +84,7 @@ impl CheckBox {
             checked,
             enabled: true,
             focused: false,
+            focusable: true,
             focus: None,
             radio: false,
             more_lines: Vec::new(),
@@ -170,6 +173,12 @@ impl CheckBox {
         self
     }
 
+    /// `setFocusable(false)`: neither Tab nor a click focuses it.
+    pub fn unfocusable(mut self) -> Self {
+        self.focusable = false;
+        self
+    }
+
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Box::new(handler));
         self
@@ -187,7 +196,7 @@ impl CheckBox {
     fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // A `JCheckBox` takes the focus as a button does (`crate::button`): Tab reaches it, a press
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
-        let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
+        let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled && self.focusable, window, cx);
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
         let pieces = Self::pieces(&self.label, self.bold.clone(), window, cx);
         let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |(_, _, x, width)| x + width);

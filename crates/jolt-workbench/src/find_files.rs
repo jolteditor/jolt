@@ -17,7 +17,7 @@ use jolt_editor::{
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -259,6 +259,14 @@ enum Files {
     /// The changed lines of the files changed since the last commit, or of this one, which counts
     /// whole when it isn't in Git yet (`VcsChangesLocalSearchScope`).
     ChangedLines(Option<PathBuf>),
+}
+
+/// The names among `names` that more than one of the project's files has.
+pub(crate) fn names_used_twice(project: &std::path::Path, names: &HashSet<std::ffi::OsString>) -> HashSet<std::ffi::OsString> {
+    let mut seen = HashSet::new();
+    let files = Files::Project.list(project, project);
+    let named = files.iter().filter_map(|path| path.file_name()).filter(|name| names.contains(*name));
+    named.filter(|name| !seen.insert(name.to_owned())).map(ToOwned::to_owned).collect()
 }
 
 impl Files {

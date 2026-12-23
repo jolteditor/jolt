@@ -76,6 +76,7 @@ mod status_bar;
 mod structure;
 mod structure_chooser;
 mod structure_view;
+mod switcher;
 mod tag_dialog;
 mod target_popup;
 mod tool_window;
@@ -159,6 +160,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
+    jolt_ui::speed_search::bind_keys(switcher::KEY_CONTEXT, cx);
     jolt_ui::table::bind_keys(cx);
     jolt_ui::text_field::bind_keys(cx);
     find_files::load_settings(cx);
