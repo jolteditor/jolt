@@ -372,7 +372,8 @@ impl Editor {
     /// `CodeCompletionHandlerBase.invokeCompletion`.
     pub(super) fn complete(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_completion(cx);
-        if self.viewer || self.is_composing() {
+        // A template's editor has no project, which completion needs.
+        if self.viewer || self.is_composing() || self.document.is_template() {
             return;
         }
         let caret = self.caret_offset();
@@ -819,7 +820,11 @@ impl Editor {
                 let template = item.and_then(|item| item.template.as_ref()).map(|item| item.template.clone());
                 self.close_completion(cx);
                 if let Some(template) = template {
-                    LiveTemplates::act(&template, action, cx);
+                    if action == 0 {
+                        cx.emit(EditorEvent::EditLiveTemplate(template));
+                    } else {
+                        LiveTemplates::turn_off(&template, cx);
+                    }
                 }
             }
             LookupEvent::ShowsBulb(shows_bulb) => {

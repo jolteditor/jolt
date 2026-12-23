@@ -159,6 +159,10 @@ impl HelpTooltip {
                 let state = state.clone();
                 move |event, _, cx| state.update(cx, |state, cx| state.mouse_moved(event.position, cx))
             })
+            .capture_any_mouse_down({
+                let state = state.clone();
+                move |_, _, cx| state.update(cx, |state, _| state.pressed = true)
+            })
             // `ActionButton.actionPerformed` hides it (`HelpTooltip.hide`).
             .on_click({
                 let state = state.clone();
@@ -275,6 +279,8 @@ struct State {
     popup: Option<Popup>,
     hovered: bool,
     initial_show_scheduled: bool,
+    /// The owner was pressed since the pointer came: a popup showing now is its own (`setMasterPopup`).
+    pressed: bool,
     /// The pending request of `popupAlarm`, a single scheduler: each request replaces the last.
     alarm: u64,
 }
@@ -282,6 +288,7 @@ struct State {
 impl State {
     fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.hovered = true;
+        self.pressed = false;
         // `mouseEntered`: a popup still showing (the pointer came back before it hid) is
         // cancelled, its window closed.
         self.popup = None;
@@ -318,7 +325,9 @@ impl State {
                 }
                 state.initial_show_scheduled = false;
                 // A drag in progress keeps the pointer's events with the dragged component.
-                if state.popup.is_some() || cx.has_active_drag() {
+                let under_popup =
+                    state.pressed && state.owner_window.is_some_and(|owner| crate::popup_window::owns_popup(owner.window_id()));
+                if state.popup.is_some() || cx.has_active_drag() || under_popup {
                     return;
                 }
                 // `HelpTooltip`'s popup shows at once (`AbstractPopup` has no fade).
@@ -518,6 +527,12 @@ pub fn move_to_fit(rect: &mut Bounds<Pixels>, container: Bounds<Pixels>) {
     if rect.top() < container.top() {
         rect.origin.y = container.top();
     }
+}
+
+/// `ScreenUtil.fitToScreen`: `rect` moved inside `screen`, and cut to it where it is larger.
+pub fn fit_to_screen(rect: &mut Bounds<Pixels>, screen: Bounds<Pixels>) {
+    move_to_fit(rect, screen);
+    rect.size = rect.size.min(&screen.size);
 }
 
 /// A tooltip's rows as `createTipPanel` lays them out: the title with its shortcut (`Header`),

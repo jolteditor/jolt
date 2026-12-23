@@ -1768,6 +1768,7 @@ enum FindOption {
 fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<Table>) -> Table {
     let theme = cx.theme();
     let look = TableLook {
+        grid: false,
         header: false,
         row_height: Some(f32::from(jolt_ui::current_theme::list::row_height(theme))),
         hover: false,

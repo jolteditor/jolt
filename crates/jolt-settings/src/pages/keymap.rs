@@ -245,6 +245,8 @@ pub struct KeymapPage {
     keymaps: KeymapSchemes,
     bundled: Rc<ActionSystem>,
     model: Rc<RefCell<Model>>,
+    /// The action to select once the page shows.
+    wanted_action: Option<String>,
     tree: Entity<Tree<String>>,
     monitor: ExpansionMonitor,
     /// While not 0 the monitor remembers nothing (`freeze`).
@@ -318,6 +320,7 @@ impl KeymapPage {
             bundled,
             keymaps: KeymapSchemes::default(),
             model,
+            wanted_action: None,
             tree,
             monitor: ExpansionMonitor::default(),
             frozen: 0,
@@ -583,6 +586,12 @@ impl KeymapPage {
         let expanded = self.tree.read(cx).expanded().clone();
         let build = self.monitor.build;
         self.monitor.expanded.retain(|(of, id)| *of != build || expanded.contains(id));
+    }
+
+    /// Selects an action once the page shows (`selectAction`).
+    pub fn select_action_when_shown(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.wanted_action = Some(id.to_owned());
+        cx.notify();
     }
 
     /// `ActionsTree.selectAction`: the action where it first is in the tree, in view.
@@ -932,6 +941,9 @@ fn render_row(
 
 impl Render for KeymapPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(id) = self.wanted_action.take() {
+            self.select_action(&id, window, cx);
+        }
         if self.bounds.get().size.width == px(0.) {
             self.observe_tree(window, cx);
             // JBR tells of the change; Jolt looks when the user is back from the system's settings.

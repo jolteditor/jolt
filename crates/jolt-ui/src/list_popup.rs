@@ -380,6 +380,8 @@ pub struct ListStyle {
     pub sized_icons: Option<(f32, f32)>,
     /// The rows shown before the list scrolls (`setMaxRowCount`), 30 by default.
     pub max_rows: Option<usize>,
+    /// No half a cell after them (`BasicComboPopup.getPopupHeightForRowCount`).
+    pub whole_rows: bool,
     /// A combo box's list (`ComboBoxPopup`), which loses its top inset under the speed search's
     /// field. Its rows are a `listCellRenderer`'s: only a row with an icon keeps room for it, and a text is
     /// as wide as its `TextLayout`, rounded up (`SimpleColoredComponent`).
@@ -776,6 +778,11 @@ impl ListPopup {
         }
     }
 
+    /// Shows the list with no row selected.
+    pub fn select_nothing(&mut self) {
+        self.selected = None;
+    }
+
     /// The list's inset above its first row (`PopupUtil.getListInsets`): none below a title, nor in a
     /// combo box's list below the speed search's field (`ComboBoxPopup.configureList`).
     fn top_inset(&self) -> f32 {
@@ -813,7 +820,7 @@ impl ListPopup {
         let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
         let last = cells.get(max.min(cells.len()).wrapping_sub(1));
         let bottom = match last {
-            Some(&(_, top, height)) if cells.len() > max => top + height + (height / 2.).floor(),
+            Some(&(_, top, height)) if cells.len() > max => top + height + if self.style.whole_rows { 0. } else { (height / 2.).floor() },
             _ => {
                 let top = self.top_inset();
                 top + (0..self.entries.len()).map(|index| self.entry_height(index, cx)).sum::<f32>()

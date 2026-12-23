@@ -20,8 +20,7 @@ actions!(speed_search, [SpeedSearchEscape, SpeedSearchBackspace, SpeedSearchDele
 
 /// The speed search's keys in a component's key context, ahead of the keymap's: Escape and the
 /// delete-last-word action (registered on the component) while the popup shows, and a plain
-/// Backspace always, which `IdeKeyEventDispatcher` keeps from the keymap for a component with a
-/// speed search.
+/// Backspace, which `IdeKeyEventDispatcher` keeps from the keymap then (`SpeedSearchSupply.getSupply`).
 pub fn bind_keys(context: &'static str, cx: &mut App) {
     super::init(cx);
     let delete_word = if cfg!(target_os = "macos") { "cmd-backspace" } else { "ctrl-backspace" };
@@ -275,13 +274,10 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         }
     }
 
-    /// A plain Backspace: the pattern's last character while the popup shows; nothing otherwise in
-    /// a component with a speed search, which keeps the key from the keymap.
+    /// A plain Backspace: the pattern's last character while the popup shows, else the keymap's action.
     fn speed_search_backspace(&mut self, _: &SpeedSearchBackspace, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_search() {
-            return cx.propagate();
-        }
-        if self.speed_search().popup.as_mut().is_some_and(SearchPopup::backspace) {
+        let Some(popup) = &mut self.speed_search().popup else { return cx.propagate() };
+        if popup.backspace() {
             self.search_text_changed(cx);
         }
     }

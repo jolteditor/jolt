@@ -107,6 +107,8 @@ pub struct SettingsDialog {
     tree_view: Entity<Tree<&'static str>>,
     unfiltered_expansion: Option<HashSet<&'static str>>,
     selected: &'static str,
+    /// The page that couldn't be applied, and why.
+    error: Option<(&'static str, SharedString)>,
     /// Pages visited, for the banner's back and forward buttons (`History`).
     history: Vec<&'static str>,
     history_index: usize,
@@ -187,6 +189,7 @@ impl SettingsDialog {
             selected: "",
             history: Vec::new(),
             history_index: 0,
+            error: None,
             search,
             focus_handle: cx.focus_handle(),
             tree_min_width: 0.,
@@ -415,15 +418,46 @@ impl SettingsDialog {
         self.pages.values().any(|page| page.is_modified(cx))
     }
 
-    /// Applies every modified page (`SettingsEditor.apply`).
-    fn apply(&mut self, cx: &mut Context<Self>) {
-        for page in self.pages.values() {
-            if page.is_modified(cx) {
-                page.apply(cx);
+    /// Applies every modified page (`SettingsEditor.apply`), and shows the first that can't be. Returns whether all were.
+    fn apply(&mut self, cx: &mut Context<Self>) -> bool {
+        self.error = None;
+        let mut failed = None;
+        for (id, page) in &self.pages {
+            if page.is_modified(cx)
+                && let Err(message) = page.apply(cx)
+            {
+                failed = Some((*id, message));
             }
         }
         crate::storage::save(cx);
+        if let Some((id, message)) = failed {
+            if self.selected != id {
+                self.select(id, cx);
+            }
+            self.error = Some((id, message));
+        }
         cx.notify();
+        self.error.is_none()
+    }
+
+    /// A change takes away the error that the last try to apply gave.
+    pub(crate) fn page_changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Goes to an action on the Keymap page.
+    pub(crate) fn select_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        const KEYMAP: &str = "preferences.keymap";
+        self.select(KEYMAP, cx);
+        if let Some(Page::Keymap(page)) = self.pages.get(KEYMAP) {
+            page.update(cx, |page, cx| page.select_action_when_shown(action, cx));
+        }
+    }
+
+    fn render_error(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (_, message) = self.error.as_ref().filter(|(id, _)| *id == self.selected)?;
+        Some(error_panel(message.clone(), cx))
     }
 
     pub(crate) fn toggle(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -456,8 +490,9 @@ impl SettingsDialog {
 
     /// OK: applies the changes and closes.
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply(cx);
-        window.remove_window();
+        if self.apply(cx) {
+            window.remove_window();
+        }
     }
 
     /// `ACTION_FIND` (⌘F): focuses the search field with its text selected.
@@ -630,6 +665,54 @@ fn text_at(
         .child(text.into())
 }
 
+/// `RelativeFont.HUGE`, and the error's border at the top and on the other sides (`JBUI.Borders.empty(10, 15, 15, 15)`).
+const ERROR_FONT_SCALE: f32 = 1.09 * 1.09;
+const ERROR_BORDER: (f32, f32) = (10., 15.);
+
+/// `ConfigurationException.DEFAULT_TITLE`.
+fn error_title(cx: &mut App) -> SharedString {
+    crate::text::message("messages.OptionsBundle", "cannot.save.settings.default.dialog.title", cx)
+}
+
+/// `ConfigurableEditor.setError`: why a page couldn't be applied, below it.
+fn error_panel(message: SharedString, cx: &mut App) -> gpui::Div {
+    let title = error_title(cx);
+    let theme = cx.theme();
+    let size = theme.ui_font_size * ERROR_FONT_SCALE;
+    let line = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx).line_height();
+    let (top, side) = ERROR_BORDER;
+    // `LightColors.RED`, and a label's foreground.
+    let background = theme.color_or("SearchField.errorBackground", if theme.is_dark() { 0x743A3A } else { 0xFFCCCC });
+    let text = div().text_size(size).line_height(line).text_color(theme.color_or("Label.foreground", 0xD1D3D9));
+    let title = div().font_weight(FontWeight::SEMIBOLD).child(format!("{title}:"));
+    text.flex_none().w_full().bg(background).pt(px(top)).px(px(side)).pb(px(side)).child(title).child(message)
+}
+
+/// Tells why a page in a dialog of its own can't be applied (`ConfigurableEditor.setError` without the panel).
+pub(crate) fn show_error(message: SharedString, window: &mut Window, cx: &mut App) {
+    use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+    let options = AlertOptions {
+        title: error_title(cx),
+        message,
+        options: vec!["OK".into()],
+        default: 0,
+        icon: AlertIcon::Error,
+        do_not_ask: None,
+        help: false,
+    };
+    AlertDialog::show(options, window, |_, _| {}, cx);
+}
+
+/// A page's border (`ConfigurableCardPanel`), for a page in a dialog of its own.
+pub(crate) fn page_border() -> gpui::Div {
+    div().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(PAGE_SIDE))
+}
+
+/// A page's size with that border.
+pub(crate) fn page_size(page: gpui::Size<f32>) -> gpui::Size<f32> {
+    page + gpui::size(2. * PAGE_SIDE, PAGE_TOP + PAGE_SIDE)
+}
+
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -697,36 +780,46 @@ impl Render for SettingsDialog {
                     .flex()
                     .child(self.render_left(rows, left_width, window, cx))
                     .child(div().w(px(1.)).h_full().flex_none().bg(border))
-                    .child(div().flex_1().h_full().min_w_0().flex().flex_col().child(self.render_banner(window, cx)).child({
-                        // The page is as wide as the viewport, or as its panel prefers when
-                        // that is wider, and then scrolls sideways (`JBScrollPane`); an
-                        // opaque bar takes its room from the viewport while it shows.
-                        let bar_room = if self.page_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
-                        let viewport = width - left_width - 1. - f32::from(bar_room);
-                        let preferred = self.pages.get(self.selected).map_or(0., |page| match page.margin() {
-                            crate::pages::Margin::Dsl => page.preferred_width(cx) + 2. * PAGE_SIDE,
-                            crate::pages::Margin::None | crate::pages::Margin::Panel => 0.,
-                        });
-                        let page_width = viewport.max(preferred);
-                        let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
-                        if self.pages.get(self.selected).is_some_and(|page| page.scrolls_itself()) {
-                            // `Configurable.NoScroll`: the page supplies its own scrolling list.
-                            div().flex_1().min_h_0().child(page.h_full()).into_any_element()
-                        } else {
-                            scrollbar::scroll_pane(
-                                "settings-page",
-                                page,
-                                &self.page_scroll,
-                                &self.page_scrollbar,
-                                &self.page_horizontal_scrollbar,
-                                cx,
-                            )
+                    .child(
+                        div()
                             .flex_1()
-                            .min_h_0()
-                            .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
-                            .into_any_element()
-                        }
-                    })),
+                            .h_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.render_banner(window, cx))
+                            .child({
+                                // The page is as wide as the viewport, or as its panel prefers when
+                                // that is wider, and then scrolls sideways (`JBScrollPane`); an
+                                // opaque bar takes its room from the viewport while it shows.
+                                let bar_room = if self.page_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+                                let viewport = width - left_width - 1. - f32::from(bar_room);
+                                let preferred = self.pages.get(self.selected).map_or(0., |page| match page.margin() {
+                                    crate::pages::Margin::Dsl => page.preferred_width(cx) + 2. * PAGE_SIDE,
+                                    crate::pages::Margin::None | crate::pages::Margin::Panel => 0.,
+                                });
+                                let page_width = viewport.max(preferred);
+                                let page = div().w(px(page_width)).child(self.render_page(page_width, cx));
+                                if self.pages.get(self.selected).is_some_and(|page| page.scrolls_itself()) {
+                                    // `Configurable.NoScroll`: the page supplies its own scrolling list.
+                                    div().flex_1().min_h_0().child(page.h_full()).into_any_element()
+                                } else {
+                                    scrollbar::scroll_pane(
+                                        "settings-page",
+                                        page,
+                                        &self.page_scroll,
+                                        &self.page_scrollbar,
+                                        &self.page_horizontal_scrollbar,
+                                        cx,
+                                    )
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.render_spotlight(spotlight.holes.clone(), background, cx))
+                                    .into_any_element()
+                                }
+                            })
+                            .children(self.render_error(cx)),
+                    ),
             )
             .child(div().h(px(1.)).w_full().flex_none().bg(border))
             .child(self.render_buttons(cx))
@@ -896,6 +989,7 @@ impl SettingsDialog {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(page) = this.pages.get(id) {
                             page.reset(cx);
+                            this.error = None;
                         }
                     })),
             );
@@ -973,7 +1067,7 @@ impl SettingsDialog {
             let view = page.view();
             return match page.margin() {
                 crate::pages::Margin::None => div().size_full().child(view),
-                crate::pages::Margin::Panel => div().size_full().pt(px(PAGE_TOP)).px(px(PAGE_SIDE)).pb(px(PAGE_SIDE)).child(view),
+                crate::pages::Margin::Panel => page_border().size_full().child(view),
                 crate::pages::Margin::Dsl => {
                     let panel = div().pt(px(5.)).px(px(PAGE_SIDE)).pb(px(10.)).child(view);
                     if page.scrolls_itself() { panel.size_full() } else { panel }
@@ -1026,7 +1120,7 @@ impl SettingsDialog {
             .child(div().flex_1())
             .child(Button::new("cancel", "Cancel").on_click(|_, window, _| window.remove_window()))
             .child(div().w(px(6.)))
-            .child(Button::new("apply", "Apply").enabled(self.is_modified(cx)).on_click(cx.listener(|this, _, _, cx| this.apply(cx))))
+            .child(Button::new("apply", "Apply").enabled(self.is_modified(cx)).on_click(cx.listener(|this, _, _, cx| _ = this.apply(cx))))
             .child(div().w(px(6.)))
             .child(
                 Button::new("ok", "OK")

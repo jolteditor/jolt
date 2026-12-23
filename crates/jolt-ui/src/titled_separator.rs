@@ -1,5 +1,7 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/ui/TitledSeparator.java.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/TitledSeparator.java
+// - platform/platform-api/src/com/intellij/ui/border/IdeaTitledBorder.java
 
 //! A group's title (`TitledSeparator`): the label, then a line from 6 pixels after it to the right
 //! edge, centered on the label below a 2 pixel inset; 7 pixels above and 5 below.
@@ -17,6 +19,12 @@ pub const SEPARATOR_LEFT_INSET: f32 = 6.;
 const SEPARATOR_TOP_INSET: i32 = 2;
 /// A horizontal `JSeparator`'s preferred height; its line is its second row.
 const SEPARATOR_HEIGHT: i32 = 3;
+
+/// `UIUtil.DEFAULT_VGAP`.
+const DEFAULT_VGAP: f32 = 4.;
+/// `IdeBorderFactory.TITLED_BORDER_INDENT` and `TITLED_BORDER_BOTTOM_INSET`.
+const BORDER_INDENT: f32 = 20.;
+const BORDER_BOTTOM: f32 = 10.;
 
 pub struct TitledSeparator {
     title: SharedString,
@@ -45,6 +53,21 @@ impl TitledSeparator {
 
     /// The separator, `width` wide.
     pub fn render(self, width: f32, window: &Window, cx: &App) -> Div {
+        self.render_with_line(Self::line_offset(cx), width, window, cx)
+    }
+
+    /// The insets of a border with this title (`IdeaTitledBorder.getBorderInsets`), from the top, left and bottom.
+    pub fn border_insets(cx: &App) -> (f32, f32, f32) {
+        let label = Self::metrics(cx).height as f32;
+        (label + DEFAULT_VGAP + BOTTOM_INSET + TOP_INSET, BORDER_INDENT, BORDER_BOTTOM)
+    }
+
+    /// The title at the top of a border `width` wide, the line where `IdeaTitledBorder.paintBorder` has it.
+    pub fn render_border(self, width: f32, window: &Window, cx: &App) -> Div {
+        self.render_with_line((Self::metrics(cx).height / 2) as f32, width, window, cx)
+    }
+
+    fn render_with_line(self, line_offset: f32, width: f32, window: &Window, cx: &App) -> Div {
         let theme = cx.theme();
         let metrics = Self::metrics(cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
@@ -68,7 +91,7 @@ impl TitledSeparator {
                 div()
                     .absolute()
                     .left(px(line_x))
-                    .top(px(TOP_INSET + Self::line_offset(cx)))
+                    .top(px(TOP_INSET + line_offset))
                     .w(px((width - line_x).max(0.)))
                     .h(px(1.))
                     .bg(theme.color_or("Group.separatorColor", 0x33353B)),

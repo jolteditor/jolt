@@ -14,6 +14,7 @@ mod general;
 mod git;
 mod inlay_hints;
 pub mod keymap;
+mod live_templates;
 mod smart_keys;
 mod tool_window_preview;
 
@@ -32,6 +33,7 @@ pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
 pub use inlay_hints::InlayHintsPage;
+pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template};
 pub use smart_keys::SmartKeysPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
@@ -52,6 +54,7 @@ pub enum Page {
     General(Entity<GeneralPage>),
     DefaultExclusions(Entity<DefaultExclusionsPage>),
     InlayHints(Entity<InlayHintsPage>),
+    LiveTemplates(Entity<LiveTemplatesPage>),
 }
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
@@ -68,7 +71,7 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 14] = [
+    let pages: [(&'static str, SearchHits); 15] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
@@ -83,6 +86,7 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
         (code_editing::ID, code_editing::search_hits),
         (default_exclusions::ID, default_exclusions::search_hits),
         (inlay_hints::ID, inlay_hints::search_hits),
+        (live_templates::ID, live_templates::search_hits),
     ];
     for (id, hits) in pages {
         for hit in hits(cx) {
@@ -111,6 +115,7 @@ pub fn is_ported(id: &str) -> bool {
             | general::ID
             | default_exclusions::ID
             | inlay_hints::ID
+            | live_templates::ID
     )
 }
 
@@ -133,13 +138,14 @@ impl Page {
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
             default_exclusions::ID => Some(Self::DefaultExclusions(cx.new(DefaultExclusionsPage::new))),
             inlay_hints::ID => Some(Self::InlayHints(cx.new(InlayHintsPage::new))),
+            live_templates::ID => Some(Self::LiveTemplates(cx.new(LiveTemplatesPage::new))),
             _ => None,
         }
     }
 
     /// Whether the page fills the dialog and scrolls its own content (`Configurable.NoScroll`).
     pub fn scrolls_itself(&self) -> bool {
-        matches!(self, Self::Keymap(_) | Self::DefaultExclusions(_) | Self::InlayHints(_))
+        matches!(self, Self::Keymap(_) | Self::DefaultExclusions(_) | Self::InlayHints(_) | Self::LiveTemplates(_))
     }
 
     /// Re-renders the dialog when the page changes, for its Apply button.
@@ -160,6 +166,13 @@ impl Page {
             Self::Git(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::DefaultExclusions(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::InlayHints(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::LiveTemplates(page) => {
+                cx.observe(page, |dialog, _, cx| dialog.page_changed(cx)).detach();
+                cx.subscribe(page, |dialog, _, _: &live_templates::EditShortcut, cx| {
+                    dialog.select_action(live_templates::SHORTCUT_ACTION, cx)
+                })
+                .detach();
+            }
         }
     }
 
@@ -180,6 +193,7 @@ impl Page {
             Self::Git(page) => page.clone().into(),
             Self::DefaultExclusions(page) => page.clone().into(),
             Self::InlayHints(page) => page.clone().into(),
+            Self::LiveTemplates(page) => page.clone().into(),
         }
     }
 
@@ -199,6 +213,7 @@ impl Page {
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Keymap(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::InlayHints(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::LiveTemplates(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Font(_) | Self::DefaultExclusions(_) => {}
         }
     }
@@ -218,7 +233,9 @@ impl Page {
             Self::CodeEditing(page) => page.read(cx).preferred_width(),
             Self::Completion(_) => 0.,
             Self::General(page) => page.read(cx).preferred_width(),
-            Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) | Self::InlayHints(_) => 0.,
+            Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) | Self::InlayHints(_) | Self::LiveTemplates(_) => {
+                0.
+            }
         }
     }
 
@@ -236,7 +253,7 @@ impl Page {
             | Self::General(_)
             | Self::Git(_)
             | Self::DefaultExclusions(_) => Margin::Dsl,
-            Self::InlayHints(_) => Margin::Panel,
+            Self::InlayHints(_) | Self::LiveTemplates(_) => Margin::Panel,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) | Self::Keymap(_) => Margin::None,
         }
@@ -259,10 +276,12 @@ impl Page {
             Self::Git(page) => page.read(cx).is_modified(cx),
             Self::DefaultExclusions(page) => page.read(cx).is_modified(cx),
             Self::InlayHints(page) => page.read(cx).is_modified(cx),
+            Self::LiveTemplates(page) => page.read(cx).is_modified(cx),
         }
     }
 
-    pub fn apply(&self, cx: &mut App) {
+    /// Applies the page's changes, or tells why it can't (`ConfigurationException`).
+    pub fn apply(&self, cx: &mut App) -> Result<(), gpui::SharedString> {
         match self {
             Self::Appearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Tabs(page) => page.update(cx, |page, cx| page.apply(cx)),
@@ -279,7 +298,9 @@ impl Page {
             Self::Git(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::InlayHints(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::LiveTemplates(page) => return page.update(cx, |page, cx| page.apply(cx)),
         }
+        Ok(())
     }
 
     pub fn reset(&self, cx: &mut App) {
@@ -299,6 +320,7 @@ impl Page {
             Self::Git(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::DefaultExclusions(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::InlayHints(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::LiveTemplates(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }
 }

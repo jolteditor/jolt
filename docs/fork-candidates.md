@@ -214,16 +214,6 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `PushDialog`'s tree matches "..." by that class name and its renderer marks nothing.
 - **Fork:** highlight after the node renders, and search "..." by its text or not at all.
 
-### Backspace never deletes in the Project view
-
-- **IntelliJ:** `IdeKeyEventDispatcher` keeps a plain Backspace (with Space, letters and digits)
-  from the keymap whenever the focused component has a speed search, even with no search going,
-  so `$Delete`'s Backspace shortcut does nothing in the Project view; only Delete and
-  Cmd+Backspace delete.
-- **Jolt:** the tree binds Backspace in its context (`SpeedSearchBackspace`), ahead of the Project
-  view's `$Delete` binding.
-- **Fork:** let Backspace reach the keymap when no search is going.
-
 ### A double click on the paths chooser's check box toggles it once
 
 - **IntelliJ:** the chooser toggles a check box in a `ClickListener` on the tree, but

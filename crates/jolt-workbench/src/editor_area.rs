@@ -322,6 +322,12 @@ impl Focusable for EditorArea {
 }
 
 impl EditorArea {
+    /// Opens the settings at a page, for this project.
+    pub(crate) fn open_settings(&self, page: &'static str, cx: &mut App) {
+        let name = self.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        jolt_settings::open_at(Some((name.into(), self.root.clone())), page, cx);
+    }
+
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         // Tabs take their files' status colors as version control refreshes, and the editors
         // their markers against the new base.
@@ -785,9 +791,13 @@ impl EditorArea {
                     }
                     EditorEvent::FontSizeChanged => this.show_zoom_indicator(editor, cx),
                     EditorEvent::FontSizeOfAllChanged => jolt_settings::save(cx),
-                    EditorEvent::OpenSettings(page) => {
-                        let name = this.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        jolt_settings::open_at(Some((name.into(), this.root.clone())), page, cx);
+                    EditorEvent::OpenSettings(page) => this.open_settings(page, cx),
+                    EditorEvent::EditLiveTemplate(template) => {
+                        let (area, template) = (cx.weak_entity(), template.clone());
+                        cx.defer(move |cx| {
+                            let Some(area) = area.upgrade() else { return };
+                            cx.with_window(area.entity_id(), |window, cx| jolt_settings::edit_live_template(&template, window, cx));
+                        });
                     }
                     EditorEvent::FindAll(text, options) => {
                         let Some(path) = this.path_of(&editor) else { return };

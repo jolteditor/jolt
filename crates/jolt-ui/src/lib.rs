@@ -43,6 +43,7 @@ pub use help_tooltip::with_help;
 pub mod editor_hint;
 mod icon;
 pub mod ide_tooltip;
+pub mod input_dialog;
 pub mod input_popup;
 pub mod int_text_field;
 pub mod integer_metrics;

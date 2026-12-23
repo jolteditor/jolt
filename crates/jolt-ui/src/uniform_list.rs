@@ -352,19 +352,24 @@ impl Element for UniformList {
                         }
                         let list_height = padded_bounds.size.height;
                         let mut updated_scroll_offset = shared_scroll_offset.offset();
-                        let item_top = item_height * item_index;
+                        let mut item_top = item_height * item_index;
                         let item_bottom = item_top + item_height;
                         let scroll_top = -updated_scroll_offset.y;
                         let offset_pixels = item_height * offset;
 
+                        // Jolt: an item shows down to the bottom of the bounds, its place being past the top
+                        // padding (`scrollRectToVisible`).
+                        let shown_height = bounds.size.height - border.top - border.bottom;
+
                         // is the selected item above/below currently visible items
-                        let is_above = item_top < scroll_top + offset_pixels;
-                        let is_below = item_bottom > scroll_top + list_height;
+                        let is_above = item_top + padding.top < scroll_top + offset_pixels;
+                        let is_below = item_bottom + padding.top > scroll_top + shown_height;
 
                         if scroll_strict || is_above || is_below {
                             if strategy == ScrollStrategy::Nearest {
                                 if is_above {
                                     strategy = ScrollStrategy::Top;
+                                    item_top += padding.top;
                                 } else if is_below {
                                     strategy = ScrollStrategy::Bottom;
                                 }
@@ -384,7 +389,8 @@ impl Element for UniformList {
                                     updated_scroll_offset.y = -target_scroll_top.clamp(Pixels::ZERO, max_scroll_offset);
                                 }
                                 ScrollStrategy::Bottom => {
-                                    updated_scroll_offset.y = -(item_bottom - list_height).clamp(Pixels::ZERO, max_scroll_offset);
+                                    updated_scroll_offset.y =
+                                        -(item_bottom + padding.top - shown_height).clamp(Pixels::ZERO, max_scroll_offset);
                                 }
                                 ScrollStrategy::Nearest => {
                                     // Nearest, but the item is visible -> no scroll is required

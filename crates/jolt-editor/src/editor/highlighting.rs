@@ -178,7 +178,7 @@ impl Frame {
     pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels, cx: &App) -> Vec<Styled> {
         let source = self.projection.as_ref().map_or(&self.document, |projection| &projection.source);
         let version = source.syntax().map(jolt_syntax::Syntax::version);
-        if version.is_none() && self.names.is_empty() {
+        if version.is_none() && self.names.is_empty() && !source.is_template() {
             return Vec::new();
         }
         let mut ranges: Vec<Range<usize>> = Vec::new();
@@ -196,7 +196,12 @@ impl Frame {
         }
         let mut cache = self.highlights.borrow_mut();
         let spans = match &*cache {
-            Some(cached) if cached.version == version && Rc::ptr_eq(&cached.names, &self.names) && cached.ranges == ranges => {
+            Some(cached)
+                if cached.version == version
+                    && !source.is_template()
+                    && Rc::ptr_eq(&cached.names, &self.names)
+                    && cached.ranges == ranges =>
+            {
                 cached.spans.clone()
             }
             _ => {

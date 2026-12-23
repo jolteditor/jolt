@@ -400,6 +400,8 @@ pub enum EditorEvent {
     FindAll(String, crate::search::SearchOptions),
     /// A page of the Settings dialog, by its id.
     OpenSettings(&'static str),
+    /// A live template is to be edited in its settings.
+    EditLiveTemplate(std::rc::Rc<crate::live_templates::LiveTemplate>),
     /// This editor's font has another size (`PROP_FONT_SIZE`), as whole points.
     FontSizeChanged,
     /// The scheme's font has another size.
@@ -433,6 +435,8 @@ pub enum EditorKind {
     Preview,
     /// A declaration in a popup (`ImplementationViewComponent.tuneEditor`).
     Definition,
+    /// A live template's text (`TemplateEditorUtil.createEditor`): no gutter, caret row or indent guides.
+    Template,
 }
 
 impl EditorKind {
@@ -440,7 +444,7 @@ impl EditorKind {
     /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
     /// scroll bar is a plain one with no marks and no inspection widget above it.
     fn error_stripe_visible(self) -> bool {
-        !matches!(self, EditorKind::Preview | EditorKind::Definition)
+        !matches!(self, EditorKind::Preview | EditorKind::Definition | EditorKind::Template)
     }
 
     /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
@@ -607,9 +611,10 @@ pub struct Editor {
     renderer_mode: bool,
     /// `EditorSettings.isLineMarkerAreaShown` is off.
     line_markers_hidden: bool,
-    /// The part of a file shown by itself, if it is one, and its scroll bar, a plain one that hides.
+    /// The part of a file shown by itself, if it is one.
     excerpt: Option<excerpt::Excerpt>,
-    excerpt_bar: Option<Entity<Scrollbar>>,
+    /// The vertical scroll bar without an error stripe (`setErrorStripeVisible(false)`): a plain one that hides.
+    plain_bar: Option<Entity<Scrollbar>>,
     /// Whether the text gets the full analysis (`FileHighlightingSetting.FORCE_HIGHLIGHTING`), as
     /// a project file's does; the status icon shows its finished analysis as `InspectionsOK`,
     /// or as `InspectionsOKEmpty` for text with less (a revision outside the project).
@@ -994,6 +999,9 @@ impl Editor {
             return excerpt.gutter(cx);
         }
         let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
+        if self.kind == EditorKind::Template {
+            return GutterLayout::none();
+        }
         let file_editor = self.kind == EditorKind::MainEditor;
         let start = if file_editor { crate::gutter::ICONS_AREA_WIDTH } else { 0. };
         let scale = self.gutter_scale(cx);
@@ -1079,6 +1087,18 @@ impl Editor {
 
     pub fn set_kind(&mut self, kind: EditorKind, cx: &mut Context<Self>) {
         self.kind = kind;
+        if !kind.error_stripe_visible() && self.plain_bar.is_none() {
+            let this = cx.weak_entity();
+            let scroll_to = move |offset, _: &mut Window, cx: &mut App| {
+                this.update(cx, |editor, cx| {
+                    editor.scroll.y = offset;
+                    editor.clamp_scroll(cx);
+                    cx.notify();
+                })
+                .ok();
+            };
+            self.plain_bar = Some(cx.new(|_| Scrollbar::new(Axis::Vertical, true, scroll_to)));
+        }
         self.wrap_by_name(cx);
         self.update_stripe_marks(cx);
         cx.notify();
@@ -1356,7 +1376,7 @@ impl Editor {
             renderer_mode: false,
             line_markers_hidden: false,
             excerpt: None,
-            excerpt_bar: None,
+            plain_bar: None,
             inspected: true,
             programmatic: false,
             kind: EditorKind::MainEditor,
@@ -1626,6 +1646,14 @@ impl Editor {
         self.programmatic = was;
         let position = self.position_of(offset.min(self.document.len_chars()));
         self.move_caret(position, cx);
+    }
+
+    /// Shows a live template's text as another language's (`TemplateEditorUtil.setHighlighter`).
+    pub fn set_template_language(&mut self, language: Option<&str>, cx: &mut Context<Self>) {
+        let mut document = Document::clone(&self.document);
+        document.set_template_language(language);
+        self.document = Arc::new(document);
+        cx.notify();
     }
 
     /// `setLineCursorWidth`: `EditorTextField`'s editors have a one-pixel caret.
@@ -3705,6 +3733,9 @@ impl Editor {
         if self.excerpt.is_some() {
             (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
         }
+        if self.kind == EditorKind::Template {
+            (colors.caret_row, colors.separator) = (None, None);
+        }
         let outlined = self.template_outlines().into_iter();
         let templates = outlined
             .filter_map(|(range, key)| {
@@ -3740,7 +3771,7 @@ impl Editor {
             number_font_size,
             number_metrics: FontMetrics::new(&theme.editor_font_family, number_font_size, gpui::FontWeight::NORMAL, cx),
             painted: self.painted.clone(),
-            vertical_range: self.excerpt_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
+            vertical_range: self.plain_bar.as_ref().map_or_else(|| self.stripe.read(cx).range(), |bar| bar.read(cx).range()),
             horizontal_range: self.horizontal.read(cx).range(),
             entity: cx.entity(),
             focus_handle: self.focus_handle.clone(),
@@ -3965,7 +3996,8 @@ impl Render for Editor {
         self.ensure_parsed(cx);
         let frame = self.frame(window, cx);
         let gutter = self.gutter(cx);
-        let (stripe, horizontal, excerpt_bar) = (self.stripe.clone(), self.horizontal.clone(), self.excerpt_bar.clone());
+        let bar_width = if self.plain_bar.is_some() { scrollbar::THICKNESS } else { error_stripe::width(cx) };
+        let (stripe, horizontal, plain_bar) = (self.stripe.clone(), self.horizontal.clone(), self.plain_bar.clone());
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         let status_colors = diagnostics::StatusColors {
@@ -4043,7 +4075,7 @@ impl Render for Editor {
             .on_mouse_move(move |_, _, cx| {
                 stripe.update(cx, |stripe, cx| stripe.pane_mouse_moved(cx));
                 horizontal.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
-                if let Some(bar) = &excerpt_bar {
+                if let Some(bar) = &plain_bar {
                     bar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
                 }
             })
@@ -4083,8 +4115,8 @@ impl Render for Editor {
             )
             .children(light_bulb)
             // An embedded editor has none of the file editor's decorations.
-            .children(self.excerpt_bar.as_ref().map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
-            .when(embedded.is_none() && self.excerpt_bar.is_none(), |main| {
+            .children(self.plain_bar.as_ref().filter(|_| self.excerpt.is_some()).map(|bar| scrollbar::overlay(bar, Axis::Vertical, false)))
+            .when(embedded.is_none() && self.excerpt.is_none(), |main| {
                 main
                     // The scroll pane's bars (`JBScrollPane.Layout`): the error stripe over the right of the
                     // text below the status panel; the horizontal bar from the gutter to the stripe over
@@ -4110,20 +4142,23 @@ impl Render for Editor {
                                 STATUS_PANEL_SIZE
                             })
                             .bottom(if horizontal_space { scrollbar::THICKNESS } else { px(0.) })
-                            .w(error_stripe::width(cx))
-                            .child(self.stripe.clone()),
+                            .w(bar_width)
+                            .map(|area| match &self.plain_bar {
+                                Some(bar) => area.child(bar.clone()),
+                                None => area.child(self.stripe.clone()),
+                            }),
                     )
                     .children(status_panel)
                     .child(
                         div()
                             .absolute()
-                            .left(if mirrored { if legacy { px(0.) } else { error_stripe::width(cx) } } else { px(gutter.width) })
+                            .left(if mirrored { if legacy { px(0.) } else { bar_width } } else { px(gutter.width) })
                             .right(if mirrored {
                                 px(gutter.width)
                             } else if legacy {
                                 px(0.)
                             } else {
-                                error_stripe::width(cx)
+                                bar_width
                             })
                             .bottom_0()
                             .h(scrollbar::THICKNESS)

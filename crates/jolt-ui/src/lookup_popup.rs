@@ -90,8 +90,6 @@ pub struct LookupItem {
 pub struct LookupAction {
     pub text: SharedString,
     pub icon: SharedString,
-    /// Whether it does what it says yet.
-    pub is_ported: bool,
 }
 
 /// What the user does in the popup.
@@ -878,12 +876,11 @@ impl LookupView {
         let bulb = LookupAction {
             text: if self.contents.shows_bulb { NEVER_SHOW_BULB } else { SHOW_BULB }.into(),
             icon: jolt_icons::action_icon("AllIcons.Actions.IntentionBulb").unwrap_or_default().into(),
-            is_ported: true,
         };
         let entries = item.actions.iter().chain([&bulb]).enumerate();
         let entries = entries.map(|(index, action)| {
             let item = ListItem::new(index.to_string(), action.text.clone()).icon(action.icon.clone());
-            ListEntry::Item(if action.is_ported { item } else { item.unported() })
+            ListEntry::Item(item)
         });
         let count = item.actions.len();
         let entries = entries.collect();

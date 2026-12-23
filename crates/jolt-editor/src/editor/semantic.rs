@@ -70,14 +70,16 @@ fn follow(names: &mut Vec<Span>, change: &crate::DocumentChange) {
 pub(super) fn merged(spans: Vec<Span>, names: &[Span], range: Range<usize>) -> Vec<Span> {
     let first = names.partition_point(|name| name.range.end <= range.start);
     let names = names[first..].iter().take_while(|name| name.range.start < range.end);
+    laid_over(spans, names, |under, name| jolt_syntax::is_comment(under.keys) || jolt_syntax::is_more_telling(under.keys, name.keys))
+}
+
+/// `spans` with `names` in their place, except those that start in a span that stays.
+pub(crate) fn laid_over<'a>(spans: Vec<Span>, names: impl Iterator<Item = &'a Span>, stays: impl Fn(&Span, &Span) -> bool) -> Vec<Span> {
     let mut result = Vec::with_capacity(spans.len());
     let mut spans = std::collections::VecDeque::from(spans);
     for name in names {
         let under = spans.iter().find(|span| span.range.end > name.range.start);
-        if under.is_some_and(|span| {
-            span.range.start <= name.range.start
-                && (jolt_syntax::is_comment(span.keys) || jolt_syntax::is_more_telling(span.keys, name.keys))
-        }) {
+        if under.is_some_and(|span| span.range.start <= name.range.start && stays(span, name)) {
             continue;
         }
         while let Some(span) = spans.pop_front_if(|span| span.range.start < name.range.end) {

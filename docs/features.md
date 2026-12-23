@@ -368,8 +368,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Checked at 2x:** Project view, chooser, Commit view changes, log changes, push tree, and an IME
   composition: match, no match, empty, long pattern, Backspace, Cmd+Backspace, highlights, wrapping,
   Cmd+A, Escape, caret position.
-- **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles; a
-  plain Backspace never reaches the keymap in such a tree.
+- **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles.
 - **Missing:**
   - The Got It tooltip after Cmd+F.
   - IME candidate window placement (checked only against gpui's request).
@@ -659,8 +658,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   don't become `final` for a `Runnable`. A `case` of a `switch` statement gets no `yield`. JSON around it isn't reformatted.
 - **Works, live templates:** those that take a selection are at the end of the list, also alone with ⌥⌘J (Surround with Live
   Template…). A template's ⋮ turns it off. See [Live templates](#live-templates).
-- **Missing:** several carets (one is left), scripts in HTML, tags, shell, Ruby, Java's try-with-resources; Configure Live
-  Templates… and Edit live template settings (marked).
+- **Missing:** several carets (one is left), scripts in HTML, tags, shell, Ruby, Java's try-with-resources.
 - **Not checked:** window edges on screen, folded text.
 
 #### Live templates
@@ -679,20 +677,33 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     itself declares.
   - Java's full names get an import. Lines are indented by the syntax tree, or as the line around them in Python and shell.
   - Several carets: each gets its own; the carets stay at the first variable, as in IntelliJ.
-  - Changes are kept as IntelliJ's XML files in the `templates` folder of the configuration. By hand they can already be edited or
-    added there; they are read at the start.
+  - Changes are kept as IntelliJ's XML files in the `templates` folder of the configuration, which are read at the start.
+- **Works, Settings | Editor | Live Templates:**
+  - The templates by group and subgroup (`Java//tests`), with their check boxes; those that differ from the bundled ones in blue.
+  - Add (template or group), remove, duplicate, restore deleted ones; the same by keys. The menu renames and moves to a group,
+    changes where several apply at once, restores one's defaults, copies and pastes as XML. Dragging moves to another group.
+  - The key that expands all templates, or a custom shortcut, whose link goes to the Keymap page.
+  - A template's abbreviation, description, text (colored), key and options, where it applies, and its variables with their
+    macros, default values and order.
+  - The search goes through collapsed groups and the templates' texts.
+  - Edit live template settings (the list's light bulb) opens the page in a dialog with that template; Configure Live Templates…
+    in Surround With opens the page.
 - **Checked** against the reference: 26 Java samples expanded and gone through (22 the same; the others need the JDK, which the
   reference's project lacks), 9 of shell, 1 of HTML, surrounding, several carets. The ⌘J list, its light bulb and the list of
   actions: the same sizes, places and pixels in light. Tab, Enter and Space with and without the list, undo. Rust, Go and Python
   by eye. No delay on a file of 68,000 lines.
+- **Checked, the page** against the reference: nothing, one and several selected, a new template, no place where it applies, the custom
+  key, both popups, the menu, the dialogs for a group's name, variables and contexts, its own dialog and its error message, the divider: the
+  same pixels in light but for the templates' texts and scroll bars; dark for one template.
 - **Differs:** a variable that the user has typed in isn't recalculated any more. `psvm` always writes the classic form. Reformatting
   only indents. `iop` and `ior` show for every Java version, IntelliJ has them from Java 25 on.
 - **Missing:**
-  - The settings page: editing, adding, moving and restoring templates, the key that expands (the entries that open it are marked).
+  - Java's templates for `main` in classes that need Java 25 (IntelliJ's two subgroups in Java).
+  - The page: the image of the row that is dragged; Save as Live Template….
   - Emmet's abbreviations (`ul>li*3`); only its single elements expand.
   - Macros that ask the types of a project: `subtypes`, `expectedType` and others give nothing.
   - Postfix templates (`expr.if`), scripts inside HTML, JSX's own contexts.
-- **Not checked:** dark, other than by eye; Windows' and Linux's keys.
+- **Not checked:** the lists in dark, other than by eye; the page's window edges on screen; Windows' and Linux's keys.
 
 #### Completing statements
 

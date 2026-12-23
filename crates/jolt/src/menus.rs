@@ -173,7 +173,7 @@ fn install(cx: &mut App) {
     }
     // Plain keys of the Project view's actions on its selection (`DeleteAction`'s Delete and
     // Backspace), bound only there as IntelliJ's editor actions leave them to it. The tree's speed
-    // search takes a plain Backspace first (see `jolt_ui::tree`), so only Delete reaches it.
+    // search takes a plain Backspace first while it shows (see `jolt_ui::tree`).
     let project_context =
         Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("ProjectView").expect("a valid context predicate")));
     for id in ["$Delete"] {
@@ -191,8 +191,8 @@ fn install(cx: &mut App) {
     // the log table's own.
     for (context, ids) in jolt_workbench::component_keymap_actions() {
         let predicate = Some(std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse(context).expect("a valid context predicate")));
-        // `IdeKeyEventDispatcher`: a component with a speed search keeps plain Backspace, Space,
-        // letters and digits for it.
+        // `IdeKeyEventDispatcher`: a component keeps plain Backspace, Space, letters and digits for its speed search while
+        // that shows, and typing starts it.
         let speed_search = jolt_workbench::SPEED_SEARCH_KEY_CONTEXTS.contains(&context);
         for id in ids {
             for shortcut in system.keymap.shortcuts(id) {

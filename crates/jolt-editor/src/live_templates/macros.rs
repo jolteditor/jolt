@@ -39,7 +39,7 @@ macros! {
     BlockCommentStart "blockCommentStart" "blockCommentStart()",
     CamelCase "camelCase" "camelCase(String)",
     Capitalize "capitalize" "capitalize(String)",
-    CapitalizeAndUnderscore "capitalizeAndUnderscore" "capitalizeAndUnderscore(sCamelCaseName)",
+    CapitalizeAndUnderscore "capitalizeAndUnderscore" "capitalizeAndUnderscore(String)",
     CastToLeftSideType "castToLeftSideType" "castToLeftSideType()",
     ClassName "className" "className()",
     Clipboard "clipboard" "clipboard()",
@@ -48,18 +48,18 @@ macros! {
     CommentStart "commentStart" "commentStart()",
     Complete "complete" "complete()",
     CompleteSmart "completeSmart" "completeSmart()",
-    ComponentTypeOf "componentTypeOf" "componentTypeOf(array)",
+    ComponentTypeOf "componentTypeOf" "componentTypeOf(Array)",
     Concat "concat" "concat(expressions...)",
     Date "date" "date(format)",
     Decapitalize "decapitalize" "decapitalize(String)",
-    Enum "enum" "enum(sample1,sample2,...)",
+    Enum "enum" "enum(...)",
     EscapeString "escapeString" "escapeString(String)",
     ExpectedType "expectedType" "expectedType()",
     FileName "fileName" "fileName()",
     FileNameWithoutExtension "fileNameWithoutExtension" "fileNameWithoutExtension()",
     FilePath "filePath" "filePath()",
     FirstWord "firstWord" "firstWord(String)",
-    GuessElementType "guessElementType" "guessElementType(container)",
+    GuessElementType "guessElementType" "guessElementType(Container)",
     IterableComponentType "iterableComponentType" "iterableComponentType(ArrayOrIterable)",
     IterableVariable "iterableVariable" "iterableVariable()",
     LineCommentStart "lineCommentStart" "lineCommentStart()",
@@ -88,12 +88,48 @@ macros! {
     UnderscoresToCamelCase "underscoresToCamelCase" "underscoresToCamelCase(String)",
     UnderscoresToSpaces "underscoresToSpaces" "underscoresToSpaces(String)",
     User "user" "user()",
-    VariableOfType "variableOfType" "variableOfType(TYPE)",
+    VariableOfType "variableOfType" "variableOfType(Type)",
 }
 
-/// How the macros are listed where one can be picked.
-pub fn macro_names() -> impl Iterator<Item = &'static str> {
-    MACROS.iter().map(|(_, _, shown)| *shown)
+/// The macros that only code has something for (`isAcceptableInContext` with `JavaCodeContextType`), here that of any language
+/// with Java's contexts.
+const OF_CODE: [&str; 18] = [
+    "castToLeftSideType",
+    "className",
+    "componentTypeOf",
+    "expectedType",
+    "guessElementType",
+    "iterableComponentType",
+    "iterableVariable",
+    "methodName",
+    "methodParameters",
+    "parameterInfo",
+    "rightSideType",
+    "subtypes",
+    "suggestFirstVariableName",
+    "suggestIndexName",
+    "suggestVariableName",
+    "typeOfVariable",
+    "typeParameterOf",
+    "variableOfType",
+];
+/// Those with `PythonTemplateContextType`.
+const OF_PYTHON: [&str; 5] =
+    ["collectionElementName", "pyClassName", "pyFunctionName", "pyIterableVariable", "pyVerSpecificSuperSignature"];
+
+/// How the macros are listed where one can be picked for a template with these contexts.
+pub fn macro_names(contexts: &[&str]) -> Vec<&'static str> {
+    let accepts = |name: &str| {
+        contexts.is_empty()
+            || if OF_CODE.contains(&name) {
+                contexts.iter().any(|id| super::contexts::has_parts_of_java(id))
+            } else {
+                !OF_PYTHON.contains(&name) || contexts.iter().any(|id| id.starts_with("Python"))
+            }
+    };
+    let mut names: Vec<_> = MACROS.iter().filter(|(_, name, _)| accepts(name)).map(|(_, _, shown)| *shown).collect();
+    names.sort_unstable();
+    names
 }
 
 /// What a template finds where it goes.

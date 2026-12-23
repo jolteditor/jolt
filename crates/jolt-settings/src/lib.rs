@@ -35,7 +35,7 @@ use gpui::{
 };
 
 pub use dialog::SettingsDialog;
-pub use pages::{GeneralOptions, GitOptions, set_shows_intention_preview, shows_intention_preview};
+pub use pages::{GeneralOptions, GitOptions, LIVE_TEMPLATES, edit_live_template, set_shows_intention_preview, shows_intention_preview};
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,
 };
@@ -89,12 +89,23 @@ pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx:
 /// item a default line excludes).
 pub fn open_default_exclusion(project: Option<(SharedString, PathBuf)>, line: String, cx: &mut App) {
     open_at(project, pages::DEFAULT_EXCLUSIONS, cx);
+    once_open(move |dialog, cx| dialog.select_default_exclusion(&line, cx), cx);
+}
+
+/// The Keymap page with an action selected.
+pub(crate) fn open_action(action: &'static str, cx: &mut App) {
+    open_at(None, "preferences.keymap", cx);
+    once_open(move |dialog, cx| dialog.select_action(action, cx), cx);
+}
+
+/// Runs `select` with the dialog once it shows.
+fn once_open(select: impl Fn(&mut SettingsDialog, &mut gpui::Context<SettingsDialog>) + 'static, cx: &mut App) {
     // The dialog's window opens in a task of its own, begun before this one.
     cx.spawn(async move |cx| {
         for _ in 0..OPEN_TRIES {
             let shown = cx.update(|cx| {
                 let handle = cx.default_global::<OpenDialog>().0?;
-                handle.update(cx, |dialog, _, cx| dialog.select_default_exclusion(&line, cx)).ok()
+                handle.update(cx, |dialog, _, cx| select(dialog, cx)).ok()
             });
             if shown.is_some() {
                 return;

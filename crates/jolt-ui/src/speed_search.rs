@@ -71,6 +71,8 @@ pub struct Comparator {
     pub separators: &'static str,
     /// Whether every match in the text is one (`MatcherBuilder.allOccurrences`), not only the first.
     pub all_occurrences: bool,
+    /// Whether the pattern is only looked for as it is, ignoring case (`SubstringSpeedSearchComparator`).
+    pub is_substring: bool,
 }
 
 /// `SpeedSearchUtil.getDefaultHardSeparators`.
@@ -78,15 +80,22 @@ pub const HARD_SEPARATORS: &str = "\u{1F}";
 
 impl Comparator {
     /// `TreeSpeedSearch`'s: `new SpeedSearchComparator(false, true)`.
-    pub const TREE: Self = Self { from_beginning: false, camel_case: true, separators: "", all_occurrences: false };
+    pub const TREE: Self = Self { camel_case: true, ..Self::DEFAULT };
     /// `new SpeedSearchComparator(false)`, `SpeedSearchBase`'s own.
-    pub const DEFAULT: Self = Self { from_beginning: false, camel_case: false, separators: "", all_occurrences: false };
+    pub const DEFAULT: Self =
+        Self { from_beginning: false, camel_case: false, separators: "", all_occurrences: false, is_substring: false };
+
+    /// `LiveTemplateTree.SubstringSpeedSearchComparator`.
+    pub const SUBSTRING: Self = Self { is_substring: true, ..Self::DEFAULT };
 
     /// `ListWithFilter`'s with `highlightAllOccurrences` (`SpeedSearch.createNewMatcher`).
-    pub const LIST_FILTER: Self = Self { from_beginning: false, camel_case: false, separators: HARD_SEPARATORS, all_occurrences: true };
+    pub const LIST_FILTER: Self = Self { separators: HARD_SEPARATORS, all_occurrences: true, ..Self::DEFAULT };
 
     /// `obtainMatcher`: `NameUtil.buildMatcher` (case ignored, no hard separators) for the pattern.
     pub fn matcher(&self, pattern: &str) -> MinusculeMatcher {
+        if self.is_substring {
+            return MinusculeMatcher::substring(pattern);
+        }
         let mut pattern = pattern.to_owned();
         if self.camel_case {
             pattern = name_to_word_list(&pattern).join("*");
@@ -384,6 +393,9 @@ mod tests {
         let matcher = Comparator::TREE.matcher("ma");
         assert!(matcher.matches("main.rs"));
         assert!(Comparator::TREE.matcher("f05").matches("f050.txt"));
+        let matcher = Comparator::SUBSTRING.matcher("É(x");
+        assert_eq!(matcher.matching_fragments("aé(X)"), Some(vec![1..4]));
+        assert!(!matcher.matches("é (x") && !matcher.matches("é"));
     }
 
     #[test]

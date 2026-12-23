@@ -824,6 +824,7 @@ fn results_table(
     });
     let theme = cx.theme();
     table.set_look(jolt_ui::table::TableLook {
+        grid: false,
         header: false,
         row_height: Some(f32::from(jolt_ui::current_theme::list::row_height(theme))),
         hover: false,
@@ -1080,7 +1081,7 @@ impl FindFiles {
                 }
             }
             jolt_ui::table::TableEvent::DoubleClicked(_) => this.open(cx),
-            jolt_ui::table::TableEvent::Clicked { .. } => {}
+            jolt_ui::table::TableEvent::Clicked { .. } | jolt_ui::table::TableEvent::CellPressed(..) => {}
             // `transferFocus`: the table is not in the order (`ListFocusTraversalPolicy`), so the
             // focus goes to the default component, the first: the search field.
             jolt_ui::table::TableEvent::ViewChanged => this.results_view_changed(cx),

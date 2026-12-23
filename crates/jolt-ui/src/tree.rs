@@ -297,6 +297,10 @@ pub struct Tree<T: TreeId> {
     search_text: Option<Rc<dyn Fn(&T, &App) -> String>>,
     /// See [`Tree::set_best_match`].
     best_match: Option<Rc<dyn Fn(&[T]) -> usize>>,
+    /// See [`Tree::set_search_expands`].
+    search_expands: bool,
+    /// All nodes from the top down for a search that expands them (`treePathTraverser`), empty for one that doesn't.
+    all_nodes: Vec<T>,
     /// See [`Tree::set_search_origin`].
     search_origin: Option<Point<Pixels>>,
     /// See [`Tree::set_click_opens`], and the row pressed.
@@ -342,6 +346,9 @@ pub struct Tree<T: TreeId> {
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
     /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
     pub drag_rows: bool,
+    /// The row pressed among several that are selected, which it alone will be once released without a drag
+    /// (`DnDAwareTree.processMouseEvent`).
+    pressed_among: Option<T>,
     popup: bool,
     /// Rows drawn as separators, which can't be selected (`createTreeSeparator`).
     separators: Option<Rc<RowCheck<T>>>,
@@ -478,6 +485,8 @@ impl<T: TreeId> Tree<T> {
             always_focused: false,
             search_text: None,
             best_match: None,
+            search_expands: false,
+            all_nodes: Vec::new(),
             search_origin: None,
             click_opens: false,
             pressed: None,
@@ -508,6 +517,7 @@ impl<T: TreeId> Tree<T> {
             measured: None,
             content_width: None,
             drag_rows: false,
+            pressed_among: None,
             popup: false,
             separators: None,
             custom_controls: None,
@@ -679,6 +689,22 @@ impl<T: TreeId> Tree<T> {
     /// The same for texts that are read from the app's state.
     pub fn set_dynamic_search_text(&mut self, text: impl Fn(&T, &App) -> String + 'static) {
         self.search_text = Some(Rc::new(text));
+    }
+
+    /// How the speed search matches (`SpeedSearchBase.setComparator`).
+    pub fn set_comparator(&mut self, comparator: Comparator) {
+        self.speed_search = SpeedSearch::new(comparator);
+    }
+
+    /// The speed search also finds what is in collapsed nodes, and expands those (`TreeSpeedSearch.setCanExpand`).
+    pub fn set_search_expands(&mut self, on: bool) {
+        self.search_expands = on;
+        self.rebuild_rows();
+    }
+
+    /// The nodes that the speed search goes through.
+    fn search_id(&self, index: usize) -> &T {
+        if self.search_expands { &self.all_nodes[index] } else { &self.rows[index].id }
     }
 
     /// The speed search selects what matches best, also where it doesn't show yet (`canExpand` and
@@ -1065,6 +1091,10 @@ impl<T: TreeId> Tree<T> {
         }
         let mut rows = Vec::new();
         walk(&self.roots, usize::from(self.root_handles), &self.expanded, &mut rows);
+        if self.search_expands {
+            self.all_nodes.clear();
+            all_ids(&self.roots, &mut self.all_nodes);
+        }
         self.measured = None;
         self.rows = rows;
         self.rows_generation += 1;
@@ -1153,11 +1183,12 @@ impl<T: TreeId> Tree<T> {
             && !self.popup
             && let Some(text) = self.speed_search.text().map(|text| text.trim().to_owned())
         {
-            let matching: Vec<usize> = (0..self.rows.len()).filter(|&index| self.element_matches(index, &text, cx)).collect();
+            let count = self.element_count();
+            let matching: Vec<usize> = (0..count).filter(|&index| self.element_matches(index, &text, cx)).collect();
             if matching.is_empty() {
                 return;
             }
-            let selected: Vec<usize> = (0..self.rows.len()).filter(|&index| self.is_selected(&self.rows[index].id)).collect();
+            let selected: Vec<usize> = (0..count).filter(|&index| self.is_selected(self.search_id(index))).collect();
             if selected == matching {
                 let anchor = self.anchor.clone();
                 self.set_selected(anchor, false, cx);
@@ -1165,11 +1196,20 @@ impl<T: TreeId> Tree<T> {
                 self.update_search_selection(found, cx);
             } else {
                 let current = self.find_element(&text, cx).unwrap_or(matching[0]);
-                let ids: Vec<T> = matching.iter().map(|&index| self.rows[index].id.clone()).collect();
+                let ids: Vec<T> = matching.iter().map(|&index| self.search_id(index).clone()).collect();
                 let lead = ids[ids.len() - 1].clone();
                 self.also_selected = ids.into_iter().filter(|id| *id != lead).collect();
                 self.selected = Some(lead);
-                self.anchor = Some(self.rows[current].id.clone());
+                self.anchor = Some(self.search_id(current).clone());
+                if self.search_expands {
+                    // `setSelectionPaths` of a tree that expands what it selects (`expandsSelectedPaths`).
+                    let mut above = Vec::new();
+                    for id in self.also_selected.iter().chain(&self.selected) {
+                        ancestors(&self.roots, id, &mut above);
+                    }
+                    self.expanded.extend(above);
+                    self.rebuild_rows();
+                }
                 cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
                 cx.notify();
             }
@@ -1280,6 +1320,10 @@ impl<T: TreeId> Tree<T> {
             }
             cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
             cx.notify();
+            return;
+        }
+        if self.drag_rows && !self.also_selected.is_empty() && self.is_selected(&row.id) {
+            self.pressed_among = Some(row.id.clone());
             return;
         }
         self.set_selected(Some(row.id.clone()), false, cx);
@@ -1478,14 +1522,19 @@ impl<T: TreeId> Tree<T> {
         div()
             .id(("tree-row", index))
             .when(self.drag_rows, |d| {
-                let target = row.id.clone();
-                d.on_drag(DragRow(row.id.clone()), |_, _, _, cx| cx.new(|_| RowImage)).on_drop(cx.listener(
-                    move |_, source: &DragRow<T>, _, cx| {
+                let (target, released) = (row.id.clone(), row.id.clone());
+                let release = cx.listener(move |this, _: &gpui::MouseUpEvent, _, cx| {
+                    if this.pressed_among.take().is_some_and(|pressed| pressed == released && !cx.has_active_drag()) {
+                        this.set_selected(Some(released.clone()), false, cx);
+                    }
+                });
+                d.on_mouse_up(MouseButton::Left, release).on_drag(DragRow(row.id.clone()), |_, _, _, cx| cx.new(|_| RowImage)).on_drop(
+                    cx.listener(move |_, source: &DragRow<T>, _, cx| {
                         if source.0 != target {
                             cx.emit(TreeDrop(source.0.clone(), target.clone()));
                         }
-                    },
-                ))
+                    }),
+                )
             })
             .relative()
             .h(px(height))
@@ -1806,25 +1855,19 @@ impl<T: TreeId> SpeedSearchHost for Tree<T> {
     }
 
     fn element_count(&self) -> usize {
-        self.rows.len()
+        if self.search_expands { self.all_nodes.len() } else { self.rows.len() }
     }
 
     fn element_text(&self, index: usize, cx: &App) -> Option<String> {
-        self.search_text.as_ref().map(|text| text(&self.rows[index].id, cx))
+        self.search_text.as_ref().map(|text| text(self.search_id(index), cx))
     }
 
     fn find_element(&mut self, pattern: &str, cx: &App) -> Option<usize> {
         let (Some(pick), Some(text)) = (self.best_match.clone(), self.search_text.clone()) else {
             return self.find_element_in_order(pattern, cx);
         };
-        fn all<T: Clone>(nodes: &[TreeNode<T>], ids: &mut Vec<T>) {
-            for node in nodes {
-                ids.push(node.id.clone());
-                all(&node.children, ids);
-            }
-        }
         let mut ids = Vec::new();
-        all(&self.roots, &mut ids);
+        all_ids(&self.roots, &mut ids);
         let matcher = self.speed_search.matcher(pattern.trim());
         let weights: Vec<_> = ids.iter().map(|id| matcher.matching_degree(&text(id, cx))).collect();
         let most = weights.iter().max()?;
@@ -1837,20 +1880,41 @@ impl<T: TreeId> SpeedSearchHost for Tree<T> {
         self.rows.iter().position(|row| &row.id == id)
     }
 
-    /// `TreeSpeedSearch.getSelectedIndex`: the first selected row (`getSelectionRows()[0]`).
+    /// `TreeSpeedSearch.getSelectedIndex`: the first selected row (`getSelectionRows()[0]`), or the selected path's place
+    /// among all.
     fn selected_element(&self) -> Option<usize> {
+        if self.search_expands {
+            return self.all_nodes.iter().position(|id| self.is_selected(id));
+        }
         self.rows.iter().position(|row| self.is_selected(&row.id))
     }
 
     /// `TreeSpeedSearch.selectElement` (`TreeUtil.selectPath`): the row alone selected, centered
     /// in the view unless it already shows.
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
-        let id = self.rows[index].id.clone();
+        let id = self.search_id(index).clone();
+        let index = if self.search_expands {
+            let mut above = Vec::new();
+            ancestors(&self.roots, &id, &mut above);
+            self.expanded.extend(above);
+            self.rebuild_rows();
+            self.rows.iter().position(|row| row.id == id).unwrap_or_default()
+        } else {
+            index
+        };
         let shows = self.row_shows(index);
         self.set_selected(Some(id), false, cx);
         if !shows {
             self.scroll_handle.scroll_to_item(index, ScrollStrategy::Center);
         }
+    }
+}
+
+/// The nodes from the top down, with those that don't show.
+fn all_ids<T: Clone>(nodes: &[TreeNode<T>], ids: &mut Vec<T>) {
+    for node in nodes {
+        ids.push(node.id.clone());
+        all_ids(&node.children, ids);
     }
 }
 

@@ -72,7 +72,8 @@ pub struct ActionButton {
     disabled: bool,
     stroke: Option<Hsla>,
     badge: Option<Hsla>,
-    dropdown: bool,
+    /// The drop-down mark's place from the icon's corner.
+    dropdown: Option<f32>,
     /// The press reaches the parent, which drags the button (`MouseDragHelper.setComponentDraggable`).
     draggable: bool,
     on_click: Option<ClickHandler>,
@@ -114,7 +115,7 @@ impl ActionButton {
             disabled: false,
             stroke: None,
             badge: None,
-            dropdown: false,
+            dropdown: None,
             on_click: None,
             on_click_bounds: None,
             vertical: false,
@@ -212,7 +213,13 @@ impl ActionButton {
     /// Marks the button as opening a popup: a small triangle in the icon's bottom right corner
     /// (`ActionButtonLook.paintDownArrow`, one pixel right of and below the icon).
     pub fn dropdown(mut self, dropdown: bool) -> Self {
-        self.dropdown = dropdown;
+        self.dropdown = dropdown.then_some(1.);
+        self
+    }
+
+    /// The same mark as a layer of the icon itself (`LayeredIcon.ADD_WITH_DROPDOWN`), right over it.
+    pub fn dropdown_layer(mut self) -> Self {
+        self.dropdown = Some(0.);
         self
     }
 
@@ -311,11 +318,14 @@ impl ActionButton {
         }
         let disabled = self.disabled;
         let with_mark = move |icon: crate::Icon| -> gpui::AnyElement {
-            if !dropdown {
-                return icon.into_any_element();
-            }
+            let Some(shift) = dropdown else { return icon.into_any_element() };
             let mark = crate::icon(crate::icons::general::DROPDOWN).size(icon_size).disabled(disabled);
-            div().relative().size(icon_size).child(icon).child(div().absolute().left(px(1.)).top(px(1.)).child(mark)).into_any_element()
+            div()
+                .relative()
+                .size(icon_size)
+                .child(icon)
+                .child(div().absolute().left(px(shift)).top(px(shift)).child(mark))
+                .into_any_element()
         };
         // `getPopState`: a selected toggle is pushed even while disabled.
         if self.disabled {

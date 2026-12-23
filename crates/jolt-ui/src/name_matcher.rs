@@ -182,6 +182,8 @@ pub struct MinusculeMatcher {
     prefer_start: bool,
     /// Whether it is an `AllOccurrencesMatcher`.
     all_occurrences: bool,
+    /// A text to find as it is but for its case, in place of the pattern.
+    substring: Option<Vec<char>>,
 }
 
 /// `PreferStartMatchMatcherWrapper.START_MATCH_WEIGHT`.
@@ -192,7 +194,20 @@ impl MinusculeMatcher {
     /// the keyboard layout fallback that [`build_matcher`] adds.
     pub fn new(pattern: &str, matching_mode: MatchingMode, hard_separators: &str) -> Self {
         let main = MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators);
-        Self { main, fallback: None, prefer_start: false, all_occurrences: false }
+        Self { main, fallback: None, prefer_start: false, all_occurrences: false, substring: None }
+    }
+
+    /// Finds `text` anywhere, ignoring case (`StringUtil.indexOfIgnoreCase`).
+    pub fn substring(text: &str) -> Self {
+        Self { substring: Some(text.chars().collect()), ..Self::new(text, MatchingMode::IgnoreCase, "") }
+    }
+
+    fn find_substring(&self, name: &str) -> Option<Option<Range<usize>>> {
+        let sought = self.substring.as_ref()?;
+        let name: Vec<char> = name.chars().collect();
+        let same = |(one, other): (&char, &char)| one == other || one.to_lowercase().eq(other.to_lowercase());
+        let at = (0..=name.len().checked_sub(sought.len())?).find(|at| name[*at..].iter().zip(sought).all(same));
+        Some(at.map(|at| at..at + sought.len()))
     }
 
     /// `FixingLayoutMatcher(pattern, matchingMode, hardSeparators, PlatformKeyboardLayoutConverter)`.
@@ -202,7 +217,7 @@ impl MinusculeMatcher {
             .filter(|fixed| fixed != pattern)
             .map(|fixed| MinusculeMatcherImpl::new(&fixed, matching_mode, hard_separators));
         let main = MinusculeMatcherImpl::new(pattern, matching_mode, hard_separators);
-        Self { main, fallback, prefer_start: false, all_occurrences: false }
+        Self { main, fallback, prefer_start: false, all_occurrences: false, substring: None }
     }
 
     /// `pattern`: the pattern, less a trailing `"* "`.
@@ -212,6 +227,9 @@ impl MinusculeMatcher {
 
     /// `matches`: whether `name` matches the pattern.
     pub fn matches(&self, name: &str) -> bool {
+        if self.substring.is_some() {
+            return self.matching_fragments(name).is_some();
+        }
         let name = utf16(name);
         self.main.match_name(&name).is_some() || self.fallback.as_ref().is_some_and(|f| f.match_name(&name).is_some())
     }
@@ -220,6 +238,9 @@ impl MinusculeMatcher {
     /// sorted char-index ranges, or `None` when it doesn't match. An empty pattern matches with
     /// no fragment.
     pub fn matching_fragments(&self, name: &str) -> Option<Vec<Range<usize>>> {
+        if self.substring.is_some() {
+            return self.find_substring(name).flatten().map(|found| vec![found]);
+        }
         let units = utf16(name);
         self.match_units(&units).map(|fragments| to_char_ranges(&units, fragments))
     }
@@ -248,6 +269,9 @@ impl MinusculeMatcher {
     /// `matchingDegree(name)`: how well `name` matches, higher being better; `i32::MIN` when it
     /// doesn't match.
     pub fn matching_degree(&self, name: &str) -> i32 {
+        if self.substring.is_some() {
+            return i32::from(self.matches(name));
+        }
         self.matching_degree_with_start_case(name, false)
     }
 

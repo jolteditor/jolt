@@ -8,8 +8,8 @@
 //! toolbar's line under it, and the component in a scroll pane below.
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 
 use crate::ActiveTheme;
@@ -69,20 +69,52 @@ impl DecoratorButton {
     }
 }
 
-type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// `CommonActionsPanel.getCommonShortcut`: the keys that press the button from the component.
+fn presses(button: DecoratorButton, stroke: &gpui::Keystroke, cx: &App) -> bool {
+    let mac = cfg!(target_os = "macos");
+    let is =
+        |key: &'static str| gpui::Keystroke::parse(key).is_ok_and(|other| other.key == stroke.key && other.modifiers == stroke.modifiers);
+    match button {
+        DecoratorButton::Add => crate::popup_menu::ActionKeystrokes::matches("NewElement", stroke, cx),
+        DecoratorButton::Remove => is(if mac { "cmd-backspace" } else { "alt-delete" }),
+        DecoratorButton::Edit => is("enter"),
+        DecoratorButton::Up => is("alt-up"),
+        DecoratorButton::Down => is("alt-down"),
+    }
+}
+
+type Handler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static>;
+
+/// An action after the buttons (`addExtraAction`).
+struct Extra {
+    icon: SharedString,
+    text: SharedString,
+    enabled: bool,
+    handler: Handler,
+}
 
 #[derive(IntoElement)]
 pub struct ToolbarDecorator {
     id: SharedString,
     content: AnyElement,
-    buttons: Vec<(DecoratorButton, bool, Option<Handler>)>,
+    buttons: Vec<(DecoratorButton, bool, Handler)>,
+    add_popup: Option<BoundsHandler>,
+    extras: Vec<Extra>,
     bottom_border: bool,
 }
 
 impl ToolbarDecorator {
     /// `createDecorator(component)`.
     pub fn new(id: impl Into<SharedString>, content: impl IntoElement) -> Self {
-        Self { id: id.into(), content: content.into_any_element(), buttons: Vec::new(), bottom_border: true }
+        Self {
+            id: id.into(),
+            content: content.into_any_element(),
+            buttons: Vec::new(),
+            add_popup: None,
+            extras: Vec::new(),
+            bottom_border: true,
+        }
     }
 
     /// A button, `enabled` as its updater says, running `handler`
@@ -93,7 +125,25 @@ impl ToolbarDecorator {
         enabled: bool,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.buttons.push((button, enabled, Some(Box::new(handler))));
+        self.buttons.push((button, enabled, std::rc::Rc::new(handler)));
+        self
+    }
+
+    /// The Add button showing a popup (`LayeredIcon.ADD_WITH_DROPDOWN`), given the button's bounds, under which it goes.
+    pub fn add_popup(mut self, handler: impl Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.add_popup = Some(std::rc::Rc::new(handler));
+        self.button(DecoratorButton::Add, true, |_, _, _| {})
+    }
+
+    /// `addExtraAction`.
+    pub fn extra(
+        mut self,
+        icon: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        enabled: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.extras.push(Extra { icon: icon.into(), text: text.into(), enabled, handler: std::rc::Rc::new(handler) });
         self
     }
 
@@ -125,15 +175,46 @@ impl RenderOnce for ToolbarDecorator {
         buttons.sort_by_key(|(button, ..)| *button as u8);
         // `CommonActionsPanel`: the toolbar's border cleared, so its buttons start at its edges.
         let mut toolbar = ActionToolbar::new(self.id.clone()).insets_x(0., 0.).height(action_toolbar::BUTTON_HEIGHT);
+        let add_bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let mut keys: Vec<(DecoratorButton, Handler)> = Vec::new();
+        let count = buttons.len();
         for (index, (button, enabled, handler)) in buttons.into_iter().enumerate() {
             let mut action = ActionButton::new(ElementId::NamedInteger(self.id.clone(), index as u64), button.icon())
                 .disabled(!enabled)
                 .help(HelpTooltip::new(button.text()).shortcut(button.shortcut(cx)));
-            if let (true, Some(handler)) = (enabled, handler) {
-                action = action.on_click(handler);
+            let popup = self.add_popup.clone().filter(|_| button == DecoratorButton::Add);
+            if let Some(popup) = popup {
+                let bounds = add_bounds.clone();
+                keys.push((
+                    button,
+                    std::rc::Rc::new({
+                        let popup = popup.clone();
+                        move |_, window, cx| popup(&bounds.get(), window, cx)
+                    }),
+                ));
+                action = action.dropdown_layer().on_click_bounds(move |bounds, window, cx| popup(bounds, window, cx));
+            } else if enabled {
+                keys.push((button, handler.clone()));
+                action = action.on_click(move |event, window, cx| handler(event, window, cx));
             }
             toolbar = toolbar.button(action);
         }
+        for (index, extra) in self.extras.into_iter().enumerate() {
+            let id = ElementId::NamedInteger(self.id.clone(), (count + index) as u64);
+            let mut action = ActionButton::new(id, extra.icon).disabled(!extra.enabled).help(HelpTooltip::new(extra.text));
+            if extra.enabled {
+                action = action.on_click(move |event, window, cx| (extra.handler)(event, window, cx));
+            }
+            toolbar = toolbar.button(action);
+        }
+        // The Add button is the first, in the toolbar's corner.
+        let record = gpui::canvas(
+            move |bounds, _, _| {
+                let size = gpui::size(px(action_toolbar::BUTTON_WIDTH), px(action_toolbar::BUTTON_HEIGHT));
+                add_bounds.set(gpui::Bounds::new(bounds.origin, size));
+            },
+            |_, _, _, _| {},
+        );
         div()
             .size_full()
             .flex()
@@ -147,8 +228,21 @@ impl RenderOnce for ToolbarDecorator {
                     .h(px(action_toolbar::BUTTON_HEIGHT + TOOLBAR_LINE))
                     .border_b(px(TOOLBAR_LINE))
                     .border_color(border)
+                    .relative()
+                    .child(record.absolute().size_full())
                     .child(toolbar),
             )
-            .child(div().flex_1().min_h_0().child(self.content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .on_key_down(move |event, window, cx| {
+                        if let Some((_, press)) = keys.iter().find(|(button, _)| presses(*button, &event.keystroke, cx)) {
+                            press(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(self.content),
+            )
     }
 }

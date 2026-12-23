@@ -112,6 +112,7 @@ impl InlayHintsPage {
             CheckboxTree::new(roots, policy, move |node| names[*node as usize].clone(), cx)
         });
         let rows = tree.read(cx).tree().clone();
+        rows.update(cx, |rows, _| rows.set_search_expands(true));
         if AppProperties::get(LAST_VIEWED_KEY).is_some_and(|id| id == SERVER_LENSES_ID) {
             rows.update(cx, |rows, cx| rows.reveal_path(Node::ServerLenses, cx));
         }

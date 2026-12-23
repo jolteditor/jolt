@@ -95,6 +95,8 @@ pub struct CellState {
 pub enum TableEvent {
     SelectionChanged(Option<usize>),
     DoubleClicked(usize),
+    /// A press on a cell, by its row and column, after the selection it made (`editCellAt`).
+    CellPressed(usize, usize),
     /// A press and release on a row (`mouseClicked`), after the selection the press made.
     Clicked {
         row: usize,
@@ -198,6 +200,8 @@ pub struct TableLook {
     pub list_inset: f32,
     /// Moving the mouse selects the row under it (`setAutoselectOnMouseMove`).
     pub hover_selects: bool,
+    /// The lines after the rows and the columns (`setShowGrid`, a `JTable`'s default).
+    pub grid: bool,
 }
 
 impl Default for TableLook {
@@ -214,6 +218,7 @@ impl Default for TableLook {
             empty_text_above_center: true,
             list_inset: 0.,
             hover_selects: false,
+            grid: false,
         }
     }
 }
@@ -562,6 +567,15 @@ impl Table {
         &self.selection
     }
 
+    /// The column of the cell that has the lead (`JTable.getColumnModel().getSelectionModel()`'s).
+    pub fn selected_column(&self) -> Option<usize> {
+        self.selected_column
+    }
+
+    pub fn set_selected_column(&mut self, column: Option<usize>) {
+        self.selected_column = column;
+    }
+
     /// Selects one row, or none, and shows it.
     pub fn select(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
         let row = row.filter(|row| *row < self.row_count);
@@ -747,13 +761,16 @@ impl Table {
         } else {
             self.select(Some(row), cx);
         }
+        if let Some(column) = self.selected_column {
+            cx.emit(TableEvent::CellPressed(row, column));
+        }
         // `DoubleClickListener`.
         if event.click_count == 2 {
             cx.emit(TableEvent::DoubleClicked(row));
         }
     }
 
-    fn render_header(&self, widths: &[f32], cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let height = Self::header_height(cx);
@@ -764,6 +781,7 @@ impl Table {
         let top = header_text_top(cx);
         let mut x = 0.;
         let mut cells = Vec::new();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
         for (index, (column, width)) in self.columns.iter().zip(widths).enumerate() {
             // Each column but the first starts with a separator, a pixel in from the top and
             // bottom of the cell.
@@ -772,16 +790,18 @@ impl Table {
                     div().absolute().left(px(x)).top(px(1.)).w(px(1.)).h(px((cell_height - 2) as f32)).bg(separator).into_any_element(),
                 );
             }
+            let room = (width - 2. * HEADER_TEXT_INSET).max(0.);
+            let name = crate::text_metrics::clip_string(&column.name, room, &font, theme.ui_font_size, window);
             cells.push(
                 div()
                     .absolute()
                     .left(px(x + HEADER_TEXT_INSET))
                     .top(top)
-                    .w(px((width - 2. * HEADER_TEXT_INSET).max(0.)))
+                    .w(px(room))
                     .overflow_hidden()
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
-                    .child(column.name.clone())
+                    .child(name)
                     .into_any_element(),
             );
             // The column's bounds for the header's hint (`TableUtil.getColumnBounds`, a pixel
@@ -901,6 +921,15 @@ impl Table {
                     .into_any_element(),
             );
             x += width;
+            // `BasicTableUI.paintGrid`.
+            if self.look.grid {
+                let line = div().absolute().left(px(x - 1.)).top_0().w(px(1.)).h(px(height)).bg(table::grid(cx.theme()));
+                cells.push(line.into_any_element());
+            }
+        }
+        if self.look.grid {
+            let line = div().absolute().left_0().top(px(height - 1.)).w(px(x)).h(px(1.)).bg(table::grid(cx.theme()));
+            cells.push(line.into_any_element());
         }
         div()
             .id(("table-row", index))
@@ -1043,7 +1072,7 @@ impl Table {
             || (self.look.always_focused && crate::popup_window::is_active(window, cx))
             || crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let widths = self.column_widths(size.width);
-        let header = self.look.header.then(|| self.render_header(&widths, cx));
+        let header = self.look.header.then(|| self.render_header(&widths, window, cx));
         let range = self.scrollbar.read(cx).range();
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();

@@ -24,7 +24,7 @@ use jolt_ui::popup_menu::ActionTexts;
 use crate::Document;
 use crate::statement_moving::PARSE_BUDGET;
 
-pub use contexts::{ContextType, context_types};
+pub use contexts::{ContextType, EVERYWHERE, context_types, language_of};
 pub(crate) use contexts::{applicable, applicable_around};
 pub(crate) use expansion::{Current, Expanded, Fill, Rules, Spot, expand};
 pub use macros::macro_names;
@@ -146,6 +146,25 @@ pub(crate) fn pieces(text: &str) -> Vec<Piece<'_>> {
     found
 }
 
+/// The variables of a text that it can define, in order.
+pub fn variable_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for piece in pieces(text) {
+        if let Piece::Variable(name) = piece
+            && ![END, SELECTION, SELECTION_START, SELECTION_END, ARGUMENT].contains(&name)
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// `TemplateImplUtil.isValidVariableName`.
+pub fn is_variable_name(name: &str) -> bool {
+    pieces(&format!("${name}$")) == [Piece::Variable(name)]
+}
+
 impl LiveTemplate {
     pub fn new(group: &str, key: &str, text: &str, description: &str) -> Self {
         Self {
@@ -197,7 +216,38 @@ impl LiveTemplate {
         pieces(&self.text).contains(&Piece::Variable(name))
     }
 
-    fn is_same_as(&self, other: &Self) -> bool {
+    /// Changes its text, its variables following (`updateVariablesByTemplateText`): those that are still there keep what they
+    /// have, in the order they had.
+    pub fn set_text(&mut self, text: String) {
+        self.text = text;
+        let names = variable_names(&self.text);
+        let mut kept = self.variables.iter().filter(|variable| names.contains(&variable.name)).cloned();
+        let bare =
+            |name: &String| TemplateVariable { name: name.clone(), expression: String::new(), default: String::new(), always_stops: true };
+        let variables = names.iter().map(|name| {
+            let was_there = self.variables.iter().any(|variable| variable.name == *name);
+            was_there.then(|| kept.next()).flatten().unwrap_or_else(|| bare(name))
+        });
+        self.variables = variables.collect();
+    }
+
+    /// `TemplateContext.setEnabled`.
+    pub fn set_enabled(&mut self, context: &str, enabled: bool) {
+        self.contexts.insert(context.to_owned(), enabled);
+    }
+
+    /// As it is put on the clipboard: without the contexts that the bundled template has too.
+    pub fn copied(&self) -> String {
+        write_template(self, LiveTemplates::bundled_of(self))
+    }
+
+    /// The templates in a copied text, for `group`.
+    pub fn pasted(text: &str, group: &str) -> Vec<Self> {
+        parse_group(&format!("<templateSet group=\"{}\">{text}</templateSet>", escaped(group)))
+    }
+
+    /// `templatesDiffer`, the other way round.
+    pub fn is_same_as(&self, other: &Self) -> bool {
         let contexts = |template: &Self| context_types().iter().map(|context| template.is_enabled(context.id)).collect::<Vec<_>>();
         let bare = |template: &Self| Self { contexts: BTreeMap::new(), ..template.clone() };
         bare(self) == bare(other) && contexts(self) == contexts(other)
@@ -334,28 +384,20 @@ impl LiveTemplates {
         cx.try_global::<Self>().unwrap_or_else(|| DEFAULT.get_or_init(Self::default))
     }
 
-    /// `LiveTemplateLookupActionProvider.fillActions`.
+    /// `LiveTemplateLookupActionProvider.fillActions`: to edit it in the settings, and to turn it off.
     pub fn actions(template: &LiveTemplate, cx: &App) -> [LookupAction; 2] {
-        let action = |key: &str, of: &[&str], icon: &str, is_ported: bool| LookupAction {
-            is_ported,
-            text: ActionTexts::message("messages.CodeInsightBundle", key, of, cx).unwrap_or_default().into(),
+        let action = |key: &str, of: &[&str], icon: &str| LookupAction {
+            text: ActionTexts::message("messages.CodeInsightBundle", key, of, cx).unwrap_or_default(),
             icon: jolt_icons::action_icon(icon).unwrap_or_default().into(),
         };
         [
-            action("action.text.edit.live.template.settings", &[], "AllIcons.Actions.Edit", false),
-            action("action.text.disable.live.template", &[&template.key], "AllIcons.Actions.Cancel", true),
+            action("action.text.edit.live.template.settings", &[], "AllIcons.Actions.Edit"),
+            action("action.text.disable.live.template", &[&template.key], "AllIcons.Actions.Cancel"),
         ]
     }
 
-    /// Does one of a template's [`Self::actions`].
-    pub fn act(template: &LiveTemplate, action: usize, cx: &mut App) {
-        if action == 1 {
-            Self::turn_off(template, cx);
-        }
-    }
-
     /// `setDeactivated`.
-    fn turn_off(template: &LiveTemplate, cx: &mut App) {
+    pub fn turn_off(template: &LiveTemplate, cx: &mut App) {
         let mut templates = Self::get(cx).clone();
         let same = |other: &&mut LiveTemplate| other.key == template.key && other.group == template.group;
         if let Some(template) = templates.all.iter_mut().find(same) {
@@ -529,6 +571,44 @@ mod tests {
         assert_eq!(show("for ($A$ : $B_1$) $$5 $ $C"), "'for ('<A>' : '<B_1>') ''$''5 $ $C'");
         assert_eq!(show("$END$"), "<END>");
         assert_eq!(show("a $b c$ d$E$"), "'a $b c$ d'<E>");
+    }
+
+    #[test]
+    fn variables_follow_the_text() {
+        let mut template = LiveTemplate::new("user", "a", "", "");
+        let shown = |template: &LiveTemplate| {
+            template.variables.iter().map(|variable| format!("{}={} ", variable.name, variable.default)).collect::<String>()
+        };
+        template.set_text("$A$ $B$ $END$ $A$ $SELECTION$".into());
+        assert_eq!(shown(&template), "A= B= ");
+        template.variables[0].default = "1".into();
+        template.variables[1].default = "2".into();
+        // The dialog's order stays.
+        template.variables.swap(0, 1);
+        template.set_text("$A$ $B$ $C$".into());
+        assert_eq!(shown(&template), "B=2 A=1 C= ");
+        template.set_text("$C$ $A$".into());
+        assert_eq!(shown(&template), "A=1 C= ");
+        assert!(is_variable_name("A_1") && !is_variable_name("a b") && !is_variable_name(""));
+    }
+
+    #[test]
+    fn copies_can_be_pasted() {
+        let mut template = LiveTemplate::new("user", "a", "<\"$A$\">\n", "it's");
+        template.set_text(template.text.clone());
+        template.set_enabled("JAVA_CODE", true);
+        let pasted = LiveTemplate::pasted(&template.copied(), "A & B");
+        assert_eq!(pasted.len(), 1);
+        assert_eq!(pasted[0], LiveTemplate { group: "A & B".into(), contexts: pasted[0].contexts.clone(), ..template.clone() });
+        assert!(pasted[0].is_enabled("JAVA_STATEMENT") && !pasted[0].is_enabled("RUST"));
+    }
+
+    #[test]
+    fn macros_go_with_the_contexts() {
+        let has = |contexts: &[&str], name: &str| macro_names(contexts).iter().any(|macro_| macro_.starts_with(name));
+        assert!(has(&["RUST_STATEMENT"], "className(") && !has(&["HTML"], "className("));
+        assert!(has(&["Python_Class"], "pyClassName(") && !has(&["JAVA_CODE"], "pyClassName("));
+        assert!(has(&["HTML"], "date(") && has(&[], "className("));
     }
 
     #[test]

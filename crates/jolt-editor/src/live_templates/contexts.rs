@@ -24,7 +24,7 @@ pub struct ContextType {
 }
 
 const fn context(id: &'static str, name: &'static str) -> ContextType {
-    ContextType { id, name, base: None }
+    part(id, name, EVERYWHERE)
 }
 
 const fn part(id: &'static str, name: &'static str, base: &'static str) -> ContextType {
@@ -77,15 +77,43 @@ const OWN: [ContextType; 21] = [
     context("CSS", "CSS"),
     context("YAML", "YAML"),
     context("TOML", "TOML"),
-    context(EVERYWHERE, "Everywhere"),
+    ContextType { id: EVERYWHERE, name: "Everywhere", base: None },
 ];
 const CLASS_MEMBER: &str = "JAVA_NORMAL_CLASS_DECLARATION_WITHOUT_INSTANCE_MAIN";
-const EVERYWHERE: &str = "OTHER";
+pub const EVERYWHERE: &str = "OTHER";
 
 /// All contexts, each before its parts.
 pub fn context_types() -> &'static [ContextType] {
     static ALL: OnceLock<Vec<ContextType>> = OnceLock::new();
     ALL.get_or_init(|| OWN.iter().chain(OTHERS.iter().flatten()).copied().collect())
+}
+
+/// Whether a context is Java's or one of a language with the same ones.
+pub(super) fn has_parts_of_java(id: &str) -> bool {
+    id.starts_with("JAVA_") || OTHERS.iter().flatten().any(|context| context.id == id)
+}
+
+/// The language that a template with this context is shown in (`TemplateContextType.createHighlighter`).
+pub fn language_of(id: &str) -> Option<&'static str> {
+    let languages = [
+        ("JAVASCRIPT", "typescript"),
+        ("JAVA_", "java"),
+        ("Python", "python"),
+        ("HTML", "html"),
+        ("SHELL_SCRIPT", "bash"),
+        ("JSON", "json"),
+        ("MARKDOWN", "markdown"),
+        ("CSS", "css"),
+        ("YAML", "yaml"),
+        ("TOML", "toml"),
+        ("C_CPP", "cpp"),
+        ("C_SHARP", "c_sharp"),
+        ("GO", "go"),
+        ("PHP", "php"),
+        ("RUBY", "ruby"),
+        ("RUST", "rust"),
+    ];
+    languages.iter().find(|(start, _)| id.starts_with(start)).map(|(_, language)| *language)
 }
 
 pub(super) fn base_of(id: &str) -> Option<&'static str> {
@@ -95,6 +123,15 @@ pub(super) fn base_of(id: &str) -> Option<&'static str> {
 /// The most special contexts of a place (`getDirectlyApplicableContextTypes`). What is around a selection isn't looked at as
 /// strictly in Python.
 fn contexts(language: &str, place: &CodePlace, surrounds: bool) -> Vec<&'static str> {
+    let mut found = with_everywhere(language, place, surrounds);
+    // `removeBases`.
+    if found.len() > 1 {
+        found.retain(|id| *id != EVERYWHERE);
+    }
+    found
+}
+
+fn with_everywhere(language: &str, place: &CodePlace, surrounds: bool) -> Vec<&'static str> {
     use PlaceKind::*;
     let mut found = vec![EVERYWHERE];
     let id = match language {
@@ -188,18 +225,18 @@ mod tests {
 
     #[test]
     fn places_have_contexts() {
-        assert_eq!(at("A.java", "class A { void f() { | } }"), ["OTHER", "JAVA_STATEMENT", "JAVA_EXPRESSION", "JAVA_LANG_IO_STATEMENT"]);
-        assert_eq!(at("A.java", "class A { void f() { g(|); } }"), ["OTHER", "JAVA_EXPRESSION"]);
-        assert_eq!(at("A.java", "class A { | }"), ["OTHER", "JAVA_DECLARATION", CLASS_MEMBER]);
-        assert_eq!(at("A.java", "class A { void f() { a.| } }"), ["OTHER", "JAVA_CODE"]);
-        assert_eq!(at("a.py", "class A:\n    def f(self):\n        |\n"), ["OTHER", "Python_Class"]);
-        assert_eq!(at("a.py", "|\n"), ["OTHER", "Python_Top_Level"]);
-        assert_eq!(at("a.py", "def f():\n    |\n"), ["OTHER", "Python"]);
+        assert_eq!(at("A.java", "class A { void f() { | } }"), ["JAVA_STATEMENT", "JAVA_EXPRESSION", "JAVA_LANG_IO_STATEMENT"]);
+        assert_eq!(at("A.java", "class A { void f() { g(|); } }"), ["JAVA_EXPRESSION"]);
+        assert_eq!(at("A.java", "class A { | }"), ["JAVA_DECLARATION", CLASS_MEMBER]);
+        assert_eq!(at("A.java", "class A { void f() { a.| } }"), ["JAVA_CODE"]);
+        assert_eq!(at("a.py", "class A:\n    def f(self):\n        |\n"), ["Python_Class"]);
+        assert_eq!(at("a.py", "|\n"), ["Python_Top_Level"]);
+        assert_eq!(at("a.py", "def f():\n    |\n"), ["Python"]);
         assert_eq!(at("a.py", "x = '|'\n"), ["OTHER"]);
-        assert_eq!(at("a.rs", "fn f() {\n    |\n}\n"), ["OTHER", "RUST_STATEMENT", "RUST_EXPRESSION"]);
-        assert_eq!(at("a.rs", "|\n"), ["OTHER", "RUST_DECLARATION"]);
-        assert_eq!(at("a.html", "<body>\n|\n</body>"), ["OTHER", "HTML_TEXT"]);
-        assert_eq!(at("a.sh", "|\n"), ["OTHER", "SHELL_SCRIPT"]);
+        assert_eq!(at("a.rs", "fn f() {\n    |\n}\n"), ["RUST_STATEMENT", "RUST_EXPRESSION"]);
+        assert_eq!(at("a.rs", "|\n"), ["RUST_DECLARATION"]);
+        assert_eq!(at("a.html", "<body>\n|\n</body>"), ["HTML_TEXT"]);
+        assert_eq!(at("a.sh", "|\n"), ["SHELL_SCRIPT"]);
         assert_eq!(at("a.txt", "|\n"), ["OTHER"]);
     }
 }

@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
 use crate::checkbox::ICON_SIZE;
@@ -56,6 +56,9 @@ struct Checks<T> {
     checked: HashMap<T, bool>,
 }
 
+/// The boxes that a check changed, each with whether it is checked now (`CheckboxTreeListener.nodeStateChanged`).
+pub struct NodesChanged<T>(pub Vec<(T, bool)>);
+
 fn path_to<'a, T: TreeId>(nodes: &'a [TreeNode<T>], id: &T) -> Option<Vec<&'a TreeNode<T>>> {
     nodes.iter().find_map(|node| {
         if node.id == *id {
@@ -78,52 +81,84 @@ impl<T: TreeId> Checks<T> {
         node.children.iter().all(|child| self.status(child) == Some(own)).then_some(own)
     }
 
-    fn set_all(&mut self, nodes: &[TreeNode<T>], checked: bool) {
-        for node in nodes {
-            self.checked.insert(node.id.clone(), checked);
-            self.set_all(&node.children, checked);
+    /// `changeNodeState`.
+    fn change(&mut self, id: &T, checked: bool, changed: &mut Vec<(T, bool)>) {
+        if self.is_checked(id) != checked {
+            self.checked.insert(id.clone(), checked);
+            changed.push((id.clone(), checked));
         }
     }
 
-    /// `setNodeState`.
-    fn set(&mut self, id: &T, checked: bool) {
-        let Some(path) = path_to(&self.roots, id) else { return };
+    fn set_all(&mut self, nodes: &[TreeNode<T>], checked: bool, changed: &mut Vec<(T, bool)>) {
+        for node in nodes {
+            self.change(&node.id, checked, changed);
+            self.set_all(&node.children, checked, changed);
+        }
+    }
+
+    /// `setNodeState`: what it changed.
+    fn set(&mut self, id: &T, checked: bool) -> Vec<(T, bool)> {
+        let mut changed = Vec::new();
+        let Some(path) = path_to(&self.roots, id) else { return changed };
         let above: Vec<T> = path[..path.len() - 1].iter().map(|node| node.id.clone()).collect();
         let children = path[path.len() - 1].children.clone();
-        self.checked.insert(id.clone(), checked);
+        self.change(id, checked, &mut changed);
         let policy = self.policy;
         let (parents, below) =
             if checked { (policy.check_parents, policy.check_children) } else { (policy.uncheck_parents, policy.uncheck_children) };
         if parents {
-            self.checked.extend(above.into_iter().map(|parent| (parent, checked)));
+            for parent in above.iter().rev() {
+                self.change(parent, checked, &mut changed);
+            }
         }
         if below {
-            self.set_all(&children, checked);
+            self.set_all(&children, checked, &mut changed);
         }
+        changed
     }
 }
+
+type Fragments<T> = dyn Fn(&T, &crate::tree::CellState, &App) -> Vec<Fragment>;
 
 /// `CheckboxTree`. It notifies when a box changes; the selection is the [`tree`](Self::tree)'s.
 pub struct CheckboxTree<T: TreeId> {
     tree: Entity<Tree<T>>,
+    fragments: Rc<Fragments<T>>,
     checks: Rc<RefCell<Checks<T>>>,
+}
+
+impl<T: TreeId> EventEmitter<NodesChanged<T>> for CheckboxTree<T> {}
+
+/// The colour of a row's text (`Tree.foreground`), the selection's while selected.
+pub fn foreground(state: &crate::tree::CellState, cx: &App) -> gpui::Hsla {
+    let key = if state.selected && state.focused { "Tree.selectionForeground" } else { "Tree.foreground" };
+    cx.theme().color_or(key, 0xDFE1E5)
 }
 
 impl<T: TreeId> CheckboxTree<T> {
     /// A tree of `roots`, all of them checked, with the texts that `text` gives.
     pub fn new(roots: Vec<TreeNode<T>>, policy: CheckPolicy, text: impl Fn(&T) -> SharedString + 'static, cx: &mut Context<Self>) -> Self {
-        let checks = Rc::new(RefCell::new(Checks { policy, roots: roots.clone(), checked: HashMap::new() }));
-        let (shown, view, text) = (checks.clone(), cx.weak_entity(), Rc::new(text));
+        let text = Rc::new(text);
         let search_text = text.clone();
+        let fragments = move |id: &T, state: &crate::tree::CellState, cx: &App| vec![Fragment::new(text(id), foreground(state, cx))];
+        Self::with_fragments(roots, policy, fragments, move |id| search_text(id).to_string(), cx)
+    }
+
+    /// A tree whose rows are made up of fragments (`customizeRenderer`), found by the texts of `search_text`.
+    pub fn with_fragments(
+        roots: Vec<TreeNode<T>>,
+        policy: CheckPolicy,
+        fragments: impl Fn(&T, &crate::tree::CellState, &App) -> Vec<Fragment> + 'static,
+        search_text: impl Fn(&T) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let checks = Rc::new(RefCell::new(Checks { policy, roots: roots.clone(), checked: HashMap::new() }));
+        let (shown, view) = (checks.clone(), cx.weak_entity());
+        let fragments: Rc<Fragments<T>> = Rc::new(fragments);
+        let shown_fragments = fragments.clone();
         let tree = cx.new(|cx| {
             let cell = move |row: &crate::tree::TreeRow<T>, state: crate::tree::CellState, _: &mut Window, cx: &mut App| {
-                let theme = cx.theme();
-                let color = if state.selected && state.focused {
-                    theme.color_or("Tree.selectionForeground", 0xDFE1E5)
-                } else {
-                    theme.color_or("Tree.foreground", 0xDFE1E5)
-                };
-                let cell = ColoredCell::new(state.row_height).append(Fragment::new(text(&row.id), color));
+                let cell = ColoredCell::new(state.row_height).append_all(shown_fragments(&row.id, &state, cx));
                 let cell = crate::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
                 let checks = shown.borrow();
                 let status = path_to(&checks.roots, &row.id).and_then(|path| checks.status(path[path.len() - 1]));
@@ -141,17 +176,49 @@ impl<T: TreeId> CheckboxTree<T> {
                 painter
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), cell, cx);
-            tree.set_search_text(move |id| search_text(id).to_string());
+            tree.set_search_text(search_text);
             // `getToggleClickCount` -1.
             tree.set_double_click_any_row(true);
             tree.set_roots(roots, cx);
             tree
         });
-        Self { tree, checks }
+        Self { tree, fragments, checks }
+    }
+
+    /// `Tree.getPreferredSize` before the tree shows: the widest row's right end, and the rows, without the
+    /// empty ones after them, which its viewport has no room for yet (`getAdditionalRowsHeight`).
+    pub fn preferred_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+        let tree = self.tree.read(cx);
+        let layout = tree.layout();
+        let widths = tree.rows().iter().enumerate().map(|(index, row)| {
+            let state = crate::tree::CellState {
+                index,
+                depth: row.depth,
+                leaf: row.leaf,
+                expanded: false,
+                selected: false,
+                focused: false,
+                lead: false,
+                speed_search: None,
+                hovered: false,
+                row_height: layout.row_height,
+            };
+            let cell = ColoredCell::new(layout.row_height).append_all((self.fragments)(&row.id, &state, cx));
+            layout.renderer_x(row.depth) + CHECKBOX_WIDTH + cell.preferred_width(window, cx)
+        });
+        let rows = layout.row_height * tree.rows().len() as f32;
+        gpui::size(widths.fold(0., f32::max) + layout.inset_right, layout.inset_top + rows + layout.inset_bottom)
     }
 
     pub fn tree(&self) -> &Entity<Tree<T>> {
         &self.tree
+    }
+
+    /// Shows other nodes; those that are still there keep their boxes.
+    pub fn set_roots(&mut self, roots: Vec<TreeNode<T>>, cx: &mut Context<Self>) {
+        self.checks.borrow_mut().roots = roots.clone();
+        self.tree.update(cx, |tree, cx| tree.set_roots(roots, cx));
+        cx.notify();
     }
 
     pub fn is_checked(&self, id: &T) -> bool {
@@ -166,7 +233,16 @@ impl<T: TreeId> CheckboxTree<T> {
 
     fn toggle(&mut self, id: &T, cx: &mut Context<Self>) {
         let checked = !self.is_checked(id);
-        self.checks.borrow_mut().set(id, checked);
+        self.set_states([id], checked, cx);
+    }
+
+    fn set_states<'a>(&mut self, ids: impl IntoIterator<Item = &'a T>, checked: bool, cx: &mut Context<Self>) {
+        for id in ids {
+            let changed = self.checks.borrow_mut().set(id, checked);
+            if !changed.is_empty() {
+                cx.emit(NodesChanged(changed));
+            }
+        }
         self.changed(cx);
     }
 
@@ -183,10 +259,13 @@ impl<T: TreeId> Render for CheckboxTree<T> {
             if event.keystroke.key != "space" || this.tree.read(cx).is_searching() {
                 return;
             }
-            if let Some(selected) = this.tree.read(cx).selected().cloned() {
-                this.toggle(&selected, cx);
-                cx.stop_propagation();
-            }
+            let tree = this.tree.read(cx);
+            let Some(lead) = tree.selected().cloned() else { return };
+            // The others get the state that the lead takes.
+            let selection: Vec<T> = tree.selection().into_iter().filter(|id| **id != lead).cloned().collect();
+            let checked = !this.is_checked(&lead);
+            this.set_states([&lead].into_iter().chain(&selection), checked, cx);
+            cx.stop_propagation();
         });
         div().size_full().on_key_down(toggle).child(self.tree.clone())
     }
@@ -205,10 +284,11 @@ mod tests {
         assert_eq!(status(&checks), Some(true));
         checks.set(&1, false);
         assert_eq!((checks.is_checked(&0), status(&checks)), (true, None));
+        assert_eq!(checks.set(&1, false), []);
         // The parent differs from children that agree.
         checks.set(&2, false);
         assert_eq!(status(&checks), None);
-        checks.set(&0, false);
+        assert_eq!(checks.set(&0, false), [(0, false)]);
         assert_eq!(status(&checks), Some(false));
         checks.set(&2, true);
         assert_eq!((checks.is_checked(&0), checks.is_checked(&1), status(&checks)), (true, false, None));

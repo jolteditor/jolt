@@ -52,7 +52,7 @@ fn add_template(
     let more = LiveTemplates::actions(&template, cx).into_iter().enumerate();
     let more = more.map(|(action, look)| {
         let item = ListItem::new((index + 1 + action).to_string(), look.text).icon(look.icon);
-        ListEntry::Item(if look.is_ported { item } else { item.unported() })
+        ListEntry::Item(item)
     });
     let mut item = template_item(index, &template, used);
     item.buttons = vec![InlineButton::more(more.collect(), cx)];
@@ -60,7 +60,13 @@ fn add_template(
     actions.push(template_action(editor, template.clone()));
     for action in 0..2 {
         let template = template.clone();
-        let run = Rc::new(move |_: &mut Window, cx: &mut App| LiveTemplates::act(&template, action, cx));
+        let run = Rc::new(move |window: &mut Window, cx: &mut App| {
+            if action == 0 {
+                jolt_settings::edit_live_template(&template, window, cx);
+            } else {
+                LiveTemplates::turn_off(&template, cx);
+            }
+        });
         actions.push(ContextAction { text: "".into(), fixes: None, run, changed: None });
     }
 }
@@ -133,7 +139,12 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, path: PathBuf
         }
         entries.push(ListEntry::Separator);
         let configure = ActionTexts::message("messages.ActionsBundle", "action.ConfigureTemplatesAction.text", &[], cx).unwrap_or_default();
-        entries.push(ListEntry::Item(ListItem::new(actions.len().to_string(), configure).unported()));
+        entries.push(ListEntry::Item(ListItem::new(actions.len().to_string(), configure)));
+        let area = cx.weak_entity();
+        let run = Rc::new(move |_: &mut Window, cx: &mut App| {
+            area.update(cx, |area, cx| area.open_settings(jolt_settings::LIVE_TEMPLATES, cx)).ok();
+        });
+        actions.push(ContextAction { text: "".into(), fixes: None, run, changed: None });
     }
     show_list("surround.with.chooser.title", entries, actions, area, editor, path, window, cx);
 }

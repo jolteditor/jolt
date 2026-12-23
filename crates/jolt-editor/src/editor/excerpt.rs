@@ -104,16 +104,6 @@ impl Excerpt {
         editor.set_kind(EditorKind::Preview, cx);
         editor.set_renderer_mode(cx);
         editor.excerpt = Some(self);
-        let this = cx.weak_entity();
-        let scroll_to = move |offset, _: &mut Window, cx: &mut App| {
-            this.update(cx, |editor, cx| {
-                editor.scroll.y = offset;
-                editor.clamp_scroll(cx);
-                cx.notify();
-            })
-            .ok();
-        };
-        editor.excerpt_bar = Some(cx.new(|_| Scrollbar::new(Axis::Vertical, true, scroll_to)));
         editor.set_soft_wraps(true, cx);
         editor.set_highlighters(marks, cx);
         editor

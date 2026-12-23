@@ -604,6 +604,11 @@ pub mod table {
         }
     }
 
+    /// `Table.gridColor`.
+    pub fn grid(t: &Theme) -> Hsla {
+        t.color_or("Table.gridColor", 0x4F5152)
+    }
+
     /// `JBTable.getHoveredRowBackground`: `Table.Hover.background(true)`.
     pub fn hover_background(t: &Theme) -> Hsla {
         t.color_or("Table.hoverBackground", 0x2E3035)

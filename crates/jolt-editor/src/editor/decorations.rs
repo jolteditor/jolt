@@ -31,11 +31,12 @@ pub(super) struct OwnDecorations {
 impl Editor {
     pub fn decorations(&self, cx: &App) -> Decorations {
         let (own, settings) = (&self.own_decorations, EditorSettings::get(cx));
+        let is_template = self.kind == EditorKind::Template;
         Decorations {
             whitespaces: own.whitespaces.unwrap_or(settings.whitespaces),
-            line_numbers: own.line_numbers.unwrap_or(settings.line_numbers),
-            gutter_icons: own.gutter_icons.unwrap_or(true),
-            indent_guides: own.indent_guides.unwrap_or(settings.indent_guides),
+            line_numbers: own.line_numbers.unwrap_or(settings.line_numbers && !is_template),
+            gutter_icons: own.gutter_icons.unwrap_or(!is_template),
+            indent_guides: own.indent_guides.unwrap_or(settings.indent_guides && !is_template),
         }
     }
 

@@ -11,6 +11,8 @@ use std::sync::Arc;
 use jolt_syntax::{Language, Span, Syntax};
 use ropey::Rope;
 
+use crate::live_templates::Piece;
+
 /// Above this size language features are off and the file is not sent to language servers
 /// (`FileUtilRt.DEFAULT_INTELLISENSE_LIMIT`).
 pub const INTELLISENSE_LIMIT: u64 = 2500 * 1024;
@@ -29,6 +31,8 @@ pub struct Document {
     syntax: Option<Syntax>,
     /// The name of the file it was given (`set_language`).
     path: Option<Arc<Path>>,
+    /// Whether it is a live template's text, whose variables no language knows.
+    is_template: bool,
 }
 
 impl Document {
@@ -40,7 +44,37 @@ impl Document {
             language_features: size <= INTELLISENSE_LIMIT,
             syntax: None,
             path: None,
+            is_template: false,
         }
+    }
+
+    /// A live template's text, in the language of that name (`TemplateEditorUtil.setHighlighter`).
+    pub fn of_template(text: &str, language: Option<&str>) -> Self {
+        let syntax = language.and_then(Language::named).map(Syntax::new);
+        Self { is_template: true, syntax, ..Self::from_text(text) }
+    }
+
+    /// Reads a template's text as another language's.
+    pub(crate) fn set_template_language(&mut self, language: Option<&str>) {
+        self.syntax = language.and_then(Language::named).map(Syntax::new);
+    }
+
+    pub(crate) fn is_template(&self) -> bool {
+        self.is_template
+    }
+
+    /// The text as its language is to see it: a template's variables are names.
+    fn code(&self) -> Rope {
+        let mut code = self.rope.clone();
+        if self.is_template {
+            for variable in variable_ranges(&self.rope) {
+                for at in [variable.start, variable.end - 1] {
+                    code.remove(at..at + 1);
+                    code.insert_char(at, '_');
+                }
+            }
+        }
+        code
     }
 
     pub fn line_count(&self) -> usize {
@@ -140,6 +174,10 @@ impl Document {
         if !text.is_empty() {
             self.rope.insert(start, text);
         }
+        // What is a variable can change anywhere.
+        if self.is_template {
+            self.syntax = self.syntax.as_ref().map(|syntax| Syntax::new(syntax.language()));
+        }
     }
 
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
@@ -179,15 +217,25 @@ impl Document {
     /// Makes the syntax tree, for this document and its clones; gives up after `budget`.
     /// Returns whether there is one now.
     pub fn parse(&self, budget: Option<std::time::Duration>) -> bool {
-        self.syntax.as_ref().is_some_and(|syntax| syntax.parse(&self.rope, budget))
+        self.syntax.as_ref().is_some_and(|syntax| syntax.parse(&self.code(), budget))
     }
 
     /// The syntax highlighting of the characters `range`, as character ranges.
     pub fn highlights(&self, range: std::ops::Range<usize>) -> Vec<Span> {
+        let spans = self.syntax_highlights(range.clone());
+        if !self.is_template {
+            return spans;
+        }
+        let variables = variable_ranges(&self.rope).into_iter().filter(|variable| variable.start < range.end && range.start < variable.end);
+        let variables: Vec<_> = variables.map(|range| Span { range, keys: &["TEMPLATE_VARIABLE_ATTRIBUTES"] }).collect();
+        crate::editor::semantic::laid_over(spans, variables.iter(), |_, _| false)
+    }
+
+    fn syntax_highlights(&self, range: std::ops::Range<usize>) -> Vec<Span> {
         let Some(syntax) = &self.syntax else { return Vec::new() };
         let len = self.rope.len_chars();
         let bytes = self.rope.char_to_byte(range.start.min(len))..self.rope.char_to_byte(range.end.min(len));
-        let mut spans = syntax.highlights(&self.rope, bytes);
+        let mut spans = syntax.highlights(&self.code(), bytes);
         for span in &mut spans {
             // An old tree's ends may fall inside a character.
             span.range = self.rope.byte_to_char(span.range.start)..self.rope.byte_to_char(span.range.end);
@@ -266,6 +314,25 @@ impl Document {
     }
 }
 
+/// A live template's variables in its text, as characters.
+fn variable_ranges(rope: &Rope) -> Vec<std::ops::Range<usize>> {
+    let text = rope.to_string();
+    let (mut found, mut at) = (Vec::new(), 0);
+    for piece in crate::live_templates::pieces(&text) {
+        let length = match piece {
+            // One that is escaped is two.
+            Piece::Text("$") if rope.get_char(at) == Some('$') && rope.get_char(at + 1) == Some('$') => 2,
+            Piece::Text(text) => text.chars().count(),
+            Piece::Variable(name) => name.len() + 2,
+        };
+        if matches!(piece, Piece::Variable(_)) {
+            found.push(at..at + length);
+        }
+        at += length;
+    }
+    found
+}
+
 /// What opening a file produced.
 #[derive(Clone)]
 pub enum Opened {
@@ -299,6 +366,23 @@ pub fn open(path: &Path) -> Opened {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_variables() {
+        assert_eq!(variable_ranges(&Rope::from_str("é $$5 $A$ $B")), [6..9]);
+        let mut document = Document::of_template("int é = $A$ + $B", Some("java"));
+        assert_eq!(variable_ranges(document.rope()), [8..11]);
+        document.replace(16, 16, "$;");
+        assert_eq!(variable_ranges(document.rope()), [8..11, 14..17]);
+        assert!(document.parse(None));
+        assert_eq!(document.code().to_string(), "int é = _A_ + _B_;");
+        let shown = document.highlights(0..document.len_chars());
+        let keys: Vec<_> = shown.iter().map(|span| (span.range.clone(), span.keys[0])).collect();
+        let variable = "TEMPLATE_VARIABLE_ATTRIBUTES";
+        for expected in [(0..3, "DEFAULT_KEYWORD"), (8..11, variable), (14..17, variable)] {
+            assert!(keys.contains(&expected), "{keys:?}");
+        }
+    }
 
     #[test]
     fn lines_without_breaks() {

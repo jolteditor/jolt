@@ -145,7 +145,7 @@ impl Editor {
     fn typed_templates<'a>(&self, key: ExpandKey, cx: &'a App) -> Vec<Typed<'a>> {
         // `isToProcessTab`.
         let is_apart = !self.templates.is_empty() && !self.is_in_variable();
-        if self.has_selection() || self.viewer || self.one_line || is_apart {
+        if self.has_selection() || self.viewer || self.one_line || is_apart || self.document.is_template() {
             return Vec::new();
         }
         typed_at(&self.document, self.caret_offset(), key, cx)

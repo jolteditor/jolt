@@ -238,6 +238,8 @@ pub struct TextField {
     magic_x: Option<Pixels>,
     /// The text's bounds and shaped lines at the last paint, for hit testing.
     layout: Option<Layout>,
+    /// A press made before the field was laid out.
+    pressed: Option<Point<Pixels>>,
     dragging: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -292,6 +294,7 @@ impl TextField {
             style: None,
             enabled: true,
             layout: None,
+            pressed: None,
             dragging: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -799,6 +802,18 @@ impl TextField {
         self.text[..byte.min(self.text.len())].chars().count()
     }
 
+    /// Puts the caret where the mouse was pressed once the field shows, for a cell's editor that the press opened
+    /// (`BasicTableUI.repostEvent`).
+    pub fn press_when_shown(&mut self, position: Point<Pixels>) {
+        self.pressed = Some(position);
+    }
+
+    /// Types a text at the caret.
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let (start, end) = self.selection();
+        self.replace(start, end, text, cx);
+    }
+
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         let index = self.index_at(event.position);
@@ -1069,10 +1084,13 @@ impl Render for TextField {
                             }
                             let text_bounds = Bounds::new(point(bounds.origin.x + align, bounds.origin.y), bounds.size);
                             let layout = (!text.is_empty()).then_some(Layout { bounds: text_bounds, lines, line_height: row_height });
-                            entity.update(cx, |this, _| {
+                            entity.update(cx, |this, cx| {
                                 this.layout = layout;
                                 this.scroll_x = scroll_x;
                                 this.scroll_y = scroll_y;
+                                if let Some(position) = this.pressed.take() {
+                                    this.move_to(this.index_at(position), false, cx);
+                                }
                             });
                         },
                     )
