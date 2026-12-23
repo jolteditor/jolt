@@ -103,6 +103,70 @@ impl CompletionSettings {
     }
 }
 
+/// `SmartBackspaceMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmartBackspace {
+    Off,
+    /// To the nearest indent position.
+    Indent,
+    /// To the proper indent position.
+    AutoIndent,
+}
+
+/// The options of Editor | General | Smart Keys that work (`CodeInsightSettings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmartKeysSettings {
+    /// `EditorSettingsExternalizable.isSmartHome`.
+    pub smart_home: bool,
+    /// `SMART_END_ACTION`.
+    pub smart_end: bool,
+    /// `isCamelWords` and `isMouseClickSelectionHonorsCamelWords`.
+    pub camel_words: bool,
+    pub camel_double_click: bool,
+    /// `AUTOINSERT_PAIR_BRACKET` and `AUTOINSERT_PAIR_QUOTE`.
+    pub pair_brackets: bool,
+    pub pair_quotes: bool,
+    /// `SURROUND_SELECTION_ON_QUOTE_TYPED`.
+    pub surround_selection: bool,
+    /// `TAB_EXITS_BRACKETS_AND_QUOTES`.
+    pub tab_exits: bool,
+    /// `SMART_INDENT_ON_ENTER`.
+    pub indent_on_enter: bool,
+    /// `INSERT_BRACE_ON_ENTER`.
+    pub brace_on_enter: bool,
+    /// `CLOSE_COMMENT_ON_ENTER`.
+    pub close_comment_on_enter: bool,
+    /// `SMART_BACKSPACE`.
+    pub backspace: SmartBackspace,
+}
+
+impl Default for SmartKeysSettings {
+    fn default() -> Self {
+        Self {
+            smart_home: true,
+            smart_end: true,
+            camel_words: false,
+            camel_double_click: true,
+            pair_brackets: true,
+            pair_quotes: true,
+            surround_selection: true,
+            tab_exits: true,
+            indent_on_enter: true,
+            brace_on_enter: true,
+            close_comment_on_enter: true,
+            backspace: SmartBackspace::AutoIndent,
+        }
+    }
+}
+
+impl Global for SmartKeysSettings {}
+
+impl SmartKeysSettings {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+}
+
 impl EditorSettings {
     pub fn get(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()

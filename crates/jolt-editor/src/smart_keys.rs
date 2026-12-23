@@ -1,0 +1,949 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/TypedParenImpl.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/TypedQuoteImpl.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SimpleTokenSetQuoteHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SelectionQuotingTypedHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/BackspaceHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/SmartIndentingBackspaceHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/EnterHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/enter/EnterAfterUnmatchedBraceHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/enter/EnterBetweenBracesFinalHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/enter/EnterInBlockCommentHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/editorActions/enter/EnterInLineCommentHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/highlighting/BraceMatchingUtil.java
+// - platform/lang-impl/src/com/intellij/psi/impl/source/codeStyle/lineIndent/JavaLikeLangLineIndentProvider.java
+// - java/java-frontback-impl/src/com/intellij/codeInsight/highlighting/JavaBraceMatcher.java
+
+//! What typing, Enter and Backspace do beyond their own character: brackets and quotes in pairs, indentation, comments.
+//!
+//! IntelliJ asks each language's lexer and formatter. Here one set of rules, `JavaLikeLangLineIndentProvider`'s, works for all
+//! of them on the brackets outside strings and comments, which the syntax tree tells.
+
+use std::ops::Range;
+
+use jolt_syntax::{Literal, Typing};
+
+use crate::Document;
+use crate::settings::{SmartBackspace, SmartKeysSettings};
+
+/// Brackets are matched this many characters before and after the caret.
+const REACH: usize = 128 * 1024;
+/// Lines looked at to find the indentation in use.
+const SAMPLED_LINES: usize = 1000;
+
+/// A replacement, and what the caret does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub range: Range<usize>,
+    pub text: String,
+    /// The caret and the selection's other end, in characters from the range's start.
+    pub caret: usize,
+    pub anchor: Option<usize>,
+    /// It ended with a bracket or quote of its own accord, which Tab goes past (`TabOutScopesTracker`).
+    pub closes: bool,
+}
+
+impl Edit {
+    fn new(range: Range<usize>, text: String, caret: usize) -> Self {
+        Self { range, text, caret, anchor: None, closes: false }
+    }
+}
+
+/// A text around a caret as the rules see it.
+pub(crate) struct Code<'a> {
+    document: &'a Document,
+    typing: Option<Typing>,
+    settings: SmartKeysSettings,
+    literals: Vec<(Range<usize>, Literal)>,
+    /// The brackets outside strings and comments, in order.
+    brackets: Vec<(usize, char)>,
+}
+
+fn closer(opener: char) -> Option<char> {
+    Some(match opener {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        _ => return None,
+    })
+}
+
+fn opener(closer: char) -> Option<char> {
+    Some(match closer {
+        ')' => '(',
+        ']' => '[',
+        '}' => '{',
+        _ => return None,
+    })
+}
+
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`')
+}
+
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t')
+}
+
+/// `matchBrace` forward, for strict languages: whether the bracket at `index` has its closing one.
+fn is_matched(brackets: &[(usize, char)], index: usize) -> bool {
+    closing_index(brackets, index).is_some()
+}
+
+fn closing_index(brackets: &[(usize, char)], index: usize) -> Option<usize> {
+    let mut expected = Vec::new();
+    for (at, (_, bracket)) in brackets.iter().enumerate().skip(index) {
+        if let Some(closer) = closer(*bracket) {
+            expected.push(closer);
+        } else if expected.pop() != Some(*bracket) {
+            return None;
+        } else if expected.is_empty() {
+            return Some(at);
+        }
+    }
+    None
+}
+
+fn opening_index(brackets: &[(usize, char)], index: usize) -> Option<usize> {
+    let mut expected = Vec::new();
+    for (at, (_, bracket)) in brackets.iter().enumerate().take(index + 1).rev() {
+        if let Some(opener) = opener(*bracket) {
+            expected.push(opener);
+        } else if expected.pop() != Some(*bracket) {
+            return None;
+        } else if expected.is_empty() {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// `findLeftmostLParen` from the bracket before `end`: the outermost of the open `target`s right around.
+fn leftmost_open(brackets: &[(usize, char)], end: usize, target: char) -> Option<usize> {
+    let (mut last, mut expected) = (None, Vec::new());
+    for (at, (_, bracket)) in brackets.iter().enumerate().take(end).rev() {
+        match opener(*bracket) {
+            Some(opener) => expected.push(opener),
+            None => match expected.pop() {
+                Some(expected) if expected == *bracket => {}
+                None if *bracket == target => last = Some(at),
+                _ => break,
+            },
+        }
+    }
+    last
+}
+
+/// `findRightmostRParen` from the bracket at `start`.
+fn rightmost_closing(brackets: &[(usize, char)], start: usize, target: char) -> Option<usize> {
+    let (mut last, mut expected) = (None, Vec::new());
+    for (at, (_, bracket)) in brackets.iter().enumerate().skip(start) {
+        match closer(*bracket) {
+            Some(closer) => expected.push(closer),
+            None => match expected.pop() {
+                Some(expected) if expected == *bracket => {}
+                None if *bracket == target => last = Some(at),
+                _ => break,
+            },
+        }
+    }
+    last
+}
+
+/// The columns of a level and whether it is a tab, as most of the text has it (in place of
+/// `DetectableIndentOptionsProvider`), else the language's.
+pub(crate) fn indent_style(document: &Document, typing: Option<Typing>) -> (usize, bool) {
+    let (mut tabs, mut spaces, mut steps) = (0, 0, [0; 9]);
+    let mut before = 0;
+    for line in document.rope().lines().take(SAMPLED_LINES) {
+        let width = line.chars().take_while(|c| *c == ' ').count();
+        match line.get_char(width) {
+            None | Some('\n' | '\r') => continue,
+            Some('\t') if width == 0 => tabs += 1,
+            // A comment's asterisks stand one column in.
+            Some('*') => continue,
+            _ if width > 0 => {
+                spaces += 1;
+                if width > before && width - before < steps.len() {
+                    steps[width - before] += 1;
+                }
+            }
+            _ => {}
+        }
+        before = width;
+    }
+    let default = typing.map_or(crate::editor::TAB_SIZE, |typing| typing.indent);
+    // One long step is a continuation rather than a level.
+    let most =
+        (2..steps.len()).max_by_key(|step| (steps[*step], *step == default)).filter(|step| steps[*step] > usize::from(*step > default));
+    let uses_tabs = if tabs == spaces { typing.is_some_and(|typing| typing.tabs) } else { tabs > spaces };
+    (most.unwrap_or(default), uses_tabs)
+}
+
+impl<'a> Code<'a> {
+    pub fn new(document: &'a Document, carets: Range<usize>, settings: SmartKeysSettings) -> Self {
+        let typing = document.syntax().map(|syntax| syntax.language().typing());
+        let reach = carets.start.saturating_sub(REACH)..(carets.end + REACH).min(document.len_chars());
+        let literals = document.literals(reach.clone());
+        let mut brackets = Vec::new();
+        if typing.is_some() {
+            let mut literals = literals.iter().peekable();
+            for (index, character) in document.rope().chars_at(reach.start).take(reach.len()).enumerate() {
+                if !matches!(character, '(' | ')' | '[' | ']' | '{' | '}') {
+                    continue;
+                }
+                let at = reach.start + index;
+                while literals.next_if(|(literal, _)| literal.end <= at).is_some() {}
+                if literals.peek().is_none_or(|(literal, _)| at < literal.start) {
+                    brackets.push((at, character));
+                }
+            }
+        }
+        Self { document, typing, settings, literals, brackets }
+    }
+
+    fn at(&self, offset: usize) -> Option<char> {
+        self.document.rope().get_char(offset)
+    }
+
+    fn before(&self, offset: usize) -> Option<char> {
+        self.at(offset.checked_sub(1)?)
+    }
+
+    fn line_start(&self, offset: usize) -> usize {
+        let rope = self.document.rope();
+        rope.line_to_char(rope.char_to_line(offset))
+    }
+
+    fn line_end_offset(&self, offset: usize) -> usize {
+        let (line, _) = self.document.position_of(offset);
+        self.document.char_index(line, self.document.line_len(line))
+    }
+
+    fn skip_blanks(&self, mut offset: usize) -> usize {
+        while self.at(offset).is_some_and(is_blank) {
+            offset += 1;
+        }
+        offset
+    }
+
+    fn skip_blanks_back(&self, mut offset: usize) -> usize {
+        while self.before(offset).is_some_and(is_blank) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    /// The blanks a line starts with.
+    fn line_indent(&self, offset: usize) -> String {
+        let start = self.line_start(offset);
+        self.document.text(start, self.skip_blanks(start))
+    }
+
+    /// The string or comment around a place between two characters.
+    fn literal_around(&self, offset: usize) -> Option<&(Range<usize>, Literal)> {
+        let inside = |(literal, kind): &&(Range<usize>, Literal)| {
+            literal.start < offset
+                && (offset < literal.end || offset == literal.end && *kind == Literal::Comment && self.is_line_comment(literal))
+        };
+        self.literals.iter().find(inside)
+    }
+
+    fn is_line_comment(&self, literal: &Range<usize>) -> bool {
+        let Some(typing) = self.typing else { return false };
+        let start = self.document.text(literal.start, (literal.start + 4).min(literal.end));
+        !typing.block_comment.is_some_and(|(prefix, _)| start.starts_with(prefix))
+            && typing.line_comments.iter().any(|prefix| start.starts_with(prefix))
+    }
+
+    fn bracket_at(&self, offset: usize) -> Option<usize> {
+        self.brackets.binary_search_by_key(&offset, |(at, _)| *at).ok()
+    }
+
+    /// The index of the first bracket at `offset` or after it.
+    fn brackets_before(&self, offset: usize) -> usize {
+        self.brackets.partition_point(|(at, _)| *at < offset)
+    }
+
+    /// What typing a character over `selection` does, if not only that. `forward`: the caret is at the selection's end.
+    pub fn typed(&self, selection: Range<usize>, forward: bool, character: char) -> Option<Edit> {
+        if !selection.is_empty()
+            && let Some(edit) = self.surround(&selection, forward, character)
+        {
+            return Some(edit);
+        }
+        let caret = selection.start;
+        self.typing?;
+        match character {
+            '(' | '[' | '{' => self.open(selection, character),
+            ')' | ']' | '}' => self.close(&selection, character),
+            _ if is_quote(character) => self.quote(selection, character),
+            _ => None,
+        }
+        .filter(|_| self.document.len_chars() >= caret)
+    }
+
+    /// `SelectionQuotingTypedHandler`.
+    fn surround(&self, selection: &Range<usize>, forward: bool, character: char) -> Option<Edit> {
+        let bracket = |c: char| matches!(c, '(' | '[' | '{' | '<');
+        let matching = |c: char| if c == '<' { '>' } else { closer(c).unwrap_or(c) };
+        if !self.settings.surround_selection || !(bracket(character) || is_quote(character)) {
+            return None;
+        }
+        let selected = self.document.text(selection.start, selection.end);
+        // `isReplaceInComparisonOperation`.
+        if character == '<' && selected.len() <= 3 && selected.chars().all(|c| matches!(c, '<' | '>' | '=' | '!')) {
+            return None;
+        }
+        let mut inner = selected.as_str();
+        if let (Some(first), Some(last)) = (selected.chars().next(), selected.chars().next_back())
+            && selected.chars().count() > 1
+            && (bracket(first) && bracket(character) && first != character || is_quote(first) && is_quote(character))
+            && last == matching(first)
+            && selected[first.len_utf8()..].find(last) == Some(selected.len() - first.len_utf8() - last.len_utf8())
+        {
+            inner = &selected[first.len_utf8()..selected.len() - last.len_utf8()];
+        }
+        let (start, end) = (1, 1 + inner.chars().count());
+        let mut edit =
+            Edit::new(selection.clone(), format!("{character}{inner}{}", matching(character)), if forward { end } else { start });
+        edit.anchor = Some(if forward { start } else { end });
+        Some(edit)
+    }
+
+    /// `afterLParenTyped`: closes the bracket unless a closing one waits for it.
+    fn open(&self, selection: Range<usize>, character: char) -> Option<Edit> {
+        if !self.settings.pair_brackets || self.literal_around(selection.start).is_some() {
+            return None;
+        }
+        // `isPairedBracesAllowedBeforeTypeInJava`.
+        let next = self.at(selection.end);
+        let starts_comment = || self.literals.iter().any(|(literal, kind)| *kind == Literal::Comment && literal.start == selection.end);
+        if !next.is_none_or(|next| next.is_whitespace() || matches!(next, ';' | ',' | ')' | ']' | '}' | '{' | '.')) && !starts_comment() {
+            return None;
+        }
+        let mut brackets: Vec<_> = self.brackets.iter().copied().filter(|(at, _)| !selection.contains(at)).collect();
+        let index = brackets.partition_point(|(at, _)| *at < selection.start);
+        brackets.insert(index, (selection.start, character));
+        if is_matched(&brackets, leftmost_open(&brackets, index + 1, character)?) {
+            return None;
+        }
+        let mut edit = Edit::new(selection, format!("{character}{}", closer(character)?), 1);
+        edit.closes = true;
+        Some(edit)
+    }
+
+    /// `beforeRParenTyped` goes over the bracket that is there; `indentBrace` places one that starts its line.
+    fn close(&self, selection: &Range<usize>, character: char) -> Option<Edit> {
+        let caret = selection.start;
+        let index = self.brackets_before(caret);
+        if self.settings.pair_brackets
+            && selection.is_empty()
+            && self.brackets.get(index) == Some(&(caret, character))
+            && leftmost_open(&self.brackets, index, opener(character)?).is_some_and(|open| is_matched(&self.brackets, open))
+        {
+            return Some(Edit::new(caret..caret, String::new(), 1));
+        }
+        let start = self.line_start(caret);
+        if character == ']' || self.skip_blanks_back(caret) != start || self.literal_around(caret).is_some() {
+            return None;
+        }
+        let indent = self.indent_of_open(caret, character)?;
+        let caret = indent.chars().count() + 1;
+        Some(Edit::new(start..selection.end, format!("{indent}{character}"), caret))
+    }
+
+    /// The indentation of the bracket that a closing one at `offset` ends.
+    fn indent_of_open(&self, offset: usize, closing: char) -> Option<String> {
+        let mut depth = 0;
+        for (at, bracket) in self.brackets[..self.brackets_before(offset)].iter().rev() {
+            if closer(*bracket).is_none() {
+                depth += 1;
+            } else if depth > 0 {
+                depth -= 1;
+            } else {
+                return (closer(*bracket) == Some(closing)).then(|| self.statement_indent(*at));
+            }
+        }
+        None
+    }
+
+    /// `handleQuote`.
+    fn quote(&self, selection: Range<usize>, character: char) -> Option<Edit> {
+        let caret = selection.start;
+        if !self.settings.pair_quotes || !self.typing?.quotes.contains(character) {
+            return None;
+        }
+        let around = self.literal_around(caret);
+        if let Some((literal, kind)) = around {
+            let escaped = (literal.start..caret).rev().take_while(|at| self.at(*at) == Some('\\')).count() % 2 != 0;
+            let closes = *kind == Literal::String && caret + 1 == literal.end && self.at(caret) == Some(character) && !escaped;
+            if !closes || !selection.is_empty() {
+                return None;
+            }
+            // Three quotes in Python: the third opens what the first two did.
+            return Some(Edit::new(caret..caret, String::new(), 1));
+        }
+        let next = self.at(selection.end);
+        if next.is_some_and(|next| next.is_alphanumeric() || next == '_') {
+            return None;
+        }
+        // `MultiCharQuoteHandler`: a third quote.
+        let two = caret >= 2 && self.at(caret - 1) == Some(character) && self.at(caret - 2) == Some(character);
+        if two && caret.checked_sub(3).and_then(|at| self.at(at)) != Some(character) && self.typing?.colon_blocks {
+            let mut edit = Edit::new(selection, character.to_string().repeat(4), 1);
+            edit.closes = true;
+            return Some(edit);
+        }
+        // `isAppropriateElementTypeForLiteral`.
+        let starts_literal = self.literals.iter().any(|(literal, _)| literal.start == selection.end);
+        if !next.is_none_or(|next| next.is_whitespace() || matches!(next, ';' | ',' | ')' | ']' | '}' | ':' | '>')) && !starts_literal {
+            return None;
+        }
+        // `hasNonClosedLiteral`: the line's quotes with this one more.
+        let (mut open, mut skip) = (Some(character), false);
+        for c in self.document.text(selection.end, self.line_end_offset(selection.end)).chars() {
+            if std::mem::take(&mut skip) {
+                continue;
+            }
+            match open {
+                Some(quote) if c == '\\' => skip = quote != '`',
+                Some(quote) if c == quote => open = None,
+                None if self.typing.is_some_and(|typing| typing.quotes.contains(c)) => open = Some(c),
+                _ => {}
+            }
+        }
+        open?;
+        let mut edit = Edit::new(selection, format!("{character}{character}"), 1);
+        edit.closes = true;
+        Some(edit)
+    }
+
+    /// What Backspace at a caret does, if not only delete the character before it.
+    pub fn backspace(&self, caret: usize) -> Option<Edit> {
+        let typing = self.typing?;
+        let before = self.before(caret)?;
+        if let Some(edit) = self.unindent(caret, typing) {
+            return Some(edit);
+        }
+        let both = || Edit::new(caret - 1..caret + 1, String::new(), 0);
+        if let Some(closing) = closer(before).filter(|_| self.settings.pair_brackets) {
+            let index = self.bracket_at(caret - 1)?;
+            if self.brackets.get(index + 1) != Some(&(caret, closing)) {
+                return None;
+            }
+            let mut brackets = self.brackets.clone();
+            brackets.remove(index);
+            let last = rightmost_closing(&brackets, index, closing)?;
+            return opening_index(&brackets, last).is_none().then(both);
+        }
+        let is_empty = |(literal, kind): &(Range<usize>, Literal)| *kind == Literal::String && *literal == (caret - 1..caret + 1);
+        (self.settings.pair_quotes && is_quote(before) && self.at(caret) == Some(before) && self.literals.iter().any(is_empty)).then(both)
+    }
+
+    /// `SmartIndentingBackspaceHandler`, and `IndentingBackspaceHandler` where blocks end by the indentation.
+    fn unindent(&self, caret: usize, typing: Typing) -> Option<Edit> {
+        let start = self.line_start(caret);
+        if self.settings.backspace == SmartBackspace::Off
+            || self.skip_blanks_back(caret) != start
+            || self.literal_around(start).is_some_and(|(_, kind)| *kind == Literal::String)
+        {
+            return None;
+        }
+        let end = self.skip_blanks(caret);
+        let (level, _) = indent_style(self.document, self.typing);
+        if self.settings.backspace == SmartBackspace::Indent || typing.colon_blocks {
+            // `getBackspaceUnindentPosition`.
+            let blanks = self.document.text(start, caret);
+            if caret == start || blanks.contains('\t') {
+                return None;
+            }
+            let column = (blanks.len() - 1) / level * level;
+            return Some(Edit::new(start + column..caret, String::new(), 0));
+        }
+        let width = |blanks: &str| {
+            blanks
+                .chars()
+                .fold(0, |width, c| if c == '\t' { crate::editor::TAB_SIZE * (width / crate::editor::TAB_SIZE + 1) } else { width + 1 })
+        };
+        let (previous, next) = (self.last_code_before(start), self.at(end));
+        let target = self.indent_after(previous, next).or_else(|| Some(self.line_indent(previous?)))?;
+        if width(&self.document.text(start, end)) > width(&target) {
+            let caret = target.chars().count();
+            return Some(Edit::new(start..end, target, caret));
+        }
+        let line_before = start.checked_sub(1)?;
+        let (before_start, before_end) = (self.line_start(line_before), self.skip_blanks_back(self.line_end_offset(line_before)));
+        if before_start == before_end && before_start > 0 {
+            // The blank line goes, and this one has its place.
+            let caret = target.chars().count();
+            return Some(Edit::new(before_start..end, target, caret));
+        }
+        // `getJoinedLinesSpacing`.
+        let apart = |c: char| !matches!(c, '\n' | '\r' | '(' | '[' | '{' | '.' | ')' | ']' | '}' | ';' | ',');
+        let space =
+            before_start != before_end && next.is_some_and(apart) && self.before(before_end).is_some_and(|c| !matches!(c, '(' | '[' | '.'));
+        let text = if space { " " } else { "" };
+        Some(Edit::new(before_end..end, text.to_owned(), text.len()))
+    }
+
+    /// The last character before `offset` that is neither blank nor in a comment.
+    fn last_code_before(&self, mut offset: usize) -> Option<usize> {
+        loop {
+            while self.before(offset).is_some_and(char::is_whitespace) {
+                offset -= 1;
+            }
+            let last = offset.checked_sub(1)?;
+            match self.literals.iter().find(|(literal, kind)| *kind == Literal::Comment && literal.contains(&last)) {
+                Some((comment, _)) => offset = comment.start,
+                None => return Some(last),
+            }
+        }
+    }
+
+    fn deeper(&self, indent: &str) -> String {
+        let (level, tabs) = indent_style(self.document, self.typing);
+        let tabs = if indent.is_empty() { tabs } else { indent.starts_with('\t') };
+        if tabs { format!("{indent}\t") } else { format!("{indent}{}", " ".repeat(level)) }
+    }
+
+    /// `Type.CONTINUATION`.
+    fn continued(&self, indent: &str) -> String {
+        (0..self.typing.map_or(1, |typing| typing.continuation)).fold(indent.to_owned(), |indent, _| self.deeper(&indent))
+    }
+
+    /// The first offset from `offset` on in its line that isn't blank, or the line's end.
+    fn skip_to_text(&self, offset: usize) -> usize {
+        let text = self.skip_blanks(offset);
+        // The end of the line is past everything on it.
+        if self.at(text).is_none_or(|c| matches!(c, '\n' | '\r')) { usize::MAX } else { text }
+    }
+
+    /// The index of the innermost bracket open at `offset`.
+    fn open_around(&self, offset: usize) -> Option<usize> {
+        let mut depth = 0;
+        for (index, (_, bracket)) in self.brackets[..self.brackets_before(offset)].iter().enumerate().rev() {
+            if opener(*bracket).is_some() {
+                depth += 1;
+            } else if depth > 0 {
+                depth -= 1;
+            } else {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    fn first_word(&self, offset: usize) -> String {
+        let start = self.skip_blanks(self.line_start(offset));
+        self.document.rope().chars_at(start).take_while(|c| c.is_alphanumeric() || *c == '_').collect()
+    }
+
+    /// `isColonAfterLabelOrCase`.
+    fn ends_case(&self, offset: usize) -> bool {
+        self.at(offset) == Some(':') && matches!(self.first_word(offset).as_str(), "case" | "default")
+    }
+
+    /// Whether a statement has yet to follow what ends at `last`: `if (a)`, `else`, `do`.
+    fn awaits_statement(&self, last: usize) -> bool {
+        let end = if self.at(last) == Some(')') {
+            let Some(open) = self.bracket_at(last).and_then(|index| opening_index(&self.brackets, index)) else { return false };
+            self.skip_blanks_back(self.brackets[open].0)
+        } else {
+            last + 1
+        };
+        let start = (0..end).rev().take_while(|at| self.at(*at).is_some_and(|c| c.is_alphanumeric() || c == '_')).last().unwrap_or(end);
+        let word = self.document.text(start, end);
+        if end == last + 1 { matches!(word.as_str(), "else" | "do") } else { matches!(word.as_str(), "if" | "for" | "while") }
+    }
+
+    /// The indentation of the line where what leads to `offset` starts (`getStatementStartOffset`).
+    fn statement_indent(&self, offset: usize) -> String {
+        let (mut at, mut start) = (offset, offset);
+        while let Some(last) = at.checked_sub(1) {
+            if let Some((literal, kind)) = self.literals.iter().rev().find(|(literal, _)| literal.contains(&last)) {
+                at = literal.start;
+                if *kind == Literal::String {
+                    start = at;
+                }
+                continue;
+            }
+            match self.at(last) {
+                Some('{' | '}' | '(' | '[' | ';' | ',') | None => break,
+                Some(')' | ']') => {
+                    let Some(open) = self.bracket_at(last).and_then(|index| opening_index(&self.brackets, index)) else { break };
+                    at = self.brackets[open].0;
+                    start = at;
+                }
+                Some('\n' | '\r') if self.typing.is_some_and(|typing| typing.colon_blocks) => break,
+                Some(':') if self.ends_case(last) => break,
+                Some(c) => {
+                    at = last;
+                    if !c.is_whitespace() {
+                        start = at;
+                    }
+                }
+            }
+        }
+        self.line_indent(start)
+    }
+
+    /// The indentation of a line after the character at `previous`, before `next`; none where the rules don't tell
+    /// (`JavaLikeLangLineIndentProvider.getIndent`).
+    fn indent_after(&self, previous: Option<usize>, next: Option<char>) -> Option<String> {
+        let Some(previous) = previous else { return Some(String::new()) };
+        let open = self.open_around(previous + 1);
+        let in_line = open.is_some_and(|open| self.brackets[open].1 != '{' && self.skip_to_text(self.brackets[open].0 + 1) <= previous);
+        if let Some(next) = next.filter(|next| opener(*next).is_some() && !in_line) {
+            return self.indent_of_open(previous + 1, next);
+        }
+        if self.literals.iter().any(|(literal, _)| literal.contains(&previous)) {
+            return None;
+        }
+        let colon_blocks = self.typing?.colon_blocks;
+        match self.at(previous)? {
+            '(' => Some(self.continued(&self.statement_indent(previous))),
+            '[' | '{' => Some(self.deeper(&self.statement_indent(previous))),
+            // What goes on in parentheses that have more on their line, below that line.
+            _ if in_line => {
+                let open = self.brackets[open?].0;
+                (self.line_start(open) == self.line_start(previous)).then(|| self.continued(&self.statement_indent(open)))
+            }
+            ':' if self.ends_case(previous) => Some(self.deeper(&self.line_indent(previous))),
+            _ if !colon_blocks && next != Some('{') && self.awaits_statement(previous) => Some(self.deeper(&self.line_indent(previous))),
+            ';' if !colon_blocks => Some(self.statement_indent(previous)),
+            '}' if !colon_blocks => {
+                let open = self.bracket_at(previous).and_then(|index| opening_index(&self.brackets, index))?;
+                Some(self.statement_indent(self.brackets[open].0))
+            }
+            ':' if colon_blocks => Some(self.deeper(&self.line_indent(previous))),
+            _ if colon_blocks => {
+                let line = self.document.text(self.line_start(previous), previous + 1);
+                let word = line.trim_start().split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+                let indent = self.line_indent(previous);
+                let (level, _) = indent_style(self.document, self.typing);
+                let ends = matches!(word, "return" | "pass" | "break" | "continue" | "raise") && indent.len() >= level;
+                ends.then(|| indent[..indent.len() - if indent.ends_with('\t') { 1 } else { level }].to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// Where End goes on a blank line: to the indentation the line should have (`EndHandler`).
+    pub fn line_end(&self, caret: usize) -> Option<Edit> {
+        self.typing?;
+        let start = self.line_start(caret);
+        let end = self.line_end_offset(caret);
+        if self.skip_blanks(start) != end || self.literal_around(caret).is_some() || caret == self.document.len_chars() {
+            return None;
+        }
+        let previous = self.last_code_before(start);
+        let indent = self.indent_after(previous, None).or_else(|| Some(self.line_indent(previous?)))?;
+        let blanks = self.document.text(start, end);
+        let length = indent.chars().count();
+        let edit = if blanks.starts_with(&indent) { (start..start, String::new()) } else { (start..end, indent) };
+        Some(Edit::new(edit.0, edit.1, length))
+    }
+
+    /// What Enter over `selection` does.
+    pub fn enter(&self, selection: Range<usize>) -> Edit {
+        let caret = selection.start;
+        let start = self.line_start(caret);
+        let blanks_end = self.skip_blanks(start).min(caret);
+        let own_indent = self.document.text(start, blanks_end);
+        // `EnterAction.insertNewLineAtCaret`.
+        let plain = |range: Range<usize>, indent: &str| {
+            let text = format!("\n{indent}");
+            let caret = text.chars().count();
+            Edit::new(range, text, caret)
+        };
+        let rest = self.skip_blanks(selection.end);
+        let rest_character = self.at(rest).filter(|c| !matches!(c, '\n' | '\r'));
+        if self.typing.is_none() || blanks_end == caret && rest_character.is_some() {
+            return plain(selection, &own_indent);
+        }
+        if let Some(edit) = self.enter_in_comment(&selection, &own_indent, rest) {
+            return edit;
+        }
+        if let Some((literal, _)) = self.literal_around(caret).filter(|(_, kind)| *kind == Literal::String) {
+            // `EnterInStringLiteralHandler`.
+            let quote = self.at(literal.start).filter(|quote| matches!(quote, '"' | '\''));
+            let one_line = self.line_start(literal.end) == start && self.at(literal.end - 1) == quote && self.at(caret - 1) != Some('\\');
+            if let (Some(joined), Some(quote), true) = (self.typing.and_then(|typing| typing.string_break), quote, one_line) {
+                let goes_on = self.skip_blanks(start) == literal.start;
+                let indent = if goes_on { own_indent } else { self.continued(&self.statement_indent(literal.start)) };
+                let text = format!("{quote}{joined}\n{indent}{quote}");
+                let caret = text.chars().count();
+                return Edit::new(selection, text, caret);
+            }
+            return plain(selection, &own_indent);
+        }
+        let last = self.last_code_before(caret);
+        let on_line = last.filter(|last| *last >= start);
+        if let Some(last) = on_line
+            && let Some(index) = self.bracket_at(last)
+            && let Some(closing) = closer(self.brackets[index].1)
+        {
+            let outer = self.statement_indent(last);
+            let inner = if closing == ')' { self.continued(&outer) } else { self.deeper(&outer) };
+            let place = 1 + inner.chars().count();
+            // `EnterBetweenBracesFinalHandler`.
+            if self.settings.indent_on_enter && self.brackets.get(index + 1) == Some(&(rest, closing)) {
+                return Edit::new(selection.start..rest, format!("\n{inner}\n{outer}"), place);
+            }
+            // `EnterAfterUnmatchedBraceHandler`.
+            let missing = if closing == '}' && self.settings.brace_on_enter && last + 1 == caret { self.missing_braces(caret) } else { 0 };
+            if missing > 0 {
+                let line_end = self.line_end_offset(selection.end);
+                let goes_inside = rest_character.is_some_and(|c| !")];,%<?".contains(c));
+                let (end, inside) = if goes_inside { (line_end, self.document.text(rest, line_end)) } else { (rest, String::new()) };
+                let text = format!("\n{inner}{}\n{outer}{}", inside.trim_end(), "}".repeat(missing));
+                return Edit::new(selection.start..end, text, place);
+            }
+        }
+        let indent = if self.settings.indent_on_enter { self.indent_after(last, rest_character) } else { None };
+        plain(selection.start..rest, &indent.unwrap_or(own_indent))
+    }
+
+    /// `getMaxRBraceCount` and `generateStringToInsert`.
+    fn missing_braces(&self, caret: usize) -> usize {
+        let (mut open, mut closed) = (0_isize, 0);
+        for (at, bracket) in self.brackets.iter().filter(|(_, bracket)| matches!(bracket, '{' | '}')) {
+            match (*at < caret, bracket) {
+                (true, '{') => open += 1,
+                (true, _) => open = (open - 1).max(0),
+                (false, '{') => closed -= 1,
+                (false, _) => {
+                    closed += 1;
+                    if closed == open {
+                        return 0;
+                    }
+                }
+            }
+        }
+        let most = (open - closed).max(0) as usize;
+        let typed = (0..caret).rev().map_while(|at| self.at(at)).take_while(|c| matches!(c, '{' | ' ' | '\t' | '\n'));
+        most.min(typed.filter(|c| *c == '{').count().max(1))
+    }
+
+    fn enter_in_comment(&self, selection: &Range<usize>, own_indent: &str, rest: usize) -> Option<Edit> {
+        let typing = self.typing?;
+        let caret = selection.start;
+        let start = self.line_start(caret);
+        let line_end = self.line_end_offset(selection.end);
+        let before = self.document.text(self.skip_blanks(start).min(caret), caret);
+        let after = self.document.text(rest, line_end.max(rest));
+        let around = self.literal_around(caret).filter(|(_, kind)| *kind == Literal::Comment);
+
+        // `EnterInLineCommentHandler`: the text after the caret stays a comment.
+        if let Some((comment, _)) = around.filter(|(comment, _)| self.is_line_comment(comment)) {
+            let text = self.document.text(comment.start, comment.end);
+            let prefix = typing.line_comments.iter().find(|prefix| text.starts_with(**prefix))?;
+            let typed = comment.start + prefix.chars().count();
+            if after.is_empty() || caret < typed {
+                return None;
+            }
+            let alone = self.skip_blanks_back(comment.start) == start;
+            if after.starts_with(prefix) {
+                let space = if after[prefix.len()..].starts_with(' ') { "" } else { " " };
+                let line = format!("\n{own_indent}{prefix}{space}");
+                let caret = line.chars().count();
+                return Some(Edit::new(selection.start..rest + prefix.chars().count(), line, caret));
+            }
+            let own = self.document.text(typed, self.skip_blanks(typed).min(caret));
+            let spacing = if !alone || own.is_empty() { " " } else { &own };
+            let line = format!("\n{own_indent}{prefix}{spacing}");
+            let caret = if alone { line.chars().count() } else { 1 + own_indent.chars().count() };
+            return Some(Edit::new(selection.start..rest, line, caret));
+        }
+
+        let (opening, closing) = typing.block_comment.filter(|(opening, _)| *opening == "/*")?;
+        let starts_doc = typing.doc_comments && before.starts_with("/**") && !before.contains(closing);
+        let starts = before.starts_with(opening) && !before.contains(closing);
+        let edit = |lines: String, tail: String, end: usize| {
+            let caret = lines.chars().count();
+            Edit::new(selection.start..end, lines + &tail, caret)
+        };
+        // `isCommentComplete`: not when the next comment starts before the end of this one, or there is none.
+        let following = self.document.text(caret, (caret + REACH).min(self.document.len_chars()));
+        let complete = following.find(closing).is_some_and(|end| following.find(opening).is_none_or(|next| end < next));
+        if starts && !complete {
+            if !self.settings.close_comment_on_enter {
+                return None;
+            }
+            // `generateJavadoc`: what follows goes below; in a block comment it stays inside.
+            let below = if after.is_empty() { String::new() } else { format!("\n{own_indent}{after}") };
+            return Some(if starts_doc {
+                edit(format!("\n{own_indent} * "), format!("\n{own_indent} {closing}{below}"), line_end)
+            } else {
+                edit(format!("\n{own_indent}"), format!("{after}\n{own_indent} {closing}"), line_end)
+            });
+        }
+        let (comment, _) = around?;
+        let is_doc = typing.doc_comments && self.document.text(comment.start, (comment.start + 3).min(comment.end)) == "/**";
+        let first_line = comment.start >= start;
+        let starred = before.starts_with('*') || first_line && (is_doc || after.starts_with('*'));
+        if !starred || first_line && self.skip_blanks_back(comment.start) != start {
+            return None;
+        }
+        // The asterisks stand under the opening one's.
+        let indent = if first_line { format!("{own_indent} ") } else { own_indent.to_owned() };
+        let rest = if after.starts_with(closing) { selection.end } else { rest };
+        let own = before.strip_prefix('*').map(|text| text.len() - text.trim_start_matches(is_blank).len()).filter(|own| *own > 0);
+        Some(edit(format!("\n{indent}*{}", " ".repeat(own.unwrap_or(1))), String::new(), rest))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Applies what a key does to a text with `|` for the caret and `<<`, `>>` around a selection before it.
+    fn after(name: &str, text: &str, key: impl Fn(&Code, Range<usize>) -> Option<Edit>) -> String {
+        let (text, selected) = match (text.find("<<"), text.find(">>")) {
+            (Some(start), Some(end)) => {
+                (text.replacen("<<", "", 1).replacen(">>", "", 1), text[..start].chars().count()..text[..end].chars().count() - 2)
+            }
+            _ => {
+                let caret = text[..text.find('|').expect("a caret")].chars().count();
+                (text.replacen('|', "", 1), caret..caret)
+            }
+        };
+        let mut document = Document::from_text(&text);
+        document.set_language(Path::new(name));
+        document.parse(None);
+        let code = Code::new(&document, selected.clone(), SmartKeysSettings::default());
+        let Some(edit) = key(&code, selected) else { return "-".into() };
+        document.replace(edit.range.start, edit.range.end, &edit.text);
+        let text = document.contents();
+        let caret = edit.range.start + edit.caret;
+        let at = text.char_indices().nth(caret).map_or(text.len(), |(at, _)| at);
+        format!("{}|{}", &text[..at], &text[at..])
+    }
+
+    fn typed(name: &str, text: &str, character: char) -> String {
+        after(name, text, |code, selected| code.typed(selected, true, character))
+    }
+    fn enter(name: &str, text: &str) -> String {
+        after(name, text, |code, selected| Some(code.enter(selected)))
+    }
+    fn backspace(name: &str, text: &str) -> String {
+        after(name, text, |code, selected| code.backspace(selected.start))
+    }
+
+    #[test]
+    fn brackets_come_in_pairs() {
+        assert_eq!(typed("a.rs", "fn f|", '('), "fn f(|)");
+        assert_eq!(typed("a.rs", "fn f() { g| }", '('), "fn f() { g(|) }");
+        // One waits already, a word follows, in a string, in a comment, in a plain text.
+        assert_eq!(typed("a.rs", "fn f() { g|) }", '('), "-");
+        assert_eq!(typed("a.rs", "fn f() { |g }", '('), "-");
+        assert_eq!(typed("a.rs", "fn f() { \"a| \" }", '('), "-");
+        assert_eq!(typed("a.rs", "// a|", '('), "-");
+        assert_eq!(typed("a.txt", "a|", '('), "-");
+        // Typing the closing one goes over it, unless it is needed.
+        assert_eq!(typed("a.rs", "fn f() { g(|) }", ')'), "fn f() { g()| }");
+        assert_eq!(typed("a.rs", "fn f() { g((|) }", ')'), "-");
+        assert_eq!(typed("a.rs", "fn f() {\n    if a {\n        |\n}", '}'), "fn f() {\n    if a {\n    }|\n}");
+        assert_eq!(backspace("a.rs", "fn f() { g(|) }"), "fn f() { g| }");
+        assert_eq!(backspace("a.rs", "fn f() { (g(|) }"), "-");
+    }
+
+    #[test]
+    fn quotes_come_in_pairs() {
+        assert_eq!(typed("a.rs", "fn f() { g(|) }", '"'), "fn f() { g(\"|\") }");
+        assert_eq!(typed("a.rs", "fn f() { g(\"|\") }", '"'), "fn f() { g(\"\"|) }");
+        assert_eq!(typed("a.rs", "fn f() { g(\"a\\|\") }", '"'), "-");
+        assert_eq!(typed("a.rs", "fn f(a: &| ) {}", '\''), "-");
+        assert_eq!(typed("a.rs", "fn f() { g(|a) }", '"'), "-");
+        assert_eq!(typed("a.py", "a = |", '\''), "a = '|'");
+        assert_eq!(typed("a.py", "a = \"\"|", '"'), "a = \"\"\"|\"\"\"");
+        // It closes the one that is open.
+        assert_eq!(typed("a.js", "a = |b' ;", '\''), "-");
+        assert_eq!(backspace("a.rs", "fn f() { g(\"|\") }"), "fn f() { g(|) }");
+        assert_eq!(backspace("a.rs", "fn f() { g(\"a\"|) }"), "-");
+    }
+
+    #[test]
+    fn a_selection_is_surrounded() {
+        assert_eq!(typed("a.rs", "a <<b>> c", '('), "a (b|) c");
+        assert_eq!(typed("a.txt", "a <<b>> c", '"'), "a \"b|\" c");
+        assert_eq!(typed("a.rs", "a <<[b]>> c", '('), "a (b|) c");
+        assert_eq!(typed("a.rs", "a <<(b)>> c", '('), "a ((b)|) c");
+        assert_eq!(typed("a.rs", "a <<'b'>> c", '"'), "a \"b|\" c");
+    }
+
+    #[test]
+    fn enter_indents() {
+        assert_eq!(enter("a.rs", "fn f() {|}"), "fn f() {\n    |\n}");
+        assert_eq!(enter("a.rs", "fn f() {|"), "fn f() {\n    |\n}");
+        assert_eq!(enter("a.rs", "fn f() {\n    if a {|\n}"), "fn f() {\n    if a {\n        |\n    }\n}");
+        assert_eq!(enter("a.rs", "fn f() {|\n    a();\n}"), "fn f() {\n    |\n    a();\n}");
+        assert_eq!(
+            enter("a.rs", "fn f() {\n    g(|x| {|)\n}".replacen("|x|", "x,", 1).as_str()),
+            "fn f() {\n    g(x, {\n        |\n    })\n}"
+        );
+        assert_eq!(enter("a.rs", "fn f() {\n    g(|)\n}"), "fn f() {\n    g(\n        |\n    )\n}");
+        assert_eq!(enter("a.rs", "fn f() {\n    a\n        .b();|\n}"), "fn f() {\n    a\n        .b();\n    |\n}");
+        assert_eq!(enter("a.rs", "fn f(\n    a: i32,\n) {|\n}"), "fn f(\n    a: i32,\n) {\n    |\n}");
+        assert_eq!(enter("a.rs", "fn f() { // a {|\n}"), "fn f() { // a {\n    |\n}");
+        assert_eq!(enter("a.rs", "fn f() {\n    a|}"), "fn f() {\n    a\n|}");
+        assert_eq!(enter("a.rs", "    a|"), "    a\n    |");
+        assert_eq!(enter("a.rs", "  |  a"), "  \n  |  a");
+        assert_eq!(enter("a.txt", "  a {| b"), "  a {\n  | b");
+        assert_eq!(enter("a.java", "f(a,|);"), "f(a,\n        |);");
+        assert_eq!(enter("a.java", "if (a)|"), "if (a)\n    |");
+        assert_eq!(enter("a.java", "if (a)\n    b();|"), "if (a)\n    b();\n|");
+        assert_eq!(enter("a.java", "switch (a) {\n    case 1:|\n}"), "switch (a) {\n    case 1:\n        |\n}");
+        assert_eq!(enter("a.java", "switch (a) {\n    case 1:\n        b();|\n}"), "switch (a) {\n    case 1:\n        b();\n        |\n}");
+        assert_eq!(enter("a.java", "a = \"b|c\";"), "a = \"b\" +\n        \"|c\";");
+        assert_eq!(enter("a.rs", "    f(\"b|c\");"), "    f(\"b\n    |c\");");
+        assert_eq!(enter("a.rs", "fn f() {\n    f(\n        a,|\n    );\n}"), "fn f() {\n    f(\n        a,\n        |\n    );\n}");
+        assert_eq!(enter("a.py", "def f():|"), "def f():\n    |");
+        assert_eq!(enter("a.py", "def f():\n    return 1|"), "def f():\n    return 1\n|");
+        assert_eq!(enter("a.go", "func f() {|}"), "func f() {\n\t|\n}");
+        assert_eq!(enter("a.js", "a {\n  b;\n  if (c) {|}\n}"), "a {\n  b;\n  if (c) {\n    |\n  }\n}");
+    }
+
+    #[test]
+    fn enter_continues_comments() {
+        assert_eq!(enter("a.rs", "    // a |b"), "    // a \n    // |b");
+        assert_eq!(enter("a.rs", "/// a| b\nfn f() {}"), "/// a\n/// |b\nfn f() {}");
+        assert_eq!(enter("a.rs", "// a|\n"), "// a\n|\n");
+        assert_eq!(enter("a.java", "  /**|\n  void f() {}"), "  /**\n   * |\n   */\n  void f() {}");
+        assert_eq!(enter("a.java", "/*|\nint a;"), "/*\n|\n */\nint a;");
+        assert_eq!(enter("a.java", "/**\n * a|\n */\nint a;"), "/**\n * a\n * |\n */\nint a;");
+        assert_eq!(enter("a.java", "/** a|\n */\nint a;"), "/** a\n * |\n */\nint a;");
+        assert_eq!(enter("a.java", "/** | */\nint a;"), "/** \n * | */\nint a;");
+    }
+
+    #[test]
+    fn backspace_follows_the_indentation() {
+        assert_eq!(backspace("a.rs", "fn f() {\n            |a\n}"), "fn f() {\n    |a\n}");
+        assert_eq!(backspace("a.rs", "fn f() {\n    a();\n    |\n}"), "fn f() {\n    a();|\n}");
+        assert_eq!(backspace("a.rs", "fn f() {\n\n    |a\n}"), "fn f() {\n    |a\n}");
+        assert_eq!(backspace("a.rs", "fn f() {\n    a\n    |b\n}"), "fn f() {\n    a |b\n}");
+        assert_eq!(backspace("a.py", "if a:\n        |b"), "if a:\n    |b");
+        assert_eq!(backspace("a.txt", "a\n    |b"), "-");
+    }
+
+    #[test]
+    fn end_goes_to_the_indentation_of_a_blank_line() {
+        let end = |text| after("a.rs", text, |code, selection| code.line_end(selection.start));
+        assert_eq!(end("fn f() {\n|\n}"), "fn f() {\n    |\n}");
+        assert_eq!(end("fn f() {\n|        \n}"), "fn f() {\n    |    \n}");
+        assert_eq!(end("fn f() {\n    a();\n  |\n}"), "fn f() {\n    a();\n    |\n}");
+        assert_eq!(end("fn f() {\n    |a();\n}"), "-");
+    }
+
+    #[test]
+    fn the_indentation_in_use_is_found() {
+        let style = |text: &str| indent_style(&Document::from_text(text), None);
+        assert_eq!(style("a\n  b\n    c\n  d\n"), (2, false));
+        assert_eq!(style("a\n\tb\n\t\tc\n"), (4, true));
+        assert_eq!(style("a\nb\n"), (4, false));
+        assert_eq!(style("/*\n * a\n */\na\n    b\n"), (4, false));
+    }
+}

@@ -13,7 +13,7 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
-use jolt_editor::{CompletionSettings, EditorSettings};
+use jolt_editor::{CompletionSettings, EditorSettings, SmartBackspace, SmartKeysSettings};
 use jolt_ui::name_matcher::MatchingMode;
 
 use crate::pages::{AppearanceOptions, EditorAppearanceOptions, GeneralOptions, GitOptions};
@@ -197,6 +197,18 @@ pub fn load(cx: &mut App) {
                 .unwrap_or(defaults.parameter_info_delay_ms),
         });
     }
+    if let Some(Value::Object(keys)) = options.get("smartKeys") {
+        let mut settings = SmartKeysSettings::default();
+        for (key, option) in smart_keys(&mut settings) {
+            *option = keys.get(key).and_then(Value::as_bool).unwrap_or(*option);
+        }
+        settings.backspace = match keys.get("backspace").and_then(Value::as_str) {
+            Some("off") => SmartBackspace::Off,
+            Some("indent") => SmartBackspace::Indent,
+            _ => SmartBackspace::AutoIndent,
+        };
+        cx.set_global(settings);
+    }
     if let Some(Value::Object(git)) = options.get("git") {
         cx.set_global(GitOptions::from_json(git));
     }
@@ -204,6 +216,23 @@ pub fn load(cx: &mut App) {
     if let Some(Value::Array(ids)) = options.get("doNotAsk") {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
+}
+
+/// The Smart Keys options that are on or off, by their names in the file.
+fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 11] {
+    [
+        ("smartHome", &mut settings.smart_home),
+        ("smartEnd", &mut settings.smart_end),
+        ("camelWords", &mut settings.camel_words),
+        ("camelDoubleClick", &mut settings.camel_double_click),
+        ("pairBrackets", &mut settings.pair_brackets),
+        ("pairQuotes", &mut settings.pair_quotes),
+        ("surroundSelection", &mut settings.surround_selection),
+        ("tabExits", &mut settings.tab_exits),
+        ("indentOnEnter", &mut settings.indent_on_enter),
+        ("braceOnEnter", &mut settings.brace_on_enter),
+        ("closeCommentOnEnter", &mut settings.close_comment_on_enter),
+    ]
 }
 
 /// The notifications the user chose not to see again in any project (`DoNotAskAppManager`), by
@@ -361,6 +390,18 @@ pub fn save(cx: &App) {
                 "parameterInfoDelay": completion.parameter_info_delay_ms,
             }),
         );
+    }
+    let mut keys = SmartKeysSettings::get(cx);
+    if keys != SmartKeysSettings::default() {
+        let backspace = match keys.backspace {
+            SmartBackspace::Off => "off",
+            SmartBackspace::Indent => "indent",
+            SmartBackspace::AutoIndent => "autoIndent",
+        };
+        let mut saved: serde_json::Map<_, _> =
+            smart_keys(&mut keys).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
+        saved.insert("backspace".into(), json!(backspace));
+        options.insert("smartKeys".into(), Value::Object(saved));
     }
     if let Some(git) = cx.try_global::<GitOptions>() {
         options.insert("git".into(), Value::Object(git.to_json()));

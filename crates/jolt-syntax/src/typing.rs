@@ -1,0 +1,169 @@
+//! What an editor has to know of a language to help with typing: where its strings and comments are, its quotes, how it
+//! writes comments and indents. In place of IntelliJ's lexers, `QuoteHandler`, `Commenter` and code style of each language.
+
+use std::ops::Range;
+
+use ropey::Rope;
+use tree_sitter::Node;
+
+use crate::{Language, Syntax};
+
+/// How a language is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typing {
+    /// The quotes that come in pairs.
+    pub quotes: &'static str,
+    /// The starts of comments to the line's end, longer ones first.
+    pub line_comments: &'static [&'static str],
+    /// The one to comment lines with.
+    pub line_comment: Option<&'static str>,
+    pub block_comment: Option<(&'static str, &'static str)>,
+    /// `/**` comments whose lines start with an asterisk.
+    pub doc_comments: bool,
+    /// Columns of a level, and whether they are written as a tab.
+    pub indent: usize,
+    pub tabs: bool,
+    /// How many levels a line in open parentheses goes in.
+    pub continuation: usize,
+    /// What joins the halves of a string broken in two, where they can be.
+    pub string_break: Option<&'static str>,
+    /// A block starts after a colon and ends by the indentation.
+    pub colon_blocks: bool,
+}
+
+const C_LIKE: Typing = Typing {
+    quotes: "\"'",
+    line_comments: &["//"],
+    line_comment: Some("//"),
+    block_comment: Some(("/*", "*/")),
+    doc_comments: true,
+    indent: 4,
+    tabs: false,
+    continuation: 1,
+    string_break: None,
+    colon_blocks: false,
+};
+const HASH: Typing = Typing { line_comments: &["#"], line_comment: Some("#"), block_comment: None, doc_comments: false, ..C_LIKE };
+const MARKUP: Typing =
+    Typing { quotes: "\"", line_comments: &[], line_comment: None, block_comment: Some(("<!--", "-->")), doc_comments: false, ..C_LIKE };
+
+impl Language {
+    pub fn typing(&self) -> Typing {
+        match self.name {
+            // A single quote is a lifetime's as often as a character's.
+            "rust" => Typing { quotes: "\"", line_comments: &["///", "//!", "//"], ..C_LIKE },
+            "c" | "cpp" => Typing { string_break: Some(""), ..C_LIKE },
+            "java" => Typing { continuation: 2, string_break: Some(" +"), ..C_LIKE },
+            "javascript" | "typescript" | "tsx" => Typing { quotes: "\"'`", string_break: Some(" +"), ..C_LIKE },
+            "go" => Typing { quotes: "\"'`", doc_comments: false, tabs: true, string_break: Some(" +"), ..C_LIKE },
+            "c_sharp" => Typing { string_break: Some(" +"), line_comments: &["///", "//"], ..C_LIKE },
+            "php" => Typing { line_comments: &["//", "#"], ..C_LIKE },
+            "css" => Typing { line_comments: &[], line_comment: None, ..C_LIKE },
+            "json" => Typing { quotes: "\"", indent: 2, ..C_LIKE },
+            "python" => Typing { colon_blocks: true, ..HASH },
+            "yaml" => Typing { colon_blocks: true, indent: 2, ..HASH },
+            "ruby" => Typing { quotes: "\"'`", indent: 2, ..HASH },
+            "bash" => Typing { quotes: "\"'`", ..HASH },
+            "toml" => HASH,
+            "html" => MARKUP,
+            "markdown" | "markdown_inline" => Typing { quotes: "", ..MARKUP },
+            _ => Typing { quotes: "", line_comments: &[], line_comment: None, block_comment: None, doc_comments: false, ..C_LIKE },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Literal {
+    String,
+    Comment,
+}
+
+/// Whether a node is a whole string, character or comment; its grammars' names for them.
+fn literal(node: Node) -> Option<Literal> {
+    if !node.is_named() {
+        return None;
+    }
+    let kind = node.kind();
+    if kind.contains("comment") {
+        return Some(Literal::Comment);
+    }
+    let strings = ["string", "char_literal", "character_literal", "rune_literal", "quote_scalar", "block_scalar", "heredoc_body", "quoted"];
+    // A plain scalar of YAML is no literal.
+    (kind != "string_scalar" && (kind == "regex" || strings.iter().any(|name| kind.contains(name)))).then_some(Literal::String)
+}
+
+/// Whether a node in a string is code.
+fn is_interpolation(node: Node) -> bool {
+    matches!(node.kind(), "interpolation" | "template_substitution" | "command_substitution")
+}
+
+impl Syntax {
+    /// The strings, characters and comments that touch the bytes `range`, in order and whole, without the code in them.
+    pub fn literals(&self, rope: &Rope, range: Range<usize>) -> Vec<(Range<usize>, Literal)> {
+        let mut found = Vec::new();
+        if let Some(tree) = self.tree() {
+            collect(tree.root_node(), &range, &mut found);
+        }
+        found.retain(|(literal, _)| literal.end <= rope.len_bytes());
+        found
+    }
+}
+
+fn collect(node: Node, range: &Range<usize>, found: &mut Vec<(Range<usize>, Literal)>) {
+    let Some(kind) = literal(node) else {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.start_byte() > range.end {
+                break;
+            }
+            if child.end_byte() >= range.start {
+                collect(child, range, found);
+            }
+        }
+        return;
+    };
+    let mut from = node.start_byte();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor).filter(|child| is_interpolation(*child)) {
+        found.push((from..child.start_byte(), kind));
+        collect(child, range, found);
+        from = child.end_byte();
+    }
+    found.push((from..node.end_byte(), kind));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn literals(name: &str, text: &str) -> Vec<String> {
+        let rope = Rope::from_str(text);
+        let syntax = Syntax::new(Language::for_path(Path::new(name)).unwrap());
+        assert!(syntax.parse(&rope, None));
+        let kind = |kind| if kind == Literal::Comment { "comment " } else { "" };
+        syntax.literals(&rope, 0..text.len()).into_iter().map(|(range, literal)| format!("{}{}", kind(literal), &text[range])).collect()
+    }
+
+    #[test]
+    fn strings_and_comments_are_whole() {
+        assert_eq!(
+            literals("a.rs", "fn f<'a>() { m!(\"(\\\"\", ')'); /* { */ r#\"[\"# } // }\n"),
+            ["\"(\\\"\"", "')'", "comment /* { */", "r#\"[\"#", "comment // }"]
+        );
+        assert_eq!(literals("a.py", "x = f'a{b[\"c\"]}d' # e"), ["f'a", "\"c\"", "d'", "comment # e"]);
+        assert_eq!(literals("a.ts", "`a${f('b')}`; /c(/"), ["`a", "'b'", "`", "/c(/"]);
+        assert_eq!(literals("a.go", "a := 'b' + \"c\" + `d`"), ["'b'", "\"c\"", "`d`"]);
+        assert_eq!(literals("a.json", "{\"a\": \"b\"}"), ["\"a\"", "\"b\""]);
+        assert_eq!(literals("a.toml", "a = \"b\" # c"), ["\"b\"", "comment # c"]);
+        assert_eq!(literals("a.yaml", "a: \"b\"\nc: 'd' # e"), ["\"b\"", "'d'", "comment # e"]);
+        assert_eq!(literals("a.sh", "echo \"a$(b)c\" 'd' # e"), ["\"a", "c\"", "'d'", "comment # e"]);
+        assert_eq!(literals("a.java", "char c = '('; String s = \")\"; /** x */"), ["'('", "\")\"", "comment /** x */"]);
+        assert_eq!(literals("a.c", "char *c = \"(\"; // x"), ["\"(\"", "comment // x"]);
+        assert_eq!(literals("a.css", "a::before { content: \"}\"; } /* x */"), ["\"}\"", "comment /* x */"]);
+        assert_eq!(literals("a.cs", "var a = \"(\"; var b = $\"x{c}y\"; // z"), ["\"(\"", "$\"x", "y\"", "comment // z"]);
+        assert_eq!(literals("a.rb", "a = \"b#{c}d\" # e"), ["\"b", "d\"", "comment # e"]);
+        assert_eq!(literals("a.php", "<?php $a = 'b'; $c = \"d\"; // e"), ["'b'", "\"d\"", "comment // e"]);
+        assert_eq!(literals("a.html", "<a href=\"b\"> <!-- c -->"), ["\"b\"", "comment <!-- c -->"]);
+    }
+}

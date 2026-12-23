@@ -12,7 +12,7 @@ use super::*;
 
 /// How long drawing may wait for the syntax tree. After an edit it takes far less; a file that
 /// needs longer shows its colors once the background has parsed it.
-const PARSE_BUDGET: Duration = Duration::from_millis(5);
+pub(super) const PARSE_BUDGET: Duration = Duration::from_millis(5);
 
 /// The last painted highlights, by the text's version and the characters asked for.
 pub(super) type Cache = Rc<std::cell::RefCell<Option<Cached>>>;

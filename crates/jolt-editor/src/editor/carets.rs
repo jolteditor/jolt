@@ -15,6 +15,8 @@ pub(super) struct Change {
     pub text: String,
     /// Where in the text a caret goes, if one does.
     pub caret: Option<usize>,
+    /// The other end of its selection.
+    pub anchor: Option<usize>,
 }
 
 impl Editor {
@@ -140,8 +142,8 @@ impl Editor {
                         start = self.char_index(x);
                         end = self.char_index(y);
                     }
-                    "EditorDeleteToWordStart" => start = self.char_index(self.previous_word(a)),
-                    "EditorDeleteToWordEnd" => end = self.char_index(self.next_word(b)),
+                    "EditorDeleteToWordStart" => start = self.word_start_to_delete(a, cx),
+                    "EditorDeleteToWordEnd" => end = self.word_end_to_delete(b, cx),
                     _ => {}
                 }
             }
@@ -168,7 +170,7 @@ impl Editor {
                 insert = change.text;
             }
             let caret = Some(insert.chars().count());
-            changes.push(Change { range: start..end, text: insert, caret });
+            changes.push(Change { range: start..end, text: insert, caret, anchor: None });
         }
         self.replace_at_carets(changes, id == "type" && !text.contains('\n'), cx);
     }
@@ -181,14 +183,14 @@ impl Editor {
         let mut value = String::new();
         let mut offsets = vec![];
         let mut pos = first;
-        for Change { range: std::ops::Range { start: a, end: b }, text: s, caret } in changes {
+        for Change { range: std::ops::Range { start: a, end: b }, text: s, caret, anchor } in changes {
             if a < cursor {
                 continue;
             }
             value.push_str(&self.document.text(cursor, a));
             value.push_str(&s);
             pos += a - cursor;
-            offsets.extend(caret.map(|caret| pos + caret));
+            offsets.extend(caret.map(|caret| (pos + anchor.unwrap_or(caret), pos + caret)));
             pos += s.chars().count();
             cursor = b;
         }
@@ -196,18 +198,22 @@ impl Editor {
         after.replace(first, cursor, &value);
         let mut carets = offsets
             .into_iter()
-            .map(|i| {
-                let (line, column) = after.position_of(i);
-                Position { line, column }
+            .map(|(anchor, caret)| {
+                let position = |offset| {
+                    let (line, column) = after.position_of(offset);
+                    Position { line, column }
+                };
+                (position(anchor), position(caret))
             })
             .collect::<Vec<_>>();
         carets.dedup();
-        let primary = carets.pop().unwrap();
+        let (anchor, primary) = carets.pop().unwrap();
+        let anchor = (anchor != primary).then_some(anchor);
         if self.document.text(first, cursor) == value {
             return false;
         }
-        self.edit_with_caret(first, cursor, value, false, Some((primary, None)), cx);
-        self.secondary = carets.into_iter().map(|p| (p, p)).collect();
+        self.edit_with_caret(first, cursor, value, false, Some((primary, anchor)), cx);
+        self.secondary = carets;
         let mut edit = self.undo.pop().expect("changed text recorded above");
         edit.extra_after = self.secondary.clone();
         edit.typing = typing;
@@ -275,7 +281,10 @@ impl Editor {
             | "EditorStartNewLine"
             | "EditorToggleCase"
             | "EditorDuplicate" => self.many_edit(id, "", cx),
-            "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorLineStart" | "EditorLineEnd" if !extend => {
+            "EditorLeft" | "EditorRight" | "EditorUp" | "EditorDown" | "EditorLineStart" | "EditorLineEnd" | "EditorNextWord"
+            | "EditorPreviousWord"
+                if !extend =>
+            {
                 let mut carets = std::mem::take(&mut self.secondary);
                 for (a, b) in &mut carets {
                     let mut p = if id == "EditorLeft" { *a } else { *b };
@@ -286,6 +295,8 @@ impl Editor {
                         "EditorDown" => p.line = (p.line + 1).min(self.document.line_count() - 1),
                         "EditorLineStart" => p = self.line_start(p, cx),
                         "EditorLineEnd" => p = self.line_end(p),
+                        "EditorNextWord" => p = self.next_word(p, cx),
+                        "EditorPreviousWord" => p = self.previous_word(p, cx),
                         _ => {}
                     }
                     p.column = p.column.min(self.document.line_len(p.line));

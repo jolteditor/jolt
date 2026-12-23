@@ -176,6 +176,17 @@ impl Document {
         spans
     }
 
+    /// The strings, characters and comments that touch the characters `range`.
+    pub fn literals(&self, range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, jolt_syntax::Literal)> {
+        let Some(syntax) = &self.syntax else { return Vec::new() };
+        let bytes = self.rope.char_to_byte(range.start)..self.rope.char_to_byte(range.end);
+        let mut literals = syntax.literals(&self.rope, bytes);
+        for (literal, _) in &mut literals {
+            *literal = self.rope.byte_to_char(literal.start)..self.rope.byte_to_char(literal.end);
+        }
+        literals
+    }
+
     /// The byte ranges of the text's comments, parsing it if need be.
     pub fn comments(&self) -> Vec<std::ops::Range<usize>> {
         self.tokens(jolt_syntax::is_comment)

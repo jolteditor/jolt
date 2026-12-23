@@ -19,6 +19,7 @@ pub mod search;
 mod search_bar;
 mod selection_outline;
 pub mod settings;
+mod smart_keys;
 pub mod text_field;
 
 pub use annotation::{AnnotationColumn, GutterAnnotation};
@@ -39,5 +40,5 @@ pub use search_bar::{
     ACTIONS as SEARCH_BAR_ACTIONS, FIELD_KEY_CONTEXT as SEARCH_BAR_FIELD_KEY_CONTEXT, FindHistory, FindSettings,
     KEY_CONTEXT as SEARCH_BAR_KEY_CONTEXT,
 };
-pub use settings::{CompletionSettings, EditorSettings};
+pub use settings::{CompletionSettings, EditorSettings, SmartBackspace, SmartKeysSettings};
 pub use text_field::{EditorTextField, Outline};

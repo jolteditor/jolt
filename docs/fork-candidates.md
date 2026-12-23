@@ -1294,6 +1294,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `make_changes` in `crates/jolt-workbench/src/editor_area/commands.rs`.
 - **Fork:** go through the places of all of them, those with the same number changing together.
 
+### Deleting a word at empty quotes takes what follows them
+
+- **IntelliJ:** Delete to Word End before `"",` also deletes the comma, and Delete to Word Start after `, ""` the
+  comma before: `EditorActionUtil.getNextCaretStopOffset` looks for the closing quote in an iterator that
+  has moved on to the next token.
+- **Jolt:** not reproduced: only the quotes go (`next_quoted` in `crates/jolt-ui/src/words.rs`).
+- **Fork:** keep it so.
+
 ### An older change of several files waits for every later one
 
 - **IntelliJ:** undoing it is blocked by any later change of several files, even one of quite other files

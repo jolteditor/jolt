@@ -45,6 +45,7 @@ pub(crate) mod navigation;
 pub(crate) mod parameter_info;
 mod projection;
 mod scrolling;
+mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
 use std::cell::Cell;
@@ -59,7 +60,7 @@ use gpui::{
 };
 use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
-use jolt_ui::words::{CharClass, char_class};
+use jolt_ui::words::{CaretStop, CharClass, char_class};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
 
 use crate::annotation::GutterAnnotation;
@@ -159,6 +160,12 @@ pub const ACTIONS: &[&str] = &[
     "EditorNextWord",
     "EditorPreviousWordWithSelection",
     "EditorNextWordWithSelection",
+    "EditorPreviousWordInDifferentHumpsMode",
+    "EditorNextWordInDifferentHumpsMode",
+    "EditorPreviousWordInDifferentHumpsModeWithSelection",
+    "EditorNextWordInDifferentHumpsModeWithSelection",
+    "EditorDeleteToWordStartInDifferentHumpsMode",
+    "EditorDeleteToWordEndInDifferentHumpsMode",
     "$SelectAll",
     "$Copy",
     "$Cut",
@@ -307,6 +314,9 @@ pub struct Editor {
     light_bulb: light_bulb::LightBulb,
     completion: completion::Completion,
     parameters: parameter_info::ParameterHint,
+    tab_outs: Vec<smart_typing::TabOut>,
+    /// Runs an action "in different CamelHumps mode".
+    other_humps: bool,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
     action_provider: Option<context_actions::ActionProvider>,
@@ -1008,6 +1018,8 @@ impl Editor {
             light_bulb: Default::default(),
             completion: Default::default(),
             parameters: Default::default(),
+            tab_outs: Vec::new(),
+            other_humps: false,
             templates: Vec::new(),
             navigation: Default::default(),
             action_provider: None,
@@ -2257,7 +2269,7 @@ impl Editor {
             // A double click selects the word (`SelectWordUtil`), a triple click the line with its
             // break (`selectLineAtCaret`); dragging then extends by words or lines.
             2 => {
-                let (start, end) = self.word_at(position);
+                let (start, end) = self.clicked_word(position, cx);
                 self.anchor = Some(start);
                 self.without_scrolling(|this| this.move_caret(end, cx));
                 self.drag = Some(Granularity::Word(start, end));
@@ -2287,7 +2299,7 @@ impl Editor {
                 self.move_caret(position, cx);
             }
             Granularity::Word(start, end) => {
-                let (word_start, word_end) = self.word_at(position);
+                let (word_start, word_end) = self.clicked_word(position, cx);
                 if position < start {
                     self.anchor = Some(end);
                     self.move_caret(word_start, cx);
@@ -2335,6 +2347,20 @@ impl Editor {
         (Position { line, column: start }, Position { line, column: end })
     }
 
+    /// The hump of a "CamelHumps" name at `position`, or the whole word.
+    fn hump_at(&self, position: Position) -> (Position, Position) {
+        let (start, end) = self.word_at(position);
+        let line = position.line;
+        let (from, to) = jolt_ui::words::hump_at(|i| self.document.char_at(line, i), start.column, end.column, position.column);
+        (Position { line, column: from }, Position { line, column: to })
+    }
+
+    /// What a double click selects.
+    fn clicked_word(&self, position: Position, cx: &App) -> (Position, Position) {
+        let settings = crate::SmartKeysSettings::get(cx);
+        if settings.camel_words && settings.camel_double_click { self.hump_at(position) } else { self.word_at(position) }
+    }
+
     /// A line with its line break: from its start to the next line's start (or the end).
     fn line_range(&self, line: usize) -> (Position, Position) {
         let last = self.document.line_count() - 1;
@@ -2343,35 +2369,47 @@ impl Editor {
         (Position { line, column: 0 }, end)
     }
 
-    /// `EditorActionUtil.moveCaretToNextWord`: past white space, then to the end of the run.
-    fn next_word(&self, from: Position) -> Position {
-        let Position { mut line, mut column } = from;
-        let last = self.document.line_count() - 1;
-        loop {
-            let len = self.document.line_len(line);
-            match jolt_ui::words::next_word_end(len, |i| self.document.char_at(line, i), column) {
-                Some(end) => return Position { line, column: end },
-                None => column = len,
-            }
-            if line == last || (Position { line, column }) != from {
-                return Position { line, column };
-            }
-            line += 1;
-            column = 0;
-            if self.document.line_len(line) == 0 {
-                return Position { line, column };
-            }
+    fn word_moves(&self, line: usize, cx: &App) -> jolt_ui::words::WordMoves<impl Fn(usize) -> Option<char>> {
+        let rope = self.document.rope();
+        let end = (line + 2).min(self.document.line_count()) - 1;
+        let lines = self.document.char_index(line.saturating_sub(1), 0)..self.document.char_index(end, self.document.line_len(end));
+        jolt_ui::words::WordMoves {
+            literals: self.document.literals(lines).into_iter().map(|(range, _)| range).collect(),
+            at: |offset| rope.get_char(offset),
+            camel: crate::SmartKeysSettings::get(cx).camel_words != self.other_humps,
+            code: self.document.syntax().is_some(),
         }
     }
 
-    /// `EditorActionUtil.moveCaretToPreviousWord`: back past white space, then to the run's start.
-    fn previous_word(&self, from: Position) -> Position {
-        let Position { line, mut column } = from;
-        if column == 0 {
-            return if line == 0 { from } else { Position { line: line - 1, column: self.document.line_len(line - 1) } };
-        }
-        column = jolt_ui::words::previous_word_start(|i| self.document.char_at(line, i), column);
-        Position { line, column }
+    /// `EditorActionUtil.moveCaretToNextWord` with the default caret stops (`CaretStopOptionsTransposed.DEFAULT`): words'
+    /// ends and the next line's start.
+    fn next_word(&self, from: Position, cx: &App) -> Position {
+        let last = from.line + 1 >= self.document.line_count();
+        let max = if last { self.document.len_chars() } else { self.document.char_index(from.line + 1, 0) };
+        self.position_of(self.word_moves(from.line, cx).next(self.char_index(from), max, CaretStop::End))
+    }
+
+    /// `EditorActionUtil.moveCaretToPreviousWord`: words' starts and the end of the line before.
+    fn previous_word(&self, from: Position, cx: &App) -> Position {
+        let min = from.line.checked_sub(1).map_or(0, |line| self.document.char_index(line, self.document.line_len(line)));
+        self.position_of(self.word_moves(from.line, cx).previous(self.char_index(from), min, CaretStop::Start))
+    }
+
+    /// Where a deletion to the word's end goes (`getRangeToWordEnd`): to any stop, and the line's ends.
+    fn word_end_to_delete(&self, from: Position, cx: &App) -> usize {
+        let offset = self.char_index(from);
+        let end = self.document.char_index(from.line, self.document.line_len(from.line));
+        let next = || self.document.char_index(from.line + 1, 0);
+        let max = if offset < end || from.line + 1 >= self.document.line_count() { end } else { next() };
+        self.word_moves(from.line, cx).next_quoted(offset, max, CaretStop::Both)
+    }
+
+    /// Where a deletion to the word's start goes (`getRangeToWordStart`).
+    fn word_start_to_delete(&self, from: Position, cx: &App) -> usize {
+        let offset = self.char_index(from);
+        let before = || from.line.checked_sub(1).map_or(0, |line| self.document.char_index(line, self.document.line_len(line)));
+        let min = if from.column > 0 { self.document.char_index(from.line, 0) } else { before() };
+        self.word_moves(from.line, cx).previous_quoted(offset, min, CaretStop::Start)
     }
 
     fn char_index(&self, position: Position) -> usize {
@@ -2438,17 +2476,24 @@ impl Editor {
             command: None,
         };
         self.apply(start, end, &edit.inserted, after, cx);
+        let now = (self.caret, self.anchor);
         match self.undo.last_mut() {
-            // Consecutive typing is one undo step.
+            // Consecutive typing is one undo step, between a pair too.
             Some(last)
                 if typing
                     && last.typing
                     && last.extra_after.is_empty()
                     && edit.removed.is_empty()
-                    && last.start + last.inserted.chars().count() == start
-                    && !edit.inserted.contains('\n') =>
+                    && !edit.inserted.contains('\n')
+                    && (last.start + last.inserted.chars().count() == start
+                        || last.after == Some((edit.caret_before, edit.anchor_before))
+                            && (last.start..last.start + last.inserted.chars().count()).contains(&start)) =>
             {
-                last.inserted.push_str(&edit.inserted);
+                let at = last.inserted.char_indices().nth(start - last.start).map_or(last.inserted.len(), |(at, _)| at);
+                if at < last.inserted.len() || last.after.is_some() || after.is_some() {
+                    last.after = Some(now);
+                }
+                last.inserted.insert_str(at, &edit.inserted);
             }
             _ => self.undo.push(edit),
         }
@@ -2457,6 +2502,13 @@ impl Editor {
 
     /// Inserts typed text in place of the range or the selection, at every caret.
     fn replace_typed(&mut self, range: Option<std::ops::Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        let mut characters = text.chars();
+        if range.is_none()
+            && let (Some(character), None) = (characters.next(), characters.next())
+            && self.type_smartly(character, cx)
+        {
+            return;
+        }
         if range.is_none() && !self.secondary.is_empty() {
             return self.many_edit("type", text, cx);
         }
@@ -2486,6 +2538,7 @@ impl Editor {
         self.wrap_occurrence = false;
         self.expansion.clear();
         self.layout.edit(start, end, text);
+        self.tab_outs_changed(start, end, text.chars().count());
         std::sync::Arc::make_mut(&mut self.document).replace(start, end, text);
         let inserted_lines = text.matches('\n').count();
         let change = crate::DocumentChange {
@@ -2584,6 +2637,8 @@ impl Editor {
             return;
         }
         let (a, b) = self.word_at(self.position_of(lo));
+        let camel = crate::SmartKeysSettings::get(cx).camel_words;
+        let hump = if camel { self.hump_at(self.position_of(lo)) } else { (a, b) };
         let first = self.position_of(lo).line;
         let last = self.position_of(hi.saturating_sub(1).max(lo)).line;
         let start = self.document.char_index(first, 0);
@@ -2597,6 +2652,7 @@ impl Editor {
             r += 1
         }
         let ranges = [
+            (self.char_index(hump.0), self.char_index(hump.1)),
             (self.char_index(a), self.char_index(b)),
             (start, end),
             (start, (end + 1).min(self.document.len_chars())),
@@ -2638,6 +2694,12 @@ impl Editor {
             self.expand_selection(id == "EditorUnSelectWord", cx);
             return;
         }
+        if id.contains("InDifferentHumpsMode") {
+            self.other_humps = true;
+            self.perform_action(&PerformAction { id: id.replace("InDifferentHumpsMode", "").into() }, window, cx);
+            self.other_humps = false;
+            return;
+        }
         let (base, extend) = match id.strip_suffix("WithSelection") {
             Some(base) => (base, true),
             None => (id, false),
@@ -2661,6 +2723,9 @@ impl Editor {
         ) || base == "EditorDuplicate" && self.selection().is_none();
         if self.one_line && leaves_line {
             cx.propagate();
+            return;
+        }
+        if id == base && self.smart_action(base, cx) {
             return;
         }
         // `calcVisualLineIncrement`: the line a page's height away.
@@ -2868,8 +2933,8 @@ impl Editor {
                 self.set_caret(Position { line: last_line, column: self.document.line_len(last_line) }, extend, cx);
                 return self.scroll_caret_to_center(cx);
             }
-            "EditorNextWord" => self.next_word(self.caret),
-            "EditorPreviousWord" => self.previous_word(self.caret),
+            "EditorNextWord" => self.next_word(self.caret, cx),
+            "EditorPreviousWord" => self.previous_word(self.caret, cx),
             "$SelectAll" => {
                 self.anchor = Some(Position::default());
                 let end = Position { line: last_line, column: self.document.line_len(last_line) };
@@ -2918,8 +2983,8 @@ impl Editor {
                     match base {
                         "EditorBackSpace" => (start.saturating_sub(1), start),
                         "$Delete" | "EditorDelete" => (start, (start + 1).min(self.document.len_chars())),
-                        "EditorDeleteToWordStart" => (self.char_index(self.previous_word(self.caret)), start),
-                        _ => (start, self.char_index(self.next_word(self.caret))),
+                        "EditorDeleteToWordStart" => (self.word_start_to_delete(self.caret, cx), start),
+                        _ => (start, self.word_end_to_delete(self.caret, cx)),
                     }
                 };
                 if start != end {

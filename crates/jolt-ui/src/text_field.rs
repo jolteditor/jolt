@@ -686,8 +686,10 @@ impl TextField {
         let (start, end) = self.selection();
         let has_selection = start != end;
         let (line_start, line_end) = self.line_at(self.caret);
-        let next_word = |from: usize| crate::words::next_word_end(len, at, from).unwrap_or(len);
-        let previous_word = |from: usize| crate::words::previous_word_start(at, from);
+        use crate::words::{CaretStop, WordMoves};
+        let words = WordMoves { at, camel: false, code: false, literals: Vec::new() };
+        let next_word = |from: usize| words.next(from, len, CaretStop::End);
+        let previous_word = |from: usize| words.previous(from, 0, CaretStop::Start);
         match action.id.as_ref() {
             "EditorNextWord" => self.move_to(next_word(self.caret), false, cx),
             "EditorNextWordWithSelection" => self.move_to(next_word(self.caret), true, cx),
@@ -721,7 +723,8 @@ impl TextField {
                 }
             }
             "EditorDeleteToWordEnd" => {
-                let to = next_word(self.caret);
+                // `getRangeToWordEnd`.
+                let to = words.next(self.caret, len, CaretStop::Both);
                 if to > self.caret {
                     self.replace(self.caret, to, "", cx);
                 }

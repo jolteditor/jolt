@@ -4,6 +4,7 @@
 
 mod keys;
 mod language;
+mod typing;
 
 use std::collections::HashMap;
 use std::ops::{ControlFlow, Range};
@@ -16,6 +17,7 @@ use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, Str
 
 pub use keys::{Keys, is_comment, is_string};
 pub use language::Language;
+pub use typing::{Literal, Typing};
 
 /// Embedded texts in embedded texts are followed this deep (Markdown, its HTML, its scripts).
 const MAX_DEPTH: usize = 3;
@@ -135,10 +137,15 @@ impl Syntax {
         *self = Self { language: self.language, parsed: Arc::default(), old, id: next_id() };
     }
 
+    /// The text's tree, or the one from before the last edits.
+    fn tree(&self) -> Option<&Tree> {
+        self.parsed.get().map(|parsed| &parsed.tree).or(self.old.as_ref())
+    }
+
     /// The highlighted parts of the bytes `range`, in order and without overlaps.
     pub fn highlights(&self, rope: &Rope, range: Range<usize>) -> Vec<Span> {
         let parsed = self.parsed.get();
-        let Some(tree) = parsed.map(|parsed| &parsed.tree).or(self.old.as_ref()) else { return Vec::new() };
+        let Some(tree) = self.tree() else { return Vec::new() };
         let range = range.start..range.end.min(rope.len_bytes());
         if range.is_empty() {
             return Vec::new();

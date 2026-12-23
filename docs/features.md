@@ -492,6 +492,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Feature | What it is | Status |
 |---|---|---|
 | [Text editing](#text-editing) | Typing, selection, undo, clipboard | Partial |
+| [Smart keys](#smart-keys) | Paired brackets and quotes, indenting on Enter, unindenting on Backspace | Partial |
 | [Multiple carets and column selection](#multiple-carets-and-column-selection) | Editing several places at once | Partial |
 | [Find and replace](#find-and-replace) | Search bar in the editor | Partial |
 | [Folding](#folding) | Collapsing regions | Partial |
@@ -525,15 +526,48 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   long lines. Dragging only in Jolt.
 - **Missing:**
   - End on a wrapped line goes to the whole line's end, not the row's first.
-  - Tab size is fixed at 4 and Tab always inserts spaces.
+  - The Tab key always inserts spaces, up to a multiple of 4, whatever the file uses.
   - Trailing spaces are never stripped on save.
   - Transpose, Fill Paragraph, Convert Indents, Cut to Line End, Start New Line Before, Scroll to
     Center, Match Brace.
 
+#### Smart keys
+
+- **Works:** in every language with colors, from its brackets, strings and comments, without a server:
+  - Brackets and quotes come in pairs, are typed over and are deleted together; they surround a selection.
+  - Tab goes past a bracket or quote that closed by itself.
+  - Enter indents after brackets, `if (a)`, `case 1:`, Python's `:` and inside parentheses, adds a missing `}`,
+    continues doc and block comments and splits strings where the language can join them.
+  - Backspace goes to the line's proper indentation, then joins it to the line before.
+  - `}` typed on its own line goes to its block's indentation.
+  - End on a blank line goes to its indentation.
+  - Word moves, deletions, Extend Selection and double clicks stop at "CamelHumps" if the option is on; the
+    "in Different CamelHumps Mode" actions do the opposite.
+  - Works at several carets; typing inside a new pair is one undo step.
+  - The indentation's width, and tabs or spaces, come from the file.
+  - All of it can be turned off on the Smart Keys settings page.
+- **Differs:**
+  - No formatter: the rules are IntelliJ's lexer rules for C-like languages, so a line whose indentation
+    depends on more than the brackets and the line before keeps the line's own.
+  - `}` under a wrongly indented blank line is put right; IntelliJ leaves it when it can't reformat.
+  - Deleting to a word's end or start at `""` takes the two quotes, not the comma beside them.
+  - Array contents in Java go in by one level, not two.
+- **Missing:**
+  - Reformat block on `}`, reformat on paste, documentation comment stubs, adding carets with a double Option
+    (marked on the page).
+  - A typed `{` or `(` on its own line isn't indented; a quote typed over a selected quote doesn't replace both.
+  - End on a blank line at several carets.
+  - Languages inside others, such as scripts in HTML.
+- **Checked:** against the reference, in Java: 70 cases of typing, Enter, Backspace, Home and End (5 differ, as
+  above), 246 word moves (none differ), and deletions by words. The settings page, light: only text and
+  check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
+  keys as the system sends them, three carets, undo.
+- **Not checked:** other languages against the reference; the page in dark; input methods.
+
 #### Multiple carets and column selection
 
 - **Missing:**
-  - Shift+arrows, word and page moves, Move Line, Sort Lines and Extend Selection drop all but one
+  - Shift+arrows and other selecting moves, page moves, Move Line, Sort Lines and Extend Selection drop all but one
     caret.
   - Alt+drag and middle-button column selection, Add Carets to Ends of Selected Lines.
 
@@ -672,7 +706,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:**
   - Saved but not applied: smooth and animated caret, method separators, highlight selection
     occurrences, end highlighting at text end, letter spacing.
-  - No Editor > General page (turning Smart Home off, soft wrap masks, trailing spaces, virtual space).
+  - No Editor > General page (soft wrap masks, trailing spaces, virtual space).
   - View > Active Editor items are disabled; no font zoom.
 
 ### Navigation and search
@@ -1473,7 +1507,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 10 of 63 pages (Code Completion and its Popup, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
+- **Works:** 11 of 63 pages (Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   Default Exclusions); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.

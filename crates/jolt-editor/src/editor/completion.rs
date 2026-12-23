@@ -824,11 +824,11 @@ impl Editor {
 
         // The other carets, where the same is typed.
         let prefix = self.document.text(typed.start, caret);
-        let mut changes = vec![Change { range: main.clone(), text: insert.clone(), caret: Some(insert.chars().count()) }];
+        let mut changes = vec![Change { range: main.clone(), text: insert.clone(), caret: Some(insert.chars().count()), anchor: None }];
         for (_, other) in self.secondary.clone() {
             let other = self.char_index(other);
             let start = other.checked_sub(typed.len()).filter(|start| self.document.text(*start, other) == prefix).unwrap_or(other);
-            let change = Change { range: start..other, text: insert.clone(), caret: Some(insert.chars().count()) };
+            let change = Change { range: start..other, text: insert.clone(), caret: Some(insert.chars().count()), anchor: None };
             if changes.iter().all(|known| known.range.end <= change.range.start || change.range.end <= known.range.start) {
                 changes.push(change);
             }
@@ -846,7 +846,7 @@ impl Editor {
             for (range, text) in &details.edits {
                 let range = moved(range, *asked_at);
                 if apart(&range, &changes) {
-                    changes.push(Change { range, text: text.clone(), caret: None });
+                    changes.push(Change { range, text: text.clone(), caret: None, anchor: None });
                 }
             }
         }

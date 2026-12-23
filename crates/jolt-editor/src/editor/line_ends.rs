@@ -31,6 +31,7 @@ fn line_end(document: &Document, caret: Position) -> Position {
 
 impl Editor {
     pub(super) fn line_start(&self, caret: Position, cx: &App) -> Position {
+        let smart = crate::SmartKeysSettings::get(cx).smart_home;
         // `moveCaretToStartOfSoftWrappedLine`: a wrapped row's start first.
         if self.soft_wraps()
             && let Some(view) = self.projection(cx)
@@ -38,13 +39,13 @@ impl Editor {
             let row = view.visual(caret).line;
             let start = view.logical(Position { line: row, column: 0 });
             if row > view.visual(Position { column: 0, ..caret }).line && start.line == caret.line {
-                if start != caret {
+                if start != caret || !smart {
                     return start;
                 }
                 return Position { column: first_non_space(&self.document, caret.line).unwrap_or(0), ..caret };
             }
         }
-        smart_start(&self.document, caret)
+        if smart { smart_start(&self.document, caret) } else { Position { column: 0, ..caret } }
     }
 
     pub(super) fn line_end(&self, caret: Position) -> Position {

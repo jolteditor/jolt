@@ -10,6 +10,7 @@ mod font;
 mod general;
 mod git;
 pub mod keymap;
+mod smart_keys;
 mod tool_window_preview;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
@@ -23,6 +24,7 @@ pub use editor_appearance::{EditorAppearanceOptions, EditorAppearancePage, set_s
 pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
+pub use smart_keys::SmartKeysPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
 /// closes, so its edits survive switching pages.
@@ -35,6 +37,7 @@ pub enum Page {
     Git(Entity<GitPage>),
     Completion(Entity<CompletionPage>),
     CompletionPopup(Entity<CompletionPopupPage>),
+    SmartKeys(Entity<SmartKeysPage>),
     General(Entity<GeneralPage>),
     DefaultExclusions(Entity<DefaultExclusionsPage>),
 }
@@ -52,7 +55,7 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 9] = [
+    let pages: [(&'static str, SearchHits); 10] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
@@ -61,6 +64,7 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
         (completion::ID, completion::search_hits),
         (completion::POPUP_ID, completion::popup_search_hits),
         (general::ID, general::search_hits),
+        (smart_keys::ID, smart_keys::search_hits),
         (default_exclusions::ID, default_exclusions::search_hits),
     ];
     for (id, hits) in pages {
@@ -83,6 +87,7 @@ pub fn is_ported(id: &str) -> bool {
             | "vcs.Git"
             | completion::ID
             | completion::POPUP_ID
+            | smart_keys::ID
             | general::ID
             | default_exclusions::ID
     )
@@ -100,6 +105,7 @@ impl Page {
             general::ID => Some(Self::General(cx.new(GeneralPage::new))),
             completion::ID => Some(Self::Completion(cx.new(|_| CompletionPage))),
             completion::POPUP_ID => Some(Self::CompletionPopup(cx.new(CompletionPopupPage::new))),
+            smart_keys::ID => Some(Self::SmartKeys(cx.new(SmartKeysPage::new))),
             "vcs.Git" => Some(Self::Git(cx.new(GitPage::new))),
             default_exclusions::ID => Some(Self::DefaultExclusions(cx.new(DefaultExclusionsPage::new))),
             _ => None,
@@ -118,6 +124,7 @@ impl Page {
             Self::Tabs(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::CompletionPopup(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::SmartKeys(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Completion(page) => cx.subscribe(page, |dialog, _, event: &completion::GoToPage, cx| dialog.select(event.0, cx)).detach(),
             Self::General(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::Keymap(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
@@ -133,6 +140,7 @@ impl Page {
             Self::Tabs(page) => page.clone().into(),
             Self::EditorAppearance(page) => page.clone().into(),
             Self::CompletionPopup(page) => page.clone().into(),
+            Self::SmartKeys(page) => page.clone().into(),
             Self::Completion(page) => page.clone().into(),
             Self::General(page) => page.clone().into(),
             Self::Keymap(page) => page.clone().into(),
@@ -149,6 +157,7 @@ impl Page {
             Self::Tabs(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::CompletionPopup(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::SmartKeys(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Completion(_) => {}
             Self::General(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::Git(page) => page.update(cx, |page, _| page.set_width(width)),
@@ -166,6 +175,7 @@ impl Page {
             Self::Tabs(page) => page.read(cx).preferred_width(),
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
             Self::CompletionPopup(page) => page.read(cx).preferred_width(),
+            Self::SmartKeys(page) => page.read(cx).preferred_width(),
             Self::Completion(_) => 0.,
             Self::General(page) => page.read(cx).preferred_width(),
             Self::Keymap(_) | Self::Git(_) | Self::Font(_) | Self::DefaultExclusions(_) => 0.,
@@ -177,6 +187,7 @@ impl Page {
             Self::Tabs(_) => Margin::Dsl,
             Self::Completion(_)
             | Self::CompletionPopup(_)
+            | Self::SmartKeys(_)
             | Self::Appearance(_)
             | Self::EditorAppearance(_)
             | Self::General(_)
@@ -193,6 +204,7 @@ impl Page {
             Self::Tabs(page) => page.read(cx).is_modified(cx),
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
             Self::CompletionPopup(page) => page.read(cx).is_modified(cx),
+            Self::SmartKeys(page) => page.read(cx).is_modified(cx),
             Self::Completion(_) => false,
             Self::General(page) => page.read(cx).is_modified(cx),
             Self::Keymap(page) => page.read(cx).is_modified(cx),
@@ -208,6 +220,7 @@ impl Page {
             Self::Tabs(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::CompletionPopup(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::SmartKeys(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Completion(_) => {}
             Self::General(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::Keymap(page) => page.update(cx, |page, cx| page.apply(cx)),
@@ -223,6 +236,7 @@ impl Page {
             Self::Tabs(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::CompletionPopup(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::SmartKeys(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Completion(_) => {}
             Self::General(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::Keymap(page) => page.update(cx, |page, cx| page.reset(cx)),

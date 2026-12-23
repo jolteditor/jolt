@@ -346,6 +346,24 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     Ok("ok".into())
 }
 
+/// For the debug port: puts `text` in the selected editor, types `keys` at its bar (Enter, Backspace and Tab as `\n`, `\u{8}` and
+/// `\t`) and gives the text with the bar where the caret is.
+pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    let caret = text[..text.find('|').ok_or("no caret")?].chars().count();
+    Ok(editor.update(cx, |editor, cx| {
+        let length = editor.document().len_chars();
+        editor.replace_text(0, length, &text.replacen('|', "", 1), cx);
+        editor.type_at(caret, keys, window, cx);
+        let (caret, text) = (editor.viewport().0, editor.text());
+        let (before, after): (String, String) = (text.chars().take(caret).collect(), text.chars().skip(caret).collect());
+        serde_json::json!(format!("{before}|{after}")).to_string()
+    }))
+}
+
 /// For the debug port: the parameter info that shows, or shows `made_up`'s LABEL|START|END signatures between `;;`, the bold
 /// part in bytes, which stay the answer.
 pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {

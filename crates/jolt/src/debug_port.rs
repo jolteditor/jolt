@@ -414,6 +414,15 @@ impl State {
                 // usages FILE: Show Usages at the caret with FILE's PATH|LINE|COLUMN|LENGTH places (from 0) as what
                 // a server found.
                 "usages" => return jolt_workbench::debug_usages(window, args.first().ok_or("expected FILE")?, cx),
+                // typing {"text": "a|b", "keys": "(\\n"}: types keys at the bar in a text and gives the text.
+                "typing" => {
+                    let request: serde_json::Value = line
+                        .split_once(' ')
+                        .and_then(|(_, request)| serde_json::from_str(request).ok())
+                        .ok_or("expected {\"text\": …, \"keys\": …}")?;
+                    let part = |name: &str| request[name].as_str().unwrap_or_default().to_owned();
+                    return jolt_workbench::debug_typing(window, &part("text"), &part("keys"), cx);
+                }
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.
                 "paraminfo" => {
                     return jolt_workbench::debug_parameters(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);

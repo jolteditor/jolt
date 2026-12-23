@@ -19,7 +19,8 @@ pub enum CharClass {
 }
 
 pub fn char_class(ch: char) -> CharClass {
-    if ch.is_alphanumeric() || ch == '_' {
+    // `Character.isJavaIdentifierPart`.
+    if ch.is_alphanumeric() || ch == '_' || ch == '$' {
         CharClass::Identifier
     } else if ch.is_whitespace() {
         CharClass::Space
@@ -28,43 +29,139 @@ pub fn char_class(ch: char) -> CharClass {
     }
 }
 
-/// `EditorActionUtil.moveCaretToNextWord` within a line of `len` characters (`at` gives each):
-/// past white space, then to the end of the run there (one character for any other character).
-/// `None` when only white space follows.
-pub fn next_word_end(len: usize, at: impl Fn(usize) -> Option<char>, mut column: usize) -> Option<usize> {
-    while column < len && at(column).map(char_class) == Some(CharClass::Space) {
-        column += 1;
-    }
-    if column >= len {
-        return None;
-    }
-    let class = at(column).map(char_class);
-    if class == Some(CharClass::Other) {
-        return Some(column + 1);
-    }
-    while column < len && at(column).map(char_class) == class {
-        column += 1;
-    }
-    Some(column)
+/// Where word moves stop: at the starts of words, their ends or both (`CaretStop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretStop {
+    Start,
+    End,
+    Both,
 }
 
-/// `EditorActionUtil.moveCaretToPreviousWord` within a line: back past white space, then to the
-/// start of the run there (one character for any other character); the line's start at most.
-pub fn previous_word_start(at: impl Fn(usize) -> Option<char>, mut column: usize) -> usize {
-    while column > 0 && at(column - 1).map(char_class) == Some(CharClass::Space) {
-        column -= 1;
+/// Text to move in by words.
+pub struct WordMoves<F> {
+    /// The character at an offset.
+    pub at: F,
+    /// "CamelHumps" words.
+    pub camel: bool,
+    /// Code, whose brackets and other tokens are words of their own; in plain text a run of punctuation is one.
+    pub code: bool,
+    /// The strings and comments of the code, which are a token each.
+    pub literals: Vec<std::ops::Range<usize>>,
+}
+
+impl<F: Fn(usize) -> Option<char>> WordMoves<F> {
+    /// `isWordBoundary`: whether a word starts (or else ends) at `offset`.
+    fn is_word_bound(&self, offset: usize, start: bool) -> bool {
+        let previous = offset.checked_sub(1).and_then(&self.at).map(char_class);
+        let current = (self.at)(offset).map(char_class);
+        let (word, neighbor) = if start { (current, previous) } else { (previous, current) };
+        match word {
+            Some(CharClass::Identifier) => neighbor != word || self.camel && is_hump_bound(&self.at, offset, start),
+            Some(CharClass::Other) => neighbor != word,
+            _ => false,
+        }
     }
-    if column == 0 {
-        return 0;
+
+    /// `isLexemeBoundary`, from the characters rather than a lexer's tokens: operators go together, as do
+    /// brackets and separators of one kind (their tokens' types are the same).
+    fn is_lexeme_bound(&self, offset: usize) -> bool {
+        let (Some(previous), Some(current)) = (offset.checked_sub(1).and_then(&self.at), (self.at)(offset)) else { return false };
+        for literal in &self.literals {
+            let quoted = self.is_quoted(literal);
+            if literal.start < offset && offset < literal.end {
+                // `isQuotedTokenInnardsBoundary`.
+                return quoted && (offset == literal.start + 1 || offset + 1 == literal.end);
+            }
+            if quoted && (offset == literal.start || offset == literal.end) {
+                return true;
+            }
+        }
+        let operator = |c: char| "=+-*/<>!&|:.%^~?@#".contains(c);
+        let (left, right) = (char_class(previous), char_class(current));
+        self.code && (left != right || left == CharClass::Other && previous != current && !(operator(previous) && operator(current)))
     }
-    let class = at(column - 1).map(char_class);
-    if class == Some(CharClass::Other) {
-        return column - 1;
+
+    /// `isQuotedToken`.
+    fn is_quoted(&self, token: &std::ops::Range<usize>) -> bool {
+        let quote = (self.at)(token.start).filter(|quote| matches!(quote, '"' | '\''));
+        token.len() > 1 && quote.is_some() && (self.at)(token.end - 1) == quote
     }
-    while column > 0 && at(column - 1).map(char_class) == class {
-        column -= 1;
+
+    /// `getNextCaretStopOffset` with `handleQuoted`: past a quoted word with its quotes.
+    pub fn next_quoted(&self, offset: usize, max: usize, stop: CaretStop) -> usize {
+        let next = self.next(offset, max, stop);
+        let inside = |token: &&std::ops::Range<usize>| token.start + 1 == next && self.is_quoted(token);
+        if next < max
+            && let Some(token) = self.literals.iter().find(inside)
+        {
+            if token.len() == 2 {
+                return token.end;
+            }
+            let end = self.next(next, max, CaretStop::Both);
+            if end + 1 == token.end {
+                return self.next(end, max, stop);
+            }
+        }
+        next
     }
-    column
+
+    /// `getPreviousCaretStopOffset` with `handleQuoted`.
+    pub fn previous_quoted(&self, offset: usize, min: usize, stop: CaretStop) -> usize {
+        let previous = self.previous(offset, min, stop);
+        let inside = |token: &&std::ops::Range<usize>| previous + 1 == token.end && self.is_quoted(token);
+        if previous > min
+            && let Some(token) = self.literals.iter().find(inside)
+        {
+            if token.len() == 2 {
+                return token.start;
+            }
+            let start = self.previous(previous, min, CaretStop::Both);
+            if start == token.start + 1 {
+                return self.previous(start, min, stop);
+            }
+        }
+        previous
+    }
+
+    /// `isWordStopOffset`.
+    fn stops(&self, offset: usize, stop: CaretStop) -> bool {
+        let (start, end) = (self.is_word_bound(offset, true), self.is_word_bound(offset, false));
+        match stop {
+            CaretStop::Both => start || end || self.is_lexeme_bound(offset),
+            CaretStop::Start => start || !end && self.is_lexeme_bound(offset),
+            CaretStop::End => end || !start && self.is_lexeme_bound(offset),
+        }
+    }
+
+    /// `getNextWordStopOffset`: the next stop after `offset`, `max` at most.
+    pub fn next(&self, offset: usize, max: usize, stop: CaretStop) -> usize {
+        (offset + 1..max).find(|offset| self.stops(*offset, stop)).unwrap_or(max)
+    }
+
+    /// `getPreviousWordStopOffset`: the last stop before `offset`, `min` at least.
+    pub fn previous(&self, offset: usize, min: usize, stop: CaretStop) -> usize {
+        (min + 1..offset).rev().find(|offset| self.stops(*offset, stop)).unwrap_or(min)
+    }
+}
+
+/// `EditorActionUtil.isHumpBound`: whether a hump of a "CamelHumps" name starts (or else ends) at `offset`.
+fn is_hump_bound(at: &impl Fn(usize) -> Option<char>, offset: usize, start: bool) -> bool {
+    let (Some(previous), Some(current)) = (offset.checked_sub(1).and_then(at), at(offset)) else { return false };
+    let (hump, neighbor) = if start { (current, previous) } else { (previous, current) };
+    if char_class(hump) != CharClass::Identifier {
+        return false;
+    }
+    (previous.is_lowercase() || previous.is_numeric()) && current.is_uppercase()
+        || neighbor == '_' && hump != '_'
+        || neighbor == '$' && hump.is_alphanumeric()
+        || previous.is_uppercase() && current.is_uppercase() && at(offset + 1).is_some_and(char::is_lowercase)
+}
+
+/// The part of the word from `start` to `end` that is the hump at `column`.
+pub fn hump_at(at: impl Fn(usize) -> Option<char>, start: usize, end: usize, column: usize) -> (usize, usize) {
+    let from = (start + 1..=column.min(end.saturating_sub(1))).rev().find(|offset| is_hump_bound(&at, *offset, true)).unwrap_or(start);
+    let to = (from + 1..end).find(|offset| is_hump_bound(&at, *offset, false)).unwrap_or(end);
+    (from, to)
 }
 
 /// Characters that join letters on both sides into one word: dash and connector punctuation,
@@ -263,11 +360,46 @@ mod tests {
 
     #[test]
     fn editor_words_stop_at_runs() {
-        let chars: Vec<char> = "alpha beta.gamma delta_x".chars().collect();
+        let chars: Vec<char> = "alpha beta.gamma; f() -> x".chars().collect();
+        let len = chars.len();
+        let moves = |code| WordMoves { at: |i: usize| chars.get(i).copied(), camel: false, code, literals: Vec::new() };
+        let ends = |code| {
+            std::iter::successors(Some(0), |from| (*from < len).then(|| moves(code).next(*from, len, CaretStop::End))).collect::<Vec<_>>()
+        };
+        assert_eq!(ends(true), [0, 5, 10, 11, 16, 17, 19, 20, 21, 24, 26]);
+        assert_eq!(ends(false), [0, 5, 10, 11, 16, 17, 19, 21, 24, 26]);
+        assert_eq!(moves(true).previous(26, 0, CaretStop::Start), 25);
+        assert_eq!(moves(true).previous(25, 0, CaretStop::Start), 22);
+        assert_eq!(moves(true).previous(3, 0, CaretStop::Start), 0);
+        assert_eq!(moves(true).next(5, len, CaretStop::Both), 6);
+    }
+
+    #[test]
+    fn literals_are_tokens() {
+        let chars: Vec<char> = "f(\"ab\", \"c (d).\");".chars().collect();
+        let len = chars.len();
+        let moves = WordMoves { at: |i: usize| chars.get(i).copied(), camel: false, code: true, literals: vec![2..6, 8..16] };
+        assert_eq!(moves.next(11, len, CaretStop::End), 12);
+        assert_eq!(moves.next(13, len, CaretStop::End), 15);
+        assert_eq!(moves.next_quoted(2, len, CaretStop::Both), 6);
+        assert_eq!(moves.previous_quoted(6, 0, CaretStop::Start), 2);
+        assert_eq!(moves.next_quoted(8, len, CaretStop::Both), 9);
+        let empty = WordMoves { at: |i: usize| "\"\",".chars().nth(i), camel: false, code: true, literals: vec![0..2] };
+        assert_eq!((empty.next_quoted(0, 3, CaretStop::Both), empty.previous_quoted(2, 0, CaretStop::Start)), (2, 0));
+    }
+
+    #[test]
+    fn humps_are_words() {
+        let chars: Vec<char> = "aFooBar HTMLPage my_name __x a$b".chars().collect();
+        let len = chars.len();
         let at = |i: usize| chars.get(i).copied();
-        assert_eq!(next_word_end(chars.len(), at, 11), Some(16));
-        assert_eq!(previous_word_start(at, 24), 17);
-        assert_eq!(previous_word_start(at, 17), 11);
-        assert_eq!(previous_word_start(at, 11), 10);
+        let moves = WordMoves { at, camel: true, code: true, literals: Vec::new() };
+        let ends: Vec<_> = std::iter::successors(Some(0), |from| (*from < len).then(|| moves.next(*from, len, CaretStop::End))).collect();
+        assert_eq!(ends, [0, 1, 4, 7, 12, 16, 19, 24, 28, 30, 32]);
+        assert_eq!(moves.previous(24, 0, CaretStop::Start), 20);
+        assert_eq!(moves.previous(16, 0, CaretStop::Start), 12);
+        assert_eq!(hump_at(at, 0, 7, 2), (1, 4));
+        assert_eq!(hump_at(at, 0, 7, 7), (4, 7));
+        assert_eq!(hump_at(at, 17, 24, 21), (20, 24));
     }
 }
