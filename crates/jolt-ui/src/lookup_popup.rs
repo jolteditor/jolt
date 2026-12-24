@@ -78,6 +78,8 @@ pub struct LookupItem {
     pub strikeout: bool,
     /// The characters of the text that match what is typed.
     pub matched: Vec<Range<usize>>,
+    /// Those that are gray (`LookupItemDecoration.GRAY`).
+    pub grayed: Range<usize>,
     pub tail: SharedString,
     pub type_text: SharedString,
     pub icon: Option<SharedString>,
@@ -372,26 +374,19 @@ impl Row {
         let font = self.font();
         let name_x = self.text_indent();
         let mut names = Vec::new();
-        // `SpeedSearchUtil.appendColoredFragments`.
-        let mut x = name_x;
-        let mut add = |text: String, color: Hsla| {
-            let width = crate::text_metrics::java_text_width(&text, font, style.size, window);
-            names.push(label(text, x, font, color));
-            x += width;
+        // `SpeedSearchUtil.appendColoredFragments`, and `renderItemNameDecoration` over that.
+        let color_of = |at: usize| match at {
+            _ if item.grayed.contains(&at) => grayed,
+            _ if item.matched.iter().any(|range| range.contains(&at)) => matching,
+            _ => foreground,
         };
-        let characters: Vec<char> = name.chars().collect();
-        let mut from = 0;
-        for range in &item.matched {
-            let (start, end) = (range.start.min(characters.len()), range.end.min(characters.len()));
-            for (part, color) in [(from..start, foreground), (start..end, matching)] {
-                if part.start < part.end {
-                    add(characters[part].iter().collect(), color);
-                }
-            }
-            from = end.max(from);
-        }
-        if from < characters.len() {
-            add(characters[from..].iter().collect(), foreground);
+        let mut x = name_x;
+        let characters: Vec<(char, Hsla)> = name.chars().enumerate().map(|(at, character)| (character, color_of(at))).collect();
+        for part in characters.chunk_by(|a, b| a.1 == b.1) {
+            let text: String = part.iter().map(|(character, _)| character).collect();
+            let width = crate::text_metrics::java_text_width(&text, font, style.size, window);
+            names.push(label(text, x, font, part[0].1));
+            x += width;
         }
         let strikeout = item.strikeout.then(|| {
             let (offset, thickness) = style.metrics.strikeout(&style.font.family, style.size, window.scale_factor());

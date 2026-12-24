@@ -192,7 +192,12 @@ impl Cell {
 
     /// An icon such as the context help, centered in its row.
     pub fn icon(element: impl IntoElement) -> Self {
-        Self::new(element, 16., 16., Padding::default(), None)
+        Self::icon_of(element, 16.)
+    }
+
+    /// An icon of another width.
+    pub fn icon_of(element: impl IntoElement, width: f32) -> Self {
+        Self::new(element, width, 16., Padding::default(), None)
     }
 
     /// A one-button toolbar (`ActionToolbarImpl`): the button inside the toolbar's border

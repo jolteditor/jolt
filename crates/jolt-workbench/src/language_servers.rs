@@ -257,6 +257,7 @@ impl LanguageServers {
                 root: self.root.clone(),
             });
             let refactoring = Rc::new(crate::refactoring::Refactorer { servers: cx.weak_entity(), path: file.clone() });
+            let commands = Rc::new(crate::command_actions::Commands { servers: cx.weak_entity(), path: file.clone() });
             let names = Rc::new(crate::semantic_colors::Names { servers: cx.weak_entity(), path: file.clone() });
             let hints = Rc::new(crate::inlay_hints::Hints {
                 servers: cx.weak_entity(),
@@ -287,6 +288,7 @@ impl LanguageServers {
                 editor.set_action_provider(Some(actions));
                 editor.set_navigation_provider(Some(navigation));
                 editor.set_refactoring_provider(Some(refactoring));
+                editor.set_command_provider(Some(commands));
                 editor.set_semantic_provider(Some(names));
                 editor.set_inlay_hint_provider(Some(hints));
                 editor.set_code_lens_provider(Some(lenses));
@@ -1153,6 +1155,7 @@ impl CompletionProvider for MadeUpSuggestions {
                 is_word: false,
                 template: None,
                 postfix: None,
+                command: None,
                 details: Rc::new(|_| None),
                 text,
             }
@@ -1194,6 +1197,7 @@ fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestio
         is_word: false,
         template: None,
         postfix: None,
+        command: None,
         details: Rc::new(move |cx| {
             let asked = client.suggestion_details(&path, &suggestion)?;
             let client = client.clone();

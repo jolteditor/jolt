@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::client::{Client, Failure};
 use crate::navigation::word_range;
-use crate::workspace_edit::{FileChange, FileEdit, file_changes};
+use crate::workspace_edit::{FileChange, FileEdit, edited, file_changes, placed_edits};
 use crate::{path_to_uri, to_position, to_range};
 
 /// `textDocument/rename`, answered with the edit as it is.
@@ -89,6 +89,20 @@ impl Client {
                 _ => None,
             };
             Ok(file_edits(edits))
+        })
+    }
+
+    /// The text of an open file once that is done; none if it stays as it is.
+    pub fn formatted_text(
+        &self,
+        path: &Path,
+        range: Option<Range<usize>>,
+        indents: (usize, bool),
+    ) -> Option<impl Future<Output = Option<String>> + Send + use<>> {
+        let (text, asked) = (self.text(path)?, self.format(path, range, indents)?);
+        Some(async move {
+            let edits = placed_edits(&text, &asked.await.ok()?).filter(|edits| !edits.is_empty())?;
+            Some(edited(&text, &edits.into_iter().map(|(range, edit)| (range, edit.new_text)).collect::<Vec<_>>()))
         })
     }
 

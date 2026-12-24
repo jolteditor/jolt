@@ -250,13 +250,14 @@ fn install(cx: &mut App) {
         let shortcut = jolt_actions::MouseShortcut { ctrl, alt, shift, meta, button, clicks: clicked };
         clicks.keymap.clicked(shortcut).map(str::to_owned).collect()
     })));
-    let (texts, messages) = (popup_texts.clone(), popup_texts);
+    let (texts, described, messages) = (popup_texts.clone(), popup_texts.clone(), popup_texts);
     // Bundles that only the settings crate carries.
     let others = std::cell::OnceCell::new();
     cx.set_global(jolt_ui::popup_menu::ActionTexts {
         text: std::rc::Rc::new(move |id, place| {
             texts.registry.get(id).and_then(|def| def.text_at(place)).map(|text| jolt_actions::strip_mnemonic(text).into())
         }),
+        description: std::rc::Rc::new(move |id| described.registry.get(id)?.description.clone().map(Into::into)),
         message: std::rc::Rc::new(move |bundle, key| {
             let text = messages.bundles.get(bundle, key);
             text.or_else(|| others.get_or_init(jolt_settings::registry::bundles).get(bundle, key)).map(|text| text.to_owned().into())

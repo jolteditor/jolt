@@ -6,8 +6,9 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewEditorsPanel.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewLoadingDecorator.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/PreviewHandler.java
+// - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/LookupPreviewHandler.java
 
-//! What an action of the context actions list would change, beside the list.
+//! What an action of the context actions list, or a command in the list of suggestions, would change, beside the list.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,15 +17,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Bounds, Context, Entity, FontWeight, Pixels, SharedString, Task, Window, div, point};
+use gpui::{App, AppContext as _, Bounds, Context, Entity, Pixels, SharedString, Task, Window, div, point};
 use gpui::{IntoElement, ParentElement as _, Render, Styled as _, px, size};
 use jolt_diff::{ComparisonPolicy, DiffFragment, LineFragment, Utf16Text, compare_lines, compare_words};
 use jolt_editor::markup::{RangeHighlighter, TargetArea};
-use jolt_editor::{ContextAction, Document, Editor, Excerpt};
-use jolt_ui::list_popup::ListPopup;
+use jolt_editor::{CommandPreview, Document, Editor, Excerpt};
 use jolt_ui::popup_window::{self, PopupHost};
 use jolt_ui::spinning_icon::SpinningIcon;
-use jolt_ui::text_metrics::FontMetrics;
+use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, current_theme};
 
 /// `IntentionPreviewPopupUpdateProcessor.MAX_HEIGHT` (of each place shown) and `MIN_WIDTH`.
@@ -193,8 +193,27 @@ fn cut_lines(place: &Place, length: usize) -> Place {
 
 /// What the preview shows (`IntentionPreviewInfo`).
 enum Contents {
-    Message(&'static str),
+    Message(SharedString),
     Places(Rc<Vec<(Arc<Document>, Excerpt, Vec<RangeHighlighter>)>>),
+}
+
+/// What is known of an action's preview.
+#[derive(Clone)]
+enum Known {
+    /// Nothing to show.
+    None,
+    Text(SharedString),
+    Places(Rc<Vec<Place>>),
+}
+
+/// `createHtmlPanel`: the width of a message's text.
+fn message_width(cx: &App) -> f32 {
+    (MIN_WIDTH * f32::from(cx.theme().ui_font_size).min(24.) / 12.).floor()
+}
+
+fn message_run(text: &SharedString, cx: &App) -> Run {
+    let theme = cx.theme();
+    Run::new(text.clone(), jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.color_or("Label.foreground", 0xD1D3D9))
 }
 
 struct PreviewView {
@@ -217,12 +236,10 @@ impl PreviewView {
     /// The size of its contents, at most `widest` wide.
     fn size(contents: &Contents, widest: f32, cx: &App) -> gpui::Size<f32> {
         match contents {
-            Contents::Message(_) => {
-                let theme = cx.theme();
-                let font_size = f32::from(theme.ui_font_size);
-                let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-                let width = (MIN_WIDTH * font_size.min(24.) / 12.).floor();
-                size(width + 2. * MESSAGE_BORDER.1, metrics.height as f32 + 2. * MESSAGE_BORDER.0)
+            Contents::Message(text) => {
+                let width = message_width(cx);
+                let lines = wrapped_text::layout(&[message_run(text, cx)], width, cx.theme().ui_font_size, true, cx, cx);
+                size(width + 2. * MESSAGE_BORDER.1, wrapped_text::height(&lines) + 2. * MESSAGE_BORDER.0)
             }
             Contents::Places(places) => {
                 let widths = places.iter().map(|(document, excerpt, _)| excerpt.width(document, cx) + 2. * EDITOR_INSET);
@@ -245,17 +262,8 @@ impl Render for PreviewView {
         let content = match &self.contents {
             Contents::Message(text) => {
                 let theme = cx.theme();
-                let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-                let label = div()
-                    .absolute()
-                    .left(px(MESSAGE_BORDER.1))
-                    .top(px(MESSAGE_BORDER.0) + metrics.top_for_baseline(metrics.ascent))
-                    .line_height(metrics.line_height())
-                    .text_size(theme.ui_font_size)
-                    .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
-                    .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
-                    .whitespace_nowrap()
-                    .child(*text);
+                let text = WrappedText::new(vec![message_run(text, cx)], message_width(cx), theme.ui_font_size).break_words();
+                let label = div().absolute().left(px(MESSAGE_BORDER.1)).top(px(MESSAGE_BORDER.0)).child(text);
                 div().relative().size_full().bg(theme.color_or("Popup.background", 0x26282C)).child(label)
             }
             Contents::Places(places) => {
@@ -296,35 +304,35 @@ impl Render for PreviewView {
     }
 }
 
+/// What is selected in a list.
+pub(crate) struct Previewed {
+    /// What tells it from the others.
+    pub key: SharedString,
+    pub preview: Option<CommandPreview>,
+}
+
+/// Tells what is selected in a list, and where on the screen the list is.
+pub(crate) type PreviewedList = Rc<dyn Fn(&App) -> (Option<Previewed>, Option<Bounds<Pixels>>)>;
+
 /// `IntentionPreviewPopupUpdateProcessor` with its `PreviewHandler`: the preview of one list.
 pub(crate) struct IntentionPreview {
     path: PathBuf,
-    document: Arc<Document>,
-    actions: Vec<ContextAction>,
-    list: Entity<ListPopup>,
+    list: PreviewedList,
     /// Whether to show previews at all.
     shown: bool,
     /// Asked for by its key: an action without a preview then says so.
     just_activated: bool,
     /// The previews known, by action; none where there is nothing to show.
-    known: HashMap<usize, Option<Rc<Vec<Place>>>>,
+    known: HashMap<SharedString, Known>,
     view: Option<Entity<PreviewView>>,
     host: Option<PopupHost>,
-    asked: Option<Task<()>>,
+    asked: Option<(SharedString, Task<()>)>,
 }
 
 impl IntentionPreview {
-    pub fn new(
-        path: PathBuf,
-        document: Arc<Document>,
-        actions: Vec<ContextAction>,
-        list: Entity<ListPopup>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(path: PathBuf, list: PreviewedList, cx: &mut Context<Self>) -> Self {
         let mut preview = Self {
             path,
-            document,
-            actions,
             list,
             shown: jolt_settings::shows_intention_preview(cx),
             just_activated: false,
@@ -365,16 +373,22 @@ impl IntentionPreview {
 
     /// `updatePopup`: shows the preview of the selected action.
     pub fn update(&mut self, cx: &mut Context<Self>) {
-        let index = self.list.read(cx).selected_id().and_then(|id| id.parse::<usize>().ok());
-        let Some(index) = index.filter(|_| self.shown) else { return };
+        let Some(Previewed { key, preview }) = (self.list)(cx).0.filter(|_| self.shown) else { return };
+        if self.asked.as_ref().is_some_and(|(asked, _)| *asked == key) {
+            return;
+        }
         self.asked = None;
-        if let Some(known) = self.known.get(&index).cloned() {
+        let known = match &preview {
+            Some(CommandPreview::Text(text)) => Some(Known::Text(text.clone())),
+            _ => self.known.get(&key).cloned(),
+        };
+        if let Some(known) = known {
             return self.select(known, cx);
         }
         match &self.view {
             None => {
                 self.open_view(cx);
-                self.place(&Contents::Message(LOADING), cx);
+                self.place(&Contents::Message(LOADING.into()), cx);
             }
             Some(view) => {
                 // `updatePopup` begins the wait again.
@@ -384,9 +398,12 @@ impl IntentionPreview {
                 });
             }
         }
-        let changed = self.actions.get(index).and_then(|action| action.changed.clone()).map(|changed| changed(cx));
-        let document = self.document.clone();
-        self.asked = Some(cx.spawn(async move |this, cx| {
+        let changed = match preview {
+            Some(CommandPreview::Changed { of, changed, unchanged }) => Some((of, changed(cx), unchanged)),
+            _ => None,
+        };
+        let asked = key.clone();
+        let task = cx.spawn(async move |this, cx| {
             let slow = this.update(cx, |_, cx| {
                 cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
                     cx.background_executor().timer(LOADING_DELAY).await;
@@ -401,37 +418,43 @@ impl IntentionPreview {
                     .ok();
                 })
             });
-            let changed = match changed {
-                Some(changed) => changed.await,
-                None => None,
-            };
-            let found = match changed {
-                Some(changed) => cx.background_spawn(async move { places(&document.contents(), &changed) }).await,
-                None => Vec::new(),
-            };
+            let (mut found, mut otherwise) = (Vec::new(), None);
+            if let Some((document, changed, unchanged)) = changed {
+                otherwise = unchanged;
+                if let Some(changed) = changed.await {
+                    found = cx.background_spawn(async move { places(&document.contents(), &changed) }).await;
+                }
+            }
             drop(slow);
             this.update(cx, |this, cx| {
-                let found = (!found.is_empty()).then(|| Rc::new(found));
-                this.known.insert(index, found.clone());
+                let found = match otherwise {
+                    _ if !found.is_empty() => Known::Places(Rc::new(found)),
+                    Some(text) => Known::Text(text),
+                    None => Known::None,
+                };
+                this.asked = None;
+                this.known.insert(key, found.clone());
                 this.select(found, cx);
             })
             .ok();
-        }));
+        });
+        self.asked = Some((asked, task));
     }
 
     fn open_view(&mut self, cx: &mut Context<Self>) -> Entity<PreviewView> {
         let spinner = cx.new(|_| SpinningIcon::default());
-        let view = cx.new(|_| PreviewView { contents: Contents::Message(LOADING), editors: Vec::new(), loading: false, spinner });
+        let view = cx.new(|_| PreviewView { contents: Contents::Message(LOADING.into()), editors: Vec::new(), loading: false, spinner });
         self.view = Some(view.clone());
         view
     }
 
     /// `select`: shows a preview; without one, nothing, unless the key asked for it.
-    fn select(&mut self, found: Option<Rc<Vec<Place>>>, cx: &mut Context<Self>) {
+    fn select(&mut self, found: Known, cx: &mut Context<Self>) {
         let contents = match found {
-            Some(places) => self.contents(&places, cx),
-            None if self.just_activated => Contents::Message(NO_PREVIEW),
-            None => {
+            Known::Places(places) => self.contents(&places, cx),
+            Known::Text(text) => Contents::Message(text),
+            Known::None if self.just_activated => Contents::Message(NO_PREVIEW.into()),
+            Known::None => {
                 if let Some(view) = &self.view {
                     view.update(cx, |view, _| view.loading = false);
                 }
@@ -469,7 +492,7 @@ impl IntentionPreview {
 
     /// Where the list and its screen are.
     fn anchor(&self, cx: &App) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
-        let list = self.list.read(cx).screen_bounds()?;
+        let list = (self.list)(cx).1?;
         let displays = cx.displays();
         let display = displays.iter().find(|display| display.bounds().contains(&list.origin));
         // Without a screen (it is asleep), any place will do.

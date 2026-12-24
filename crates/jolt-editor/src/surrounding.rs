@@ -499,8 +499,17 @@ impl Maker<'_> {
     }
 }
 
+/// What can go around the statements of a line.
+pub(crate) fn statement_surroundings(doc: &Document, line: Range<usize>) -> Vec<Surrounding> {
+    find(doc, line, false, true)
+}
+
 /// What can go around `range`, which the user selected or is the text of the caret's line.
 pub fn surroundings(doc: &Document, range: Range<usize>, is_selected: bool) -> Vec<Surrounding> {
+    find(doc, range, is_selected, false)
+}
+
+fn find(doc: &Document, range: Range<usize>, is_selected: bool, only_statements: bool) -> Vec<Surrounding> {
     doc.parse(Some(crate::statement_moving::PARSE_BUDGET));
     let Some(syntax) = doc.syntax() else { return Vec::new() };
     let rope = doc.rope();
@@ -516,6 +525,10 @@ pub fn surroundings(doc: &Document, range: Range<usize>, is_selected: bool) -> V
             maker.around_statements(statements, language, found);
         }
     };
+    if only_statements {
+        statements(&mut found);
+        return found;
+    }
     // The order of the languages' `surroundDescriptor`s.
     if language == "python" {
         statements(&mut found);

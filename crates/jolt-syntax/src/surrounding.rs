@@ -415,7 +415,8 @@ impl<'a> Finder<'a> {
         let Some(parent) = node.parent() else { return false };
         // A name of something, not its value.
         let is_named = NAMES.iter().any(|name| field(parent, name) == Some(node));
-        let parent_names = ["parameters", "parameter", "pattern", "modifiers", "attribute", "import", "package", "use_", "scoped", "label"];
+        let parent_names =
+            ["parameters", "parameter", "pattern", "modifiers", "attribute", "import", "package", "use_", "scoped", "dotted_name", "label"];
         let is_value = field(parent, "value") == Some(node) || field(parent, "left") == Some(node) && parent.kind().contains("binary");
         is_value
             || !is_named && literal(parent) != Some(Literal::String) && !parent_names.iter().any(|name| parent.kind().contains(name))

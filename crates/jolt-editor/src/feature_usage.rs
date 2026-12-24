@@ -18,6 +18,9 @@ pub const COMPLETION_CONTROL_DOT: &str = "editing.completion.finishByCtrlDot";
 /// Moving the caret while the list shows.
 pub const COMPLETION_CONTROL_ARROWS: &str = "editing.completion.cancelByControlArrows";
 
+/// Another dot after one leaves only commands (`AppCommandCompletionSettings.showCounts`).
+pub const FILTER_COMMANDS: &str = "completion.command.filter";
+
 const HOUR: u64 = 1000 * 60 * 60;
 const DAY: u64 = HOUR * 24;
 
@@ -74,6 +77,15 @@ impl FeatureUsage {
             let feature = usage.features.entry(id.to_owned()).or_default();
             (feature.count, feature.last_used) = (feature.count.saturating_add(1), now());
         });
+    }
+
+    /// Whether to tell about it once more, which counts as told, after fewer than `most` times.
+    pub fn is_shown_again(id: &str, most: u32, cx: &mut App) -> bool {
+        let shown = cx.try_global::<Self>().and_then(|usage| usage.features.get(id)).map_or(0, |feature| feature.shown_count);
+        if shown < most {
+            Self::change(cx, |usage| usage.features.entry(id.to_owned()).or_default().shown_count += 1);
+        }
+        shown < most
     }
 
     /// `CompletionUtil.shouldShowFeature`: whether to tell about it, which counts as told.

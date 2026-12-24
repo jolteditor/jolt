@@ -145,6 +145,9 @@ pub struct CompletionSettings {
     pub limits: jolt_ui::lookup_popup::LookupLimits,
     /// A light bulb in the list for what else can be done with an item (`completion.show.intention.icon`).
     pub shows_bulb: bool,
+    /// Commands after a dot (`ApplicationCommandCompletionService`'s state), and whether they are a group.
+    pub commands: bool,
+    pub commands_as_group: bool,
 }
 
 impl Default for CompletionSettings {
@@ -161,6 +164,8 @@ impl Default for CompletionSettings {
             parameter_info_delay_ms: 1000,
             limits: Default::default(),
             shows_bulb: true,
+            commands: true,
+            commands_as_group: true,
         }
     }
 }

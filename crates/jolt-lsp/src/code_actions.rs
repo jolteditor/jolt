@@ -124,6 +124,11 @@ impl Client {
         self.asked_kind(kind).is_some()
     }
 
+    /// Whether an action is of this kind, as far as the server tells.
+    pub fn is_of_kind(&self, action: &Action, kind: &str) -> bool {
+        kind_of(&action.action, &self.config().action_kinds).is_some_and(|own| is_within(own, kind))
+    }
+
     /// Asks for what can be done of `kinds` with the characters `range` of an open file (`requestCodeActions`).
     pub fn actions_of(
         &self,

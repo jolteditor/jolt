@@ -615,9 +615,10 @@ impl TipLayout {
         let t = cx.theme();
         let base = t.ui_font_size;
         let foreground = t.color_chain(&["ToolTip.foreground", "Label.foreground"], 0xDFE1E5);
-        // `deriveHeaderFont` and `deriveDescriptionFont`.
+        // `deriveHeaderFont` and `deriveDescriptionFont`: without a title, the description has the title's font.
         let header_size = base + px(t.int("HelpTooltip.fontSizeDelta", 0) as f32);
-        let description_size = base + px(t.int("HelpTooltip.descriptionSizeDelta", 0) as f32);
+        let description_delta = if title.is_empty() { "HelpTooltip.fontSizeDelta" } else { "HelpTooltip.descriptionSizeDelta" };
+        let description_size = base + px(t.int(description_delta, 0) as f32);
         // `INFO_COLOR`: `ToolTip.infoForeground`, else `ContextHelp.FOREGROUND`.
         let info = t.color_chain(&["ToolTip.infoForeground", "Label.infoForeground"], if t.is_dark() { 0x8C8C8C } else { 0x787878 });
         let font = crate::fonts::ui_font(&t.ui_font_family);
@@ -681,7 +682,7 @@ impl TipLayout {
         // The link (`MyActionLink`): the description's font, `ToolTip.linkForeground`.
         if let Some(link) = link {
             let color = t.color_chain(&["ToolTip.linkForeground", "Link.activeForeground", "link.foreground"], 0x589DF6);
-            let size = if title.is_empty() { header_size } else { description_size };
+            let size = description_size;
             component(vec![link.to_string()], None, size, color);
             if let Some(row) = rows.last_mut() {
                 row.link = true;

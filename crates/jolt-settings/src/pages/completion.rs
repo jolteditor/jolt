@@ -1,7 +1,8 @@
-// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/application/options/editor/completion/CompletionConfigurable.kt
 // - platform/lang-impl/src/com/intellij/application/options/CodeCompletionConfigurable.kt
+// - platform/lang-impl/src/com/intellij/codeInsight/completion/command/configuration/CommandCompletionConfigurable.kt
 
 //! Editor | General | Code Completion: the page with links to its children (`CompletionConfigurable`), and
 //! Popup, the options of the list of suggestions (`CodeCompletionConfigurable`). The options that
@@ -12,8 +13,9 @@ use gpui::{
     div, px,
 };
 use jolt_editor::CompletionSettings;
+use jolt_ui::badge::Badge;
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::form::field_width;
+use jolt_ui::form::{context_help_for, field_width};
 use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::popup_menu::ActionShortcuts;
@@ -29,6 +31,7 @@ pub const INLINE_ID: &str = "editor.preferences.completion.inline";
 const APPLICATION: &str = "messages.ApplicationBundle";
 const COMPLETION: &str = "messages.CompletionBundle";
 const IDE: &str = "messages.IdeBundle";
+const CODE_INSIGHT: &str = "messages.CodeInsightBundle";
 
 /// `IdeUICustomization.getSelectAutopopupByCharsText`.
 const SELECT_BY_CHARACTERS: &str = "ui.customization.select.auto.popup.by.chars.text";
@@ -199,6 +202,12 @@ impl Render for CompletionPopupPage {
         let basic =
             self.checkbox("checkbox.autocomplete.basic", settings.insert_single, |page, on| page.settings.insert_single = on, window, cx);
         let smart = unported("checkbox.autocomplete.smart.type", true, window, cx);
+        let commands_help = message(CODE_INSIGHT, "options.command.completion.display.comment", cx);
+        let read_only_text = message(CODE_INSIGHT, "options.command.completion.enabled.read.only.files", cx);
+        let read_only_width = CheckBox::width(&read_only_text, window, cx);
+        let read_only = CheckBox::new("read-only-commands", read_only_text.clone(), true).enabled(settings.commands);
+        let beta = Badge::beta(message(IDE, "badge.text.beta", cx));
+        let beta_width = beta.width(window, cx);
         let rows = vec![
             Row::new(vec![Cell::label(message(APPLICATION, "completion.description", cx), window, cx)]).bottom_gap(SMALL_ROW_GAP),
             Row::new(vec![
@@ -270,6 +279,37 @@ impl Render for CompletionPopupPage {
                 Cell::label(milliseconds.clone(), window, cx),
             ]),
             Row::new(vec![unported("completion.option.insert.parentheses", true, window, cx)]),
+            // `CommandCompletionConfigurable`, where language plugins have theirs (`CodeCompletionConfigurableEP`).
+            Row::group(message(CODE_INSIGHT, "options.command.completion.display.name", cx)),
+            Row::new(vec![
+                self.toggle(
+                    (CODE_INSIGHT, "options.command.completion.enabled"),
+                    false,
+                    settings.commands,
+                    true,
+                    |page, on| page.settings.commands = on,
+                    window,
+                    cx,
+                )
+                .gap(SMALL_GAP),
+                Cell::icon(context_help_for("command-completion-help", commands_help, window, cx)),
+            ])
+            .indent(1),
+            Row::new(vec![self.toggle(
+                (CODE_INSIGHT, "options.command.completion.show.group"),
+                false,
+                settings.commands_as_group,
+                settings.commands,
+                |page, on| page.settings.commands_as_group = on,
+                window,
+                cx,
+            )])
+            .indent(2),
+            Row::new(vec![
+                Cell::checkbox(read_only.unported(), read_only_width).gap(SMALL_GAP).searchable(read_only_text),
+                Cell::icon_of(beta, beta_width),
+            ])
+            .indent(2),
             Row::group(message(APPLICATION, "title.parameter.info", cx)),
             Row::new(vec![unported("editbox.complete.with.parameters", false, window, cx)]).indent(1),
             Row::new(vec![
@@ -327,5 +367,7 @@ pub(crate) fn popup_search_hits(cx: &mut App) -> Vec<SharedString> {
     ];
     let mut hits: Vec<SharedString> = KEYS.iter().map(|key| message(APPLICATION, key, cx)).collect();
     hits.push(message(IDE, SELECT_BY_CHARACTERS, cx));
+    let commands = ["display.name", "enabled", "show.group", "enabled.read.only.files"];
+    hits.extend(commands.map(|key| message(CODE_INSIGHT, &format!("options.command.completion.{key}"), cx)));
     hits
 }

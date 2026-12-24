@@ -7,7 +7,9 @@
 
 //! The files open in a server: their text as the server knows it, and what it said about them.
 
+use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Arc;
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, TextDocumentContentChangeEvent};
 use ropey::Rope;
@@ -25,6 +27,16 @@ pub struct Highlighting<T> {
     pub is_of_saved_text: bool,
 }
 
+/// How many answers about a file's text are kept: one for each letter typed after a dot, and more.
+const MOST_RECEIVED: usize = 12;
+
+/// The diagnostics that a server sent for a text.
+struct Received {
+    text: Rope,
+    diagnostics: Vec<Highlighting<Diagnostic>>,
+}
+
+#[derive(Clone)]
 pub(crate) struct OpenDocument {
     pub text: Rope,
     pub version: i32,
@@ -41,6 +53,8 @@ pub(crate) struct OpenDocument {
     of_check: Vec<Diagnostic>,
     /// Those of them that a fix has solved, each with the text before it.
     solved: Vec<(Diagnostic, Rope)>,
+    /// The last diagnostics that came, for when the text is one of theirs again.
+    received: VecDeque<Arc<Received>>,
 }
 
 impl OpenDocument {
@@ -55,6 +69,7 @@ impl OpenDocument {
             maybe_answered: false,
             of_check: Vec::new(),
             solved: Vec::new(),
+            received: VecDeque::new(),
         }
     }
 
@@ -146,6 +161,18 @@ impl OpenDocument {
         (change, self.solved.len() < solved)
     }
 
+    /// Leaves out some characters, and returns the change to send. The diagnostics are those of that text if the server has sent
+    /// them, else the ones that aren't about these characters.
+    pub fn leave_out(&mut self, without: Range<usize>) -> TextDocumentContentChangeEvent {
+        self.diagnostics.retain(|found| found.range.end <= without.start || without.end <= found.range.start);
+        let (change, _) = self.change(without, "");
+        let is_of_text = |received: &&Arc<Received>| received.text.len_bytes() == self.text.len_bytes() && received.text == self.text;
+        if let Some(received) = self.received.iter().rev().find(is_of_text) {
+            self.diagnostics = received.diagnostics.clone();
+        }
+        change
+    }
+
     /// Takes a file's published diagnostics, unless they are for another version of its text.
     ///
     /// Those with one of `saved_text_sources` are for the saved text, whatever version they come with.
@@ -175,6 +202,10 @@ impl OpenDocument {
             self.placed(info, is_of_saved_text)
         };
         self.diagnostics = diagnostics.into_iter().filter_map(place).collect();
+        self.received.push_back(Arc::new(Received { text: self.text.clone(), diagnostics: self.diagnostics.clone() }));
+        if self.received.len() > MOST_RECEIVED {
+            self.received.pop_front();
+        }
         true
     }
 }
@@ -317,6 +348,30 @@ mod tests {
         assert_eq!(document.unsolved().len(), 1);
         assert!(document.check_ended());
         assert_eq!(document.unsolved().len(), 3);
+    }
+
+    #[test]
+    fn a_text_without_some_characters_has_its_own_problems() {
+        let at = |start, end| {
+            let range = lsp_types::Range::new(Position::new(0, start), Position::new(0, end));
+            Diagnostic { range, ..Diagnostic::default() }
+        };
+        let ranges = |document: &OpenDocument| document.diagnostics.iter().map(|found| found.range.clone()).collect::<Vec<_>>();
+        let supposed = |document: &OpenDocument| {
+            let mut document = document.clone();
+            document.leave_out(4..6);
+            assert_eq!(document.text, "a(b) c");
+            ranges(&document)
+        };
+        let mut document = OpenDocument::new(Rope::from_str("a(b) c"));
+        document.change(4..4, "..");
+        document.diagnostics_received(None, vec![at(0, 1), at(0, 5), at(4, 6), at(7, 8)], &[], false);
+        assert_eq!(supposed(&document), [0..1, 5..6]);
+        document.change(4..6, "");
+        document.diagnostics_received(None, vec![at(2, 3)], &[], false);
+        document.change(4..4, "..");
+        document.diagnostics_received(None, vec![at(0, 8)], &[], false);
+        assert_eq!((ranges(&document), supposed(&document)), (vec![0..8], vec![2..3]));
     }
 
     #[test]

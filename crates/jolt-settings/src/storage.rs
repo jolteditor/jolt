@@ -211,6 +211,8 @@ pub fn load(cx: &mut App) {
                     .map_or(defaults.limits.rows, |rows| rows.max(1) as usize),
             },
             shows_bulb: flag("showIntentionIcon", defaults.shows_bulb),
+            commands: flag("commands", defaults.commands),
+            commands_as_group: flag("commandsAsGroup", defaults.commands_as_group),
         });
     }
     if let Some(Value::Object(keys)) = options.get("smartKeys") {
@@ -676,6 +678,8 @@ pub fn save(cx: &App) {
                 "maxLookupWidth": completion.limits.width,
                 "maxLookupListHeight": completion.limits.rows,
                 "showIntentionIcon": completion.shows_bulb,
+                "commands": completion.commands,
+                "commandsAsGroup": completion.commands_as_group,
             }),
         );
     }

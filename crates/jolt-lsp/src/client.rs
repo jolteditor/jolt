@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::documentation::Documentation;
 use crate::documents::{Highlighting, OpenDocument};
 use crate::process::{Connection, ServerCommand, terminate};
+use crate::supposition::Supposed;
 use crate::watched_files::{FileEvent, FileWatch};
 use crate::workspace_edit::{ServerEdit, file_changes};
 use crate::{path_to_uri, to_position, to_range, transport, uri_to_path};
@@ -161,20 +162,23 @@ struct Inner {
     shared: Mutex<Shared>,
 }
 
-struct Shared {
-    state: State,
+pub(crate) struct Shared {
+    pub state: State,
     /// To the thread that writes to the server, so that a server that doesn't read can't block
     /// the caller. Without it nothing can be sent.
     outgoing: Option<mpsc::Sender<Value>>,
     process: Option<std::process::Child>,
     next_id: i64,
-    pending: HashMap<i64, Callback>,
+    pub pending: HashMap<i64, Callback>,
     capabilities: ServerCapabilities,
     /// `typeHierarchyProvider`, which `ServerCapabilities` lacks.
     type_hierarchy: bool,
     /// `serverInfo.version`.
     version: Option<String>,
-    documents: HashMap<PathBuf, OpenDocument>,
+    pub documents: HashMap<PathBuf, OpenDocument>,
+    /// The text that the server has for now in place of one of them.
+    pub supposed: Option<Supposed>,
+    pub last_supposed: i32,
     /// The diagnostics last sent of each file that has any, open or not.
     published: HashMap<PathBuf, Vec<Diagnostic>>,
     /// By the token as text, with the token as the server sent it.
@@ -187,7 +191,7 @@ struct Shared {
 /// A server and the connection to it (`LspClientImpl`). Clones are for the same server. It runs
 /// until [`Client::stop`].
 #[derive(Clone)]
-pub struct Client(Arc<Inner>);
+pub struct Client(Arc<Inner>, pub(crate) Option<i32>);
 
 impl Client {
     /// Starts the server in the background. It runs the project's code, more or less, so only for
@@ -208,12 +212,14 @@ impl Client {
             type_hierarchy: false,
             version: None,
             documents: HashMap::new(),
+            supposed: None,
+            last_supposed: 0,
             published: HashMap::new(),
             progress: HashMap::new(),
             watches: HashMap::new(),
             error_output: String::new(),
         };
-        let client = Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }));
+        let client = Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }), None);
         let this = client.clone();
         thread::spawn(move || this.run(connect));
         client
@@ -264,16 +270,17 @@ impl Client {
         let (sender, receiver) = oneshot::channel();
         let callback: Callback = Box::new(move |result| drop(sender.send(result)));
         let mut shared = self.lock();
-        let id = match shared.state {
-            State::Running => shared.request(R::METHOD, to_value(params), callback),
-            _ => None,
-        };
+        let can_be_sent = shared.state == State::Running && self.use_text(&mut shared);
+        let id = if can_be_sent { shared.request(R::METHOD, to_value(params), callback) } else { None };
+        if let (Some(id), Some(_), Some(supposed)) = (id, self.1, &mut shared.supposed) {
+            supposed.requests.push(id);
+        }
         Response { id, receiver, client: Arc::downgrade(&self.0), result: PhantomData }
     }
 
     pub fn notify<N: Notification>(&self, params: N::Params) {
-        let shared = self.lock();
-        if shared.state == State::Running {
+        let mut shared = self.lock();
+        if shared.state == State::Running && self.use_text(&mut shared) {
             shared.notify::<N>(params);
         }
     }
@@ -286,6 +293,7 @@ impl Client {
         if shared.state != State::Running || shared.documents.contains_key(path) {
             return;
         }
+        self.use_text(&mut shared);
         let document = OpenDocument::new(text.clone());
         let item = TextDocumentItem::new(uri, language_id.to_string(), document.version, text.to_string());
         shared.documents.insert(path.to_path_buf(), document);
@@ -299,19 +307,11 @@ impl Client {
     /// Replaces the characters `range` of an open file with `text` (`didChange`). Call it for every
     /// change, in order.
     pub fn change(&self, path: &Path, range: Range<usize>, text: &str) {
-        let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
-        let kind = shared.sync_kind();
+        self.use_text(&mut shared);
         let Some(document) = shared.documents.get_mut(path) else { return };
-        let (mut change, undid_fix) = document.change(range, text);
-        if kind == TextDocumentSyncKind::FULL {
-            change = TextDocumentContentChangeEvent { range: None, range_length: None, text: document.text.to_string() };
-        }
-        let text_document = VersionedTextDocumentIdentifier::new(uri, document.version);
-        if kind != TextDocumentSyncKind::NONE {
-            let params = DidChangeTextDocumentParams { text_document, content_changes: vec![change] };
-            shared.notify::<notification::DidChangeTextDocument>(params);
-        }
+        let (change, undid_fix) = document.change(range, text);
+        shared.tell_change(path, change, &shared.documents[path]);
         drop(shared);
         if undid_fix {
             self.emit(Event::Diagnostics(path.to_path_buf()));
@@ -322,6 +322,7 @@ impl Client {
     pub fn save(&self, path: &Path) {
         let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
+        self.use_text(&mut shared);
         if let Some(document) = shared.documents.get_mut(path) {
             document.saved();
         }
@@ -334,6 +335,7 @@ impl Client {
     pub fn close(&self, path: &Path) {
         let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
+        self.use_text(&mut shared);
         if shared.documents.remove(path).is_some() {
             let params = DidCloseTextDocumentParams { text_document: TextDocumentIdentifier::new(uri) };
             shared.notify::<notification::DidCloseTextDocument>(params);
@@ -342,7 +344,7 @@ impl Client {
 
     /// An open file's diagnostics, at offsets in its current text.
     pub fn diagnostics(&self, path: &Path) -> Vec<Highlighting<Diagnostic>> {
-        self.lock().documents.get(path).map(OpenDocument::unsolved).unwrap_or_default()
+        self.document(&self.lock(), path).map(OpenDocument::unsolved).unwrap_or_default()
     }
 
     /// The diagnostics of every file that has any, open or not: an open file's at places in its
@@ -369,7 +371,7 @@ impl Client {
             if matches!(provider, HoverProviderCapability::Simple(false)) {
                 return None;
             }
-            let text = &shared.documents.get(path)?.text;
+            let text = &self.document(&shared, path)?.text;
             to_position(text, offset.min(text.len_chars()))
         };
         let response = self.request::<request::HoverRequest>(HoverParams {
@@ -385,7 +387,7 @@ impl Client {
                 documentation.split_path();
             }
             let shared = sent_to.lock();
-            let text = &shared.documents.get(&path)?.text;
+            let text = &sent_to.document(&shared, &path)?.text;
             // Without a range, the hover is of the place asked about.
             let range = hover.range.and_then(|range| to_range(text, range)).filter(|range| !range.is_empty()).unwrap_or(offset..offset);
             (!documentation.is_empty()).then_some(Hover { range, documentation })
@@ -394,12 +396,12 @@ impl Client {
 
     /// An open file's text as the server knows it.
     pub fn text(&self, path: &Path) -> Option<Rope> {
-        self.lock().documents.get(path).map(|document| document.text.clone())
+        self.document(&self.lock(), path).map(|document| document.text.clone())
     }
 
     /// The version of an open file's text (`getDocumentVersion`).
     pub fn version(&self, path: &Path) -> Option<i32> {
-        self.lock().documents.get(path).map(|document| document.version)
+        self.document(&self.lock(), path).map(|document| document.version)
     }
 
     /// A fix has changed files, of which `path` had the text `before`. If its problem is of a check of the saved files, it
@@ -419,7 +421,7 @@ impl Client {
     }
 
     pub(crate) fn with_document<T>(&self, path: &Path, read: impl FnOnce(&OpenDocument) -> T) -> Option<T> {
-        self.lock().documents.get(path).map(read)
+        self.document(&self.lock(), path).map(read)
     }
 
     pub(crate) fn saved_text_sources(&self) -> &[String] {
@@ -469,6 +471,15 @@ impl Client {
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.0.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn shared(&self) -> MutexGuard<'_, Shared> {
+        self.lock()
+    }
+
+    /// The same server, for questions about the supposed text of this version.
+    pub(crate) fn within(&self, supposed: Option<i32>) -> Self {
+        Self(self.0.clone(), supposed)
     }
 
     fn emit(&self, event: Event) {
@@ -604,6 +615,7 @@ impl Client {
                 return false;
             }
             shared.state = state;
+            shared.supposed = None;
             shared.documents.clear();
             (std::mem::take(&mut shared.pending), std::mem::take(&mut shared.progress))
         };
@@ -716,6 +728,9 @@ impl Client {
             notification::PublishDiagnostics::METHOD => self.parsed(params, |params: PublishDiagnosticsParams| {
                 let Some(path) = uri_to_path(&params.uri) else { return };
                 let mut shared = self.lock();
+                if shared.is_supposed(&path, params.version) {
+                    return;
+                }
                 let check = self.0.config.check_progress.as_deref();
                 let checking = check.is_some_and(|check| shared.progress.keys().any(|token| token.starts_with(check)));
                 let before = if params.diagnostics.is_empty() {
@@ -822,12 +837,12 @@ impl Shared {
         Some(id)
     }
 
-    fn notify<N: Notification>(&self, params: N::Params) {
+    pub(crate) fn notify<N: Notification>(&self, params: N::Params) {
         self.send(message(json!({"jsonrpc": "2.0", "method": N::METHOD}), to_value(params)));
     }
 
     /// `textDocumentSyncKind`.
-    fn sync_kind(&self) -> TextDocumentSyncKind {
+    pub(crate) fn sync_kind(&self) -> TextDocumentSyncKind {
         match &self.capabilities.text_document_sync {
             Some(TextDocumentSyncCapability::Kind(kind)) => *kind,
             Some(TextDocumentSyncCapability::Options(options)) => options.change.unwrap_or(TextDocumentSyncKind::NONE),
@@ -879,7 +894,7 @@ impl<R: Request> Future for Response<R> {
 impl<R: Request> Drop for Response<R> {
     fn drop(&mut self) {
         let (Some(id), Some(inner)) = (self.id, self.client.upgrade()) else { return };
-        let client = Client(inner);
+        let client = Client(inner, None);
         let mut shared = client.lock();
         let canceled = shared.pending.remove(&id);
         if canceled.is_some() {
@@ -896,7 +911,7 @@ fn message(mut message: Value, params: Value) -> Value {
     message
 }
 
-fn uri_of(path: &Path) -> Option<Uri> {
+pub(crate) fn uri_of(path: &Path) -> Option<Uri> {
     path_to_uri(path).inspect_err(|error| log::warn!("{error:#}")).ok()
 }
 
@@ -1089,6 +1104,72 @@ mod tests {
         let (client, mut server) = start();
         server.initialize(json!({"textDocumentSync": sync}));
         (client, server)
+    }
+
+    #[test]
+    fn a_supposed_text_lasts_until_something_else_is_sent() {
+        let (client, mut server) = started(json!(2));
+        let path = Path::new("/project/a.rs");
+        client.open(path, "rust", &Rope::from_str("ab..\nc"));
+        server.read();
+        client.change(path, 0..0, "x");
+        server.read();
+        let ask = |client: &Client| {
+            client.request::<request::HoverRequest>(HoverParams {
+                text_document_position_params: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri_of(path).unwrap()),
+                    Position::new(0, 0),
+                ),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            })
+        };
+        let change = |server: &mut Server| {
+            let params = server.read()["params"].take();
+            (params["textDocument"]["version"].as_i64().unwrap(), params["contentChanges"][0].clone())
+        };
+        let at = |start: u32, end: u32, text: &str| json!({"range": {"start": {"line": 0, "character": start}, "end": {"line": 0, "character": end}}, "text": text});
+
+        // The server has a question to answer.
+        let asked = ask(&client);
+        assert!(client.suppose(path, 3..5).is_none());
+        let request = server.read();
+        server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": null}));
+        assert_eq!(block_on(asked), Ok(None));
+
+        let supposed = client.suppose(path, 3..5).unwrap();
+        let (version, left_out) = change(&mut server);
+        assert_eq!(left_out, at(3, 5, ""));
+        assert_eq!(
+            (supposed.client().text(path).unwrap(), client.text(path).unwrap()),
+            (Rope::from_str("xab\nc"), Rope::from_str("xab..\nc"))
+        );
+        assert_eq!((supposed.client().version(path), client.version(path)), (Some(version as i32), Some(1)));
+        // What the server finds in it doesn't count.
+        let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}});
+        let params = json!({"uri": "file:///project/a.rs", "version": version, "diagnostics": [{"range": range, "message": "m"}]});
+        server.write(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params}));
+        let asked = ask(supposed.client());
+        let request = server.read();
+        server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": null}));
+        assert_eq!(block_on(asked), Ok(None));
+        assert_eq!((client.diagnostics(path), client.published().len()), (Vec::new(), 0));
+        assert!(supposed.holds());
+        drop(supposed);
+        assert_eq!(change(&mut server), (1, at(3, 3, "..")));
+
+        // Another question ends it, and those about it.
+        let supposed = client.suppose(path, 3..5).unwrap();
+        change(&mut server);
+        let about_it = ask(supposed.client());
+        let first = server.read();
+        let other = ask(&client);
+        assert_eq!(server.read()["params"]["id"], first["id"]);
+        assert_eq!(change(&mut server), (1, at(3, 3, "..")));
+        assert_eq!(server.read()["method"], "textDocument/hover");
+        assert_eq!(block_on(about_it), Err(Failure::NotRunning));
+        assert!(!supposed.holds());
+        assert_eq!(block_on(ask(supposed.client())), Err(Failure::NotRunning));
+        drop((supposed, other));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::ops::Range;
 use jolt_syntax::Candidate;
 use jolt_ui::documentation_pane::Documentation;
 
-use super::completion::{Arranged, CompletionDetails, CompletionItem, Session};
+use super::completion::{Arranged, CompletionDetails, CompletionItem, Groups, Session};
 use super::live_templates::text_before;
 use super::*;
 use crate::live_templates::ExpandKey;
@@ -61,6 +61,7 @@ fn item(form: Rc<Form>, typed: usize) -> CompletionItem {
         is_word: false,
         template: None,
         postfix: Some(form),
+        command: None,
         details: Rc::new(move |_| {
             let documentation = Some(documentation.clone());
             Some(gpui::Task::ready(CompletionDetails { documentation, ..CompletionDetails::default() }))
@@ -113,16 +114,25 @@ impl Editor {
         if !self.has_postfixes(cx) || caret != self.caret_offset() {
             return Vec::new();
         }
-        let Some((range, typed)) = self.postfix_key(cx) else { return Vec::new() };
+        // After two dots, commands and they are wanted.
+        let invocation = self.command_invocation(cx).filter(|invocation| invocation.dots == 2);
+        let key = invocation.map(|invocation| {
+            let typed = invocation.typed();
+            (invocation.range, self.document.text(typed.start, typed.end))
+        });
+        let Some((range, typed)) = key.or_else(|| self.postfix_key(cx)) else { return Vec::new() };
         // The digits after a number's point.
         let is_number = typed.is_empty() && self.document.rope().get_char(range.start.wrapping_sub(1)).is_some_and(|c| c.is_ascii_digit());
         let word_start = self.identifier_start(range.start);
         if is_number && self.document.rope().get_char(word_start).is_some_and(|c| c.is_ascii_digit()) {
             return Vec::new();
         }
+        // The one without a dot of its own isn't after two of them.
+        let is_second = range.len() > 1 + typed.chars().count();
         let found = Site::new(&self.document, range).map(|site| site.templates(false, &PostfixSettings::get(cx)));
         let typed = typed.chars().count();
-        found.into_iter().flatten().map(|found| item(found.form, typed)).collect()
+        let found = found.into_iter().flatten().filter(|found| !is_second || found.form.key != "!");
+        found.map(|found| item(found.form, typed)).collect()
     }
 
     /// Whether the language's server suggests its own.
@@ -130,7 +140,7 @@ impl Editor {
         self.document.syntax().is_some_and(|syntax| matches!(syntax.language().name, "rust" | "go"))
     }
 
-    /// Where the group of them starts in the list, and its title (`computeGroupSeparators`). One that is what is typed is among
+    /// Where the group of them and of the commands starts in the list, and its title (`computeGroupSeparators`). One that is what is typed is among
     /// the others (`supportCustomCaches`).
     pub(super) fn header_of(
         &self,
@@ -139,13 +149,15 @@ impl Editor {
         settings: &CompletionSettings,
         cx: &App,
     ) -> Option<(usize, SharedString)> {
-        if settings.sort_by_name || !PostfixSettings::get(cx).as_group {
+        if settings.sort_by_name {
             return None;
         }
+        let groups = Groups::get(cx);
         let is_grouped = |index: &usize| {
             let item = &session.list.items[*index];
             let typed = self.typed_for(session, item).map(|range| self.document.text(range.start, range.end));
-            item.postfix.is_some() && typed.is_none_or(|typed| typed != item.match_text.as_ref())
+            let is_after_two = item.postfix.is_some() && self.wants_only_commands(session);
+            item.is_grouped(groups) && (is_after_two || typed.is_none_or(|typed| !item.is_typed(&typed).1))
         };
         let count = arranged.items.iter().rev().take_while(|index| is_grouped(index)).count();
         (count > 0).then(|| (arranged.items.len() - count, GROUP.into()))
@@ -154,7 +166,10 @@ impl Editor {
     /// `PostfixTemplateLookupElement.handleInsert`: a template chosen from the list, `typed` being its key.
     pub(super) fn expand_postfix(&mut self, form: &Rc<Form>, typed: Range<usize>, cx: &mut Context<Self>) {
         self.secondary.clear();
-        let start = typed.start.saturating_sub(usize::from(self.document.rope().get_char(typed.start.wrapping_sub(1)) == Some('.')));
+        let mut start = typed.start;
+        while start > 0 && typed.start - start < 2 && self.document.rope().get_char(start - 1) == Some('.') {
+            start -= 1;
+        }
         self.expand_postfix_at(form, start..typed.end, cx);
     }
 

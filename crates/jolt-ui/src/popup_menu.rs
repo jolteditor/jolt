@@ -277,11 +277,14 @@ impl ActionCatalog {
 #[derive(Clone)]
 pub struct ActionTexts {
     pub text: ActionTextLookup,
+    pub description: ActionDescriptionLookup,
     pub message: MessageLookup,
 }
 
 /// An action's text at a place, by its id.
 pub type ActionTextLookup = std::rc::Rc<dyn Fn(&str, Option<&str>) -> Option<SharedString>>;
+/// An action's description, by its id.
+pub type ActionDescriptionLookup = std::rc::Rc<dyn Fn(&str) -> Option<SharedString>>;
 /// A bundle's message, by the bundle's name and the key.
 pub type MessageLookup = std::rc::Rc<dyn Fn(&str, &str) -> Option<SharedString>>;
 
@@ -291,6 +294,10 @@ impl ActionTexts {
     /// The text of the action `id` at `place`, if the app has set the registry.
     pub fn text(id: &str, place: Option<&str>, cx: &App) -> Option<SharedString> {
         cx.try_global::<Self>().and_then(|texts| (texts.text)(id, place))
+    }
+
+    pub fn description(id: &str, cx: &App) -> Option<SharedString> {
+        cx.try_global::<Self>().and_then(|texts| (texts.description)(id))
     }
 
     /// The message `key` of `bundle` (`messages.ActionsBundle`), its `{0}`, `{1}`... replaced by

@@ -102,6 +102,7 @@ pub(super) fn item((word, before): (String, usize)) -> CompletionItem {
         is_word: true,
         template: None,
         postfix: None,
+        command: None,
         details: Rc::new(|_| None),
     }
 }

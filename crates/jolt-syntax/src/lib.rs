@@ -2,6 +2,7 @@
 //! grammars (a deliberate difference: see `docs/architecture.md`). The colors are still the editor
 //! color scheme's, by IntelliJ's keys.
 
+mod commands;
 mod elements;
 mod folding;
 mod indents;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use ropey::Rope;
 use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, QueryCursor, StreamingIterator as _, Tree};
 
+pub use commands::Subject;
 pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
 pub use indents::LineIndent;

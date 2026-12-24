@@ -40,6 +40,9 @@ the other languages have none yet, but templates can be written for them ([Live 
 Postfix templates: IntelliJ's own in Java and Python; Jolt's own in Rust, Go, JavaScript, TypeScript, C, C++ and C#
 ([Postfix templates](#postfix-templates)).
 
+Commands after a dot: commenting, deleting and surrounding in every language with colors; fixes, renaming and the like where
+there is a server ([Commands after a dot](#commands-after-a-dot)).
+
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
   - Only after a save: what `cargo check` finds, such as borrow checker errors and most warnings. It
@@ -747,7 +750,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Own ones in Java: the least language level, static imports, and choosing a class of the project as the type (its name can be
     typed in).
   - `field` in Java. PHP, where a dot joins strings; Ruby and shell.
-  - IntelliJ's other entries under "Commands": rename, reformat, quick fixes and so on after a dot.
 - **Not checked:** the lists', popups' and dialogs' window edges on screen; dragging the page's dividers.
 
 #### Completing statements
@@ -1708,6 +1710,7 @@ What the language servers tell about a declaration, in a row of its own above it
 | Semantic highlighting | Each local variable and parameter its own color (`RainbowHighlighter`) | Todo | Colors by what a name is come from language servers, see [Syntax highlighting](#syntax-highlighting) |
 | Errors in the editor | Underlines, stripe marks, counts and going from one to the next | Partial | From language servers (see [Errors in the editor](#errors-in-the-editor)) |
 | Completion | Suggestions while typing and by ⌃Space | Partial | From language servers (see [Completion](#completion)) |
+| [Commands after a dot](#commands-after-a-dot) | Refactorings, fixes and other actions in the list of suggestions, by `.` or `..` | Partial | From the code itself and language servers |
 | Quick fixes and context actions | What can be done at a place, in a problem's popup and by ⌥⏎ | Partial | From language servers (see [Quick fixes](#quick-fixes-and-context-actions)) |
 | [Parameter info](#parameter-info) | What the call at the caret takes, by ⌘P and after `(` | Partial | From language servers |
 | [Quick Documentation](#quick-documentation) and [Quick Definition](#quick-definition) | A symbol's documentation or source in a popup | Partial | From language servers |
@@ -1747,6 +1750,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - The rest of a selected item that is too wide shows past the list's edge, unless the documentation is there.
   - Tips in the bottom line, with Next Tip: that Tab overwrites the identifier the caret is in, and that ⌃. adds a dot. Each
     stops for a while once it is used, and for good once it is known (`feature_usage.rs`).
+  - [Commands](#commands-after-a-dot) and [postfix templates](#postfix-templates) after a dot.
   - The list resizes by its edges, and keeps how wide (from 500 pixels) and how many rows (from 5) it was made.
   - Settings > Editor > General > Code Completion > Popup: matching case, inserting a single suggestion,
     the order, opening while typing, inserting by characters, the documentation and its delay.
@@ -1760,7 +1764,6 @@ What the language servers tell about a declaration, in a row of its own above it
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.
   - Icons for colors.
-  - Commands after a dot, other than [postfix templates](#postfix-templates).
 - **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
@@ -1772,6 +1775,41 @@ What the language servers tell about a declaration, in a row of its own above it
   Typing in a snippet's earlier place keeps what was typed in later ones; IntelliJ puts their first texts back.
 - **Not checked:** the shadow and edges on the screen (it was locked), the selected row's gray look
   against the reference, the list above its line, 1x screens, other servers, Windows and Linux.
+
+#### Commands after a dot
+
+IntelliJ's command completion. `command_completion.rs` and `editor/offered_commands.rs` in `jolt-editor`, `commands.rs` in
+`jolt-syntax`, `supposition.rs` in `jolt-lsp`, `command_actions.rs` in `jolt-workbench`.
+
+- **Works:** `total..rename` renames `total`: what can be done with the code before a dot is in the list of suggestions.
+  - After one dot under "Commands", behind the other suggestions; after two only these and postfix templates. After a name, a
+    statement, a closing brace or bracket, a declaration, and on an empty line. Dots in comments show nothing by themselves,
+    ⌃Space does.
+  - From the code itself, in every language with colors: comment and uncomment, delete, surround, copy reference, live templates.
+  - With a language server: fixes of the problems there, what else ⌥⏎ offers there, rename, reformat the part, optimize imports,
+    introduce, extract, inline, go to the declaration and members, usages, documentation, parameter info, hierarchies.
+  - A command is found by its words and by other names for it ("remove" for Delete element, which the row then tells).
+  - What is typed for it goes before it runs, and one undo takes back both. The caret goes where IntelliJ leaves it.
+  - A name can be typed ahead of a server's answer.
+  - The code that the selected one is about is highlighted. Beside the list is what it changes, or what it does; F1 hides that.
+  - A hint tells of the second dot, six times.
+  - Servers are asked as if the dots weren't there, so they don't stop at the broken line. Its errors aren't shown meanwhile.
+  - Settings > Editor > General > Code Completion > Popup: turning them off, and not having them as a group of their own.
+- **Missing:**
+  - Safe delete, Change signature, Type info, Copy and Move of types, Generate, Create method from usage, Go to super method.
+  - Mistyped names: IntelliJ allows one wrong letter, and some far matches.
+  - In read-only files, where IntelliJ has a field for the name in the text (its setting is marked).
+  - The action that turns the feature on and off (`EnableCommandCompletion`).
+- **Checked** against the reference in Java, which has no server in Jolt: the lists at 25 places, their order, the text and caret after
+  8 commands and their undo, the list's place while typing. The same pixels: the list in dark and light, as a group and not, the preview, its texts,
+  the hint, the highlighted code, the settings and their help. By use: fixes, assists, rename, inline, introduce, extract and
+  reformat in Rust; Go and Python in part.
+- **Differs:**
+  - In Rust, C# and Ruby `..` makes a range, so after an expression only one dot lists commands.
+  - Right after a fast `..` IntelliJ shows no list until a letter follows.
+  - What is typed is highlighted in a postfix template after two dots, too.
+- **Not checked:** the windows' edges on screen, Windows' and Linux's keys, several carets (they get no commands), long lists of
+  a server's actions.
 
 #### Parameter info
 

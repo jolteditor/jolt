@@ -34,16 +34,16 @@ const OTHERS_DELAY: Duration = Duration::from_millis(500);
 const CHANGED: &str = "The text has changed meanwhile";
 
 /// What Extract and Inline do and say.
-struct ByActions {
+pub(crate) struct ByActions {
     /// The kinds of actions, the later ones only if there are none of those before.
-    kinds: &'static [&'static [&'static str]],
+    pub kinds: &'static [&'static [&'static str]],
     progress: &'static str,
     none: &'static str,
     title: &'static str,
 }
 
 /// `LspRefactoringSupportProvider` and `LspInlineActionHandler`, with LspBundle's `lsp.extract` and `lsp.inline`.
-fn by_actions(action: &str) -> Option<ByActions> {
+pub(crate) fn by_actions(action: &str) -> Option<ByActions> {
     let kinds: &[&[&str]] = match action {
         // gopls has its own kinds for all of an expression's places and for methods, which IntelliJ doesn't ask for.
         "IntroduceVariable" => &[

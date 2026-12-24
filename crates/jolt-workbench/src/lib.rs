@@ -12,6 +12,7 @@ mod changes_comparator;
 mod changes_ui;
 mod clipboard_diff;
 mod code_lens;
+mod command_actions;
 mod commit_details;
 mod commit_view;
 mod contents;
@@ -531,7 +532,18 @@ pub fn debug_completion(window: &gpui::Window, file: Option<&str>, delay: u64, c
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     let Some(file) = file else {
         let Some((items, selected)) = editor.read(cx).completion_state() else { return Ok("none".into()) };
-        let rows = items.iter().enumerate().take(30).map(|(index, item)| format!("{}{item}", if index == selected { "> " } else { "  " }));
+        // The first ones, and all commands.
+        let shown = items.iter().enumerate().filter(|(index, (_, is_grouped))| *index < 30 || *is_grouped);
+        let mark = |index, is_grouped| {
+            if index == selected {
+                "> "
+            } else if is_grouped {
+                "* "
+            } else {
+                "  "
+            }
+        };
+        let rows = shown.map(|(index, (item, is_grouped))| format!("{}{item}", mark(index, *is_grouped)));
         return Ok(format!("{} items\n{}", items.len(), rows.collect::<Vec<_>>().join("\n")));
     };
     let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;

@@ -256,6 +256,7 @@ pub struct EditorArea {
     pub(crate) line_status_popup: Option<crate::line_status_popup::PopupHost>,
     zoom_indicator: zoom_indicator::ZoomIndicator,
     pub(crate) context_menu: ContextMenu,
+    command_preview: context_actions::PreviewedCommand,
     /// Where each tab (its index and side) was painted, cut to the visible part.
     tab_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize), gpui::Bounds<Pixels>>>>,
     /// Find in Files, and its window.
@@ -356,6 +357,7 @@ impl EditorArea {
             line_status_popup: None,
             zoom_indicator: Default::default(),
             context_menu: ContextMenu::default(),
+            command_preview: Default::default(),
             tab_bounds: Default::default(),
             find_files: None,
             find_model: crate::find_files::FindModel::new(cx),
@@ -823,6 +825,11 @@ impl EditorArea {
                             });
                         });
                     }
+                    EditorEvent::PreviewCommand(selected) => {
+                        let Some(path) = this.path_of(&editor) else { return };
+                        this.command_preview.show(path, selected.clone(), cx);
+                    }
+                    EditorEvent::ToggleCommandPreview => this.command_preview.toggle(cx),
                     EditorEvent::ContentPopup { position } | EditorEvent::GutterPopup { position, .. } => {
                         let gutter = match event {
                             EditorEvent::GutterPopup { line, .. } => Some(*line),

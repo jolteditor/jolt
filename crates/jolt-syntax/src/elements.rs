@@ -195,7 +195,7 @@ fn is_comment(node: Node) -> bool {
     literal(node) == Some(Literal::Comment)
 }
 
-fn kind(node: Node) -> ElementKind {
+pub(crate) fn kind(node: Node) -> ElementKind {
     let name = node.kind();
     match literal(node) {
         Some(Literal::Comment) => return ElementKind::Comment,
@@ -220,13 +220,13 @@ fn kind(node: Node) -> ElementKind {
 }
 
 /// No blank line between: from the text's end, as a comment's node may have its line break.
-fn near(one: Node, other: Node, text: &impl Fn(usize) -> Option<u8>) -> bool {
+pub(crate) fn near(one: Node, other: Node, text: &impl Fn(usize) -> Option<u8>) -> bool {
     let (first, last) = if one.start_byte() < other.start_byte() { (one, other) } else { (other, one) };
     let gap = range(first, text).end..last.start_byte();
     gap.filter(|byte| text(*byte) == Some(b'\n')).count() < 2
 }
 
-fn is_attached(node: Node) -> bool {
+pub(crate) fn is_attached(node: Node) -> bool {
     is_comment(node) || node.kind().contains("attribute_item")
 }
 
@@ -240,7 +240,7 @@ fn owner<'a>(node: Node<'a>, text: &impl Fn(usize) -> Option<u8>) -> Option<Node
 }
 
 /// `node` with its siblings on each side for as long as `joins` a nearer and a farther one.
-fn joined(node: Node, before: impl Fn(Node, Node) -> bool, after: impl Fn(Node, Node) -> bool) -> (Node, Node) {
+pub(crate) fn joined(node: Node, before: impl Fn(Node, Node) -> bool, after: impl Fn(Node, Node) -> bool) -> (Node, Node) {
     let (mut first, mut last) = (node, node);
     let Some(parent) = node.parent() else { return (first, last) };
     // One walk: a node asks its parent for each sibling.

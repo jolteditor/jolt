@@ -4,6 +4,7 @@
 pub mod annotation;
 mod auto_indent;
 mod column;
+pub mod command_completion;
 pub mod document;
 mod editor;
 mod error_stripe;
@@ -53,6 +54,7 @@ pub use editor::inlay_hints::{InlayHint, InlayHintProvider};
 pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandler};
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};
+pub use editor::offered_commands::{CommandPreview, CommandProvider, CommandRequest, FoundCommand};
 pub use editor::parameter_info::ParameterInfoProvider;
 pub use editor::postfix::Expressions;
 pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings};

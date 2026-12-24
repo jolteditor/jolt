@@ -57,6 +57,7 @@ fn item(template: &LiveTemplate, typed: usize, argument: Option<String>) -> Comp
         is_word: false,
         template: Some(TemplateItem { template, argument }),
         postfix: None,
+        command: None,
         details: Rc::new(move |_| {
             let documentation = Some(documentation.clone());
             Some(gpui::Task::ready(CompletionDetails { documentation, ..CompletionDetails::default() }))

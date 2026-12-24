@@ -65,14 +65,14 @@ fn ancestors(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(Some(node), |node| node.parent())
 }
 
-fn is_class(node: Node) -> bool {
+pub(crate) fn is_class(node: Node) -> bool {
     node.is_named()
         && (["class", "interface", "struct", "enum", "record", "trait", "impl"].iter().any(|word| node.kind().starts_with(word))
             && ["declaration", "definition", "_item", "specifier"].iter().any(|word| node.kind().ends_with(word))
             || matches!(node.kind(), "class" | "module" if node.child_by_field_name("name").is_some()))
 }
 
-fn is_function(node: Node) -> bool {
+pub(crate) fn is_function(node: Node) -> bool {
     matches!(
         node.kind(),
         "method_declaration"
@@ -94,7 +94,7 @@ fn is_lambda(node: Node) -> bool {
 }
 
 /// The body of a type, or something else that has only declarations in it.
-fn has_declarations(node: Node, language: &str) -> bool {
+pub(crate) fn has_declarations(node: Node, language: &str) -> bool {
     let kind = node.kind();
     matches!(kind, "class_body" | "interface_body" | "enum_body" | "enum_body_declarations" | "declaration_list" | "annotation_type_body")
         || language == "cpp" && kind == "field_declaration_list"
@@ -137,7 +137,7 @@ fn before(rope: &Rope, byte: usize) -> (char, char) {
     (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '))
 }
 
-fn is_name(node: Node) -> bool {
+pub(crate) fn is_name(node: Node) -> bool {
     node.child_count() == 0 && (node.kind().ends_with("identifier") || matches!(node.kind(), "name" | "word" | "constant"))
 }
 

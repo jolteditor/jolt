@@ -98,6 +98,26 @@ fn errors_come_and_go() {
     let found = futures::executor::block_on(asked).unwrap();
     assert_eq!(found.actions.iter().map(|action| action.title.as_str()).collect::<Vec<_>>(), ["Extract into variable"], "{found:?}");
 
+    // As if what is typed after `name` wasn't there, and then as it is.
+    client.change(&path, range.end..range.end, "..na");
+    let version = client.version(&path);
+    let supposed = std::iter::repeat_with(|| client.suppose(&path, range.end..range.end + 4)).take(500).find_map(|supposed| {
+        std::thread::sleep(Duration::from_millis(10));
+        supposed
+    });
+    let supposed = supposed.expect("it answers what it was asked");
+    let asked = supposed.client().actions_of(&path, range.clone(), &["refactor.inline"]).unwrap();
+    let found = futures::executor::block_on(asked).unwrap();
+    assert_eq!(found.actions.iter().map(|action| action.title.as_str()).collect::<Vec<_>>(), ["Inline variable"], "{found:?}");
+    let inlined = supposed.client().changed_text(found.actions[0].clone(), &path, str::to_owned);
+    assert_eq!(futures::executor::block_on(inlined).unwrap(), "fn main() {\n    let count: u32 = \"é𝄞\";\n}\n");
+    assert!(supposed.holds());
+    drop(supposed);
+    assert_eq!(client.version(&path), version);
+    client.change(&path, range.end..range.end + 4, "");
+    let hover = futures::executor::block_on(client.hover(&path, offset).unwrap()).unwrap();
+    assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
+
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
     client.change(&path, range.clone(), "7");
     let bytes = |offset| source.char_indices().nth(offset).unwrap().0;

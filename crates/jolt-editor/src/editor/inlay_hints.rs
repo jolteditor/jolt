@@ -41,6 +41,11 @@ const DELAY: Duration = Duration::from_millis(300);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const RETRIES: usize = 5;
 
+/// The [`InlayHint::id`] of the text about filtering commands, which is no one's.
+const FILTER_HINT: usize = usize::MAX - 1;
+/// `HintRenderer.paintHint` and `EditorLineStripeTextRenderer.paint`: where its text starts.
+const FILTER_TEXT_LEFT: f32 = 7. - 5.;
+
 /// A hint before the character at `offset`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlayHint {
@@ -181,6 +186,9 @@ pub(super) struct HintStyle {
     color: Hsla,
     background: Option<Hsla>,
     link_color: Hsla,
+    /// `InlineCompletionFontUtils.color`, and the line's ascent, for the text about filtering commands.
+    suggestion: Hsla,
+    line_ascent: i32,
     /// The hint's part shown as a link.
     pub link: Option<(usize, usize)>,
 }
@@ -216,6 +224,8 @@ impl HintStyle {
             color: text,
             background: color(|attributes| attributes.background).map(|color| Hsla { a: color.a * BACKGROUND_ALPHA, ..color }),
             link_color: link.unwrap_or(text),
+            suggestion: theme.scheme_attributes("INLINE_SUGGESTION").and_then(|a| a.foreground).map_or(text, hsla),
+            line_ascent: editor.metrics(cx).ascent,
             link: editor.inlay_hints.link,
             font,
             size,
@@ -224,6 +234,24 @@ impl HintStyle {
 
     /// Draws a hint at `x` in a line whose top is `top`.
     pub fn paint(&self, number: usize, hint: &InlayHint, x: f32, top: f32, line_height: i32, window: &mut Window, cx: &mut App) {
+        if hint.id == FILTER_HINT {
+            // `HintRenderer.paintHint`.
+            let (ascent, descent) = (self.metrics.ascent, self.metrics.descent);
+            let baseline = top as i32 + self.line_ascent.max((line_height + ascent - descent) / 2) - 1;
+            let text = hint.parts.concat();
+            let run = TextRun {
+                len: text.len(),
+                font: self.font.clone(),
+                color: self.suggestion,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(text.into(), self.size, &[run], None);
+            let origin = point(px(x.trunc() + FILTER_TEXT_LEFT), self.metrics.top_for_baseline(baseline));
+            shaped.paint(origin, self.metrics.line_height(), TextAlign::Left, None, window, cx).ok();
+            return;
+        }
         let left = x.trunc() + if hint.padding.0 { PADDING } else { 0. };
         // `offsetFromTop`, from the text's height without the insets.
         let top = top as i32 + (line_height - self.height) / 2;
@@ -448,7 +476,34 @@ impl Editor {
     }
 
     /// `LspInlayApplier.applyToEditor`.
-    fn show_inlay_hints(&mut self, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+    /// Shows the text about filtering commands after the caret.
+    pub(super) fn add_filter_hint(&mut self, offset: usize, text: SharedString, cx: &mut Context<Self>) {
+        let mut hints = self.inlay_hints.hints.to_vec();
+        hints.insert(at(&hints, offset).end, InlayHint { offset, parts: vec![text], padding: (false, false), id: FILTER_HINT });
+        let past = self.past_hints();
+        self.replace_hints(hints, cx);
+        self.set_past_hints(past);
+    }
+
+    pub(super) fn remove_filter_hint(&mut self, cx: &mut Context<Self>) {
+        if self.inlay_hints.hints.iter().any(|hint| hint.id == FILTER_HINT) {
+            let others = self.inlay_hints.hints.iter().filter(|hint| hint.id != FILTER_HINT).cloned().collect();
+            self.replace_hints(others, cx);
+        }
+    }
+
+    fn replace_hints(&mut self, hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        self.inlay_hints.hints = Rc::new(hints);
+        self.inlay_hints.widths.take();
+        self.inlay_hints.link = None;
+        self.layout.forget();
+        cx.notify();
+    }
+
+    fn show_inlay_hints(&mut self, mut hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        if let Some(own) = self.inlay_hints.hints.iter().find(|hint| hint.id == FILTER_HINT) {
+            hints.insert(at(&hints, own.offset).end, own.clone());
+        }
         let same = |a: &InlayHint, b: &InlayHint| (a.offset, &a.parts, a.padding) == (b.offset, &b.parts, b.padding);
         let known = &self.inlay_hints.hints;
         let is_same = known.len() == hints.len() && known.iter().zip(&hints).all(|(a, b)| same(a, b));
@@ -461,12 +516,9 @@ impl Editor {
             let past = if added && changes <= BULK_THRESHOLD { new.len() } else { self.past_hints().min(new.len()) };
             self.set_past_hints(past);
         }
-        self.inlay_hints.hints = Rc::new(hints);
-        if !is_same {
-            self.inlay_hints.widths.take();
-            self.inlay_hints.link = None;
-            self.layout.forget();
-            cx.notify();
+        match is_same {
+            true => self.inlay_hints.hints = Rc::new(hints),
+            false => self.replace_hints(hints, cx),
         }
     }
 

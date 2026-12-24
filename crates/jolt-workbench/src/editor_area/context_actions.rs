@@ -9,12 +9,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use jolt_editor::{ContextAction, Severity};
+use jolt_editor::{CommandPreview, ContextAction, Severity};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle};
 use jolt_ui::popup_menu::ActionKeystrokes;
 
 use super::*;
-use crate::intention_preview::{IntentionPreview, advertisement};
+use crate::intention_preview::{IntentionPreview, Previewed, PreviewedList, advertisement};
 
 const SCRATCH: &str = "Create new scratch file from selection";
 
@@ -134,7 +134,16 @@ impl EditorArea {
             }
         };
         ContextMenu::show_popup(self, |this| &mut this.context_menu, popup, position, above, choose, window, cx);
-        *preview.borrow_mut() = Some(cx.new(|cx| IntentionPreview::new(file, document, shown, list, cx)));
+        let previewed: PreviewedList = Rc::new(move |cx| {
+            let list = list.read(cx);
+            let of_action = |key: SharedString| {
+                let changed = shown.get(key.parse::<usize>().ok()?)?.changed.clone();
+                let preview = changed.map(|changed| CommandPreview::Changed { of: document.clone(), changed, unchanged: None });
+                Some(Previewed { key, preview })
+            };
+            (list.selected_id().and_then(|id| of_action(id.clone().into())), list.screen_bounds())
+        });
+        *preview.borrow_mut() = Some(cx.new(|cx| IntentionPreview::new(file, previewed, cx)));
         let editor = editor.downgrade();
         self.context_menu.on_close(move |cx| {
             if let Some(editor) = editor.upgrade() {
@@ -144,6 +153,44 @@ impl EditorArea {
                 preview.update(cx, |preview, cx| preview.close(cx));
             }
         });
+    }
+}
+
+/// The command selected in an editor's list of suggestions, and its preview beside that.
+#[derive(Default)]
+pub(super) struct PreviewedCommand {
+    #[allow(clippy::type_complexity)]
+    selected: Rc<std::cell::RefCell<Option<(SharedString, Option<CommandPreview>, gpui::Bounds<Pixels>)>>>,
+    preview: Option<Entity<IntentionPreview>>,
+}
+
+impl PreviewedCommand {
+    /// `LookupPreviewHandler`: another one is selected, or none is any more.
+    pub fn show(&mut self, path: PathBuf, selected: Option<(SharedString, Option<CommandPreview>, gpui::Bounds<Pixels>)>, cx: &mut App) {
+        let is_gone = selected.is_none();
+        *self.selected.borrow_mut() = selected;
+        match &self.preview {
+            Some(preview) if is_gone => {
+                preview.update(cx, |preview, cx| preview.close(cx));
+                self.preview = None;
+            }
+            Some(preview) => preview.update(cx, |preview, cx| preview.update(cx)),
+            None if is_gone => {}
+            None => {
+                let selected = self.selected.clone();
+                let previewed: PreviewedList = Rc::new(move |_| match &*selected.borrow() {
+                    Some((key, preview, list)) => (Some(Previewed { key: key.clone(), preview: preview.clone() }), Some(*list)),
+                    None => (None, None),
+                });
+                self.preview = Some(cx.new(|cx| IntentionPreview::new(path, previewed, cx)));
+            }
+        }
+    }
+
+    pub fn toggle(&self, cx: &mut App) {
+        if let Some(preview) = &self.preview {
+            preview.update(cx, |preview, cx| preview.toggle(cx));
+        }
     }
 }
 

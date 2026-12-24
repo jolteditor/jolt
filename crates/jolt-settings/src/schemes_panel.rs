@@ -19,7 +19,6 @@ use gpui::{
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, ItemStyle};
 use jolt_ui::form::BorderedField;
-use jolt_ui::help_tooltip::{Alignment, HelpTooltip};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -291,9 +290,8 @@ impl Render for SchemesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let description = self.selected(cx).and_then(|scheme| scheme.description.clone());
         let help = description.map(|description| {
-            let tooltip = HelpTooltip::new("").description(description).location(Alignment::HelpButton);
-            let label = div().id("scheme-description").relative().child(jolt_ui::form::context_help());
-            div().flex_none().pl(px(HELP_LEFT)).child(tooltip.install_on(label, "scheme-description", window, cx))
+            let label = jolt_ui::form::context_help_for("scheme-description", description, window, cx);
+            div().flex_none().pl(px(HELP_LEFT)).child(label)
         });
         let naming = self.naming.is_some();
         let hint = text(IDE_BUNDLE, "hint.scheme.editing", &[], cx);

@@ -6,6 +6,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/BackspaceHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/lookup/impl/actions/ChooseItemAction.java
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/CodeCompletionHandlerBase.java
+// - platform/lang-impl/src/com/intellij/codeInsight/completion/command/CommandCompletionService.kt (CommandCompletionCharFilter)
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/CompletionProgressIndicator.java
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/DefaultCharFilter.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/CompletionAutoPopupHandler.java
@@ -25,9 +26,11 @@ use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 
 use super::carets::Change;
 use super::live_templates::TemplateItem;
+use super::offered_commands::{Entry, Offered};
 use super::snippet::Snippet;
 use super::word_completion::{Words, suggestions};
 use super::*;
+use crate::command_completion::Invocation;
 use crate::feature_usage::{self, FeatureUsage};
 use crate::live_templates::{ExpandKey, LiveTemplates};
 use crate::postfix::{Form, PostfixSettings};
@@ -64,14 +67,57 @@ pub struct CompletionItem {
     pub template: Option<TemplateItem>,
     /// The postfix template to expand instead (`PostfixTemplateLookupElement`).
     pub postfix: Option<Rc<Form>>,
+    /// The command to run instead (`CommandCompletionLookupElement`).
+    pub command: Option<Rc<Entry>>,
     /// Finds the rest of what is known of it.
     pub details: Rc<dyn Fn(&mut App) -> Option<gpui::Task<CompletionDetails>>>,
 }
 
 impl CompletionItem {
-    /// `LiveTemplateLookupElement`: one that expands, of either kind.
+    /// One that does something else than to put its text there (`LiveTemplateLookupElement` and commands).
     fn is_template(&self) -> bool {
-        self.template.is_some() || self.postfix.is_some()
+        self.template.is_some() || self.postfix.is_some() || self.command.is_some()
+    }
+
+    /// Its group: one that has none of its own is among the others (`GroupedCompletionContributor`).
+    fn group(&self, groups: Groups) -> u8 {
+        match (&self.command, &self.postfix) {
+            (Some(_), _) if groups.commands => 2,
+            (_, Some(_)) => {
+                if groups.postfixes {
+                    3
+                } else {
+                    1
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub(super) fn is_grouped(&self, groups: Groups) -> bool {
+        self.group(groups) > 1
+    }
+
+    /// `isPrefixItem`: whether it is what is typed, but for the case, and as it is.
+    pub(super) fn is_typed(&self, typed: &str) -> (bool, bool) {
+        let of_command = self.command.as_ref().map(|command| command.texts());
+        let texts = of_command.iter().flatten().map(String::as_str).chain([self.match_text.as_ref()]);
+        let typed_in_any_case = typed.to_lowercase();
+        let whole = texts.filter(|text| text.to_lowercase() == typed_in_any_case).map(|text| text == typed);
+        whole.fold((false, false), |(_, exact), is_exact| (true, exact || is_exact))
+    }
+}
+
+/// Which kinds of items are apart from the others, at the end.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Groups {
+    commands: bool,
+    postfixes: bool,
+}
+
+impl Groups {
+    pub fn get(cx: &App) -> Self {
+        Self { commands: CompletionSettings::get(cx).commands_as_group, postfixes: PostfixSettings::get(cx).as_group }
     }
 }
 
@@ -111,7 +157,7 @@ pub(super) struct Completion {
 /// `CompletionProgressIndicator` with its `LookupImpl`.
 pub(super) struct Session {
     /// The user asked for it, not typing.
-    explicit: bool,
+    pub explicit: bool,
     /// `LookupFocusDegree.FOCUSED`, else `SEMI_FOCUSED`.
     focused: bool,
     touched: bool,
@@ -123,6 +169,13 @@ pub(super) struct Session {
     documents: bool,
     caret: usize,
     asked_at: usize,
+    /// Where the caret was then, or before what was taken back since.
+    opened_at: usize,
+    /// Whether the hint about commands had its turn.
+    pub hinted: bool,
+    /// What is typed for commands.
+    pub invocation: Option<Invocation>,
+    pub offered: Offered,
     pub list: CompletionList,
     arranged: Arranged,
     lookup: Option<Lookup>,
@@ -136,6 +189,23 @@ pub(super) struct Session {
     _longest_wait: Option<gpui::Task<()>>,
     scroll: Point<Pixels>,
     _closing: Vec<gpui::Subscription>,
+}
+
+impl Session {
+    pub fn selected_item(&self) -> Option<&CompletionItem> {
+        self.list.items.get(self.arranged.current()?)
+    }
+
+    /// Whether a command that a server may know is being named.
+    fn waits_for_name(&self) -> bool {
+        self.offered.is_waiting()
+            && self.invocation.as_ref().is_some_and(|invocation| invocation.dots > 0 && !invocation.typed().is_empty())
+    }
+
+    /// Where the list is on the screen.
+    pub fn list_bounds(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.lookup.as_ref().map(Lookup::bounds)
+    }
 }
 
 /// The items to show, as indexes of the list, and the selected one's place.
@@ -177,6 +247,11 @@ impl PrefixMatcher {
         Self { prefix, matcher, any_case: MatcherBuilder::new(&pattern).build() }
     }
 
+    /// What of a text matches in any case.
+    pub fn fragments(&self, text: &str) -> Option<Vec<Range<usize>>> {
+        self.any_case.matching_fragments(text)
+    }
+
     fn matches(&self, name: &str) -> bool {
         if name.starts_with('_') {
             let first = |text: &str| text.chars().find(|character| *character != '_');
@@ -211,18 +286,24 @@ impl PrefixMatcher {
     }
 }
 
-/// `doArrangeItems`: the items that match, in order. `typed` tells the text typed for an item, `before` is
-/// what was shown, and with `again` the selection is made anew unless the user made it. Without `explicit` words show only
-/// once a part of one is typed.
-fn arrange(
-    items: &[CompletionItem],
-    typed: impl Fn(&CompletionItem) -> Option<String>,
-    before: &Arranged,
+/// How to arrange items.
+struct How<'a> {
     touched: bool,
+    /// The selection is made anew unless the user made it.
     again: bool,
+    /// Without it words show only once a part of one is typed.
     explicit: bool,
-    settings: &CompletionSettings,
-) -> Arranged {
+    /// Only commands are wanted, and what is in a group with them.
+    only_commands: bool,
+    groups: Groups,
+    settings: &'a CompletionSettings,
+}
+
+/// `doArrangeItems`: the items that match, in order. `typed` tells the text typed for an item, and `before` is what was shown.
+fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<String>, before: &Arranged, how: &How) -> Arranged {
+    let How { touched, again, explicit, only_commands, groups, settings } = *how;
+    let of_commands = |item: &CompletionItem| item.command.is_some() || item.postfix.is_some() && groups.postfixes;
+    let mut command_matcher: Option<Option<PrefixMatcher>> = None;
     let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
     // How well each matches: `middleMatching`, the server's order and `prefix`.
     struct Match {
@@ -236,22 +317,34 @@ fn arrange(
     }
     let mut found = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let matcher = matchers.entry(item.before).or_insert_with(|| typed(item).map(|typed| PrefixMatcher::new(typed, settings.case)));
+        if only_commands && !of_commands(item) {
+            continue;
+        }
+        let new_matcher = || typed(item).map(|typed| PrefixMatcher::new(typed, settings.case));
+        let matcher = match &item.command {
+            Some(_) => command_matcher.get_or_insert_with(new_matcher),
+            None => matchers.entry(item.before).or_insert_with(new_matcher),
+        };
         let Some(matcher) = matcher else { continue };
         if item.is_word && !explicit && matcher.prefix.is_empty() {
             continue;
         }
         let name = item.match_text.as_ref();
         // `PostfixTemplatePrefixMatcher`.
-        let matches = if item.postfix.is_some() { name.starts_with(&matcher.prefix) } else { matcher.matches(name) };
+        let matches = match (&item.command, &item.postfix) {
+            (Some(command), _) => command.matches(matcher),
+            (_, Some(_)) => name.starts_with(&matcher.prefix),
+            _ => matcher.matches(name),
+        };
         if !matches {
             continue;
         }
-        let prefix = &matcher.prefix;
+        // A template's text has its dot, which after two isn't a part of what is typed.
+        let (whole, exact) = if only_commands && item.postfix.is_some() { (false, false) } else { item.is_typed(&matcher.prefix) };
         found.push(Match {
             index,
-            exact: name == prefix,
-            whole: name.to_lowercase() == prefix.to_lowercase(),
+            exact,
+            whole,
             start_match: matcher.is_start_match(name),
             degree: matcher.degree(name),
             name: item.text.clone(),
@@ -277,11 +370,18 @@ fn arrange(
         // `LiveTemplateWeigher`.
         let is_template = |found: &Match| items[found.index].template.is_some();
         let is_postfix = |found: &Match| items[found.index].postfix.is_some();
+        let group = |found: &Match| items[found.index].group(groups);
+        // `CommandCompletionProvider.createSorter`: others have none.
+        let priority = |found: &Match| items[found.index].command.as_ref().map_or(0, |command| command.priority());
+        let is_command = |found: &Match| items[found.index].command.is_some();
         if is_postfix(a) && is_postfix(b) {
             return a.name.cmp(&b.name);
         }
-        is_postfix(a)
-            .cmp(&is_postfix(b))
+        let of_commands = group(a).cmp(&group(b)).then(priority(b).cmp(&priority(a)));
+        if is_command(a) && is_command(b) {
+            return of_commands.then_with(|| jolt_ui::strings::natural_compare(&a.name, &b.name));
+        }
+        of_commands
             .then(is_template(a).cmp(&is_template(b)))
             .then(b.start_match.cmp(&a.start_match))
             .then_with(|| match (sort_text(a), sort_text(b)) {
@@ -313,7 +413,9 @@ fn arrange(
     }
     let current = before.current();
     // One of a group stays in that.
-    if let Some(current) = current.filter(|current| !touched && items.get(*current).is_some_and(|item| item.postfix.is_none())) {
+    if let Some(current) =
+        current.filter(|current| !touched && items.get(*current).is_some_and(|item| item.postfix.is_none() && item.command.is_none()))
+    {
         add(&mut model, current);
     }
     by_relevance.iter().for_each(|index| add(&mut model, *index));
@@ -374,9 +476,14 @@ impl Editor {
     }
 
     /// Whether the list of suggestions shows, and the texts in it with the selected one's place.
-    pub fn completion_state(&self) -> Option<(Vec<SharedString>, usize)> {
+    pub fn completion_state(&self) -> Option<(Vec<(SharedString, bool)>, usize)> {
         let session = self.completion.session.as_ref().filter(|session| session.lookup.is_some())?;
-        Some((session.arranged.items.iter().map(|index| session.list.items[*index].text.clone()).collect(), session.arranged.selected))
+        let shown = session.arranged.items.iter().map(|index| {
+            let item = &session.list.items[*index];
+            let is_grouped = item.command.is_some() || item.postfix.is_some();
+            (if item.command.is_some() { format!("{}{}", item.text, item.type_text).into() } else { item.text.clone() }, is_grouped)
+        });
+        Some((shown.collect(), session.arranged.selected))
     }
 
     pub(super) fn identifier_start(&self, offset: usize) -> usize {
@@ -451,6 +558,7 @@ impl Editor {
                 is_word: false,
                 template: None,
                 postfix: None,
+                command: None,
                 details: Rc::new(|_| None),
             }
         };
@@ -494,6 +602,7 @@ impl Editor {
             }
         });
         let blur = cx.on_blur(&self.focus_handle.clone(), window, |this, _, cx| this.close_completion(cx));
+        let invocation = self.command_invocation(cx);
         let release = cx.on_release(|this, cx| {
             if let Some(lookup) = this.completion.session.take().and_then(|session| session.lookup) {
                 lookup.close(cx);
@@ -508,6 +617,10 @@ impl Editor {
             documents: false,
             caret,
             asked_at: caret,
+            opened_at: caret,
+            hinted: false,
+            invocation,
+            offered: Offered::default(),
             list: CompletionList::default(),
             arranged: Arranged::default(),
             lookup: None,
@@ -531,11 +644,14 @@ impl Editor {
         let provider = self.completion.provider.clone();
         Some(cx.spawn_in(window, async move |this, cx| {
             // What is asked hears of the text's last change first.
-            let asked = this.update(cx, |this, cx| {
-                let asked = provider.and_then(|provider| provider.suggest(caret, !explicit, cx));
-                let wanted = this.words_to_suggest(asked.is_some(), explicit);
+            let asked = this.update_in(cx, |this, window, cx| {
+                this.offer_commands(window, cx);
+                // With two dots there is nothing else to wait for.
+                let is_filtered = this.completion.session.as_ref().is_some_and(|session| this.wants_only_commands(session));
+                let asked = provider.filter(|_| !is_filtered).and_then(|provider| provider.suggest(caret, !explicit, cx));
+                let wanted = if is_filtered { Words::None } else { this.words_to_suggest(asked.is_some(), explicit) };
                 let text = this.document.rope().clone();
-                let templates = this.suggested_templates(caret, explicit, cx);
+                let templates = if is_filtered { Vec::new() } else { this.suggested_templates(caret, explicit, cx) };
                 let postfixes = this.suggested_postfixes(caret, cx);
                 let has_others = asked.is_some() && this.has_server_postfixes();
                 // There are words to add once a part of one is typed.
@@ -575,9 +691,33 @@ impl Editor {
         asked
     }
 
-    fn completion_found(&mut self, asked_at: usize, found: CompletionList, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn completion_session(&mut self) -> Option<&mut Session> {
+        self.completion.session.as_mut()
+    }
+
+    pub(super) fn shown_completion(&self) -> Option<&Session> {
+        self.completion.session.as_ref()
+    }
+
+    fn completion_found(&mut self, asked_at: usize, mut found: CompletionList, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &mut self.completion.session else { return };
         session.request = None;
+        found.items.extend(session.offered.items(cx));
+        self.put_suggestions(asked_at, found, window, cx);
+    }
+
+    /// There are other commands.
+    pub(super) fn commands_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With the suggestions, if those are still to come.
+        let Some(session) = self.completion.session.as_ref().filter(|session| session.request.is_none()) else { return };
+        let others = session.list.items.iter().filter(|item| item.command.is_none()).cloned();
+        let items = others.chain(session.offered.items(cx)).collect();
+        let (asked_at, is_incomplete) = (session.asked_at, session.list.is_incomplete);
+        self.put_suggestions(asked_at, CompletionList { items, is_incomplete }, window, cx);
+    }
+
+    fn put_suggestions(&mut self, asked_at: usize, found: CompletionList, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.completion.session else { return };
         // What was shown, by its texts, as the items are new ones.
         let place = |index: usize| {
             let old = session.list.items.get(index)?;
@@ -597,6 +737,10 @@ impl Editor {
 
     /// The typed text that `item` replaces, up to the caret.
     pub(super) fn typed_for(&self, session: &Session, item: &CompletionItem) -> Option<Range<usize>> {
+        // A postfix template's key can come after both dots, too.
+        if item.command.is_some() || item.postfix.is_some() && session.invocation.as_ref().is_some_and(|invocation| invocation.dots == 2) {
+            return self.typed_for_command(session);
+        }
         let start = match item.before {
             Some(before) => session.asked_at.checked_sub(before)?,
             None => self.identifier_start(session.asked_at.min(session.caret)),
@@ -620,13 +764,29 @@ impl Editor {
             arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
         } else {
             let again = again || session.lookup.is_none();
-            arrange(&session.list.items, typed, &session.arranged, session.touched, again, session.explicit, &settings)
+            let how = How {
+                touched: session.touched,
+                again,
+                explicit: session.explicit,
+                only_commands: self.wants_only_commands(session),
+                groups: Groups::get(cx),
+                settings: &settings,
+            };
+            arrange(&session.list.items, typed, &session.arranged, &how)
         };
         let is_new = session.lookup.is_none();
         let waiting = session.request.is_some();
         let shows_empty = arranged.items.is_empty() && waiting && session.shows_empty;
         if arranged.items.is_empty() && !shows_empty {
             if waiting {
+                return;
+            }
+            if session.offered.is_waiting() {
+                // Without a list, which commands may bring back.
+                if let Some(lookup) = self.completion.session.as_mut().and_then(|session| session.lookup.take()) {
+                    lookup.close(cx);
+                    self.unmark_command(cx);
+                }
                 return;
             }
             // `setStartCompletionWhenNothingMatches`.
@@ -669,6 +829,7 @@ impl Editor {
                 bold: item.bold,
                 strikeout: item.strikeout,
                 matched: Vec::new(),
+                grayed: item.command.as_ref().map_or(0..0, |command| command.grayed()),
                 tail: item.tail.clone(),
                 type_text: item.type_text.clone(),
                 icon: item.icon.clone(),
@@ -684,8 +845,10 @@ impl Editor {
         let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
         for (row, index) in rows.iter_mut().zip(&arranged.items) {
             let item = &session.list.items[*index];
+            // A command's is as long as what is typed after the dots.
+            let key = if item.command.is_some() { Some(usize::MAX) } else { item.before };
             let matcher = matchers
-                .entry(item.before)
+                .entry(key)
                 .or_insert_with(|| typed(item).filter(|typed| !typed.is_empty()).map(|typed| PrefixMatcher::new(typed, settings.case)));
             if let Some(matcher) = matcher {
                 let found = matcher.matcher.matching_fragments(&row.text).or_else(|| matcher.any_case.matching_fragments(&row.text));
@@ -712,7 +875,7 @@ impl Editor {
             focused: session.focused,
             by_name: settings.sort_by_name,
             documents: settings.documentation,
-            calculating: waiting,
+            calculating: waiting || session.offered.is_waiting(),
             kind: match () {
                 () if session.is_choice => LookupKind::Choice,
                 () if session.lists_templates => LookupKind::Templates,
@@ -722,6 +885,9 @@ impl Editor {
             limits: settings.limits,
             tips,
         };
+        // `LookupOffsets`: what is typed for a command isn't a prefix, so the list stays at the caret it opened at.
+        let is_command = session.selected_item().is_some_and(|item| item.command.is_some());
+        let start = if is_command { session.opened_at.min(session.caret) } else { start };
         let anchor = self.completion_anchor(start, window, cx);
         let session = self.completion.session.as_mut().expect("just seen");
         session.arranged = arranged;
@@ -744,6 +910,8 @@ impl Editor {
             }
         }
         self.document_completion(window, cx);
+        self.mark_command(cx);
+        self.show_filter_hint(cx);
         cx.notify();
     }
 
@@ -888,6 +1056,9 @@ impl Editor {
     /// `QuickJavaDoc` while the list shows: the documentation shows at once and follows the selection.
     fn document_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &mut self.completion.session else { return };
+        if session.selected_item().is_some_and(|item| item.command.is_some()) {
+            return cx.emit(EditorEvent::ToggleCommandPreview);
+        }
         session.documents = true;
         let details = session.arranged.current().and_then(|current| session.details.get(&current));
         if let Some((details, lookup)) = details.zip(session.lookup.as_ref()) {
@@ -908,6 +1079,7 @@ impl Editor {
             lookup.select(session.arranged.selected, cx);
         }
         self.document_completion(window, cx);
+        self.mark_command(cx);
     }
 
     /// `hideLookup`.
@@ -916,6 +1088,7 @@ impl Editor {
             if let Some(lookup) = session.lookup {
                 lookup.close(cx);
             }
+            self.unmark_command(cx);
             cx.notify();
         }
     }
@@ -1028,8 +1201,18 @@ impl Editor {
     /// The list follows what is before the caret now (`appendPrefix`, `truncatePrefix`).
     pub(super) fn follow_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
+        let invocation = self.command_invocation(cx);
+        if self.completion.session.as_ref().is_some_and(|session| session.caret != caret) {
+            self.remove_filter_hint(cx);
+        }
         let Some(session) = &mut self.completion.session else { return };
         let was = std::mem::replace(&mut session.caret, caret);
+        session.opened_at = session.opened_at.min(caret);
+        let before = std::mem::replace(&mut session.invocation, invocation);
+        // What is typed goes on with a command's name, or is the second dot.
+        let goes_on = session.invocation.as_ref().zip(before.as_ref()).is_some_and(|(now, before)| now.range.start == before.range.start)
+            && !session.offered.commands_are_empty();
+        let is_second = goes_on && session.invocation.as_ref().map(|now| now.dots) > before.map(|before| before.dots);
         // `BackspaceHandler.truncatePrefix` keeps the selection of a list asked for.
         session.touched |= session.explicit && caret < was;
         let start = self.identifier_start(caret);
@@ -1040,7 +1223,12 @@ impl Editor {
         let origin = origin.map_or(self.identifier_start(session.asked_at.min(caret)), |range| range.start);
         let left = caret < origin || session.asked_at > caret && session.list.items.is_empty() && start == caret;
         let added = (caret > was).then(|| self.document.text(was, caret)).unwrap_or_default();
-        if left || !added.chars().all(|character| is_identifier_part(character) || character == '-') {
+        if is_second && !self.wants_only_commands(session) {
+            // `registerRestartPatterns`: other code can come after them.
+            let explicit = session.explicit;
+            return self.complete(explicit, window, cx);
+        }
+        if !goes_on && (left || !added.chars().all(|character| is_identifier_part(character) || character == '-')) {
             return self.close_completion(cx);
         }
         if caret < session.asked_at && session.asked_at - caret > 0 && session.request.is_some() && session.lookup.is_none() {
@@ -1048,8 +1236,10 @@ impl Editor {
             let explicit = session.explicit;
             return self.complete(explicit, window, cx);
         }
-        // `restartCompletionOnAnyPrefixChange`.
-        if session.list.is_incomplete {
+        // `restartCompletionOnAnyPrefixChange`. The words of a command's name aren't code to complete.
+        let is_words =
+            goes_on && session.invocation.as_ref().is_some_and(|now| self.document.text(now.range.start, now.range.end).contains(' '));
+        if session.list.is_incomplete && !is_words {
             self.ask_again(window, cx);
         }
         self.show_completion(true, window, cx);
@@ -1057,6 +1247,18 @@ impl Editor {
 
     /// `DefaultCharFilter.acceptChar`, for a list that shows.
     fn typed_in_completion(&self, session: &Session, character: char, cx: &App) -> Typed {
+        // `CommandCompletionCharFilter`.
+        if let Some(invocation) = session.invocation.as_ref().filter(|_| !session.offered.commands_are_empty()) {
+            if character == '.' && invocation.dots == 1 && invocation.typed().is_empty() {
+                return Typed::AddToPrefix;
+            }
+            if character == ' ' && invocation.dots == 0 && !session.focused {
+                return Typed::AddToPrefix;
+            }
+            if session.selected_item().is_some_and(|item| item.command.is_some()) {
+                return Typed::AddToPrefix;
+            }
+        }
         if is_identifier_part(character) {
             return Typed::AddToPrefix;
         }
@@ -1110,15 +1312,23 @@ impl Editor {
             }
         }
         let shown = self.completion.session.as_ref();
+        let is_in_list = shown.is_some_and(|session| session.lookup.is_some());
         let typed = match shown {
-            Some(session) if session.lookup.is_some() => self.typed_in_completion(session, character, cx),
+            Some(session) if is_in_list => self.typed_in_completion(session, character, cx),
             Some(_) if is_identifier_part(character) => Typed::AddToPrefix,
+            // A server may still know a command that is called so.
+            Some(session) if character == ' ' && session.waits_for_name() => Typed::AddToPrefix,
             _ => Typed::Hide,
         };
         match typed {
             Typed::AddToPrefix => {
                 self.guard_completion(true);
-                self.replace_typed(None, text, cx);
+                // `addCharToPrefix`.
+                if is_in_list {
+                    self.replace_plainly(None, text, cx)
+                } else {
+                    self.replace_typed(None, text, cx)
+                }
                 self.guard_completion(false);
                 return self.follow_completion(window, cx);
             }
@@ -1165,7 +1375,7 @@ impl Editor {
             !self.document.char_at(start.line, start.column).is_some_and(|first| first.is_ascii_digit())
         } else {
             self.completion.provider.as_ref().is_some_and(|provider| provider.suggests_after(character, cx))
-                || character == '.' && self.has_postfixes(cx)
+                || character == '.' && (self.has_postfixes(cx) || self.has_commands(cx))
         };
         if asks && CompletionSettings::get(cx).auto_popup {
             self.complete(false, window, cx);
@@ -1186,6 +1396,7 @@ impl Editor {
     pub(super) fn choose_completion(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let caret = self.caret_offset();
         let Some(session) = self.completion.session.take() else { return };
+        self.unmark_command(cx);
         let Some(index) = session.arranged.current() else {
             // Only the blank row (`EmptyLookupItem`).
             if let Some(lookup) = session.lookup {
@@ -1210,6 +1421,9 @@ impl Editor {
         }
         if let Some(form) = &item.postfix {
             return self.expand_postfix(form, typed, cx);
+        }
+        if let Some(command) = item.command {
+            return self.choose_command(command, session.invocation, session.offered, window, cx);
         }
         let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
         let snippet =
@@ -1322,8 +1536,14 @@ mod tests {
             is_word: false,
             template: None,
             postfix: None,
+            command: None,
             details: Rc::new(|_| None),
         }
+    }
+
+    fn how(settings: &CompletionSettings) -> How<'_> {
+        let groups = Groups { commands: true, postfixes: true };
+        How { touched: false, again: true, explicit: true, only_commands: false, groups, settings }
     }
 
     fn texts(items: &[CompletionItem], arranged: &Arranged) -> Vec<String> {
@@ -1331,7 +1551,7 @@ mod tests {
     }
 
     fn arranged(items: &[CompletionItem], typed: &str) -> Arranged {
-        arrange(items, |_| Some(typed.to_owned()), &Arranged::default(), false, true, true, &CompletionSettings::default())
+        arrange(items, |_| Some(typed.to_owned()), &Arranged::default(), &how(&CompletionSettings::default()))
     }
 
     #[test]
@@ -1363,7 +1583,7 @@ mod tests {
         let items = [item("aab", "0"), item("abb", "1"), item("abc", "2")];
         let mut before = arranged(&items, "a");
         before.selected = 2;
-        let next = |touched| arrange(&items, |_| Some("ab".to_owned()), &before, touched, true, true, &CompletionSettings::default());
+        let next = |touched| arrange(&items, |_| Some("ab".to_owned()), &before, &How { touched, ..how(&CompletionSettings::default()) });
         assert_eq!(next(true).current(), Some(2));
         assert_eq!(next(false).current(), Some(1));
     }
@@ -1373,7 +1593,7 @@ mod tests {
         let items = [CompletionItem { is_word: true, ..item("flag", "flag") }, item("if", "if")];
         let shown = |typed: &str, explicit| {
             let typed = |_: &CompletionItem| Some(typed.to_owned());
-            arrange(&items, typed, &Arranged::default(), false, true, explicit, &CompletionSettings::default()).items
+            arrange(&items, typed, &Arranged::default(), &How { explicit, ..how(&CompletionSettings::default()) }).items
         };
         assert_eq!(shown("", false), [1]);
         assert_eq!(shown("", true).len(), 2);
@@ -1381,10 +1601,40 @@ mod tests {
     }
 
     #[test]
+    fn commands_are_after_the_others() {
+        use crate::command_completion::{Act, Command};
+        let command = |name: &str, priority| {
+            let command = Command { synonyms: vec!["remove"], ..Command::new(name, priority, Act::Delete(0..0)) };
+            CompletionItem { command: Some(super::super::offered_commands::listed(command, 0)), ..item(name, "") }
+        };
+        let postfix = CompletionItem {
+            postfix: PostfixSettings::default().forms("java").into_iter().find(|form| form.key == "return"),
+            before: Some(0),
+            ..item("return", "")
+        };
+        let items = [
+            command("Rename", None),
+            postfix,
+            command("Copy", Some(-100)),
+            command("Add", None),
+            command("Fix", Some(100)),
+            item("rest", "0"),
+        ];
+        let shown = |typed: &str, how: &How| texts(&items, &arrange(&items, |_| Some(typed.to_owned()), &Arranged::default(), how));
+        let settings = CompletionSettings::default();
+        assert_eq!(shown("", &how(&settings)), ["rest", "Fix", "Add", "Rename", "Copy", "return"]);
+        assert_eq!(shown("re", &how(&settings)), ["rest", "Rename", "return"]);
+        assert_eq!(shown("re", &How { only_commands: true, ..how(&settings) }), ["Rename", "return"]);
+        assert_eq!((items[0].is_typed("rename"), items[0].is_typed("Rename")), ((true, false), (true, true)));
+        let apart = How { groups: Groups::default(), ..how(&settings) };
+        assert_eq!(shown("", &apart)[..2], ["Fix", "rest"]);
+    }
+
+    #[test]
     fn by_name() {
         let items = [item("b", "0"), item("A", "1"), item("c", "2")];
         let settings = CompletionSettings { sort_by_name: true, ..Default::default() };
-        let found = arrange(&items, |_| Some(String::new()), &Arranged::default(), false, true, true, &settings);
+        let found = arrange(&items, |_| Some(String::new()), &Arranged::default(), &how(&settings));
         assert_eq!(texts(&items, &found), ["A", "b", "c"]);
         assert_eq!(found.selected, 1);
     }

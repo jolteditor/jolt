@@ -235,7 +235,7 @@ impl Editor {
             })
         });
         let problems = self.diagnostics.iter().filter_map(|diagnostic| {
-            let range = diagnostic.highlighted(&self.document)?;
+            let range = diagnostic.highlighted(&self.document).filter(|range| !self.is_of_command(range))?;
             Some(PaintedDiagnostic {
                 span: span((self.position_of(range.start), self.position_of(range.end))),
                 after_end_of_line: range.is_empty(),

@@ -56,6 +56,7 @@ pub(crate) mod live_templates;
 mod mouse_carets;
 pub(crate) mod navigation;
 pub(crate) mod occurrences;
+pub(crate) mod offered_commands;
 mod on_save;
 pub(crate) mod parameter_info;
 mod paste_text;
@@ -408,6 +409,10 @@ pub enum EditorEvent {
     EditPostfixTemplate(&'static str, std::rc::Rc<crate::postfix::Form>),
     /// One of several expressions is to be chosen for a postfix template.
     ChooseExpression(postfix::Expressions),
+    /// A command is selected in the list of suggestions: what tells it from others, what to show for it and where the list is.
+    PreviewCommand(Option<(SharedString, Option<offered_commands::CommandPreview>, Bounds<Pixels>)>),
+    /// The key that shows or hides that.
+    ToggleCommandPreview,
     /// This editor's font has another size (`PROP_FONT_SIZE`), as whole points.
     FontSizeChanged,
     /// The scheme's font has another size.
@@ -508,6 +513,9 @@ pub struct Editor {
     own_decorations: decorations::OwnDecorations,
     semantics: semantic::Semantics,
     refactoring: Option<Rc<dyn renaming::RefactoringProvider>>,
+    command_provider: Option<Rc<dyn offered_commands::CommandProvider>>,
+    /// What is marked in the text is of a command.
+    marks_command: bool,
     renaming: Option<renaming::Renaming>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
@@ -547,6 +555,8 @@ pub struct Editor {
     /// What Extend Selection has selected, each with where its caret was before.
     expansion: Vec<(std::ops::Range<usize>, usize)>,
     undo: Vec<Edit>,
+    /// How many steps there are when the next one is to be undone together with the last (`runUndoTransparentAction`).
+    joins_step: Option<usize>,
     redo: Vec<Edit>,
     /// The find bar's search over this editor.
     search: Option<SearchState>,
@@ -1326,6 +1336,8 @@ impl Editor {
             own_decorations: Default::default(),
             semantics: Default::default(),
             refactoring: None,
+            command_provider: None,
+            marks_command: false,
             renaming: None,
             action_provider: None,
             focus_handle,
@@ -1355,6 +1367,7 @@ impl Editor {
             marked: None,
             expansion: vec![],
             undo: Vec::new(),
+            joins_step: None,
             redo: Vec::new(),
             search: None,
             search_in_selection: false,
@@ -2939,7 +2952,7 @@ impl Editor {
             after,
             typing,
             command: None,
-            transparent: false,
+            transparent: self.joins_step.take().is_some_and(|step| step > 0 && step == self.undo.len()) && !typing,
         };
         self.apply(start, end, &edit.inserted, after, cx);
         let now = (self.caret, self.anchor);
@@ -2977,6 +2990,11 @@ impl Editor {
         {
             return;
         }
+        self.replace_plainly(range, text, cx);
+    }
+
+    /// Inserts typed text as it is, without quotes and brackets that go with it.
+    fn replace_plainly(&mut self, range: Option<std::ops::Range<usize>>, text: &str, cx: &mut Context<Self>) {
         if range.is_none() && !self.secondary.is_empty() {
             return self.many_edit("type", text, cx);
         }
@@ -3081,6 +3099,7 @@ impl Editor {
     }
 
     fn undo_edit(&mut self, cx: &mut Context<Self>) {
+        self.joins_step = None;
         let Some(edit) = self.undo.pop() else { return };
         if edit.is_mention() {
             return self.redo.push(edit);

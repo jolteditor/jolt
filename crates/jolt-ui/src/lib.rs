@@ -7,6 +7,7 @@ mod action_button;
 pub mod action_toolbar;
 pub mod alert_dialog;
 pub mod animator;
+pub mod badge;
 pub mod balloon;
 pub mod button;
 pub mod calendar_pane;

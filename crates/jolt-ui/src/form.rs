@@ -353,6 +353,13 @@ pub fn context_help() -> AnyElement {
     div().flex_none().size(px(16.)).child(crate::icon("expui/general/questionMark.svg")).into_any_element()
 }
 
+/// `ContextHelpLabel.create`: that icon with a tooltip.
+pub fn context_help_for(id: &'static str, description: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyElement {
+    use crate::help_tooltip::{Alignment, HelpTooltip};
+    let tooltip = HelpTooltip::new("").description(description).location(Alignment::HelpButton);
+    tooltip.install_on(div().id(id).relative().child(context_help()), id, window, cx).into_any_element()
+}
+
 /// Text placed on a baseline, in the UI font at `size`.
 pub fn text_at(text: impl Into<SharedString>, x: f32, baseline: i32, size: gpui::Pixels, color: gpui::Hsla, cx: &App) -> gpui::Div {
     let theme = cx.theme();
