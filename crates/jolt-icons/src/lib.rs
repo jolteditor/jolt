@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use rust_embed::RustEmbed;
 
 pub use gray::GrayFilter;
-pub use patch::{colorize, gray_out, patch_colors};
+pub use patch::{brighten, colorize, gray_out, patch_colors};
 pub use stroke::stroke_icon;
 
 #[derive(RustEmbed)]

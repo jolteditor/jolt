@@ -1662,3 +1662,51 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   question that warns Undo may not bring all back, though it does (`DeleteHandler.deletePsiElement`).
 - **Jolt:** the same (`Workbench::confirm_delete`).
 - **Fork:** one dialog, and no warning where everything is kept.
+
+### A combo box's text is kept by a press, not by a key
+
+- **IntelliJ:** a press on an editable box's arrow keeps the text typed (`BasicComboPopup.togglePopup`); a key that opens the list puts the
+  chosen item back (`ComboBox.setPopupVisible`). The row selected isn't the item typed.
+- **Jolt:** the same (`ComboBox::open_by_press`, `ComboBox::open`).
+- **Fork:** keep the text, and select the item it names.
+
+### ⌃Space does nothing in an empty branch field
+
+- **IntelliJ:** completion in the branch fields has nothing to offer without a text, asked for or not (`ComboBoxWithAutoCompletion`).
+- **Jolt:** the same (`crates/jolt-editor/src/text_completion.rs`).
+- **Fork:** list every branch.
+
+### Merge mixes local and remote branches
+
+- **IntelliJ:** the list is meant to have the local branches first, but tells the remote ones by a "remotes/" their names no longer
+  have, so all are sorted together (`GitMergeDialog.splitAndSortBranches`). Rebase has the local ones first.
+- **Jolt:** the same (`MergeDialog::new`).
+- **Fork:** the local ones first.
+
+### A remote's HEAD is a branch, unless the remote is origin
+
+- **IntelliJ:** only `origin/HEAD` is left out of the branches (`GitRepositoryReader`, `GitLogUtil`), not `other/HEAD`.
+- **Jolt:** the same (`jolt_git::Repository::refs`).
+- **Fork:** leave them all out.
+
+### Pull offers a branch the remote doesn't have
+
+- **IntelliJ:** choosing another remote selects the tracked branch's name, whether or not that remote has it, which is then an error
+  (`GitPullDialog`).
+- **Jolt:** the same (`branch_to_select` in `crates/jolt-workbench/src/pull_dialog.rs`).
+- **Fork:** select a branch the remote has.
+
+### Rebase's size depends on the order its options are chosen in
+
+- **IntelliJ:** choosing `--onto` and then a branch to switch to gives a dialog 572 pixels wide, the other way round 614: each option sets the
+  widths of the fields it moves only (`GitRebaseDialog.updateTopPanel`, `updateBottomPanel`).
+- **Jolt:** the same (`FieldPlaces` in `crates/jolt-workbench/src/rebase_dialog.rs`).
+- **Fork:** one layout for each combination.
+
+### Branch fields are as wide as part of a made-up name
+
+- **IntelliJ:** their width comes from "origin/long-enough-branch-name", of which only the first 20 characters count unless the box is measured
+  again once it shows (`ComboBoxWithWidePopup.AdjustingListCellRenderer`). So the same field is 178 or 253 pixels wide, and longer names
+  are cut off in its list.
+- **Jolt:** the same (`ComboBox::set_prototype`).
+- **Fork:** a width from the longest branch, up to a limit.

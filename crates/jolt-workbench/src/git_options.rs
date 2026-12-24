@@ -12,21 +12,18 @@
 //! start of their field, the "Modify options" link and the popup it opens, and the chosen
 //! options as tags under the field.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, canvas, div, px,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use jolt_ui::combo_box::Flat;
+use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::list_popup::{ColoredRenderer, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
-/// MigLayout's default gap on macOS, between the dialogs' rows and between the tags
-/// (`PlatformDefaults`).
-pub(crate) const GAP: f32 = 7.;
+/// The gap between the dialogs' rows and between the tags, which their layouts leave to MigLayout.
+pub(crate) const GAP: f32 = jolt_ui::form_layout::GRID_CELL_GAP;
 /// The field's row: a flat combo box's height.
 pub(crate) fn row_height(cx: &App) -> f32 {
     LAST_FIELD.height(cx)
@@ -41,12 +38,7 @@ const TAG_MARGIN_RIGHT: f32 = 16.;
 /// `createSouthPanelWithOptionsDropDown`: the left panel's gap (`hgap = 5`) on both sides of its
 /// empty center, between the help button and the link.
 const LINK_GAP: f32 = 2. * 5.;
-/// `DropDownLink`: its icon a pixel after the text, and its focus insets (0, 1).
-const LINK_ICON_GAP: f32 = 1.;
-const LINK_FOCUS_INSET: f32 = 1.;
 const LINK_TEXT: &str = "Modify options";
-/// The popup below the link (`DropDownLink.showPopup`: at its height and 4 more).
-const LINK_POPUP_GAP: f32 = 4.;
 /// `OptionListCellRenderer`: the options' column 50 past the longest description.
 const OPTION_COLUMN_GAP: f32 = 50.;
 
@@ -80,12 +72,11 @@ pub(crate) struct Options<T> {
     /// How often one was chosen or taken away, each time packing the dialog.
     pub changes: usize,
     popup: Option<(Entity<ListPopup>, PopupWindow)>,
-    link_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl<T: GitOption> Options<T> {
     pub fn new(chosen: Vec<T>) -> Self {
-        Self { chosen, changes: 0, popup: None, link_bounds: Rc::default() }
+        Self { chosen, changes: 0, popup: None }
     }
 
     /// The flags as the settings keep them.
@@ -149,6 +140,7 @@ impl<T: GitOption> Options<T> {
         view: &mut V,
         state: fn(&mut V) -> &mut Self,
         title: &'static str,
+        link: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
@@ -156,7 +148,6 @@ impl<T: GitOption> Options<T> {
         if options.popup.is_some() {
             return;
         }
-        let bounds = options.link_bounds.get();
         let style = ListStyle {
             colored_renderer: Some(ColoredRenderer {
                 icon_gap: jolt_ui::colored_text::ICON_TEXT_GAP,
@@ -177,7 +168,7 @@ impl<T: GitOption> Options<T> {
             }
         })
         .detach();
-        let origin = window.bounds().origin + gpui::point(bounds.origin.x, bounds.origin.y + bounds.size.height + px(LINK_POPUP_GAP));
+        let origin = window.bounds().origin + DropDownLink::popup_point(link);
         let owner = cx.weak_entity();
         let on_close = move |_, cx: &mut App| {
             let closed = |view: &mut V, cx: &mut Context<V>| {
@@ -198,67 +189,17 @@ impl<T: GitOption> Options<T> {
 
     /// The south panel's link's width, with the gaps before it.
     pub fn link_width(window: &Window, cx: &App) -> f32 {
-        let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        LINK_GAP
-            + LINK_FOCUS_INSET
-            + f32::from(java_string_width(LINK_TEXT, &font, theme.ui_font_size, window))
-            + LINK_ICON_GAP
-            + 16.
-            + LINK_FOCUS_INSET
+        LINK_GAP + DropDownLink::size(LINK_TEXT, window, cx).0
     }
 
-    /// "Modify options" (`DropDownLink`) after the help button, which opens the popup.
-    pub fn render_link<V: 'static>(
-        &self,
-        state: fn(&mut V) -> &mut Self,
-        title: &'static str,
-        window: &Window,
-        cx: &mut Context<V>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let text_width = f32::from(java_string_width(LINK_TEXT, &font, theme.ui_font_size, window));
-        let height = jolt_ui::button::height(cx);
-        let link = theme.color_or("Link.activeForeground", 0x71A1FE);
-        let measured = self.link_bounds.clone();
+    /// "Modify options" (`DropDownLink`) after the help button, as tall as the buttons, which opens the popup.
+    pub fn render_link<V: 'static>(state: fn(&mut V) -> &mut Self, title: &'static str, cx: &mut Context<V>) -> AnyElement {
         let owner = cx.weak_entity();
-        div()
-            .flex_none()
-            .pl(px(LINK_GAP))
-            .child(
-                div()
-                    .id("modify-options")
-                    .relative()
-                    .w(px(LINK_FOCUS_INSET + text_width + LINK_ICON_GAP + 16. + LINK_FOCUS_INSET))
-                    .h(px(height))
-                    .cursor_pointer()
-                    .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().size_full())
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(LINK_FOCUS_INSET))
-                            .top(metrics.top_for_baseline(metrics.label_baseline(0, height as i32)))
-                            .line_height(metrics.line_height())
-                            .whitespace_nowrap()
-                            .text_color(link)
-                            .child(LINK_TEXT),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(LINK_FOCUS_INSET + text_width + LINK_ICON_GAP))
-                            .top(px(((height - 16.) / 2.).floor()))
-                            .child(jolt_ui::icon("expui/general/chevronDown.svg")),
-                    )
-                    // The field keeps the focus, which comes back to it as the popup closes.
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                        window.prevent_default();
-                        owner.update(cx, |view, cx| Self::show_popup(view, state, title, window, cx)).ok();
-                    }),
-            )
-            .into_any_element()
+        let show = move |link, window: &mut Window, cx: &mut App| {
+            owner.update(cx, |view, cx| Self::show_popup(view, state, title, link, window, cx)).ok();
+        };
+        let link = DropDownLink::new("modify-options", LINK_TEXT, show).height(jolt_ui::button::height(cx));
+        div().flex_none().pl(px(LINK_GAP)).child(link).into_any_element()
     }
 
     /// `GitOptionsPanel`: a `TagButton` for each chosen option, in a line at `top`.

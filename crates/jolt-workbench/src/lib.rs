@@ -67,6 +67,7 @@ mod push_dialog;
 mod push_operation;
 mod quick_definition;
 mod rebase_dialog;
+mod rebase_help_popup;
 mod rebase_process;
 mod recent_locations;
 mod ref_dialog;

@@ -1,5 +1,8 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/ui/components/labels/LinkLabel.java.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/ui/components/labels/LinkLabel.java
+// - platform/platform-api/src/com/intellij/ui/components/ActionLink.kt
+// - platform/platform-impl/src/com/intellij/ui/components/DefaultLinkButtonUI.kt (action links)
 
 //! A link (`LinkLabel`): a label in the link color that runs its action when clicked, with the
 //! hand cursor over it and, while hovered, its text underlined a pixel below the baseline
@@ -13,10 +16,15 @@ use gpui::{
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics};
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// The gap between the text and an icon after it (`DropDownLink`'s `iconTextGap`).
 const ICON_GAP: f32 = 1.;
+
+/// The room at an `ActionLink`'s left and right for its focus ring (`DefaultLinkButtonUI.focusInsets`).
+pub const ACTION_FOCUS_INSET: f32 = 1.;
+/// `ide.link.button.focus.round.arc`.
+const FOCUS_ARC: f32 = 4.;
 
 #[derive(IntoElement)]
 pub struct LinkLabel {
@@ -25,6 +33,8 @@ pub struct LinkLabel {
     color: Option<Hsla>,
     font_size: Option<Pixels>,
     html: bool,
+    action: bool,
+    opens_popup: bool,
     disabled: bool,
     /// An icon after the text, a pixel lower (a drop-down link's chevron).
     icon_after: Option<SharedString>,
@@ -39,6 +49,8 @@ impl LinkLabel {
             color: None,
             font_size: None,
             html: false,
+            action: false,
+            opens_popup: false,
             disabled: false,
             icon_after: None,
             on_click: None,
@@ -55,6 +67,20 @@ impl LinkLabel {
     /// (`DefaultLinkButtonUI`).
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = Some(size);
+        self
+    }
+
+    /// An `ActionLink`, a button that looks like a link: Tab goes to it and Space clicks it, but a press leaves the focus
+    /// where it is. Its underline is as wide as its text, and [`ACTION_FOCUS_INSET`] goes at its sides
+    /// (`DefaultLinkButtonUI`).
+    pub fn action(mut self) -> Self {
+        self.action = true;
+        self
+    }
+
+    /// Down clicks an action link too (`DropDownLink`).
+    pub fn opens_popup(mut self) -> Self {
+        self.opens_popup = true;
         self
     }
 
@@ -77,7 +103,7 @@ impl LinkLabel {
     }
 
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(std::rc::Rc::new(handler));
         self
     }
 
@@ -94,6 +120,8 @@ impl LinkLabel {
 
 impl RenderOnce for LinkLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = if self.action { crate::button::take_focus(&self.id, None, !self.disabled, window, cx) } else { None };
+        let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active();
         let label_size = Self::size(&self.text, self.icon_after.is_some(), window, cx);
         let theme = cx.theme();
         let color = self.color.unwrap_or_else(|| theme.color_or("Link.activeForeground", 0x548AF7));
@@ -107,7 +135,7 @@ impl RenderOnce for LinkLabel {
         let (width, height) = if self.font_size.is_some() { (text_width, metrics.height as f32) } else { label_size };
         // `ActionLink`'s underline is as wide as its text. A drawn line covers its last pixel too, and
         // above 1x it is centered on its coordinates.
-        let underline = if self.font_size.is_some() && !self.html { text_width } else { text_width + 1. };
+        let underline = if (self.font_size.is_some() || self.action) && !self.html { text_width } else { text_width + 1. };
         let shift = if self.html && !crate::java2d::normalizes(window.scale_factor()) { 0.5 } else { 0. };
         let baseline = metrics.label_baseline(0, height as i32);
         let group = SharedString::from(format!("link-{:?}", self.id));
@@ -147,9 +175,48 @@ impl RenderOnce for LinkLabel {
                 div().absolute().left(px(text_width + ICON_GAP)).top(px(((height - 16.) / 2.).floor() + 1.)).child(crate::icon(icon))
             }));
         link = link.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-        if let Some(handler) = self.on_click.filter(|_| !disabled) {
-            link = link.on_click(handler);
+        let handler = self.on_click.filter(|_| !disabled);
+        if let Some(focus) = focus {
+            let opens = handler.clone().filter(|_| self.opens_popup);
+            link = link.track_focus(&focus).capture_key_down(move |event, window, cx| match event.keystroke.key.as_str() {
+                _ if event.keystroke.modifiers.modified() => {}
+                // The dialog's default button takes it.
+                "enter" => window.prevent_default(),
+                "down" => {
+                    if let Some(open) = &opens {
+                        cx.stop_propagation();
+                        open(&ClickEvent::default(), window, cx);
+                    }
+                }
+                _ => {}
+            });
+            if focused {
+                link =
+                    link.child(focus_ring(cx.theme().color_chain(&["Link.focusedBorderColor", "Component.focusedBorderColor"], 0x466D94)));
+            }
+        }
+        if let Some(handler) = handler {
+            link = link.on_click(move |event, window, cx| handler(event, window, cx));
         }
         link
     }
+}
+
+/// A focused action link's outline, around it and its focus insets (`RectanglePainter.DRAW`).
+fn focus_ring(color: Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let mut path = crate::java2d::round_rectangle(x, y, width, height, FOCUS_ARC, FOCUS_ARC);
+            path.extend(crate::java2d::round_rectangle(x + 1., y + 1., width - 2., height - 2., FOCUS_ARC - 2., FOCUS_ARC - 2.));
+            crate::java2d::fill_even_odd(&path, color, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .top_0()
+    .left(px(-ACTION_FOCUS_INSET))
+    .right(px(-ACTION_FOCUS_INSET))
+    .h_full()
 }

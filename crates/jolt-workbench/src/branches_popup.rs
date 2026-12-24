@@ -171,8 +171,7 @@ impl RefsState {
                     }
                     state.locals.push(r.name);
                 }
-                // A remote's HEAD is no branch (`GitBranchUtil`).
-                RefKind::RemoteBranch if !r.name.ends_with("/HEAD") && !remote_names.contains(&r.name) => state.remotes.push(r.name),
+                RefKind::RemoteBranch if !remote_names.contains(&r.name) => state.remotes.push(r.name),
                 RefKind::RemoteBranch => {}
                 RefKind::Tag => state.tags.push(r.name),
             }

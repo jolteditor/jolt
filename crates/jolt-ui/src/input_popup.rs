@@ -64,8 +64,6 @@ pub struct InputPopup {
     live: bool,
     validate: Validator,
     _subscription: Subscription,
-    /// Where the popup last rendered, for the hint to follow it.
-    window_bounds: Option<Bounds<gpui::Pixels>>,
 }
 
 impl EventEmitter<InputPopupEvent> for InputPopup {}
@@ -102,7 +100,6 @@ impl InputPopup {
             live,
             validate: Box::new(validate),
             _subscription: subscription,
-            window_bounds: None,
         }
     }
 
@@ -173,16 +170,6 @@ pub fn show(popup: Entity<InputPopup>, parent: &mut Window, cx: &mut App) {
 
 impl Render for InputPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.window_bounds.is_none() {
-            cx.observe_window_bounds(window, |this, window, cx| {
-                if this.window_bounds.replace(window.bounds()) != Some(window.bounds()) {
-                    this.hint.close(cx);
-                    cx.notify();
-                }
-            })
-            .detach();
-            self.window_bounds = Some(window.bounds());
-        }
         let size = self.size(window, cx);
         let focused = self.field.read(cx).has_focus(window);
         let theme = cx.theme();

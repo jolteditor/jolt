@@ -5,6 +5,7 @@ pub mod annotation;
 mod auto_indent;
 mod column;
 pub mod command_completion;
+pub mod completion_statistics;
 pub mod document;
 mod editor;
 mod error_stripe;
@@ -37,6 +38,7 @@ mod statement_completion;
 mod statement_moving;
 pub mod surrounding;
 mod text_actions;
+mod text_completion;
 pub mod text_field;
 pub mod unwrapping;
 mod web_links;
@@ -75,4 +77,5 @@ pub use settings::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings,
     SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings, TagTree,
 };
+pub use text_completion::TextCompletion;
 pub use text_field::{EditorTextField, Outline};

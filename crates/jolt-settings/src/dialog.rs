@@ -775,6 +775,7 @@ impl Render for SettingsDialog {
             .id("settings")
             .key_context("SettingsDialog")
             .track_focus(&self.focus_handle)
+            .on_any_mouse_down(jolt_ui::dialog::keep_focus(&self.focus_handle))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))

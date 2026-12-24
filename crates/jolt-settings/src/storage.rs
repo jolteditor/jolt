@@ -14,6 +14,7 @@ use gpui::{App, BorrowAppContext as _, SharedString, px};
 use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
+use jolt_editor::completion_statistics::{Choices, CompletionStatistics};
 use jolt_editor::feature_usage::{FeatureUsage, Statistics};
 use jolt_editor::live_templates::ExpandKey;
 use jolt_editor::postfix::{Body, Condition, OwnTemplate, PostfixSettings};
@@ -252,6 +253,7 @@ pub fn load(cx: &mut App) {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
     load_feature_usage(cx);
+    load_completion_statistics(cx);
     crate::live_template_files::load(cx);
     remember_font_size_to_reset(cx);
     cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
@@ -548,6 +550,30 @@ fn load_feature_usage(cx: &mut App) {
         });
         let features: Map<String, Value> = features.collect();
         AppProperties::set(FEATURE_USAGE, json!({ "first-run": usage.first_run, "features": features }));
+    })
+    .detach();
+}
+
+/// `StatisticsManagerImpl`'s units, for completion.
+const COMPLETION_STATISTICS: &str = "completion.statistics";
+
+fn load_completion_statistics(cx: &mut App) {
+    let saved = AppProperties::get(COMPLETION_STATISTICS).unwrap_or_default();
+    let languages = saved.as_object().into_iter().flatten().map(|(language, saved)| {
+        let number = |value: &Value| value.as_u64().unwrap_or(0) as u32;
+        let last = saved.get("last").map_or(0, number);
+        let stamps = saved.get("stamps").and_then(Value::as_object).into_iter().flatten();
+        let stamps = stamps.map(|(text, stamp)| (text.clone(), number(stamp).min(last))).collect();
+        (language.clone(), Choices { last, stamps }.into())
+    });
+    cx.set_global(CompletionStatistics { languages: languages.collect() });
+    cx.observe_global::<CompletionStatistics>(|cx| {
+        let languages = &cx.global::<CompletionStatistics>().languages;
+        let languages = languages.iter().map(|(language, choices)| {
+            let saved = json!({ "last": choices.last, "stamps": choices.stamps });
+            (language.clone(), saved)
+        });
+        AppProperties::set(COMPLETION_STATISTICS, Value::Object(languages.collect()));
     })
     .detach();
 }

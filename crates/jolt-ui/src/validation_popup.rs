@@ -1,16 +1,22 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-api/src/com/intellij/openapi/ui/ComponentValidator.java.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/openapi/ui/ComponentValidator.java
+// - platform/platform-impl/src/com/intellij/ui/popup/StackingPopupDispatcherImpl.java (dispatchKeyEvent)
 
 //! The popup `ComponentValidator` shows over a component with a validation error or warning
 //! while the component has the focus: the message in a pane of the error (or warning) colors,
 //! 40 pixels in from the component's left and 6 above it, in a popup window of its own (it may
 //! rise over the dialog's title) with a border of the same kind. It takes no focus.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement, Pixels, Point, Render, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    App, AppContext as _, Bounds, Context, DispatchPhase, FocusHandle, IntoElement, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, Styled, Subscription, Window, canvas, div, point, px, size,
 };
 
+use crate::popup_window::PopupHost;
 use crate::wrapped_text::{self, Line, Run};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -25,7 +31,7 @@ const GAP_ABOVE: f32 = 6.;
 /// `Caret.width`, which a text pane's preferred width makes room for.
 const CARET_WIDTH: f32 = 1.;
 
-pub struct ValidationPopup {
+struct ValidationPopup {
     lines: Vec<Line>,
     warning: bool,
 }
@@ -68,42 +74,24 @@ fn colors(warning: bool, cx: &App) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
 }
 
 impl ValidationPopup {
-    /// Opens the popup for a component whose top left is at `origin` in `parent` and whose top
-    /// inset is `top_inset`, `offset_x` in from its left.
-    pub fn open(
-        message: &str,
-        warning: bool,
-        offset_x: f32,
-        origin: Point<Pixels>,
-        top_inset: f32,
-        parent: &Window,
-        cx: &mut App,
-    ) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
+    /// Opens the popup for a component whose top left is at `at` on the screen.
+    fn open(message: &str, warning: bool, at: Point<Pixels>, parent: &Window, cx: &mut App) -> PopupHost {
         let (lines, width, height) = layout(message, warning, parent, cx);
-        let drawn = crate::popup_window::content_border(Some(colors(warning, cx).1), cx);
-        let border = 2. * crate::popup_window::border_inset(drawn);
-        let window_size = size(px(width + border), px(height + border));
-        let parent_origin = parent.bounds().origin;
-        let position = point(parent_origin.x + origin.x + px(offset_x), parent_origin.y + origin.y + px(top_inset - GAP_ABOVE - height));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(crate::popup_window::shown_at(position, drawn), window_size))),
-            titlebar: None,
-            focus: false,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        cx.open_window(options, move |window, cx| {
-            // A heavyweight popup (`ComponentValidator.createPopup`): its own border color.
-            let (_, border, _) = colors(warning, cx);
-            crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
-            crate::drag_image::make_unfocusable(window);
-            cx.new(|_| Self { lines, warning })
-        })
+        // A heavyweight popup (`ComponentValidator.createPopup`) with its own border color.
+        let color = colors(warning, cx).1;
+        let border = 2. * crate::popup_window::border_inset(crate::popup_window::content_border(Some(color), cx));
+        let content = cx.new(|_| Self { lines, warning });
+        let mut bounds = Bounds::new(at, size(px(width + border), px(height + border)));
+        bounds.origin = origin(bounds, warning, cx);
+        PopupHost::open_with_border(content, bounds, Some(color), cx)
     }
+}
+
+/// Where a popup of these bounds goes whose text ends at their top left (`showPopup`).
+fn origin(bounds: Bounds<Pixels>, warning: bool, cx: &App) -> Point<Pixels> {
+    let border = crate::popup_window::content_border(Some(colors(warning, cx).1), cx);
+    let height = bounds.size.height - px(2. * crate::popup_window::border_inset(border));
+    crate::popup_window::shown_at(bounds.origin - point(px(0.), height), border)
 }
 
 impl Render for ValidationPopup {
@@ -137,11 +125,12 @@ impl Render for ValidationPopup {
     }
 }
 
-/// A component's validation popup as `ComponentValidator` keeps it: shown while a message is
-/// wanted (the component has the focus and is invalid), replaced when the message changes, and
-/// closed otherwise. A popup that opens after another change outdated it closes again.
+/// A component's validation popup as `ComponentValidator` keeps it: shown while a message is wanted, moved with the
+/// component, replaced when the message changes and closed otherwise. Escape closes it before anything else gets the key
+/// (`StackingPopupDispatcherImpl.dispatchKeyEvent`); then it stays away until the message changes.
+#[derive(Clone)]
 pub struct ValidationTooltip {
-    state: std::rc::Rc<std::cell::RefCell<TooltipState>>,
+    state: Rc<RefCell<TooltipState>>,
     offset_x: f32,
 }
 
@@ -154,10 +143,33 @@ impl Default for ValidationTooltip {
 #[derive(Default)]
 struct TooltipState {
     shown: Option<(String, bool)>,
-    /// Counts the changes: a popup opened for an earlier one is out of date even with the same
-    /// message.
-    change: usize,
-    window: Option<WindowHandle<ValidationPopup>>,
+    popup: Option<PopupHost>,
+    keys: Option<Subscription>,
+    /// What the component was like when last drawn ([`ValidationTooltip::over`]).
+    text: String,
+    focused: bool,
+    is_wrong: bool,
+    /// The mouse is over the component, and whether that shows the popup (`mouseEntered`).
+    inside: bool,
+    hovered: bool,
+}
+
+impl TooltipState {
+    /// `popup.cancel`: whether it was open.
+    fn dismiss(&mut self, cx: &mut App) -> bool {
+        let popup = self.popup.take();
+        if let Some(popup) = &popup {
+            popup.close(cx);
+        }
+        popup.is_some()
+    }
+
+    /// `showPopup`: one that was closed may show again.
+    fn show_again(&mut self) {
+        if self.popup.is_none() {
+            self.shown = None;
+        }
+    }
 }
 
 impl ValidationTooltip {
@@ -166,56 +178,97 @@ impl ValidationTooltip {
         Self { offset_x: 0., ..Default::default() }
     }
 
+    /// `installOn`: goes over the component, `top_inset` high at its top, and shows what is wrong with it (the message and
+    /// whether that only warns) while it has the focus or the mouse enters it, until Escape or a press elsewhere
+    /// (`setCancelOnMouseOutCallback`). It is checked again as `text` changes (`andRegisterOnDocumentListener`).
+    pub fn over(&self, wrong: Option<(String, bool)>, focus: FocusHandle, text: &str, top_inset: f32) -> impl IntoElement + use<> {
+        let (tooltip, text) = (self.clone(), text.to_owned());
+        let state = self.state.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let focused = crate::popup_window::contains_focus(&focus, window, cx);
+                let shows = {
+                    let mut state = tooltip.state.borrow_mut();
+                    if state.text != text || focused && !state.focused {
+                        state.show_again();
+                    }
+                    // `focusLost` hides it, though the mouse may be over the component.
+                    state.hovered &= focused || !state.focused;
+                    state.is_wrong = wrong.is_some();
+                    (state.text, state.focused) = (text, focused);
+                    focused || state.hovered
+                };
+                tooltip.show(wrong.filter(|_| shows), bounds.origin, top_inset, window, cx);
+            },
+            move |bounds, (), window, _| {
+                let (pressed, moved, left) = (state.clone(), state.clone(), state);
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && !bounds.contains(&event.position) {
+                        pressed.borrow_mut().dismiss(cx);
+                    }
+                });
+                let entered = |state: &RefCell<TooltipState>, inside: bool, window: &mut Window| {
+                    let mut state = state.borrow_mut();
+                    if state.inside != inside {
+                        (state.inside, state.hovered) = (inside, inside);
+                        if inside {
+                            state.show_again();
+                        }
+                        if state.is_wrong {
+                            window.refresh();
+                        }
+                    }
+                };
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture {
+                        entered(&moved, bounds.contains(&event.position), window);
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture {
+                        entered(&left, false, window);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     /// Shows `wanted` (the message and whether it warns) for a component at `origin` in `parent`,
     /// or nothing.
     pub fn show(&self, wanted: Option<(String, bool)>, origin: Point<Pixels>, top_inset: f32, parent: &Window, cx: &mut App) {
-        if self.state.borrow().shown == wanted {
+        let at = parent.bounds().origin + origin + point(px(self.offset_x), px(top_inset - GAP_ABOVE));
+        let mut state = self.state.borrow_mut();
+        if state.shown == wanted {
+            // `componentMoved`.
+            if let Some((popup, (_, warning))) = state.popup.as_ref().zip(wanted) {
+                let size = popup.bounds().size;
+                popup.place(Bounds::new(self::origin(Bounds::new(at, size), warning, cx), size), cx);
+            }
             return;
         }
-        let (old, change) = {
-            let mut state = self.state.borrow_mut();
-            state.shown = wanted.clone();
-            state.change += 1;
-            (state.window.take(), state.change)
-        };
-        let state = self.state.clone();
-        let parent = parent.window_handle();
-        let offset_x = self.offset_x;
-        cx.defer(move |cx| {
-            if let Some(old) = old {
-                old.update(cx, |_, window, _| window.remove_window()).ok();
+        state.dismiss(cx);
+        state.keys = None;
+        state.shown = wanted.clone();
+        let Some((message, warning)) = wanted else { return };
+        state.popup = Some(ValidationPopup::open(&message, warning, at, parent, cx));
+        let (window, this) = (parent.window_handle(), Rc::downgrade(&self.state));
+        state.keys = Some(cx.intercept_keystrokes(move |event, pressed, cx| {
+            // `AbstractPopup.isCloseRequest`.
+            let closes = event.keystroke.key == "escape" && !event.keystroke.modifiers.modified();
+            if closes && pressed.window_handle() == window && this.upgrade().is_some_and(|state| state.borrow_mut().dismiss(cx)) {
+                cx.stop_propagation();
             }
-            let Some((message, warning)) = wanted else { return };
-            let Ok(task) =
-                cx.update_window(parent, |_, window, cx| ValidationPopup::open(&message, warning, offset_x, origin, top_inset, window, cx))
-            else {
-                return;
-            };
-            cx.spawn(async move |cx| {
-                let Ok(popup) = task.await else { return };
-                cx.update(|cx| {
-                    let current = state.borrow().change == change;
-                    if current {
-                        state.borrow_mut().window = Some(popup);
-                    } else {
-                        popup.update(cx, |_, window, _| window.remove_window()).ok();
-                    }
-                });
-            })
-            .detach();
-        });
+        }));
     }
 
     /// Closes the popup, as its dialog closes.
     pub fn close(&self, cx: &mut App) {
-        let window = {
-            let mut state = self.state.borrow_mut();
-            state.shown = None;
-            state.change += 1;
-            state.window.take()
-        };
-        if let Some(window) = window {
-            window.update(cx, |_, window, _| window.remove_window()).ok();
-        }
+        let mut state = self.state.borrow_mut();
+        state.dismiss(cx);
+        (state.shown, state.keys) = (None, None);
     }
 }

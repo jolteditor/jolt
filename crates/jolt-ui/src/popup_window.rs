@@ -333,6 +333,16 @@ impl PopupHost {
     /// Shows `content` at `bounds` on the screen, which have the room for a border the content draws
     /// ([`default_content_border`]).
     pub fn open<V: gpui::Render + 'static>(content: gpui::Entity<V>, bounds: Bounds<Pixels>, cx: &mut App) -> Self {
+        Self::open_with_border(content, bounds, root_border(cx), cx)
+    }
+
+    /// One with a border of its own color.
+    pub fn open_with_border<V: gpui::Render + 'static>(
+        content: gpui::Entity<V>,
+        bounds: Bounds<Pixels>,
+        border: Option<Hsla>,
+        cx: &mut App,
+    ) -> Self {
         let state = std::rc::Rc::new(RefCell::new(HostState { window: None, bounds, shown: bounds, closed: false }));
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -346,7 +356,7 @@ impl PopupHost {
             ..Default::default()
         };
         let task = cx.open_window(options, move |window, cx| {
-            configure(window, PopupCornerType::RoundedWindow, root_border(cx), cx);
+            configure(window, PopupCornerType::RoundedWindow, border, cx);
             make_unfocusable(window);
             content
         });

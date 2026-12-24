@@ -10,12 +10,9 @@
 //! then showing on the field until it is fixed. `GitRenameBranchAction` opens the same dialog to
 //! rename a branch, with only the option to unset its upstream.
 
-use std::cell::Cell as StdCell;
-use std::rc::Rc;
-
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Pixels, Point, Render, Size, Styled,
-    Window, canvas, div, px, size,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, Size, Styled, Window, div, px,
+    size,
 };
 use jolt_editor::{EditorTextField, Outline};
 use jolt_git::ref_name;
@@ -61,8 +58,6 @@ pub(crate) struct NewBranchDialog {
     /// Create was pressed: from then on the name is checked as it changes
     /// (`DialogWrapper.startTrackingValidation`).
     validating: bool,
-    /// Where the field is in the window, for the error popup over it.
-    field_origin: Rc<StdCell<Point<Pixels>>>,
     /// The error popup over the field (`ComponentValidator`).
     tooltip: ValidationTooltip,
 }
@@ -118,7 +113,6 @@ impl NewBranchDialog {
             remote_branches: names(jolt_git::RefKind::RemoteBranch),
             local_directories,
             validating: false,
-            field_origin: Rc::default(),
             tooltip: ValidationTooltip::default(),
         }
     }
@@ -198,13 +192,9 @@ impl NewBranchDialog {
         let field_height = EditorTextField::height(cx);
         let baseline = EditorTextField::baseline(cx);
         let padding = jolt_editor::text_field::VISUAL_PADDING;
-        let origin = self.field_origin.clone();
-        let field = div()
-            .relative()
-            .w(px(field_width))
-            .h(px(field_height))
-            .child(self.field.clone())
-            .child(canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+        let wrong = self.validation(cx).map(|validation| (validation.message, validation.warning));
+        let error = self.tooltip.over(wrong, self.field.focus_handle(cx), "", 0.);
+        let field = div().relative().w(px(field_width)).h(px(field_height)).child(self.field.clone()).child(error);
         let field_cell = Cell::new(field, field_width, field_height, Padding::all(padding), Some(baseline));
         let this = cx.weak_entity();
         if let Mode::Rename { has_upstream } = self.mode {
@@ -280,10 +270,6 @@ impl Render for NewBranchDialog {
         self.field.update(cx, |field, cx| field.set_outline(outline, cx));
         let field_width = self.field_width(window, cx);
         let (form, _, _) = layout_dialog(self.rows(field_width, window, cx), window, cx);
-        // `ComponentValidator`: the popup shows while the field has the focus.
-        let focused = jolt_ui::popup_window::contains_focus(&self.field.focus_handle(cx), window, cx);
-        let wanted = validation.filter(|_| focused).map(|validation| (validation.message, validation.warning));
-        self.tooltip.show(wanted, self.field_origin.get(), 0., window, cx);
         div().size_full().child(form)
     }
 }

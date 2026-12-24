@@ -31,6 +31,7 @@ use super::snippet::Snippet;
 use super::word_completion::{Words, suggestions};
 use super::*;
 use crate::command_completion::Invocation;
+use crate::completion_statistics::{Choice, Choices, CompletionStatistics};
 use crate::feature_usage::{self, FeatureUsage};
 use crate::live_templates::{ExpandKey, LiveTemplates};
 use crate::postfix::{Form, PostfixSettings};
@@ -146,8 +147,13 @@ pub trait CompletionProvider {
     fn suggests_after(&self, character: char, cx: &App) -> bool;
 }
 
+/// The language of text without one.
+pub(crate) const PLAIN_TEXT: &str = "text";
+
 #[derive(Default)]
 pub(super) struct Completion {
+    /// The last item chosen, while its text can still take that back.
+    choice: Option<Choice>,
     provider: Option<Rc<dyn CompletionProvider>>,
     session: Option<Session>,
     /// The session changes the text or the caret itself (`performGuardedChange`).
@@ -228,12 +234,47 @@ pub(super) enum Handled {
     Follow,
 }
 
-fn is_identifier_part(character: char) -> bool {
+pub(crate) fn is_identifier_part(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
+/// `CompletionProgressIndicator.addDefaultAdvertisements`, after the keys that choose. `is_inside` a word there is more of
+/// it after the caret.
+pub(crate) fn completion_tips(
+    is_inside: bool,
+    explicit: bool,
+    one_line: bool,
+    settings: &CompletionSettings,
+    cx: &mut App,
+) -> Rc<Vec<SharedString>> {
+    let mut tips = Vec::new();
+    let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).filter(|text| !text.is_empty());
+    if is_inside
+        && FeatureUsage::should_show(feature_usage::COMPLETION_REPLACE, cx)
+        && let Some(replace) = shortcut("EditorChooseLookupItemReplace", cx)
+    {
+        tips.push(format!("Use {replace} to overwrite the current identifier with the chosen variant").into());
+    }
+    if explicit {
+        return tips.into();
+    }
+    if !settings.select_by_characters
+        && FeatureUsage::is_advertised(feature_usage::COMPLETION_CONTROL_DOT, cx)
+        && let Some(dot) = shortcut("EditorChooseLookupItemDot", cx)
+    {
+        tips.push(format!("Press {dot} to choose the selected (or first) suggestion and insert a dot afterwards").into());
+    }
+    if !one_line
+        && FeatureUsage::is_advertised(feature_usage::COMPLETION_CONTROL_ARROWS, cx)
+        && let Some((down, up)) = shortcut("EditorLookupDown", cx).zip(shortcut("EditorLookupUp", cx))
+    {
+        tips.push(format!("{down} and {up} will move caret down and up in the editor").into());
+    }
+    tips.into()
+}
+
 /// `CamelHumpMatcher`.
-pub(super) struct PrefixMatcher {
+pub(crate) struct PrefixMatcher {
     pub prefix: String,
     matcher: MinusculeMatcher,
     any_case: MinusculeMatcher,
@@ -288,6 +329,8 @@ impl PrefixMatcher {
 
 /// How to arrange items.
 struct How<'a> {
+    /// What was chosen before.
+    choices: &'a Choices,
     touched: bool,
     /// The selection is made anew unless the user made it.
     again: bool,
@@ -301,7 +344,7 @@ struct How<'a> {
 
 /// `doArrangeItems`: the items that match, in order. `typed` tells the text typed for an item, and `before` is what was shown.
 fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<String>, before: &Arranged, how: &How) -> Arranged {
-    let How { touched, again, explicit, only_commands, groups, settings } = *how;
+    let How { choices, touched, again, explicit, only_commands, groups, settings } = *how;
     let of_commands = |item: &CompletionItem| item.command.is_some() || item.postfix.is_some() && groups.postfixes;
     let mut command_matcher: Option<Option<PrefixMatcher>> = None;
     let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
@@ -389,6 +432,8 @@ fn arrange(items: &[CompletionItem], typed: impl Fn(&CompletionItem) -> Option<S
                 (a, b) => a.is_none().cmp(&b.is_none()),
             })
             .then_with(|| b.degree.cmp(&a.degree))
+            // `StatisticsWeigher`.
+            .then_with(|| choices.weight(&items[b.index].match_text).cmp(&choices.weight(&items[a.index].match_text)))
     });
     let by_relevance: Vec<usize> = found.iter().map(|found| found.index).collect();
     let mut model: Vec<usize> = Vec::new();
@@ -486,6 +531,24 @@ impl Editor {
         Some((shown.collect(), session.arranged.selected))
     }
 
+    /// What the choices are counted for (`DefaultCompletionStatistician`).
+    fn completion_language(&self) -> &'static str {
+        self.document.syntax().map_or(PLAIN_TEXT, |syntax| syntax.language().name)
+    }
+
+    /// `StatisticsUpdate.DocumentChangeListener`: a change in the text of the last choice takes it back.
+    pub(super) fn choice_changed(&mut self, change: &crate::DocumentChange, cx: &mut Context<Self>) {
+        let Some(choice) = &mut self.completion.choice else { return };
+        let is_inside = choice.range.start < change.range.start && change.range.start < choice.range.end;
+        match crate::apply_change(choice.range.clone(), change).filter(|_| !is_inside) {
+            Some(range) => choice.range = range,
+            None => {
+                CompletionStatistics::taken_back(choice, cx);
+                self.completion.choice = None;
+            }
+        }
+    }
+
     pub(super) fn identifier_start(&self, offset: usize) -> usize {
         let position = self.position_of(offset);
         let line: Vec<char> = self.document.line_slice(position.line, 0, position.column).chars().collect();
@@ -502,6 +565,9 @@ impl Editor {
     /// `CodeCompletionHandlerBase.invokeCompletion`.
     pub(super) fn complete(&mut self, explicit: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_completion(cx);
+        if explicit {
+            CompletionStatistics::settle(cx);
+        }
         // A template's editor has no project, which completion needs.
         if self.viewer || self.is_composing() || self.document.is_template() {
             return;
@@ -764,7 +830,9 @@ impl Editor {
             arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
         } else {
             let again = again || session.lookup.is_none();
+            let choices = CompletionStatistics::of(self.completion_language(), cx);
             let how = How {
+                choices: &choices,
                 touched: session.touched,
                 again,
                 explicit: session.explicit,
@@ -970,37 +1038,12 @@ impl Editor {
         }));
     }
 
-    /// `CompletionProgressIndicator.addDefaultAdvertisements`, after the keys that choose.
     fn completion_tips(&self, session: &Session, settings: &CompletionSettings, cx: &mut Context<Self>) -> Rc<Vec<SharedString>> {
-        let mut tips = Vec::new();
         if session.is_choice {
-            return tips.into();
+            return Rc::default();
         }
-        let shortcut = |id: &str, cx: &App| ActionShortcuts::text(id, cx).filter(|text| !text.is_empty());
-        let caret = session.caret;
-        let is_inside = self.document.rope().get_char(caret).is_some_and(is_identifier_part);
-        if is_inside
-            && FeatureUsage::should_show(feature_usage::COMPLETION_REPLACE, cx)
-            && let Some(replace) = shortcut("EditorChooseLookupItemReplace", cx)
-        {
-            tips.push(format!("Use {replace} to overwrite the current identifier with the chosen variant").into());
-        }
-        if session.explicit {
-            return tips.into();
-        }
-        if !settings.select_by_characters
-            && FeatureUsage::is_advertised(feature_usage::COMPLETION_CONTROL_DOT, cx)
-            && let Some(dot) = shortcut("EditorChooseLookupItemDot", cx)
-        {
-            tips.push(format!("Press {dot} to choose the selected (or first) suggestion and insert a dot afterwards").into());
-        }
-        if !self.one_line
-            && FeatureUsage::is_advertised(feature_usage::COMPLETION_CONTROL_ARROWS, cx)
-            && let Some((down, up)) = shortcut("EditorLookupDown", cx).zip(shortcut("EditorLookupUp", cx))
-        {
-            tips.push(format!("{down} and {up} will move caret down and up in the editor").into());
-        }
-        tips.into()
+        let is_inside = self.document.rope().get_char(session.caret).is_some_and(is_identifier_part);
+        completion_tips(is_inside, session.explicit, self.one_line, settings, cx)
     }
 
     fn on_completion_event(&mut self, event: LookupEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1417,6 +1460,7 @@ impl Editor {
             return self.edit(start, end, &item.insert, false, cx);
         }
         if let Some(template) = &item.template {
+            CompletionStatistics::chosen(self.completion_language(), &item.match_text, typed.clone(), cx);
             return self.expand_item(template, typed, cx);
         }
         if let Some(form) = &item.postfix {
@@ -1464,6 +1508,10 @@ impl Editor {
         if !self.replace_at_carets(changes, false, cx) {
             // It is all there.
             self.move_caret(self.position_of(main.start + insert.chars().count()), cx);
+        }
+        let place = main.start..self.caret_offset();
+        if place.start < place.end {
+            self.completion.choice = Some(CompletionStatistics::chosen(self.completion_language(), &item.match_text, place, cx));
         }
         if alone && item.is_snippet {
             let at = self.caret_offset() - insert.chars().count();
@@ -1542,8 +1590,9 @@ mod tests {
     }
 
     fn how(settings: &CompletionSettings) -> How<'_> {
+        static NONE: Choices = Choices { last: 0, stamps: std::collections::BTreeMap::new() };
         let groups = Groups { commands: true, postfixes: true };
-        How { touched: false, again: true, explicit: true, only_commands: false, groups, settings }
+        How { choices: &NONE, touched: false, again: true, explicit: true, only_commands: false, groups, settings }
     }
 
     fn texts(items: &[CompletionItem], arranged: &Arranged) -> Vec<String> {

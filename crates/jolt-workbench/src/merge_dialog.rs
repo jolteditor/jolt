@@ -8,14 +8,13 @@
 //! branch to merge, the options chosen from "Modify options" as tags under them, and the commit
 //! message once `-m` is chosen; Merge checks that the branch exists and isn't merged yet.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
-    Window, div, px, size,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px,
+    size,
 };
 use jolt_editor::{Document, Editor};
 use jolt_git::{RefKind, Repository};
@@ -24,7 +23,7 @@ use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
 use crate::git_options::{GAP, GitOption, Options, render_command, row_height};
-use crate::pull_dialog::{branch_cell, branch_field, matching_item, observe_field, show_branch_error, validate_branch};
+use crate::pull_dialog::{branch_cell, branch_field, matching_item, observe_field, validate_branch};
 
 /// `CmdLabel`'s width for "git merge" (`JBDimension(100, …)`).
 const CMD_WIDTH: f32 = 100.;
@@ -107,7 +106,6 @@ pub(crate) struct MergeDialog {
     /// The branches not merged into the current one (`git branch --all --no-merged`), once read.
     unmerged: Rc<std::cell::RefCell<Option<HashSet<String>>>>,
     validating: bool,
-    branch_origin: Rc<Cell<Point<Pixels>>>,
     tooltip: ValidationTooltip,
 }
 
@@ -115,13 +113,11 @@ impl MergeDialog {
     pub fn new(repository: &Repository, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let refs = repository.refs().unwrap_or_default();
         let current = repository.current_branch();
-        // `splitAndSortBranches`: the local branches, then the remote ones, each sorted.
-        let sorted = |kind: RefKind| {
-            let mut names: Vec<String> = refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect();
-            names.sort_by(|a, b| jolt_ui::strings::natural_compare(a, b));
-            names
-        };
-        let branches: Vec<String> = sorted(RefKind::LocalBranch).into_iter().chain(sorted(RefKind::RemoteBranch)).collect();
+        // `splitAndSortBranches`: meant to list the local branches first, but it knows the remote ones by a "remotes/" their
+        // names don't have, so that all are sorted together.
+        let mut branches: Vec<String> =
+            refs.iter().filter(|r| matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch)).map(|r| r.name.clone()).collect();
+        branches.sort_by(|a, b| jolt_ui::strings::natural_compare(a, b));
         let saved = jolt_settings::ProjectProperties::get(&root, SETTINGS_KEY);
         let saved_branch = saved.as_ref().and_then(|value| value.get("branch")).and_then(|value| value.as_str()).map(str::to_owned);
         // `updateBranchesField`: the branch merged last, else the tracked branch's name, else the
@@ -135,7 +131,7 @@ impl MergeDialog {
             .or_else(|| tracked_name.filter(|name| branches.contains(name)))
             .or_else(|| branches.first().cloned())
             .unwrap_or_default();
-        let branch = branch_field(branches.iter().map(|b| SharedString::from(b.clone())).collect(), &preselected, cx);
+        let branch = branch_field(branches.iter().map(|b| SharedString::from(b.clone())).collect(), &preselected, &root, cx);
         observe_field(&branch, cx);
         if let Some(editor) = branch.read(cx).editor().cloned() {
             editor.update(cx, |field, cx| field.select_all(cx));
@@ -170,16 +166,7 @@ impl MergeDialog {
         })
         .detach();
         let options = Options::new(Options::restore(saved.and_then(|value| value.get("options").cloned())));
-        Self {
-            root,
-            branch,
-            options,
-            message,
-            unmerged,
-            validating: preselected.is_empty(),
-            branch_origin: Rc::default(),
-            tooltip: ValidationTooltip::default(),
-        }
+        Self { root, branch, options, message, unmerged, validating: preselected.is_empty(), tooltip: ValidationTooltip::default() }
     }
 
     pub fn focus(&self, cx: &App) -> gpui::FocusHandle {
@@ -226,10 +213,14 @@ impl MergeDialog {
         !self.validating || self.validation(cx).is_none()
     }
 
-    pub fn try_accept(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn try_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.validating = true;
         cx.notify();
-        self.validation(cx).is_none()
+        let valid = self.validation(cx).is_none();
+        if !valid {
+            crate::pull_dialog::focus_field(&self.branch, window, cx);
+        }
+        valid
     }
 
     /// The merge it asks for, with the branch and options saved for next time.
@@ -244,8 +235,8 @@ impl MergeDialog {
         Options::<MergeOption>::link_width(window, cx)
     }
 
-    pub fn render_link(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        self.options.render_link(|this: &mut Self| &mut this.options, POPUP_TITLE, window, cx)
+    pub fn render_link(&self, cx: &mut Context<Self>) -> AnyElement {
+        Options::render_link(|this: &mut Self| &mut this.options, POPUP_TITLE, cx)
     }
 
     /// `createCommitMsgPanel`: "Commit message:" and the text area under it, in a scroll pane
@@ -305,7 +296,7 @@ impl MergeDialog {
     fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         self.fill(area.width, cx);
         let error = self.validating.then(|| self.validation(cx)).flatten();
-        show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
+        let branch = branch_cell(&self.branch, CMD_WIDTH, error, &self.tooltip, cx);
         let tags_top = row_height(cx) + GAP;
         let tags =
             (!self.options.chosen.is_empty()).then(|| self.options.render_tags(|this: &mut Self| &mut this.options, tags_top, window, cx));
@@ -313,12 +304,6 @@ impl MergeDialog {
             .options
             .contains(MergeOption::CommitMessage)
             .then(|| self.render_message(row_height(cx) + self.options.tags_height(cx) + GAP, cx));
-        div()
-            .size_full()
-            .relative()
-            .child(render_command("git merge", CMD_WIDTH, cx))
-            .child(branch_cell(&self.branch, CMD_WIDTH, &self.branch_origin))
-            .children(tags)
-            .children(message)
+        div().size_full().relative().child(render_command("git merge", CMD_WIDTH, cx)).child(branch).children(tags).children(message)
     }
 }

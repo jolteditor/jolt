@@ -328,7 +328,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     list and letting go chooses, the wheel outside closes it.
   - Open, the other one: the arrows only move, Enter and a click choose, typing filters.
   - Sizes and places from the renderers' and the theme's insets, in both densities.
-  - Editable boxes: what is typed is taken when the field loses the focus, at once for file masks.
+  - Editable boxes: what is typed is taken when the field loses the focus, at once for file masks. A press on the arrow
+    keeps the text typed and opens a list without items too; the keys put the chosen item back first.
+  - An editable box is one Tab stop, a disabled one none.
+  - The plain list is as wide as its box asks for; a longer item is cut off with "...".
+  - [Completion while typing](#completion-in-branch-fields) in the branch fields of Merge, Pull and Rebase.
 - **Checked** against the reference, place, size and pixels of the lists:
   - Dark and light: Appearance, Editor General, Code Folding, Font, Live Templates, Postfix Completion, Reset Head.
   - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
@@ -336,8 +340,41 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
 - **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.
-- **Missing:** speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field); completion in the branch
-  fields of Merge, Pull and Rebase.
+- **Missing:** speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
+
+#### Completion in branch fields
+
+`text_completion.rs` in `jolt-editor`: `ComboBoxWithAutoCompletion`, the editor's completion list for a text field.
+
+- **Works:**
+  - Typing lists the branches that contain the text, any case: those that start with it first, then those chosen before.
+  - The first row is grey until an arrow key makes it the chosen one. Enter inserts, Tab replaces the rest of the name, Escape
+    closes only the list; `.`, `,`, `;`, `=`, `(` and Space insert too.
+  - The list's menu, tips and settings are the editor's.
+- **Checked** against the reference: Merge, Pull and Rebase, dark and light: texts typed step by step, the list's place, size and
+  pixels, its menu.
+- **Not checked:** a text longer than the field; the list's edges on screen.
+- **Missing:** the same in the log filters' Select… popup (`MultilinePopupBuilder`).
+
+#### Validation tooltips
+
+`validation_popup.rs`: `ComponentValidator`, one component for every dialog, number field and the New File popup.
+
+- **Works:**
+  - Shown over a wrong field when it has the focus or the pointer comes over it; hidden by a press elsewhere, by Escape (before
+    the list and the dialog) and when the pointer leaves. It moves with the dialog.
+  - Pressing the default button marks every wrong field and gives the first one the focus.
+  - A press on a dialog's empty room leaves the focus where it was.
+- **Checked** against the reference: Rebase and Pull, their fields and the tooltip, light and dark. In Jolt only: New Branch, Define
+  Remote, a number field in the settings.
+
+#### Action links
+
+`LinkLabel::action`, `DropDownLink`: `ActionLink`, a button that looks like a link.
+
+- **Works:** a Tab stop with a focus ring; Space presses it, ↓ too where it opens a list; a press doesn't take the focus.
+- **Checked** against the reference: "Modify options", plain and focused, both densities.
+- **Missing:** links in notifications, the search bar and the live templates' contexts aren't Tab stops yet.
 
 #### Keyboard focus
 
@@ -2088,6 +2125,8 @@ What the language servers tell about a declaration, in a row of its own above it
     setting shows it by itself.
   - The menu: Sort by Name, Quick Documentation, Code Completion Settings.
   - The rest of a selected item that is too wide shows past the list's edge, unless the documentation is there.
+  - What was chosen before comes first among equals, by language, over restarts (`completion_statistics.rs`). A choice counts
+    after the next one or after 20 seconds, unless its text is changed before. A server's own order wins.
   - Tips in the bottom line, with Next Tip: that Tab overwrites the identifier the caret is in, and that ⌃. adds a dot. Each
     stops for a while once it is used, and for good once it is known (`feature_usage.rs`).
   - [Commands](#commands-after-a-dot) and [postfix templates](#postfix-templates) after a dot.
@@ -2983,16 +3022,28 @@ Apache 2.0.
 
 #### Push, pull and update
 
-- **Works:** push; its Diff opens a diff window.
+- **Works:**
+  - Push; its Diff opens a diff window.
+  - Fetch shows in the status bar with git's progress, and can be cancelled there.
+  - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
+- **Checked** against the reference: Pull's dialog, lists and tooltip in both densities.
+- **Differs:** Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
 - **Missing:**
   - Edit Source and Group By do nothing; the target can't be edited.
+  - Push, pull and update can't be cancelled.
   - Automatic fetch is saved but never runs.
   - Update always stashes and shows no updated files.
 
 #### Merge and rebase
 
+- **Works:**
+  - Merge's and Rebase's dialogs with their options, in the size and layout IntelliJ gives each combination.
+  - The help button of `--onto`: a popup with a picture, the link opened by a click or Space, and its menu.
+- **Checked** against the reference: every layout of Rebase, dark, light and compact; two wrong fields; the lists with a long branch
+  name; the help popup and its button's tooltip.
+- **Not checked:** the menu of the popup's link; the popup's edges on screen.
 - **Missing:** the conflicts dialog and merge tool (conflicts stay unresolved); the interactive
-  rebase editor.
+  rebase editor and `--interactive`; the dialogs' round help button.
 
 #### Stash
 

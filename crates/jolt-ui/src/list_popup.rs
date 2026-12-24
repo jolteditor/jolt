@@ -26,7 +26,7 @@ use gpui::{
 };
 
 use crate::keep_popup::{KeepPopup, Toggles};
-use crate::text_metrics::java_string_width;
+use crate::text_metrics::{clip_string, java_string_width};
 use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme, FontMetrics, icon};
 
@@ -395,6 +395,8 @@ pub struct ListStyle {
     pub empty_action: Option<(&'static str, &'static str, &'static str)>,
     pub search_hint: Option<&'static str>,
     pub min_width: f32,
+    /// It is `min_width` wide whatever its rows ask for (`CustomComboPopup.show`), and a label too long for it is shortened.
+    pub fixed_width: bool,
     /// `JBPopup.setMinimumSize`'s height: background shows under a shorter list.
     pub min_height: f32,
     /// The list's own width (`JList.setPreferredSize`), which cuts longer rows off; the scroll
@@ -582,6 +584,8 @@ pub struct ListPopup {
     on_icon_click: Option<IconClickHandler>,
     /// The text at the popup's bottom (`setAdText`).
     ad_text: Option<SharedString>,
+    /// See [`Self::with_hint`].
+    hint: Option<SharedString>,
     /// Runs the keymap actions bound in the popup's key context; true when it ran one.
     on_action: Option<ActionHandler>,
     /// The speed search (`WizardPopup.mySpeedSearch`): the pattern typed, the entries it filters
@@ -636,6 +640,7 @@ impl ListPopup {
             left: false,
             on_icon_click: None,
             ad_text: None,
+            hint: None,
             on_action: None,
             speed_search: None,
             toggles: None,
@@ -716,6 +721,12 @@ impl ListPopup {
         if let Some(index) = self.entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.enabled && item.id == id)) {
             self.selected = Some(index);
         }
+        self
+    }
+
+    /// Shows a label under the list, a gap below it (`GitPullDialog.createBranchFieldPopupComponent`).
+    pub fn with_hint(mut self, hint: Option<SharedString>) -> Self {
+        self.hint = hint;
         self
     }
 
@@ -1784,7 +1795,7 @@ impl ListPopup {
         } else {
             (0., 0.)
         };
-        let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. };
+        let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. } + if self.hint.is_some() { hint_height(cx) } else { 0. };
         // `JBList.getPreferredSize`: at least as wide as its empty text.
         let empty_text =
             crate::status_text::preferred_width(self.empty_text(), window, cx) + 2. * self.style.cells.map_or(0., |c| c.border);
@@ -1806,8 +1817,8 @@ impl ListPopup {
             Some(text) => ad_width(text, width, window, cx),
             None => width,
         };
-        let (width, height) =
-            (width.max(self.style.min_width).ceil(), (header + self.list_height(cx) + height + ad).max(self.style.min_height));
+        let width = if self.style.fixed_width { self.style.min_width } else { width.max(self.style.min_width) };
+        let (width, height) = (width.ceil(), (header + self.list_height(cx) + height + ad).max(self.style.min_height));
         // A chooser isn't a `WizardPopup`.
         let most = if self.style.chooser || self.style.cells.is_some() { height } else { max_height(height, window, cx) };
         let bar = if height > most { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
@@ -1978,17 +1989,32 @@ fn ad_insets(cx: &App) -> gpui::Edges<Pixels> {
 
 /// The ad label's height: its font's and its border's.
 pub fn ad_height(cx: &App) -> f32 {
-    let theme = cx.theme();
-    let insets = ad_insets(cx);
-    let metrics = FontMetrics::new(&theme.ui_font_family, ad_font_size(cx), FontWeight::NORMAL, cx);
-    f32::from(insets.top + insets.bottom) + metrics.height as f32
+    label_height(ad_insets(cx), cx)
 }
 
 /// The ad label (`HintUtil.createAdComponent`): its text in `Popup.Advertiser.foreground` over
 /// `Popup.Advertiser.background`, in its border.
 pub fn render_ad(text: SharedString, width: f32, cx: &App) -> gpui::AnyElement {
+    render_label(text, width, ad_insets(cx), cx)
+}
+
+/// `JBUI.CurrentTheme.BigPopup.advertiserBorder`'s insets, which [`ListPopup::with_hint`]'s label has.
+fn hint_insets(cx: &App) -> gpui::Edges<Pixels> {
+    cx.theme().insets("SearchEverywhere.Advertiser.borderInsets", jolt_theme::Insets::new(6, 20, 6, 20))
+}
+
+/// The room of [`ListPopup::with_hint`]'s label under a list, its gap included.
+fn hint_height(cx: &App) -> f32 {
+    crate::form_layout::GRID_CELL_GAP + label_height(hint_insets(cx), cx)
+}
+
+fn label_height(insets: gpui::Edges<Pixels>, cx: &App) -> f32 {
+    let metrics = FontMetrics::new(&cx.theme().ui_font_family, ad_font_size(cx), FontWeight::NORMAL, cx);
+    f32::from(insets.top + insets.bottom) + metrics.height as f32
+}
+
+fn render_label(text: SharedString, width: f32, insets: gpui::Edges<Pixels>, cx: &App) -> gpui::AnyElement {
     let theme = cx.theme();
-    let insets = ad_insets(cx);
     let size = ad_font_size(cx);
     let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
     let background = theme.color_chain(&["Popup.Advertiser.background", "Popup.background"], 0x26282C);
@@ -1996,7 +2022,7 @@ pub fn render_ad(text: SharedString, width: f32, cx: &App) -> gpui::AnyElement {
     div()
         .relative()
         .w(px(width))
-        .h(px(ad_height(cx)))
+        .h(px(label_height(insets, cx)))
         .bg(background)
         .child(
             div()
@@ -2221,6 +2247,11 @@ impl Render for ListPopup {
                                         .line_height(line),
                                 )
                             }
+                            // `SwingUtilities.layoutCompoundLabel`, inside the same border at both sides.
+                            None if self.style.fixed_width && !self.style.colored_rows && !item.bold => {
+                                let available = width - text_x - content_x;
+                                text(clip_string(&item.text, available, &font, font_size, window).into(), text_x, color)
+                            }
                             None => text(item.text.clone(), text_x, color).when(item.bold, |text| text.font_weight(FontWeight::SEMIBOLD)),
                         })
                         .children(item.note.clone().map(|note| {
@@ -2323,6 +2354,7 @@ impl Render for ListPopup {
         let nothing = self.entries.is_empty().then(|| {
             let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
             let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. };
+            let ad = ad + if self.hint.is_some() { hint_height(cx) } else { 0. };
             let field = if self.search.is_some() { search_geometry(cx).2 } else { 0. };
             let taken = self.pattern_height(cx) + header + ad + field;
             let owner = gpui::size(width, size.height - taken);
@@ -2370,6 +2402,10 @@ impl Render for ListPopup {
                         )
                     }))
                     .child(self.list_pane(rows, cx).children(nothing))
+                    .when_some(self.hint.clone(), |list, hint| {
+                        let gap = div().h(px(crate::form_layout::GRID_CELL_GAP)).bg(cx.theme().color_or("Panel.background", 0x191A1C));
+                        list.child(gap).child(render_label(hint, width, hint_insets(cx), cx))
+                    })
                     .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
             ))
             .children(self.context_menu.render(window))

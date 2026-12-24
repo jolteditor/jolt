@@ -1,0 +1,181 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/git4idea/backend/src/fetch/GitFetchSupportImpl.kt (the progress listener in doFetch)
+// - plugins/git4idea/backend/src/commands/GitTextHandler.java (MyOSProcessHandler)
+
+//! A git command's run that tells how far it is and that can be stopped.
+
+use std::io::Read as _;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+/// How often it looks whether git has ended.
+const INTERVAL: Duration = Duration::from_millis(10);
+
+/// What `ProgressIndicator` is to a command.
+#[derive(Clone, Default)]
+pub struct Progress(Arc<State>);
+
+#[derive(Default)]
+struct State {
+    cancelled: AtomicBool,
+    line: Mutex<String>,
+    child: Mutex<Option<Child>>,
+}
+
+fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `KillableProcessHandler.destroyProcess`: asks it to end, so that git takes its locks away. That sends SIGINT, which a process
+/// started from a shell's background ignores, and git with it.
+fn stop(child: &mut Child) {
+    #[cfg(unix)]
+    // SAFETY: the child hasn't been waited for, so its number is still its own.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    child.kill().ok();
+}
+
+/// Starts a command that signals reach. It gets the mask of the thread that starts it, and one of macOS's dispatch queues,
+/// where background work runs, blocks nearly all of them.
+fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    // SAFETY: the sets are initialized by the calls they are passed to, and only this thread's mask changes meanwhile.
+    unsafe {
+        let (mut none, mut own) = (std::mem::zeroed(), std::mem::zeroed());
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, &mut own);
+        let child = command.spawn();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &own, std::ptr::null_mut());
+        child
+    }
+    #[cfg(not(unix))]
+    command.spawn()
+}
+
+impl Progress {
+    /// Stops the command that runs and those still to come.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        if let Some(child) = locked(&self.0.child).as_mut() {
+            stop(child);
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// The last line git reported (`indicator.text2`).
+    pub fn line(&self) -> String {
+        locked(&self.0.line).clone()
+    }
+
+    /// Runs a command to its end; none once cancelled.
+    pub(crate) fn output(&self, command: &mut Command) -> std::io::Result<Option<Output>> {
+        if self.is_cancelled() {
+            return Ok(None);
+        }
+        let mut child = spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        *locked(&self.0.child) = Some(child);
+        let stdout = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.map(|mut stdout| stdout.read_to_end(&mut bytes));
+            bytes
+        });
+        let state = self.0.clone();
+        let stderr = thread::spawn(move || {
+            let (mut bytes, mut buffer) = (Vec::new(), [0; 4096]);
+            let Some(mut stderr) = stderr else { return bytes };
+            while let Ok(count @ 1..) = stderr.read(&mut buffer) {
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(line) = last_line(&bytes) {
+                    *locked(&state.line) = line;
+                }
+            }
+            bytes
+        });
+        // Cancelled before it was known here.
+        if self.is_cancelled() {
+            self.cancel();
+        }
+        let status = loop {
+            let ended = locked(&self.0.child).as_mut().map(Child::try_wait).transpose()?.flatten();
+            match ended {
+                Some(status) => break status,
+                None => thread::sleep(INTERVAL),
+            }
+        };
+        *locked(&self.0.child) = None;
+        if self.is_cancelled() {
+            // What it started may still hold the pipes.
+            return Ok(None);
+        }
+        let read = |reader: thread::JoinHandle<Vec<u8>>| reader.join().unwrap_or_default();
+        Ok(Some(Output { status, stdout: read(stdout), stderr: read(stderr) }))
+    }
+}
+
+/// The last whole line of git's messages, whose progress goes over the same line again (`\r`).
+fn last_line(bytes: &[u8]) -> Option<String> {
+    let is_end = |byte: &u8| matches!(byte, b'\r' | b'\n');
+    let whole = &bytes[..=bytes.iter().rposition(is_end)?];
+    let line = whole.split(is_end).rfind(|line| !line.trim_ascii().is_empty())?;
+    Some(String::from_utf8_lossy(line).trim_end().to_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn the_last_whole_line() {
+        assert_eq!(last_line(b"Counting: 1%\rCounting: 2%\rCoun").as_deref(), Some("Counting: 2%"));
+        assert_eq!(last_line(b"From x\n * main\n\n").as_deref(), Some(" * main"));
+        assert_eq!(last_line(b"Coun"), None);
+    }
+
+    #[test]
+    fn runs_to_the_end() {
+        let progress = Progress::default();
+        let output = progress.output(&mut shell("echo out; echo one >&2; echo two >&2; exit 3")).unwrap().unwrap();
+        assert_eq!((output.stdout.as_slice(), output.stderr.as_slice()), (&b"out\n"[..], &b"one\ntwo\n"[..]));
+        assert_eq!((output.status.code(), progress.line().as_str()), (Some(3), "two"));
+    }
+
+    #[test]
+    fn stops_at_once() {
+        // As in a dispatch queue's threads.
+        unsafe {
+            let mut all = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+        }
+        let progress = Progress::default();
+        let (other, start) = (progress.clone(), std::time::Instant::now());
+        let stopper = thread::spawn(move || {
+            while other.line() != "started" {
+                thread::sleep(INTERVAL);
+            }
+            other.cancel();
+        });
+        assert!(progress.output(&mut shell("echo started >&2; exec sleep 20")).unwrap().is_none());
+        stopper.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        // Nor does another start.
+        assert!(progress.output(&mut shell("exit 0")).unwrap().is_none());
+    }
+}

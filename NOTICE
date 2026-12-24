@@ -6,8 +6,8 @@ Copyright (C) JetBrains s.r.o.
 https://www.jetbrains.com/idea/
 
 The theme files in crates/jolt-theme/themes, the editor color schemes in crates/jolt-theme/schemes, the icons in crates/jolt-icons/icons, the action
-descriptors, message bundles and keymaps in crates/jolt-actions/upstream, and the message bundles in
-crates/jolt-settings/upstream are copied unmodified from intellij-community (https://github.com/JetBrains/intellij-community), which is licensed under the
+descriptors, message bundles and keymaps in crates/jolt-actions/upstream, the message bundles in
+crates/jolt-settings/upstream, and the pictures in crates/jolt-workbench/images are copied unmodified from intellij-community (https://github.com/JetBrains/intellij-community), which is licensed under the
 Apache License, Version 2.0.
 
 The live templates Java.xml, Python.xml, ShellScript.xml, ShellScriptArray.xml, html_xml.xml and zen_html.xml in

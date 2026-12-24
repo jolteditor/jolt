@@ -7,12 +7,12 @@
 //! remove and edit buttons, and Define Remote (`GitDefineRemoteDialog`), which adds or changes a
 //! remote once git reaches its URL.
 
-use std::cell::{Cell as StdCell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Font, FontWeight, IntoElement, ParentElement,
-    Pixels, Point, Render, Size, Styled, Window, canvas, div, px, size,
+    Render, Size, Styled, Window, div, px, size,
 };
 use jolt_git::{Repository, ref_name};
 use jolt_ui::ActiveTheme;
@@ -414,8 +414,6 @@ struct DefineRemoteDialog {
     loading: bool,
     /// The URL check passed, so OK closes the dialog.
     accepted: bool,
-    name_origin: Rc<StdCell<Point<Pixels>>>,
-    url_origin: Rc<StdCell<Point<Pixels>>>,
     name_tooltip: ValidationTooltip,
     url_tooltip: ValidationTooltip,
 }
@@ -460,8 +458,6 @@ impl DefineRemoteDialog {
             url_access_error: None,
             loading: false,
             accepted: false,
-            name_origin: Rc::default(),
-            url_origin: Rc::default(),
             name_tooltip: ValidationTooltip::default(),
             url_tooltip: ValidationTooltip::default(),
         }
@@ -577,23 +573,24 @@ impl DefineRemoteDialog {
     fn field(
         &self,
         field: &Entity<TextField>,
-        origin: &Rc<StdCell<Point<Pixels>>>,
-        outline: Option<Outline>,
+        tooltip: &ValidationTooltip,
+        wrong: &Option<Validation>,
         width: f32,
         cx: &App,
     ) -> impl IntoElement + use<> {
-        let origin = origin.clone();
+        let outline = wrong.as_ref().map(|_| Outline::Error);
+        let wrong = wrong.as_ref().map(|validation| (validation.message.clone(), false));
+        let error = tooltip.over(wrong, field.focus_handle(cx), field.read(cx).text(), 0.);
         div()
             .relative()
             .w(px(width))
             .h(px(jolt_ui::form::field_height(cx)))
             .child(BorderedField::new(field.clone(), width).outline(outline))
-            .child(canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(error)
     }
 
     fn rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Row> {
         let width = jolt_ui::form::field_width(FIELD_COLUMNS, window, cx);
-        let outline = |validation: &Option<Validation>| validation.as_ref().map(|_| Outline::Error);
         let (name_error, url_error) = (self.name_status.clone(), self.url_status.clone());
         let this = cx.weak_entity();
         let fetch = CheckBox::new("define-remote-fetch", FETCH, self.fetch).on_toggle(move |checked, _, cx| {
@@ -604,8 +601,8 @@ impl DefineRemoteDialog {
             .ok();
         });
         vec![
-            Row::labeled("Name:", vec![Cell::field(self.field(&self.name, &self.name_origin, outline(&name_error), width, cx), width)]),
-            Row::labeled("URL:", vec![Cell::field(self.field(&self.url, &self.url_origin, outline(&url_error), width, cx), width)]),
+            Row::labeled("Name:", vec![Cell::field(self.field(&self.name, &self.name_tooltip, &name_error, width, cx), width)]),
+            Row::labeled("URL:", vec![Cell::field(self.field(&self.url, &self.url_tooltip, &url_error, width, cx), width)]),
             Row::new(vec![Cell::checkbox(fetch, CheckBox::width(FETCH, window, cx))]),
         ]
     }
@@ -625,13 +622,6 @@ impl Render for DefineRemoteDialog {
         self.name.update(cx, |field, cx| field.set_enabled(enabled, cx));
         self.url.update(cx, |field, cx| field.set_enabled(enabled, cx));
         let (form, _, _) = layout_dialog(self.rows(window, cx), window, cx);
-        // `ComponentValidator`: each field's error shows over it while it has the focus.
-        let wanted = |validation: &Option<Validation>, field: &Entity<TextField>, cx: &App| {
-            validation.clone().filter(|_| field.read(cx).is_focused(window)).map(|validation| (validation.message, false))
-        };
-        let (name_wanted, url_wanted) = (wanted(&self.name_status, &self.name, cx), wanted(&self.url_status, &self.url, cx));
-        self.name_tooltip.show(name_wanted, self.name_origin.get(), 0., window, cx);
-        self.url_tooltip.show(url_wanted, self.url_origin.get(), 0., window, cx);
         div().size_full().child(form)
     }
 }

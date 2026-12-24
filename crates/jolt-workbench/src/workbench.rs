@@ -717,6 +717,41 @@ impl Workbench {
     /// `GitFetch.actionPerformed`: fetches every remote in the background
     /// (`GitFetchSupportImpl.fetchAllRemotes`), then reloads the log and reports the result.
     fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let report =
+            |this: &mut Self, remotes: &[String], results: &[jolt_git::FetchResult], window: &mut Window, cx: &mut Context<Self>| {
+                let auto_fetch = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.auto_fetch);
+                notify(window, crate::git_operations::fetch_notification(&this.root, remotes, results, auto_fetch), cx);
+            };
+        self.fetch_remotes(None, report, window, cx);
+    }
+
+    /// `GitPullDialog.performFetch`: fetches the remote for the dialog, which says nothing of the result.
+    fn fetch_for_pull(&mut self, remote: Option<String>, then: Box<dyn FnOnce(&mut App)>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fetching {
+            return;
+        }
+        let Some(remote) = remote else {
+            // GitBundle `pull.fetch.failed.notification.title` and `.text`.
+            let (title, text) = ("Cannot load remote branches", "Select a local and a remote repository");
+            let failed = Notification::new(
+                crate::git_operations::VCS_NOTIFICATIONS,
+                title,
+                text,
+                jolt_ui::notification_balloon::NotificationType::Error,
+            );
+            return notify(window, failed, cx);
+        };
+        self.fetch_remotes(Some(remote), move |_, _, _, _, cx| cx.defer(then), window, cx);
+    }
+
+    /// Fetches a remote or all of them in the background (`GitFetchSupport`), unless a fetch runs, then reloads the log.
+    fn fetch_remotes(
+        &mut self,
+        only: Option<String>,
+        then: impl FnOnce(&mut Self, &[String], &[jolt_git::FetchResult], &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.fetching {
             return;
         }
@@ -724,20 +759,44 @@ impl Workbench {
         let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
         let tags = jolt_git::FetchTagsMode::from_index(options.fetch_tags);
         self.set_fetching(true, cx);
-        let task = cx.background_spawn(async move {
-            let remotes = repository.remotes().unwrap_or_default();
-            let results: Vec<jolt_git::FetchResult> = remotes.iter().map(|remote| repository.fetch(remote, tags)).collect();
-            (remotes, results)
+        let progress = jolt_git::Progress::default();
+        let (cancel, told) = (progress.clone(), progress.clone());
+        let process = self.processes.update(cx, |processes, cx| {
+            // GitBundle `fetching`.
+            processes.start("Fetching\u{2026}".to_owned(), Some(std::rc::Rc::new(move |_| cancel.cancel())), Default::default(), cx)
         });
-        let root = self.root.clone();
+        let task = cx.background_spawn(async move {
+            let remotes = only.map_or_else(|| repository.remotes().unwrap_or_default(), |remote| vec![remote]);
+            let results = remotes.iter().map(|remote| repository.fetch_with(remote, tags, &progress));
+            let results: Option<Vec<jolt_git::FetchResult>> = results.collect();
+            results.map(|results| (remotes, results))
+        });
+        let telling = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                // GitBundle `git.fetch.progress` over git's last line (`withIndicator`, `doFetch`).
+                let (text, details) = ("Fetching\u{2026}".into(), told.line().into());
+                let status = crate::background_processes::Status { text, details, fraction: None };
+                let told = this.update(cx, |this, cx| {
+                    this.processes.update(cx, |processes, cx| processes.set_status(process, status, cx));
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let (remotes, results) = task.await;
+            let done = task.await;
+            drop(telling);
             this.update_in(cx, |this, window, cx| {
                 this.set_fetching(false, cx);
+                this.processes.update(cx, |processes, cx| processes.finish(process, cx));
                 // The repository changed: the log reloads (`GitRepository.update`).
                 this.log_view.update(cx, |log, cx| log.refresh(cx));
-                let auto_fetch = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.auto_fetch);
-                notify(window, crate::git_operations::fetch_notification(&root, &remotes, &results, auto_fetch), cx);
+                // One that was cancelled says nothing (`ProcessCanceledException`).
+                if let Some((remotes, results)) = done {
+                    then(this, &remotes, &results, window, cx);
+                }
             })
             .ok();
         })
@@ -1967,14 +2026,21 @@ impl Workbench {
     fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let current = repository.current_branch();
-        let content = cx.new(|cx| crate::pull_dialog::PullDialog::new(&repository, self.root.clone(), window, cx));
+        let (owner, workbench) = (window.window_handle(), cx.weak_entity());
+        let fetch: crate::pull_dialog::Fetch = std::rc::Rc::new(move |remote, then, cx| {
+            let fetches = |window: &mut Window, cx: &mut App| {
+                workbench.update(cx, |this, cx| this.fetch_for_pull(remote, then, window, cx)).ok();
+            };
+            owner.update(cx, |_, window, cx| fetches(window, cx)).ok();
+        });
+        let content = cx.new(|cx| crate::pull_dialog::PullDialog::new(&repository, self.root.clone(), fetch, window, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::pull_dialog::PullDialog::link_width(window, cx),
-                render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
+                render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
@@ -1987,8 +2053,8 @@ impl Workbench {
             ],
             help: true,
             focus: Some(focus),
-            before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
-                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
+            before_close: Some(std::rc::Rc::new(move |closed, window, cx| {
+                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(window, cx))
             })),
             // `GitPullDialog.updateTitle`: the local branch it pulls to.
             ..jolt_ui::dialog::DialogOptions::new(
@@ -2023,7 +2089,7 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::merge_dialog::MergeDialog::link_width(window, cx),
-                render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
+                render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
@@ -2036,8 +2102,8 @@ impl Workbench {
             ],
             help: true,
             focus: Some(focus),
-            before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
-                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
+            before_close: Some(std::rc::Rc::new(move |closed, window, cx| {
+                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(window, cx))
             })),
             // `updateDialogTitle`.
             ..jolt_ui::dialog::DialogOptions::new(
@@ -2064,14 +2130,16 @@ impl Workbench {
     /// `GitRebase`: the Rebase dialog, then the rebase (`GitRebaseUtils.rebase`).
     fn rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let content = cx.new(|cx| crate::rebase_dialog::RebaseDialog::new(&repository, self.root.clone(), cx));
+        let content = cx.new(|cx| crate::rebase_dialog::RebaseDialog::new(&repository, self.root.clone(), window, cx));
         let content_size = content.read(cx).preferred_size(cx);
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, enabled) = (content.clone(), content.clone(), content.clone(), content.downgrade());
+        let error = content.downgrade();
         let options = jolt_ui::dialog::DialogOptions {
+            error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::rebase_dialog::RebaseDialog::link_width(window, cx),
-                render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
+                render: std::rc::Rc::new(move |_, cx| link.update(cx, |dialog, cx| dialog.render_link(cx))),
             }),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
                 let dialog = packed.read(cx);
@@ -2085,8 +2153,8 @@ impl Workbench {
             ],
             help: true,
             focus: Some(focus),
-            before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
-                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
+            before_close: Some(std::rc::Rc::new(move |closed, window, cx| {
+                closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(window, cx))
             })),
             ..jolt_ui::dialog::DialogOptions::new("Rebase", content.clone(), content_size)
         };

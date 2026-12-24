@@ -7,13 +7,13 @@
 
 //! The dialog that adds or edits a template: its key, and for one of the user's what it applies to and its text.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
-    Window, canvas, div, px, size,
+    Window, div, px, size,
 };
 use jolt_editor::postfix::{Body, Condition};
 use jolt_editor::{Document, Editor, EditorKind};
@@ -77,7 +77,6 @@ struct TemplateForm {
     menu: ContextMenu,
     /// OK was pressed: from then on the key is checked as it changes.
     validating: bool,
-    key_origin: Rc<Cell<Point<Pixels>>>,
     tooltip: ValidationTooltip,
 }
 
@@ -171,15 +170,7 @@ impl TemplateForm {
         cx.subscribe(&key, |_, _, _: &TextFieldEvent, cx| cx.notify()).detach();
         cx.on_release(|this, cx| this.tooltip.close(cx)).detach();
         let body = body.map(|body| BodyForm::new(group, body, window, cx));
-        Self {
-            group,
-            key,
-            body,
-            menu: ContextMenu::default(),
-            validating: false,
-            key_origin: Default::default(),
-            tooltip: ValidationTooltip::default(),
-        }
+        Self { group, key, body, menu: ContextMenu::default(), validating: false, tooltip: ValidationTooltip::default() }
     }
 
     fn is_valid(&self, cx: &App) -> bool {
@@ -257,10 +248,9 @@ impl TemplateForm {
 
     fn render_key(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_wrong = self.validating && !self.is_valid(cx);
-        let focused = jolt_ui::popup_window::contains_focus(&self.key.focus_handle(cx), window, cx);
         let error = message(BUNDLE, "message.template.key.must.be.an.identifier", cx);
-        let shown = (is_wrong && focused).then(|| (error.to_string(), false));
-        self.tooltip.show(shown, self.key_origin.get(), FIELD_INSETS, window, cx);
+        let wrong = is_wrong.then(|| (error.to_string(), false));
+        let error = self.tooltip.over(wrong, self.key.focus_handle(cx), self.key.read(cx).text(), FIELD_INSETS);
         let label = message(BUNDLE, "label.template.key", cx);
         let x = width(&label, window, cx) + LABEL_GAP;
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
@@ -268,13 +258,12 @@ impl TemplateForm {
         let metrics = metrics(cx);
         let baseline = metrics.label_baseline((field_height(cx) as i32 - metrics.height) / 2, metrics.height);
         let label = text_at(label, 0., baseline, cx.theme().ui_font_size, color, cx);
-        let (key, origin) = (self.key.clone(), self.key_origin.clone());
+        let key = self.key.clone();
         let outline = is_wrong.then_some(Outline::Error);
         let field = jolt_ui::size_aware(move |area, _: &mut Window, _: &mut App| {
             BorderedField::new(key.clone(), f32::from(area.width)).outline(outline).into_any_element()
         });
-        let record = canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full();
-        let field = div().absolute().left(px(x)).right_0().top_0().bottom_0().child(record).child(field);
+        let field = div().absolute().left(px(x)).right_0().top_0().bottom_0().child(field).child(error);
         div().relative().flex_none().h(px(field_height(cx))).child(label).child(field)
     }
 

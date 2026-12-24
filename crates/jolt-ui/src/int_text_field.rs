@@ -11,8 +11,8 @@
 use std::ops::RangeInclusive;
 
 use gpui::{
-    App, Entity, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
+    div,
 };
 
 use crate::form::{BorderedField, FIELD_INSETS, Outline};
@@ -30,16 +30,6 @@ pub struct IntTextField {
 }
 
 /// What a field's `ComponentValidator` keeps between frames.
-#[derive(Default)]
-struct Validator {
-    tooltip: ValidationTooltip,
-    hovered: bool,
-    focused: bool,
-    /// The text last checked: a new one brings a popup back that a click closed.
-    text: String,
-    /// The popup was closed by a press elsewhere (`setCancelOnMouseOutCallback`).
-    dismissed: bool,
-}
 
 /// The number in `field`, if its text is one in `range` (`getValidatedIntValue`): other texts
 /// leave the setting as it was.
@@ -113,53 +103,15 @@ impl RenderOnce for IntTextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let error = self.error(cx);
         let id = ("int-text-field", self.field.entity_id().as_u64());
-        let validator = window.use_keyed_state(id, cx, |_, cx| {
+        let tooltip = window.use_keyed_state(id, cx, |_, cx| {
             // The page is gone, or shows something else.
-            cx.on_release(|validator: &mut Validator, cx| validator.tooltip.close(cx)).detach();
-            Validator::default()
+            cx.on_release(|tooltip: &mut ValidationTooltip, cx| tooltip.close(cx)).detach();
+            ValidationTooltip::default()
         });
-        let focused = self.field.read(cx).has_focus(window);
-        let text = self.field.read(cx).text().to_owned();
-        let shows = validator.update(cx, |validator, _| {
-            if text != validator.text || focused && !validator.focused {
-                validator.dismissed = false;
-            }
-            // `focusLost` hides the popup, though the mouse may be over the field.
-            validator.dismissed |= validator.focused && !focused;
-            validator.text = text;
-            validator.focused = focused;
-            (focused || validator.hovered) && !validator.dismissed
-        });
-        let wanted = error.clone().filter(|_| shows && self.enabled).map(|message| (message.to_string(), false));
-        let popup = {
-            let (validator, pressed) = (validator.clone(), validator.clone());
-            canvas(
-                move |bounds, window, cx| {
-                    validator.update(cx, |validator, cx| validator.tooltip.show(wanted, bounds.origin, FIELD_INSETS, window, cx));
-                },
-                move |bounds, (), window, _| {
-                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                        if phase.capture() && !bounds.contains(&event.position) {
-                            pressed.update(cx, |validator, cx| {
-                                if !validator.dismissed {
-                                    validator.dismissed = true;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    });
-                },
-            )
-            .absolute()
-            .size_full()
-        };
-        let mut element = div().id(id).relative().flex_none().on_hover(move |hovered, _, cx| {
-            validator.update(cx, |validator, cx| {
-                validator.hovered = *hovered;
-                validator.dismissed &= !*hovered;
-                cx.notify();
-            });
-        });
+        let wrong = error.clone().filter(|_| self.enabled).map(|message| (message.to_string(), false));
+        let (field, tooltip) = (self.field.read(cx), tooltip.read(cx));
+        let popup = tooltip.over(wrong, self.field.focus_handle(cx), field.text(), FIELD_INSETS);
+        let mut element = div().relative().flex_none();
         if let Some(step) = self.keyboard_step.filter(|_| self.enabled) {
             let (field, range) = (self.field.clone(), self.range.clone());
             element = element.capture_action(move |key: &TextFieldKey, _, cx| {

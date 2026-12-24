@@ -35,6 +35,17 @@ pub fn colorize(svg: &[u8], color: Color) -> Cow<'_, [u8]> {
     })
 }
 
+/// An SVG's colors some tones brighter (`IconUtil.brighter`, `ColorUtil.hackBrightness` with 1.1), or darker below 0.
+pub fn brighten(svg: &[u8], tones: i32) -> Cow<'_, [u8]> {
+    map_colors(svg, |own| {
+        let most = f32::from(own.r.max(own.g).max(own.b));
+        // The brightness in HSB is the strongest channel, which the others keep their share of.
+        let factor = 1.1f32.powi(tones).min(255. / most.max(1.));
+        let channel = |value: u8| (f32::from(value) * factor + 0.5) as u8;
+        Some(Color::rgba(channel(own.r), channel(own.g), channel(own.b), own.a))
+    })
+}
+
 /// Replaces the hex colors of the `fill`, `stroke` and `stop-color` attributes with what `map`
 /// returns for them; `None` keeps a color.
 pub(crate) fn map_colors<'a>(svg: &'a [u8], map: impl Fn(Color) -> Option<Color>) -> Cow<'a, [u8]> {

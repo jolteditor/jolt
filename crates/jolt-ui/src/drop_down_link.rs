@@ -11,12 +11,10 @@ use gpui::{
 };
 
 use crate::ActiveTheme;
-use crate::link_label::LinkLabel;
+use crate::link_label::{ACTION_FOCUS_INSET, LinkLabel};
 use crate::list_popup::ListStyle;
 
 const CHEVRON: &str = "expui/general/chevronDown.svg";
-/// `DefaultLinkButtonUI.focusInsets` at the sides.
-const FOCUS_INSET: f32 = 1.;
 /// From the link to its popup (`popupPoint`).
 const POPUP_GAP: f32 = 4.;
 
@@ -27,6 +25,7 @@ pub struct DropDownLink {
     id: ElementId,
     text: SharedString,
     on_open: OpenHandler,
+    height: Option<f32>,
 }
 
 impl DropDownLink {
@@ -36,13 +35,19 @@ impl DropDownLink {
         text: impl Into<SharedString>,
         on_open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), text: text.into(), on_open: Box::new(on_open) }
+        Self { id: id.into(), text: text.into(), on_open: Box::new(on_open), height: None }
+    }
+
+    /// The height its place stretches it to: the text and the chevron, which alone can be clicked, are in the middle.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
     }
 
     /// The preferred size.
     pub fn size(text: &str, window: &Window, cx: &App) -> (f32, f32) {
         let (width, height) = LinkLabel::size(text, true, window, cx);
-        (FOCUS_INSET + width + FOCUS_INSET, height)
+        (width + 2. * ACTION_FOCUS_INSET, height)
     }
 
     /// Where the popup of a link at `link` has its top left.
@@ -63,16 +68,18 @@ impl DropDownLink {
 
 impl RenderOnce for DropDownLink {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (width, height) = Self::size(&self.text, window, cx);
+        let (width, natural) = Self::size(&self.text, window, cx);
+        let height = self.height.unwrap_or(natural);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let (measured, on_open) = (bounds.clone(), self.on_open);
-        let link = LinkLabel::new(self.id, self.text).icon_after(CHEVRON);
+        let link = LinkLabel::new(self.id, self.text).icon_after(CHEVRON).action().opens_popup();
         div()
             .relative()
             .flex_none()
             .w(px(width))
             .h(px(height))
-            .px(px(FOCUS_INSET))
+            .px(px(ACTION_FOCUS_INSET))
+            .pt(px(((height - natural) / 2.).floor()))
             .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().left_0().top_0().size_full())
             .child(link.on_click(move |_, window, cx| on_open(bounds.get(), window, cx)))
     }

@@ -245,6 +245,8 @@ pub struct TextField {
     dragging: bool,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    /// See [`Self::was_edited`].
+    edited: bool,
     /// The caret's blink phase (`DefaultCaret`'s flasher), and the count that cancels a running
     /// blink.
     caret_visible: bool,
@@ -301,6 +303,7 @@ impl TextField {
             dragging: false,
             undo: Vec::new(),
             redo: Vec::new(),
+            edited: false,
             caret_visible: true,
             blink_epoch: 0,
             blinking: false,
@@ -387,6 +390,7 @@ impl TextField {
         self.anchor = Some(0);
         self.caret = self.len();
         self.marked = None;
+        self.edited = false;
         self.reveal = true;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -397,6 +401,27 @@ impl TextField {
         self.anchor = Some(start.min(self.len()));
         self.caret = end.min(self.len());
         cx.notify();
+    }
+
+    /// Replaces the whole text by code, the caret and the selection where they were, at its end where they were at the old
+    /// one's (an editor's text set).
+    pub fn swap_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let old = self.len();
+        self.text = text.to_owned();
+        let new = self.len();
+        let moved = |at: usize| if at == old && old > 0 { new } else { at.min(new) };
+        self.caret = moved(self.caret);
+        self.anchor = self.anchor.map(moved);
+        self.marked = None;
+        self.edited = false;
+        self.reveal = true;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
+    /// Whether the last change of the text was the user's rather than its owner's.
+    pub fn was_edited(&self) -> bool {
+        self.edited
     }
 
     /// Never shows the caret, as a field that isn't typed into.
@@ -488,14 +513,25 @@ impl TextField {
         self.caret
     }
 
+    /// Whether some of the text is selected.
+    pub fn has_selection(&self) -> bool {
+        let (start, end) = self.selection();
+        start < end
+    }
+
     /// The caret's rectangle in the window, a pixel wide, in a field of one line (`modelToView`).
     pub fn caret_bounds(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        self.bounds_at(self.caret, window, cx)
+    }
+
+    /// The rectangle of a caret at a character.
+    pub fn bounds_at(&self, character: usize, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
         if self.multiline {
             return None;
         }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let before = crate::text_metrics::java_text_width(&self.text[..self.byte(self.caret)], &font, theme.ui_font_size, window);
+        let before = crate::text_metrics::java_text_width(&self.text[..self.byte(character)], &font, theme.ui_font_size, window);
         let (x, bounds) = (px(before) - self.scroll_x, self.painted);
         // At whole pixels, as Swing has it.
         Some(Bounds::new(point((bounds.origin.x + x).floor(), bounds.origin.y), size(px(1.), bounds.size.height)))
@@ -522,6 +558,7 @@ impl TextField {
         self.text.replace_range(start_byte..end_byte, &text);
         self.caret = start + text.chars().count();
         self.anchor = None;
+        self.edited = true;
         self.show_caret(cx);
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -681,6 +718,7 @@ impl TextField {
             self.caret = offset;
         }
         self.anchor = None;
+        self.edited = true;
         self.show_caret(cx);
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -827,6 +865,11 @@ impl TextField {
     /// (`BasicTableUI.repostEvent`).
     pub fn press_when_shown(&mut self, position: Point<Pixels>) {
         self.pressed = Some(position);
+    }
+
+    /// Puts a text in the place of the characters from `start` to `end`, the caret after it.
+    pub fn replace_range(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {
+        self.replace(start, end, text, cx);
     }
 
     /// Types a text at the caret.

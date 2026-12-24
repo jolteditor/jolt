@@ -3154,6 +3154,7 @@ impl Editor {
         self.close_link(cx);
         self.templates_changed(start, end, change.inserted);
         self.renaming_changed(start, end, change.inserted);
+        self.choice_changed(&change, cx);
         self.parameters.text_changed = true;
         cx.emit(EditorEvent::DocumentChanged(change));
         if let Some((annotation, _)) = self.annotation.as_mut() {

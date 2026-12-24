@@ -32,10 +32,14 @@
 
 pub mod ref_name;
 
+mod progress;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::RwLock;
+
+pub use progress::Progress;
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
 /// from the `PATH`, as the detected default does.
@@ -952,13 +956,19 @@ impl Repository {
     /// `GitImpl.fetch` of `remote` with `GitFetchSpec.asParams`: no submodules, the tags as the
     /// settings choose, progress, and branches deleted on the remote pruned.
     pub fn fetch(&self, remote: &str, tags: FetchTagsMode) -> FetchResult {
+        let cancelled = || FetchResult { remote: remote.to_owned(), error: None, pruned: Vec::new() };
+        self.fetch_with(remote, tags, &Progress::default()).unwrap_or_else(cancelled)
+    }
+
+    /// The same, telling its progress; none once cancelled.
+    pub fn fetch_with(&self, remote: &str, tags: FetchTagsMode, progress: &Progress) -> Option<FetchResult> {
         let mut command = self.git();
         command.args(["fetch", remote, "--recurse-submodules=no"]);
         if let Some(param) = tags.param() {
             command.arg(param);
         }
         command.args(["--progress", "--prune"]);
-        let (error, stdout) = match command.output() {
+        let (error, stdout) = match progress.output(&mut command).transpose()? {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
                 // `errorOutputAsJoinedString`: the error lines, without the progress git reports.
@@ -973,7 +983,7 @@ impl Repository {
         };
         // `GitFetchSupportImpl.getPrunedRef` reads the command's output (not its error stream).
         let pruned = stdout.lines().filter_map(pruned_ref).map(str::to_owned).collect();
-        FetchResult { remote: remote.to_owned(), error, pruned }
+        Some(FetchResult { remote: remote.to_owned(), error, pruned })
     }
 
     /// `git <command> --abort`: ends the merge, cherry-pick, revert or rebase in progress
@@ -1486,10 +1496,20 @@ impl Repository {
         self.status_of(Path::new(".")).is_ok_and(|records| records.iter().any(|record| record.is_conflicted()))
     }
 
-    /// The configured remotes' names (`GitRepository.getRemotes`).
+    /// The configured remotes' names (`GitRepository.getRemotes`), as the configuration has them in order.
     pub fn remotes(&self) -> Result<Vec<String>> {
         let output = self.run(self.git().arg("remote"))?;
-        Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect())
+        let mut names: Vec<String> =
+            String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+        if names.len() > 1 {
+            // Git sorts them by name.
+            let output = self.git().args(["config", "--name-only", "--get-regexp", r"^remote\..*\.url$"]).output();
+            let keys = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
+            let remote = |key: &str| key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url")).map(str::to_owned);
+            let order: Vec<String> = keys.lines().filter_map(remote).collect();
+            names.sort_by_key(|name| order.iter().position(|remote| remote == name).unwrap_or(usize::MAX));
+        }
+        Ok(names)
     }
 
     /// The remotes with their URLs (`GitRepository.getRemotes`, read from the configuration's
@@ -1566,7 +1586,8 @@ impl Repository {
                 let (kind, short) = if let Some(short) = name.strip_prefix("refs/heads/") {
                     (RefKind::LocalBranch, short)
                 } else if let Some(short) = name.strip_prefix("refs/remotes/") {
-                    if short.ends_with("/HEAD") {
+                    // `GitRepositoryReader.createBranchesFromData` leaves out only this one, not other remotes' heads.
+                    if short == "origin/HEAD" {
                         return None;
                     }
                     (RefKind::RemoteBranch, short)

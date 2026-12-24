@@ -45,6 +45,8 @@ struct Style {
     stroke: Option<u32>,
     /// In shades of this color (`IconUtil.colorize`), as `0xRRGGBBAA`.
     tint: Option<u32>,
+    /// Some tones brighter, or darker below 0 (`IconUtil.brighter`).
+    tones: i32,
     /// The icon drawn over it (`LayeredIcon`).
     mark: Option<&'static str>,
     /// The color of the dot in its corner (`BadgeIcon`), as `0xRRGGBBAA`.
@@ -81,6 +83,7 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
     }?;
     let svg = match style.tint {
         Some(rgba) => jolt_icons::colorize(&svg, color_from_u32(rgba)).into_owned(),
+        None if style.tones != 0 => jolt_icons::brighten(&svg, style.tones).into_owned(),
         None => svg.into_owned(),
     };
     let svg = match style.mark.and_then(|mark| icon_svg(mark, Style::default(), cx)) {
@@ -276,6 +279,15 @@ fn average_bgra(bytes: &[u8], width: usize, height: usize, factor: usize) -> Vec
     out
 }
 
+/// A bundled PNG as gpui draws it, in its BGRA order.
+pub fn png_image(png: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut pixels = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.to_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
+
 fn color_to_u32(color: Hsla) -> u32 {
     let rgba = color.to_rgb();
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
@@ -338,6 +350,12 @@ impl Icon {
     /// Draws the icon in shades of `color` (`IconUtil.colorize`).
     pub fn tint(mut self, color: Hsla) -> Self {
         self.style.tint = Some(color_to_u32(color));
+        self
+    }
+
+    /// Some tones brighter in a dark theme and darker in a light one, for a hovered button without a background.
+    pub fn stronger(mut self, tones: i32, cx: &App) -> Self {
+        self.style.tones = if cx.theme().is_dark() { tones } else { -tones };
         self
     }
 

@@ -131,6 +131,17 @@ pub fn input_blocker(window: &mut Window, cx: &mut App) -> Option<impl IntoEleme
     Some(div().absolute().inset_0().occlude().cursor_default())
 }
 
+/// A press on what can't have the focus, a panel or a label, leaves it where it is, as in Swing. For the box around a dialog's
+/// content, whose handle gets its keys while nothing in it has the focus.
+pub fn keep_focus(content: &FocusHandle) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + use<> {
+    let content = content.clone();
+    move |_, window, cx| {
+        if content.contains_focused(window, cx) {
+            window.prevent_default();
+        }
+    }
+}
+
 /// Escape and Enter in a dialog (`DialogWrapper.registerKeyboardShortcuts`, the default button),
 /// and Tab and Shift+Tab, which move the focus through the dialog's components in their order
 /// (the focus traversal keys, with `LayoutFocusTraversalPolicy`'s order: the components as laid
@@ -844,6 +855,7 @@ impl Render for DialogWrapper {
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_any_mouse_down(keep_focus(&self.focus_handle))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))

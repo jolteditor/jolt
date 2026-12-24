@@ -3,20 +3,22 @@
 // - plugins/git4idea/backend/src/pull/GitPullDialog.kt
 // - plugins/git4idea/backend/src/pull/GitPullOption.kt
 // - plugins/git4idea/backend/src/config/GitPullSettings.java
+// - plugins/git4idea/backend/src/ui/ComboBoxWithAutoCompletion.kt
 
 //! The Pull dialog (`GitPullDialog`) for the project's one repository: "git pull", the remote and
 //! the branch to pull, joined into one field; the options chosen from "Modify options" as tags
 //! under it; Pull checks that the branch exists.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
-    Window, canvas, div, px, size,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px,
+    size,
 };
+use jolt_editor::TextCompletion;
 use jolt_git::{RefKind, Repository};
-use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
+use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, Flat};
+use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 use jolt_ui::validation_popup::ValidationTooltip;
 
 use crate::git_options::{GitOption, LAST_FIELD, MIDDLE_FIELD, Options, render_command, row_height};
@@ -27,9 +29,15 @@ const CMD_WIDTH: f32 = 85.;
 const BRANCH_MIN_WIDTH: f32 = 250.;
 /// The remote field's least width (`minWidth("90")`).
 const REMOTE_MIN_WIDTH: f32 = 90.;
+/// `GitMergeDialog.GIT_REF_PROTOTYPE_VALUE`, which the branch fields' widths come from.
+pub(crate) const REF_PROTOTYPE: &str = "origin/long-enough-branch-name";
 /// Where the chosen options are kept (`GitPullSettings.OPTIONS`).
 const OPTIONS_KEY: &str = "Git.Pull.Settings.OPTIONS";
 const POPUP_TITLE: &str = "Add Pull Options";
+/// `IdeActions.ACTION_REFRESH`, whose shortcut fetches here.
+const REFRESH: &str = "Refresh";
+/// `FETCH_ACTION_SHORTCUT`, where that action has none.
+const FETCH_SHORTCUT: (&str, &str) = if cfg!(target_os = "macos") { ("cmd-r", "\u{2318}R") } else { ("ctrl-f5", "Ctrl+F5") };
 
 /// `GitPullOption`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +95,16 @@ pub(crate) struct PullRequest {
     pub options: Vec<PullOption>,
 }
 
+/// Fetches a remote in the background, or says that there is none, then calls back.
+pub(crate) type Fetch = Rc<dyn Fn(Option<String>, Box<dyn FnOnce(&mut App)>, &mut App)>;
+
 pub(crate) struct PullDialog {
     root: std::path::PathBuf,
+    repository: Repository,
+    /// The name at its remote of the branch that the current one tracks.
+    tracked: Option<String>,
+    current: Option<String>,
+    fetch: Fetch,
     /// The remotes' branches, without the remote's name, in natural order.
     branches: Vec<(String, Vec<String>)>,
     remote: Entity<ComboBox>,
@@ -96,47 +112,60 @@ pub(crate) struct PullDialog {
     pub options: Options<PullOption>,
     /// Pull was pressed: the branch is checked as it changes (`startTrackingValidation`).
     validating: bool,
-    branch_origin: Rc<Cell<Point<Pixels>>>,
     tooltip: ValidationTooltip,
+    _keys: gpui::Subscription,
+}
+
+/// `updateBranchesField`: the branch chosen if the remote has it, else the tracked one, else the remote's of the current
+/// one's name, else nothing.
+fn branch_to_select(chosen: Option<&str>, tracked: Option<&str>, current: Option<&str>, names: &[String]) -> String {
+    let has = |name: &&str| names.iter().any(|branch| branch == name);
+    chosen.filter(has).or(tracked).or(current.filter(has)).unwrap_or_default().to_owned()
+}
+
+/// `getFetchActionShortcut`.
+fn is_fetch_shortcut(key: &gpui::Keystroke, cx: &App) -> bool {
+    if ActionKeystrokes::of(REFRESH, cx).is_empty() {
+        let own = gpui::Keystroke::parse(FETCH_SHORTCUT.0).ok();
+        return own.is_some_and(|own| own.modifiers == key.modifiers && own.key == key.key);
+    }
+    ActionKeystrokes::matches(REFRESH, key, cx)
+}
+
+/// `getBranchesInRepo`: the remotes' branches.
+fn remote_branches(refs: &[jolt_git::Ref], remotes: &[String]) -> Vec<(String, Vec<String>)> {
+    let of_remote = |remote: &String| {
+        let prefix = format!("{remote}/");
+        let branches = refs.iter().filter(|r| r.kind == RefKind::RemoteBranch);
+        let mut names: Vec<String> = branches.filter_map(|r| r.name.strip_prefix(&prefix).map(str::to_owned)).collect();
+        names.sort_by(|a, b| jolt_ui::strings::natural_compare(a, b));
+        (remote.clone(), names)
+    };
+    remotes.iter().map(of_remote).collect()
 }
 
 impl PullDialog {
-    pub fn new(repository: &Repository, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: &Repository, root: std::path::PathBuf, fetch: Fetch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let refs = repository.refs().unwrap_or_default();
         let remotes = repository.remotes().unwrap_or_default();
         let current = repository.current_branch();
         let tracked = current.as_ref().and_then(|current| {
             refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == *current).and_then(|r| r.upstream.clone())
         });
-        let branches: Vec<(String, Vec<String>)> = remotes
-            .iter()
-            .map(|remote| {
-                let prefix = format!("{remote}/");
-                let mut names: Vec<String> = refs
-                    .iter()
-                    .filter(|r| r.kind == RefKind::RemoteBranch)
-                    .filter_map(|r| r.name.strip_prefix(&prefix).map(str::to_owned))
-                    .collect();
-                names.sort_by(|a, b| jolt_ui::strings::natural_compare(a, b));
-                (remote.clone(), names)
-            })
-            .collect();
+        let branches = remote_branches(&refs, &remotes);
         // `getDefaultOrFirstRemote` after the tracked remote.
         let selected_remote = tracked
             .as_ref()
             .and_then(|(remote, _)| remotes.iter().position(|r| r == remote))
             .or_else(|| remotes.iter().position(|r| r == "origin"))
             .unwrap_or(0);
-        // `updateBranchesField`: the tracked branch, else the remote's branch of the current
-        // branch's name, else nothing.
-        let remote_name = remotes.get(selected_remote).cloned().unwrap_or_default();
         let names = branches.get(selected_remote).map(|(_, names)| names.clone()).unwrap_or_default();
-        let preselected = tracked
-            .as_ref()
-            .filter(|(remote, _)| *remote == remote_name)
-            .map(|(remote, upstream)| upstream.strip_prefix(&format!("{remote}/")).unwrap_or(upstream).to_owned())
-            .or_else(|| current.clone().filter(|current| names.contains(current)))
-            .unwrap_or_default();
+        // `getNameForRemoteOperations`.
+        let tracked = tracked.map(|(remote, upstream)| match upstream.strip_prefix(&format!("{remote}/")) {
+            Some(name) => name.to_owned(),
+            None => upstream,
+        });
+        let preselected = branch_to_select(None, tracked.as_deref(), current.as_deref(), &names);
         let remote = cx.new(|cx| {
             let mut combo = ComboBox::new(remotes.iter().map(|r| SharedString::from(r.clone())).collect(), selected_remote, cx);
             combo.set_simple_renderer();
@@ -145,13 +174,20 @@ impl PullDialog {
         });
         let remote_width = remote.read(cx).preferred_width(window, cx).max(REMOTE_MIN_WIDTH);
         remote.update(cx, |combo, _| combo.set_width(remote_width));
-        let branch = branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, cx);
-        cx.subscribe(&remote, |this, _, event: &ComboBoxEvent, cx| {
-            let ComboBoxEvent::Changed(index) = event;
-            this.remote_changed(*index, cx);
-        })
-        .detach();
+        let branch = branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, &root, cx);
+        let shortcut = ActionShortcuts::text(REFRESH, cx).filter(|text| !text.is_empty()).unwrap_or(FETCH_SHORTCUT.1.into());
+        branch.update(cx, |combo, _| combo.set_popup_hint(Some(format!("Press {shortcut} to update branches").into())));
+        cx.subscribe(&remote, |this, _, _: &ComboBoxEvent, cx| this.update_branches(cx)).detach();
         observe_field(&branch, cx);
+        // `registerCustomShortcutSet` on the branch's field.
+        let (this, focus) = (cx.weak_entity(), gpui::Focusable::focus_handle(branch.read(cx), cx));
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if focus.is_focused(window) && is_fetch_shortcut(&event.keystroke, cx) {
+                cx.stop_propagation();
+                let this = this.clone();
+                cx.defer(move |cx| drop(this.update(cx, |this, cx| this.fetch(cx))));
+            }
+        });
         cx.on_release(|this: &mut Self, cx| {
             this.tooltip.close(cx);
             this.options.close_popup(cx);
@@ -161,27 +197,53 @@ impl PullDialog {
         let options = Options::new(Options::restore(jolt_settings::ProjectProperties::get(&root, OPTIONS_KEY)));
         Self {
             root,
+            repository: repository.clone(),
+            tracked,
+            current,
+            fetch,
+            _keys: keys,
             branches,
             remote,
             branch,
             options,
             validating: preselected.is_empty(),
-            branch_origin: Rc::default(),
             tooltip: ValidationTooltip::default(),
         }
     }
 
-    fn remote_changed(&mut self, index: usize, cx: &mut Context<Self>) {
-        let names = self.branches.get(index).map(|(_, names)| names.clone()).unwrap_or_default();
-        let previous = self.branch.read(cx).selected_text(cx).to_string();
-        let keep = if names.contains(&previous) { previous } else { String::new() };
-        self.branch.update(cx, |combo, cx| {
-            combo.set_items(names.iter().map(|n| SharedString::from(n.clone())).collect(), 0, cx);
-            if let Some(editor) = combo.editor().cloned() {
-                editor.update(cx, |field, cx| field.set_text(&keep, cx));
-            }
-        });
+    /// The remote chosen, if there is one.
+    fn remote_name(&self, cx: &App) -> Option<String> {
+        self.branches.get(self.remote.read(cx).selected()).map(|(remote, _)| remote.clone())
+    }
+
+    /// `updateBranchesField`: the remote's branches, and one of them chosen.
+    fn update_branches(&mut self, cx: &mut Context<Self>) {
+        let names = self.branches.get(self.remote.read(cx).selected()).map(|(_, names)| names.clone()).unwrap_or_default();
+        let combo = self.branch.read(cx);
+        let chosen = combo.completed_item(cx).and_then(|item| combo.items().get(item)).map(|item| item.to_string());
+        let branch = branch_to_select(chosen.as_deref(), self.tracked.as_deref(), self.current.as_deref(), &names);
+        // `startTrackingValidation`.
+        self.validating |= branch.is_empty();
+        self.branch.update(cx, |combo, cx| combo.replace_items(names.into_iter().map(Into::into).collect(), &branch, cx));
         cx.notify();
+    }
+
+    /// `performFetch`: the remote's branches are read again once it is fetched, unless another is chosen by then.
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        self.branch.update(cx, |combo, cx| combo.close_list(cx));
+        let (remote, this) = (self.remote_name(cx), cx.weak_entity());
+        let fetched = remote.clone();
+        let then = move |cx: &mut App| {
+            this.update(cx, |this, cx| {
+                let remotes: Vec<String> = this.branches.iter().map(|(remote, _)| remote.clone()).collect();
+                this.branches = remote_branches(&this.repository.refs().unwrap_or_default(), &remotes);
+                if this.remote_name(cx) == fetched {
+                    this.update_branches(cx);
+                }
+            })
+            .ok();
+        };
+        (self.fetch.clone())(remote, Box::new(then), cx);
     }
 
     /// The branch focused first (`getPreferredFocusedComponent`).
@@ -220,10 +282,14 @@ impl PullDialog {
     }
 
     /// Pull pressed: valid, or the branch's error shown from now on.
-    pub fn try_accept(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn try_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.validating = true;
         cx.notify();
-        self.validation(cx).is_none()
+        let valid = self.validation(cx).is_none();
+        if !valid {
+            focus_field(&self.branch, window, cx);
+        }
+        valid
     }
 
     /// The pull it asks for, with the options saved for next time (`GitPullSettings`).
@@ -240,8 +306,8 @@ impl PullDialog {
         Options::<PullOption>::link_width(window, cx)
     }
 
-    pub fn render_link(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        self.options.render_link(|this: &mut Self| &mut this.options, POPUP_TITLE, window, cx)
+    pub fn render_link(&self, cx: &mut Context<Self>) -> AnyElement {
+        Options::render_link(|this: &mut Self| &mut this.options, POPUP_TITLE, cx)
     }
 }
 
@@ -258,7 +324,7 @@ impl PullDialog {
     fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let remote_width = self.lay_out(area.width, window, cx);
         let error = self.validating.then(|| self.validation(cx)).flatten();
-        show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
+        let branch = branch_cell(&self.branch, CMD_WIDTH + remote_width, error, &self.tooltip, cx);
         let tags = (!self.options.chosen.is_empty())
             .then(|| self.options.render_tags(|this: &mut Self| &mut this.options, row_height(cx) + crate::git_options::GAP, window, cx));
         div()
@@ -266,22 +332,45 @@ impl PullDialog {
             .relative()
             .child(render_command("git pull", CMD_WIDTH, cx))
             .child(div().absolute().left(px(CMD_WIDTH)).top_0().child(self.remote.clone()))
-            .child(branch_cell(&self.branch, CMD_WIDTH + remote_width, &self.branch_origin))
+            .child(branch)
             .children(tags)
     }
 }
 
-/// `ComboBoxWithAutoCompletion` as the dialogs make it: editable, the last of the field, with a
-/// placeholder.
-pub(crate) fn branch_field<V: 'static>(items: Vec<SharedString>, text: &str, cx: &mut Context<V>) -> Entity<ComboBox> {
-    cx.new(|cx| {
+/// The branch's field of Merge and Pull, the last in its row.
+pub(crate) fn branch_field<V: 'static>(
+    items: Vec<SharedString>,
+    text: &str,
+    root: &std::path::Path,
+    cx: &mut Context<V>,
+) -> Entity<ComboBox> {
+    completed_field(items, text, "Specify branch", LAST_FIELD, root, cx)
+}
+
+/// `ComboBoxWithAutoCompletion` as the dialogs make it: editable, with a placeholder, the items like what is typed suggested.
+pub(crate) fn completed_field<V: 'static>(
+    items: Vec<SharedString>,
+    text: &str,
+    placeholder: &str,
+    flat: Flat,
+    root: &std::path::Path,
+    cx: &mut Context<V>,
+) -> Entity<ComboBox> {
+    let placeholder = SharedString::from(placeholder.to_owned());
+    let field = cx.new(|cx| {
         let mut combo = ComboBox::editable(items, text, cx);
-        combo.set_flat(LAST_FIELD);
+        combo.set_flat(flat);
+        combo.set_prototype(REF_PROTOTYPE, false);
         if let Some(editor) = combo.editor() {
-            editor.update(cx, |field, _| field.set_placeholder("Specify branch"));
+            editor.update(cx, |field, _| field.set_placeholder(placeholder));
         }
         combo
-    })
+    });
+    let name = SharedString::from(root.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let project = (name, root.to_owned());
+    let show_settings = move |cx: &mut App| jolt_settings::open_at(Some(project.clone()), "editor.preferences.completion.popup", cx);
+    TextCompletion::install(&field, show_settings, cx);
+    field
 }
 
 /// The dialog renders again as the branch field and its text change.
@@ -292,17 +381,16 @@ pub(crate) fn observe_field<V: 'static>(field: &Entity<ComboBox>, cx: &mut Conte
     }
 }
 
-/// The branch field at `x`, its place in the window noted for its error's popup.
-pub(crate) fn branch_cell(field: &Entity<ComboBox>, x: f32, origin: &Rc<Cell<Point<Pixels>>>) -> AnyElement {
-    let origin = origin.clone();
-    div()
-        .absolute()
-        .left(px(x))
-        .right_0()
-        .top_0()
-        .child(canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full())
-        .child(field.clone())
-        .into_any_element()
+/// The branch field at `x`, with what is wrong with it.
+pub(crate) fn branch_cell(
+    field: &Entity<ComboBox>,
+    x: f32,
+    error: Option<String>,
+    tooltip: &ValidationTooltip,
+    cx: &mut App,
+) -> AnyElement {
+    let cell = div().absolute().left(px(x)).right_0().top_0().child(field.clone());
+    cell.child(field_error(field, error, tooltip, LAST_FIELD.outer.0, cx)).into_any_element()
 }
 
 /// `validateBranchExists`: some text, naming one of the items.
@@ -319,26 +407,44 @@ pub(crate) fn validate_branch(field: &Entity<ComboBox>, empty_message: &str, cx:
     None
 }
 
+/// `OkAction.doAction`: the first field that is wrong takes the focus.
+pub(crate) fn focus_field(field: &Entity<ComboBox>, window: &mut Window, cx: &mut App) {
+    use gpui::Focusable as _;
+    let focus = field.focus_handle(cx);
+    window.focus(&focus, cx);
+}
+
 /// The item the field's text names.
 pub(crate) fn matching_item(field: &Entity<ComboBox>, cx: &App) -> String {
     let text = field.read(cx).selected_text(cx).to_string();
     field.read(cx).items().iter().find(|item| item.eq_ignore_ascii_case(&text)).map(|item| item.to_string()).unwrap_or(text)
 }
 
-/// `ComponentValidator`: the field outlined while invalid, and the error's popup while it has
-/// the focus.
-pub(crate) fn show_branch_error(
+/// `ComponentValidator`: the field outlined while invalid, with the error's popup over it. The dialog checks it again only
+/// for another error (`DialogWrapper.setErrorInfoAll`).
+pub(crate) fn field_error(
     field: &Entity<ComboBox>,
     error: Option<String>,
     tooltip: &ValidationTooltip,
-    origin: Point<Pixels>,
-    window: &mut Window,
+    top_inset: f32,
     cx: &mut App,
-) {
+) -> impl IntoElement + use<> {
+    use gpui::Focusable as _;
     field.update(cx, |combo, cx| combo.set_error(error.is_some(), cx));
-    let focused = {
-        use gpui::Focusable as _;
-        field.focus_handle(cx).contains_focused(window, cx)
-    };
-    tooltip.show(error.filter(|_| focused).map(|error| (error, false)), origin, LAST_FIELD.outer.0, window, cx);
+    tooltip.over(error.map(|error| (error, false)), field.focus_handle(cx), "", top_inset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_branch_chosen_for_a_remote() {
+        let names = ["feature".to_owned(), "main".to_owned()];
+        assert_eq!(branch_to_select(Some("feature"), Some("main"), None, &names), "feature");
+        assert_eq!(branch_to_select(Some("gone"), None, Some("main"), &names), "main");
+        assert_eq!(branch_to_select(Some("gone"), None, Some("other"), &names), "");
+        // The tracked one, whether or not this remote has it.
+        assert_eq!(branch_to_select(None, Some("theirs"), Some("main"), &names), "theirs");
+    }
 }

@@ -111,6 +111,8 @@ fn least_width(insets: f32, cx: &App) -> f32 {
 fn body_height(cx: &App) -> f32 {
     cx.theme().size("ComboBox.minimumSize", crate::Size::new(49, 24)).height.into()
 }
+/// `DarculaEditorTextFieldBorder.getBorderInsets` in a combo box: at the top and at the bottom.
+const EDITOR_FIELD_INSET: i32 = 2;
 /// `Component.arrowAreaWidth`, which a flat combo box's arrow button takes with its right inset.
 const ARROW_AREA_WIDTH: f32 = 28.;
 /// `FlatComboBoxUI.paintArrow`'s chevron: 9 by 5.
@@ -403,10 +405,15 @@ pub struct ComboBox {
     maximum_rows: Option<usize>,
     /// The columns of the editor's text field.
     editor_columns: Option<usize>,
+    /// The text its width comes from in place of its items' (`setPrototypeDisplayValue`).
+    prototype: Option<SharedString>,
     /// How wide a grouped renderer's items are.
     item_width: f32,
     /// Whether the popup opens with no items too (`TextFieldWithHistory`).
     opens_empty: bool,
+    completed: Option<Completed>,
+    /// See [`Self::set_popup_hint`].
+    popup_hint: Option<SharedString>,
     /// The letters typed to choose an item, and when.
     typed: Option<(String, std::time::Instant)>,
     /// Whether the mouse button that opened the popup is still down.
@@ -423,6 +430,19 @@ pub struct ComboBox {
 
 /// `ComboBoxWithWidePopup.myMinLength`.
 const MIN_LENGTH: usize = 20;
+
+/// What is measured of a value that is a string while the box has no size (`ComboBoxWithWidePopup.AdjustingListCellRenderer`).
+fn shortened(value: &str) -> SharedString {
+    value.chars().take(MIN_LENGTH).collect::<String>().into()
+}
+
+/// What a `ComboBoxWithAutoCompletion` has besides others: its value is the item that its text names.
+struct Completed {
+    /// The item last put in the editor (`ComboBoxCompositeEditor.getItem`).
+    item: Option<usize>,
+    /// Called when the mouse is pressed in the box's window.
+    on_press: Box<dyn Fn(&mut App)>,
+}
 
 impl EventEmitter<ComboBoxEvent> for ComboBox {}
 
@@ -474,8 +494,11 @@ impl ComboBox {
             scrolled: None,
             maximum_rows: None,
             editor_columns: None,
+            prototype: None,
             item_width: 0.,
             opens_empty: false,
+            completed: None,
+            popup_hint: None,
             typed: None,
             pressed: false,
             may_open: None,
@@ -494,6 +517,44 @@ impl ComboBox {
     /// Makes it a `TextFieldWithHistory`: its text isn't one of the items until one is chosen, and it opens without any too.
     pub fn set_history(&mut self) {
         (self.chosen, self.opens_empty) = (None, true);
+    }
+
+    /// Makes an editable box a `ComboBoxWithAutoCompletion`, whose completion is told of the presses in its window.
+    pub fn set_completed(&mut self, on_press: impl Fn(&mut App) + 'static) {
+        self.completed = Some(Completed { item: self.chosen, on_press: Box::new(on_press) });
+    }
+
+    /// A line under the list.
+    pub fn set_popup_hint(&mut self, hint: Option<SharedString>) {
+        self.popup_hint = hint;
+    }
+
+    /// The value of a [`Self::set_completed`] box (`ComboBoxWithAutoCompletion.getSelectedItem`): the item that the text
+    /// names, or without a text the one last chosen.
+    pub fn completed_item(&self, cx: &App) -> Option<usize> {
+        let text = self.selected_text(cx);
+        if text.is_empty() { self.chosen } else { self.items.iter().position(|item| *item == text) }
+    }
+
+    /// Other items (`MutableCollectionComboBoxModel.update`), which empties the editor, then a value for it.
+    pub fn replace_items(&mut self, items: Vec<SharedString>, value: &str, cx: &mut Context<Self>) {
+        self.items = items;
+        self.set_value("", cx);
+        self.set_value(value, cx);
+    }
+
+    /// `setSelectedItem` with an item or another text.
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.chosen = self.items.iter().position(|item| **item == *value);
+        self.selected = self.chosen.unwrap_or(0);
+        self.committed = value.to_owned().into();
+        if let Some(completed) = &mut self.completed {
+            completed.item = self.chosen;
+        }
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |field, cx| field.swap_text(value, cx));
+        }
+        cx.notify();
     }
 
     /// Asks `may_open` before the popup opens (`setPopupVisible` overridden).
@@ -520,22 +581,52 @@ impl ComboBox {
     /// box and the same overhang at both sides (`CustomComboPopup.show`, `DarculaJBPopupComboPopup.show`), at most
     /// `maximumRowCount` rows or `max(10, maximumRowCount)`. The box keeps the focus.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::list_popup::{ItemFont, ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
-        if self.list.is_some() || self.items.is_empty() && !self.opens_empty {
+        if self.items.is_empty() && !self.opens_empty {
             return;
         }
-        if self.may_open.as_ref().is_some_and(|may_open| !may_open(cx)) {
-            return;
+        if self.list.is_none() && self.may_open.as_ref().is_none_or(|may_open| may_open(cx)) {
+            self.restore_text(cx);
+            self.show_list(window, cx);
         }
-        self.open = true;
-        // `ComboBox.setPopupVisible`: the editor gets the selected item back, whatever has been typed since.
-        if let Some(editor) = self.editor.as_ref().filter(|_| !self.opens_empty && !self.is_cell_editor) {
-            let committed = self.committed.clone();
-            if editor.read(cx).text() != committed.as_ref() {
-                editor.update(cx, |field, cx| field.set_text(&committed, cx));
+    }
+
+    /// The arrow button pressed, which shows a Swing popup itself (`BasicComboPopup.togglePopup`): without items too, and the
+    /// text typed stays.
+    fn open_by_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup == PopupKind::List {
+            return self.open(window, cx);
+        }
+        if self.list.is_none() && self.may_open.as_ref().is_none_or(|may_open| may_open(cx)) {
+            self.show_list(window, cx);
+        }
+    }
+
+    /// `ComboBox.setPopupVisible`: the editor gets the selected item back, whatever has been typed since.
+    fn restore_text(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone().filter(|_| !self.opens_empty && !self.is_cell_editor) else { return };
+        if self.completed.is_some() {
+            // The selected item is the one typed, and none for another text.
+            let item = self.completed_item(cx);
+            let Some(completed) = &mut self.completed else { return };
+            if completed.item.is_none() || completed.item != item {
+                completed.item = item;
+                let text = item.map(|item| self.items[item].clone()).unwrap_or_default();
+                if editor.read(cx).text() != text.as_ref() {
+                    editor.update(cx, |field, cx| field.swap_text(&text, cx));
+                }
             }
-            self.chosen = self.items.iter().position(|item| *item == committed);
+            return;
         }
+        let committed = self.committed.clone();
+        if editor.read(cx).text() != committed.as_ref() {
+            editor.update(cx, |field, cx| field.set_text(&committed, cx));
+        }
+        self.chosen = self.items.iter().position(|item| *item == committed);
+    }
+
+    fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::list_popup::{ItemFont, ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+        self.open = true;
         let mut entries = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             if let Some((_, caption)) = self.separators.iter().find(|(at, _)| *at == index) {
@@ -581,6 +672,7 @@ impl ComboBox {
             min_width: if shift == 0. { wide } else { wide.max(width + 2. * shift) },
             max_rows: Some(self.maximum_rows.unwrap_or(if swing { SWING_POPUP_ROWS } else { LIST_POPUP_ROWS })),
             whole_rows: swing,
+            fixed_width: swing,
             combo_box: true,
             flat: !insets,
             unfocused: self.renderer == Renderer::Simple,
@@ -602,9 +694,9 @@ impl ComboBox {
             Some(_) => self.chosen,
             None => Some(self.selected),
         };
-        let scrolled = self.scrolled.filter(|_| swing);
+        let (scrolled, hint) = (self.scrolled.filter(|_| swing), self.popup_hint.clone());
         let popup = cx.new(|cx| {
-            let mut popup = ListPopup::new(None, entries, cx).with_style(style);
+            let mut popup = ListPopup::new(None, entries, cx).with_style(style).with_hint(hint);
             if !swing {
                 popup = popup.with_speed_search();
             }
@@ -665,7 +757,7 @@ impl ComboBox {
     }
 
     /// `hidePopup`.
-    fn close_list(&mut self, cx: &mut Context<Self>) {
+    pub fn close_list(&mut self, cx: &mut Context<Self>) {
         if let Some(list) = &self.list {
             list.popup.update(cx, |_, cx| cx.emit(crate::list_popup::ListPopupEvent::Dismissed));
         }
@@ -924,7 +1016,7 @@ impl ComboBox {
     /// first [`MIN_LENGTH`] characters of values that are strings, which their renderer then may not know
     /// (`ComboBoxWithWidePopup.AdjustingListCellRenderer`).
     pub fn set_measured(&mut self, value: &str) {
-        self.measured = Some(value.chars().take(MIN_LENGTH).collect::<String>().into());
+        self.measured = Some(shortened(value));
     }
 
     pub fn set_items(&mut self, items: Vec<SharedString>, selected: usize, cx: &mut Context<Self>) {
@@ -972,8 +1064,14 @@ impl ComboBox {
         if self.width > 0. { self.width } else { self.natural_width(window, cx) }
     }
 
+    /// The text its natural width comes from, whatever its items (`JComboBox.setPrototypeDisplayValue`). It counts in full
+    /// only where the box is measured once it is `laid_out`.
+    pub fn set_prototype(&mut self, text: &'static str, laid_out: bool) {
+        self.prototype = Some(if laid_out { text.into() } else { shortened(text) });
+    }
+
     /// The width its items and its editor ask for (`DarculaComboBoxUI.getPreferredSize`), whatever one was set.
-    fn natural_width(&self, window: &Window, cx: &App) -> f32 {
+    pub fn natural_width(&self, window: &Window, cx: &App) -> f32 {
         self.items_width(window, cx).max(self.editor_width(window, cx))
     }
 
@@ -998,6 +1096,9 @@ impl ComboBox {
 
     /// The width its items ask for (`BasicComboBoxUI.getMinimumSize`).
     fn items_width(&self, window: &Window, cx: &App) -> f32 {
+        if self.prototype.is_some() {
+            return self.label_renderer_width(0., 0., window, cx);
+        }
         match self.renderer {
             Renderer::Simple => return self.label_renderer_width(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_Y, window, cx),
             Renderer::Default => return self.label_renderer_width(0., 0., window, cx),
@@ -1047,8 +1148,15 @@ impl ComboBox {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let text = self.items.iter().map(|item| f32::from(java_string_width(item, &font, size, window))).fold(0., f32::max);
-        let (renderer_width, renderer_height) = (text + 2. * cell_padding_x, metrics.height as f32 + 2. * cell_padding_y);
+        let width = |text: &str| f32::from(java_string_width(text, &font, size, window));
+        let text = match &self.prototype {
+            Some(prototype) => width(prototype),
+            None => self.items.iter().map(|item| width(item)).fold(0., f32::max),
+        };
+        // `getDisplaySize`: an editor counts too, and an `EditorTextField` is taller than the renderer.
+        let editor_height = if self.completed.is_some() { (metrics.height + 2 * EDITOR_FIELD_INSET) as f32 } else { 0. };
+        let (renderer_width, renderer_height) =
+            (text + 2. * cell_padding_x, (metrics.height as f32 + 2. * cell_padding_y).max(editor_height));
         let padding = padding(cx);
         let (pad_top, pad_left, pad_bottom, pad_right) =
             (f32::from(padding.top), f32::from(padding.left), f32::from(padding.bottom), f32::from(padding.right));
@@ -1141,16 +1249,29 @@ impl ComboBox {
         if let (Some(editor), Some(item)) = (&self.editor, self.items.get(index)) {
             let item = item.clone();
             self.committed = item.clone();
-            editor.update(cx, |field, cx| {
-                field.set_text(&item, cx);
-                field.move_to_end(cx);
-            });
+            if let Some(completed) = &mut self.completed {
+                completed.item = Some(index);
+                editor.update(cx, |field, cx| field.swap_text(&item, cx));
+            } else {
+                editor.update(cx, |field, cx| {
+                    field.set_text(&item, cx);
+                    field.move_to_end(cx);
+                });
+            }
         }
         if index != self.selected {
             self.selected = index;
             cx.emit(ComboBoxEvent::Changed(index));
         }
         cx.notify();
+    }
+}
+
+impl ComboBox {
+    fn pressed_anywhere(&self, cx: &mut App) {
+        if let Some(completed) = &self.completed {
+            (completed.on_press)(cx);
+        }
     }
 }
 
@@ -1324,7 +1445,8 @@ impl Render for ComboBox {
         let mut combo = div()
             .id("combo")
             .key_context("ComboBox")
-            .track_focus(&self.focus_handle)
+            // Tab goes to an editable box's field, and passes over a disabled box.
+            .track_focus(&self.focus_handle.clone().tab_stop(self.enabled && self.editor.is_none()))
             .relative()
             .flex_none()
             .w(px(width))
@@ -1453,7 +1575,7 @@ impl Render for ComboBox {
                 if this.list.is_some() {
                     this.close_list(cx);
                 } else {
-                    this.open(window, cx);
+                    this.open_by_press(window, cx);
                     this.pressed = this.list.is_some();
                 }
             });
@@ -1517,7 +1639,11 @@ impl Render for ComboBox {
                 }
             }))
             // `cancelOnClickOutside`.
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_list(cx)));
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.close_list(cx);
+                this.pressed_anywhere(cx);
+            }))
+            .when(self.completed.is_some(), |combo| combo.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.pressed_anywhere(cx))));
         combo.into_any_element()
     }
 }

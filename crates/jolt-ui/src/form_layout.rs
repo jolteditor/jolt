@@ -19,6 +19,8 @@ pub const DEFAULT_GAP: f32 = 16.;
 pub const COMPONENT_GAP: f32 = 6.;
 /// `horizontalCommentGap`: from a component to the comment beside it (`Cell.commentRight`).
 pub const COMMENT_GAP: f32 = 12.;
+/// `MigLayout`'s gap between its cells where a layout sets none (`PlatformDefaults.setGridCellGap`).
+pub const GRID_CELL_GAP: f32 = if cfg!(target_os = "linux") { 6. } else { 7. };
 pub const INDENT: f32 = 24.;
 /// `TopGap.SMALL`/`BottomGap.SMALL` and `MEDIUM`.
 pub const SMALL_ROW_GAP: f32 = 8.;
@@ -232,7 +234,7 @@ impl Cell {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let (width, height) = crate::link_label::LinkLabel::size(&text, false, window, cx);
-        let link = crate::link_label::LinkLabel::new(id, text.clone()).on_click(on_click);
+        let link = crate::link_label::LinkLabel::new(id, text.clone()).action().on_click(on_click);
         Self::new(div().px(px(1.)).child(link), width + 2., height, Padding::default(), Some(metrics.ascent)).searchable(text)
     }
 
