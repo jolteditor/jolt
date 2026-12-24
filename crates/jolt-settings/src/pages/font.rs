@@ -22,8 +22,10 @@ use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::{BorderedField, context_help, field_width, text_at};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
+use jolt_ui::titled_separator::CollapsibleSeparator;
 use jolt_ui::{ActiveTheme, FontMetrics, Theme};
 
+use crate::font_families::{self, FontList};
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 use jolt_ui::scrollbar::{self, Scrollbar};
@@ -38,12 +40,6 @@ const DIVIDER: f32 = 7.;
 /// The options' vertical scroll bar, always shown, and their insets: 5 at the left of the
 /// panel, 5 around the form.
 const SCROLL_BAR: f32 = 14.;
-/// `FontFamilyCombo`'s width (its 230 pixel renderer and the combo box around it).
-const FAMILY_WIDTH: f32 = 302.;
-const FAMILY_MIN_WIDTH: f32 = 288.;
-/// The Typography Settings combo boxes' shared width (`widthGroup`), the fallback font
-/// combo's.
-const TYPOGRAPHY_WIDTH: f32 = 286.;
 const APPLICATION: &str = "messages.ApplicationBundle";
 /// The preview's hint row (`FontEditorPreview`): `empty(10, 15, 10, 0)` around 11 pixel text.
 const HINT_HEIGHT: f32 = 34.;
@@ -215,11 +211,13 @@ pub struct FontPage {
 impl FontPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let options = FontOptions::current(cx.theme());
-        let families = monospaced_families(&options.family, cx);
+        let families = font_families::names(FontList::Editor, Some(&options.family), false, cx);
         let selected = families.iter().position(|family| *family == options.family).unwrap_or(0);
         let family = cx.new(|cx| {
             let mut combo = ComboBox::new(families.clone(), selected, cx);
-            combo.set_width(FAMILY_WIDTH);
+            // The size it has when the page is laid out, as the families are still being collected.
+            let item_width = font_families::ITEM_WIDTH + font_families::PROGRESS_ICON;
+            font_families::set_up_family_combo(&mut combo, &families, item_width, cx);
             combo
         });
         let field = |text: String, cx: &mut Context<Self>| {
@@ -237,23 +235,20 @@ impl FontPage {
         let names: Vec<SharedString> = subfamilies.iter().map(|(name, _)| SharedString::from(*name)).collect();
         let main_weight = cx.new(|cx| {
             let mut combo = ComboBox::new(names.clone(), weight_index(&subfamilies, options.weight, false), cx);
-            combo.set_width(TYPOGRAPHY_WIDTH);
+            combo.set_list_popup();
             combo
         });
         let bold_weight = cx.new(|cx| {
             let mut combo = ComboBox::new(names.clone(), weight_index(&subfamilies, options.bold_weight, true), cx);
-            combo.set_width(TYPOGRAPHY_WIDTH);
+            combo.set_list_popup();
             combo
         });
         let mut fallbacks = vec![SharedString::from("<None>")];
-        let mut all: Vec<String> = cx.text_system().all_font_names();
-        all.sort_by_key(|name| name.to_lowercase());
-        all.dedup();
-        fallbacks.extend(all.into_iter().filter(|name| !name.starts_with('.')).map(SharedString::from));
+        fallbacks.extend(font_families::names(FontList::Editor, None, true, cx));
         let fallback_index = options.fallback.as_ref().and_then(|f| fallbacks.iter().position(|item| item == f)).unwrap_or(0);
         let fallback = cx.new(|cx| {
             let mut combo = ComboBox::new(fallbacks.clone(), fallback_index, cx);
-            combo.set_width(TYPOGRAPHY_WIDTH);
+            font_families::set_up_family_combo(&mut combo, &fallbacks, font_families::ITEM_WIDTH, cx);
             combo
         });
         let features = features(&options.family, cx);
@@ -389,8 +384,9 @@ impl FontPage {
             })
             .ok();
         });
+        let family_width = self.family.read(cx).preferred_width(window, cx);
         let rows = vec![
-            Row::labeled("Font:", vec![Cell::field(self.family.clone(), FAMILY_WIDTH).searchable_items(self.families.clone())]),
+            Row::labeled("Font:", vec![Cell::field(self.family.clone(), family_width).searchable_items(self.families.clone())]),
             Row::labeled(
                 "Size:",
                 vec![
@@ -418,29 +414,6 @@ impl FontPage {
     }
 }
 
-/// The installed monospaced families, the current one first if it is not among them
-/// (`FontFamilyCombo` lists them under "Monospaced").
-fn monospaced_families(current: &SharedString, cx: &App) -> Vec<SharedString> {
-    let text_system = cx.text_system();
-    let mut names: Vec<String> = text_system.all_font_names();
-    names.sort_by_key(|name| name.to_lowercase());
-    names.dedup();
-    let mut families: Vec<SharedString> = names
-        .into_iter()
-        .filter(|name| !name.starts_with('.'))
-        .filter(|name| {
-            let id = text_system.resolve_font(&gpui::font(name.clone()));
-            let advance = |ch| text_system.advance(id, px(13.), ch).map(|size| f32::from(size.width)).ok();
-            matches!((advance('i'), advance('W')), (Some(i), Some(w)) if i > 0. && (i - w).abs() < 0.01)
-        })
-        .map(SharedString::from)
-        .collect();
-    if !families.contains(current) {
-        families.insert(0, current.clone());
-    }
-    families
-}
-
 impl FontPage {
     /// The expanded Typography Settings (`collapsibleGroup`): the weights and the fallback font
     /// sharing a label column, their comments under the combo boxes, then the character variants
@@ -457,12 +430,17 @@ impl FontPage {
             .map(|label| f32::from(jolt_ui::text_metrics::java_string_width(label, &font, theme.ui_font_size, window)))
             .fold(0., f32::max)
             + SMALL_GAP;
+        // `widthGroup("TypographySettingsCombo")`.
+        let combos = [&self.main_weight, &self.bold_weight, &self.fallback];
+        let width = combos.iter().map(|combo| combo.read(cx).preferred_width(window, cx)).fold(0., f32::max);
+        for combo in combos {
+            combo.update(cx, |combo, _| combo.lay_out(width));
+        }
         let rows = vec![
-            Row::labeled(main, vec![Cell::combo(self.main_weight.clone(), TYPOGRAPHY_WIDTH).searchable_items(weights.clone())]),
-            Row::labeled(bold, vec![Cell::combo(self.bold_weight.clone(), TYPOGRAPHY_WIDTH).searchable_items(weights)])
-                .bottom_gap(SMALL_ROW_GAP),
+            Row::labeled(main, vec![Cell::combo(self.main_weight.clone(), width).searchable_items(weights.clone())]),
+            Row::labeled(bold, vec![Cell::combo(self.bold_weight.clone(), width).searchable_items(weights)]).bottom_gap(SMALL_ROW_GAP),
             Row::comment_at(message(APPLICATION, "settings.editor.font.bold.weight.hint", cx), label_column),
-            Row::labeled(fallback, vec![Cell::field(self.fallback.clone(), TYPOGRAPHY_WIDTH).searchable_items(self.fallbacks.clone())]),
+            Row::labeled(fallback, vec![Cell::field(self.fallback.clone(), width).searchable_items(self.fallbacks.clone())]),
             Row::comment_at(message(APPLICATION, "label.fallback.fonts.list.description", cx), label_column),
         ];
         let (form, _, mut height) = layout(rows, None, window, cx);
@@ -470,7 +448,7 @@ impl FontPage {
         if !self.features.is_empty() {
             // The variants' title, then their check boxes indented under it.
             let title = Cell::label(message(APPLICATION, "settings.editor.font.character.variants", cx), window, cx);
-            let title_top = height + 4.;
+            let title_top = height + jolt_ui::form_layout::COMPONENT_GAP;
             group = group.child(div().absolute().left_0().top(px(title_top)).child(title.element));
             let mut y = title_top + title.height + 2. + 2.;
             for (index, (tag, label)) in self.features.iter().enumerate() {
@@ -512,9 +490,9 @@ impl Render for FontPage {
         let typography = self.typography.then(|| self.typography(window, cx));
         let theme = cx.theme();
         let border = theme.color_or("Borders.color", 0x26282C);
-        // The splitter honors the options' minimum: their form with the family combo at its
-        // minimum width, the insets and the scroll bar.
-        let options_width = 5. + 5. + form_width - (FAMILY_WIDTH - FAMILY_MIN_WIDTH) + 5. + SCROLL_BAR;
+        // The splitter honors the options' minimum: their form with its insets, without room for the scroll bar
+        // (`scrollPane.minimumSize`).
+        let options_width = 5. + 5. + form_width + 5.;
         // In the options' panel (5 pixels in): the form inside a 5 pixel border; the panel under
         // it after the last row's small gap, its comment 6 pixels down; then, 20 pixels down,
         // the collapsible "Typography Settings" (`CollapsibleTitledSeparatorImpl`): a chevron,
@@ -522,56 +500,33 @@ impl Render for FontPage {
         let comment_top = 5. + form_height + SMALL_ROW_GAP + 6.;
         let (comment, _) = crate::form::comment("See line height and ligatures also in <a>Reader mode</a>", cx);
         let group_top = comment_top - 6. + 56. + 20. - 1.;
-        let separator_color = theme.color_or("Group.separatorColor", 0x33353B);
-        let label_color = theme.color_or("Label.foreground", 0xD1D3D9);
-        let ui_metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let title = message(APPLICATION, "settings.editor.font.typography.settings", cx);
         let title_text = title.clone();
-        let theme = cx.theme();
-        let title_width = f32::from(jolt_ui::text_metrics::java_string_width(
-            &title,
-            &jolt_ui::fonts::ui_font(&theme.ui_font_family),
-            theme.ui_font_size,
-            window,
-        ));
-        let chevron = if self.typography { "expui/general/chevronDown.svg" } else { "expui/general/chevronRight.svg" };
-        let group_width = options_width - 5. - 2. - SCROLL_BAR - 5.;
-        let mut content_height = group_top + 29. + 5.;
+        // To the form's right edge (`AlignX.FILL`), the bar beside the viewport or over it.
         let bar_room = if scrollbar::style(cx) == scrollbar::Style::Legacy { SCROLL_BAR } else { 0. };
-        let mut options_content = div()
-            .relative()
-            .w(px(options_width - 5. - SCROLL_BAR))
-            .child(div().absolute().left(px(5.)).top(px(5.)).w(px(form_width)).h(px(form_height)).child(form))
-            .child(div().absolute().left(px(5.)).top(px(comment_top)).child(comment))
-            .child(
-                div()
-                    .id("typography")
-                    .absolute()
-                    .left(px(2.))
-                    .top(px(group_top))
-                    .w(px(group_width))
-                    .h(px(29.))
-                    .cursor_pointer()
-                    .child(div().absolute().left(px(3.)).top(px(7.)).child(jolt_ui::icon(chevron)))
-                    .child(text_at(title, 23., 7 + ui_metrics.ascent, theme.ui_font_size, label_color, cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(3. + 16. + 4. + title_width + 6. + 3.))
-                            .right_0()
-                            .top(px(16.))
-                            .h(px(1.))
-                            .bg(separator_color),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.typography = !this.typography;
-                        cx.notify();
-                    })),
-            );
-        // The title's label (`CollapsibleTitledSeparatorImpl.createLabel`): the chevron and the
-        // text inside insets of (7, 3, 5, 6).
-        let title_bounds = gpui::Bounds::new(gpui::point(2., group_top), gpui::size(3. + 16. + 4. + title_width + 6., 29.));
-        let title_insets = crate::form::Padding { top: 7., left: 3., bottom: 5., right: 6. };
+        let group_width = options_width - 5. - 5. - 5. + CollapsibleSeparator::LEFT_INSET - bar_room;
+        let mut content_height = group_top + 29. + 5.;
+        let page = cx.weak_entity();
+        let mut options_content =
+            div()
+                .relative()
+                .w(px(options_width - 5. - bar_room))
+                .child(div().absolute().left(px(5.)).top(px(5.)).w(px(form_width)).h(px(form_height)).child(form))
+                .child(div().absolute().left(px(5.)).top(px(comment_top)).child(comment))
+                .child(div().absolute().left(px(5. - CollapsibleSeparator::LEFT_INSET)).top(px(group_top)).child(
+                    CollapsibleSeparator::new("typography", title, self.typography, group_width, move |expanded, _, cx| {
+                        page.update(cx, |page, cx| {
+                            page.typography = expanded;
+                            cx.notify();
+                        })
+                        .ok();
+                    }),
+                ));
+        // The title's label, inside its insets.
+        let title_size = gpui::size(CollapsibleSeparator::label_width(&title_text, window, cx), 29.);
+        let title_bounds = gpui::Bounds::new(gpui::point(5. - CollapsibleSeparator::LEFT_INSET, group_top), title_size);
+        let (top, left, bottom, right) = CollapsibleSeparator::label_insets();
+        let title_insets = crate::form::Padding { top, left, bottom, right };
         if let Some((hole, area)) = crate::spotlight::hole(std::slice::from_ref(&title_text), title_bounds, title_insets, cx) {
             options_content = options_content.child(placed(hole, area));
         }

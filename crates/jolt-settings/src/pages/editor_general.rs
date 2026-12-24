@@ -32,6 +32,14 @@ const WHEEL: &str = if cfg!(target_os = "macos") {
 } else {
     "checkbox.enable.ctrl.mousewheel.changes.font.size"
 };
+/// `OsDefault.UNIX`'s hint.
+const UNIX_DEFAULT: &str = if cfg!(target_os = "linux") {
+    "combobox.item.hint.os.default.linux"
+} else if cfg!(target_os = "macos") {
+    "combobox.item.hint.os.default.mac"
+} else {
+    "combobox.item.hint.os.default.unix"
+};
 type Stops = (CaretStopBoundary, &'static str, Option<&'static str>);
 /// `WordBoundary` and `LineBoundary`: the IDE's default first (`isIdeDefault`), then the order they are declared in; with
 /// the system whose default each is, if any.
@@ -44,7 +52,7 @@ const WORD_STOPS: [Stops; 5] = [
 ];
 const LINE_STOPS: [Stops; 6] = [
     (CaretStopBoundary::Neighbor, "combobox.item.jump.to.neighboring.line", Some("combobox.item.hint.ide.default")),
-    (CaretStopBoundary::None, "combobox.item.proceed.to.word.boundary", Some("combobox.item.hint.os.default.unix")),
+    (CaretStopBoundary::None, "combobox.item.proceed.to.word.boundary", Some(UNIX_DEFAULT)),
     (CaretStopBoundary::Both, "combobox.item.stop.at.both.line.ends", Some("combobox.item.hint.os.default.windows")),
     (CaretStopBoundary::Current, "combobox.item.stay.on.current.line", None),
     (CaretStopBoundary::Start, "combobox.item.stop.at.line.start", None),
@@ -82,7 +90,13 @@ pub(super) fn combo<'a>(keys: impl IntoIterator<Item = &'a str>, selected: usize
 fn stops(stops: &[Stops], selected: CaretStopBoundary, cx: &mut App) -> Entity<ComboBox> {
     let combo = combo(stops.iter().map(|(_, key, _)| *key), stops.iter().position(|(stops, ..)| *stops == selected).unwrap_or(0), cx);
     let hints = stops.iter().map(|(_, _, key)| key.map(|key| message(BUNDLE, key, cx).replace("{0}", "IDE").into())).collect();
-    combo.update(cx, |combo, cx| combo.set_secondary(hints, cx));
+    // `EditorCaretStopPolicyItem.createRenderer`: a line above the first that is no system's default.
+    let line = stops.iter().position(|(_, _, key)| key.is_none()).map(|index| (index, "".into()));
+    combo.update(cx, |combo, cx| {
+        combo.set_list_popup();
+        combo.set_secondary(hints, cx);
+        combo.set_separators(line.into_iter().collect());
+    });
     combo
 }
 

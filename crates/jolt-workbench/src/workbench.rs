@@ -3155,7 +3155,8 @@ impl Workbench {
     /// `RenameElementAction` on a file or folder (`PsiElementRenameHandler`): the Rename dialog, then
     /// the rename. Preview needs the refactoring preview, which Jolt does not have yet.
     fn show_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let content = cx.new(|cx| crate::rename_dialog::RenameDialog::new(&path, cx));
+        let scope = self.editors.read(cx).search_everywhere(cx).0.scope_chooser(cx);
+        let content = cx.new(|cx| crate::rename_dialog::RenameDialog::new(&path, scope, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
         let focus = content.read(cx).name_focus(cx);
         let (check, valid, result) = (content.downgrade(), content.downgrade(), content.clone());
@@ -3179,9 +3180,10 @@ impl Workbench {
                     return true;
                 }
                 let (old, name) = (result.read(cx).path().to_path_buf(), result.read(cx).new_name(cx));
+                let references = result.read(cx).take_references();
                 let dialog = dialog_window.window_handle();
                 cx.update_window(handle, |_, window, cx| {
-                    workbench.update(cx, |this, cx| this.rename(old, name, dialog, window, cx)).unwrap_or(true)
+                    workbench.update(cx, |this, cx| this.rename(old, name, references, dialog, window, cx)).unwrap_or(true)
                 })
                 .unwrap_or(true)
             })),
@@ -3194,10 +3196,18 @@ impl Workbench {
     /// dialog closes. A file in the way may be overwritten (`CopyFilesOrDirectoriesHandler.checkFileExist`),
     /// the dialog closing after either answer; a folder in the way stops it with the dialog open
     /// (`PsiDirectoryImpl.checkSetName`).
-    fn rename(&mut self, old: PathBuf, name: String, dialog: gpui::AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn rename(
+        &mut self,
+        old: PathBuf,
+        name: String,
+        references: bool,
+        dialog: gpui::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let new = old.with_file_name(&name);
         if !new.exists() || is_same_file(&old, &new) {
-            self.rename_now(old, new, false, window, cx);
+            self.rename_now(old, new, false, references, window, cx);
             return true;
         }
         if old.is_dir() {
@@ -3209,7 +3219,7 @@ impl Workbench {
         let answered = move |choice, cx: &mut App| {
             if choice == transfers::SkipOverwrite::Overwrite {
                 cx.update_window(owner, |_, window, cx| {
-                    workbench.update(cx, |this, cx| this.rename_now(old, new, true, window, cx)).ok();
+                    workbench.update(cx, |this, cx| this.rename_now(old, new, true, references, window, cx)).ok();
                 })
                 .ok();
             }
@@ -3221,13 +3231,13 @@ impl Workbench {
 
     /// `RenameProcessor` for a file or folder: renamed on disk, the move recorded in Git
     /// (`GitVFSListener`), and the views following it.
-    fn rename_now(&mut self, old: PathBuf, new: PathBuf, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn rename_now(&mut self, old: PathBuf, new: PathBuf, overwrite: bool, references: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // `UsageViewUtil.getType`.
         let kind = if old.is_dir() { "directory" } else { "file" };
         // RefactoringBundle `renaming.0.1.to.2`.
         let command = format!("Renaming {kind} {} to {}", name(&old), name(&new));
-        self.relocate_all(vec![transfers::Relocation { old, new, overwrite }], true, command, window, cx, |_, _, _, _| {});
+        self.relocate_all(vec![transfers::Relocation { old, new, overwrite }], references, command, window, cx, |_, _, _, _| {});
     }
 
     /// Renames or moves files and folders, and with them what refers to them as the language servers know it

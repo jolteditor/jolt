@@ -396,10 +396,8 @@ impl Render for GitPage {
         let fetch_tags_width = self.fetch_tags.read(cx).preferred_width(window, cx);
         // `GpgSignConfigurableRow`'s status: a label in the context help's color, not searched.
         let status_label = {
-            let label = Cell::label(gpg_status, window, cx);
-            let (width, height, baseline) = (label.width, label.height, label.baseline);
-            let element = div().text_color(info).child(label.element);
-            Cell::new(element, width, height, Padding::default(), baseline)
+            let label = Cell::label_colored(gpg_status, info, window, cx);
+            Cell::new(label.element, label.width, label.height, Padding::default(), label.baseline)
         };
         let filter_label = message(GIT, "settings.filter.update.info", cx);
         let rows = vec![

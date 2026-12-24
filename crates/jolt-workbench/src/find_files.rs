@@ -408,6 +408,25 @@ fn scopes(
     (scopes, Some(local_changes))
 }
 
+/// `ScopeChooserCombo`'s combo box over the scopes.
+fn scope_chooser(
+    scopes: &[NamedScope],
+    local_changes: Option<usize>,
+    selected: usize,
+    cx: &mut App,
+) -> Entity<jolt_ui::combo_box::ComboBox> {
+    cx.new(|cx| {
+        let names = scopes.iter().map(|scope| scope.name.clone().into()).collect();
+        let mut combo = jolt_ui::combo_box::ComboBox::new(names, selected, cx);
+        combo.set_icons(scopes.iter().map(|scope| scope.icon.map(Into::into)).collect(), cx);
+        // VcsBundle `change.list.scope.provider.local.changes`.
+        combo.set_separators(local_changes.map(|index| (index, "Local Changes".into())).into_iter().collect());
+        combo.set_list_popup();
+        combo.set_width(SCOPE_COMBO_WIDTH);
+        combo
+    })
+}
+
 /// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
 /// order), then the scope's other files, a page of matches at a time.
 #[derive(Clone)]
@@ -984,6 +1003,7 @@ impl FindFiles {
         // `ComboBox(200)`, editable; `init_by_model` fills it.
         let directory = cx.new(|cx| {
             let mut combo = jolt_ui::combo_box::ComboBox::editable(vec![], "", cx);
+            combo.set_default_renderer();
             combo.set_width(DIRECTORY_COMBO_WIDTH);
             combo
         });
@@ -992,23 +1012,15 @@ impl FindFiles {
         let module_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let module = cx.new(|cx| {
             let mut combo = jolt_ui::combo_box::ComboBox::new(vec![module_name.into()], 0, cx);
+            combo.set_default_renderer();
             combo.set_list_popup();
             combo.set_width(SCOPE_COMBO_WIDTH);
             combo
         });
         let opened: Vec<PathBuf> = open.iter().map(|(path, _)| path.clone()).collect();
         let (scopes, local_changes) = scopes(&root, &recent, &opened, current.as_deref());
-        let custom_scope = cx.new(|cx| {
-            let names = scopes.iter().map(|scope| scope.name.clone().into()).collect();
-            let last = FilesSettings::get(cx).scope.and_then(|last| scopes.iter().position(|scope| scope.name == last));
-            let mut combo = jolt_ui::combo_box::ComboBox::new(names, last.unwrap_or(0), cx);
-            combo.set_icons(scopes.iter().map(|scope| scope.icon.map(Into::into)).collect(), cx);
-            // VcsBundle `change.list.scope.provider.local.changes`.
-            combo.set_separators(local_changes.map(|index| (index, "Local Changes".into())).into_iter().collect());
-            combo.set_list_popup();
-            combo.set_width(SCOPE_COMBO_WIDTH);
-            combo
-        });
+        let last = FilesSettings::get(cx).scope.and_then(|last| scopes.iter().position(|scope| scope.name == last));
+        let custom_scope = scope_chooser(&scopes, local_changes, last.unwrap_or(0), cx);
         // Each searches again when it is the scope selected.
         cx.subscribe(&module, |this, _, _: &jolt_ui::combo_box::ComboBoxEvent, cx| {
             if this.scope == Scope::Module {
@@ -1049,7 +1061,11 @@ impl FindFiles {
                 });
             });
         }
-        let mask = cx.new(|cx| jolt_ui::combo_box::ComboBox::editable(vec![], "", cx));
+        let mask = cx.new(|cx| {
+            let mut combo = jolt_ui::combo_box::ComboBox::editable(vec![], "", cx);
+            combo.set_default_renderer();
+            combo
+        });
         cx.subscribe(&field, |this, _, _, cx| this.search(cx)).detach();
         cx.subscribe(&replacement, |this, _, _, cx| {
             if this.options.regex {
@@ -1058,10 +1074,16 @@ impl FindFiles {
             }
         })
         .detach();
-        for combo in [&mask, &directory] {
-            if let Some(editor) = combo.read(cx).editor().cloned() {
-                cx.subscribe(&editor, |this, _, _, cx| this.search(cx)).detach();
-            }
+        if let Some(editor) = directory.read(cx).editor().cloned() {
+            cx.subscribe(&editor, |this, _, _, cx| this.search(cx)).detach();
+        }
+        if let Some(editor) = mask.read(cx).editor().cloned() {
+            // `FindPopupPanel.onFileMaskChanged`.
+            cx.subscribe(&editor, |this, _, _, cx| {
+                this.mask.update(cx, |mask, cx| mask.commit_text(cx));
+                this.search(cx);
+            })
+            .detach();
         }
         TextField::focus(&field, window, cx);
         let rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>> = Default::default();
@@ -2469,7 +2491,7 @@ impl FindFiles {
 }
 
 /// `FindPopupScopeUIImpl`: the module combo box's width, `as ScopeChooser`'s.
-const SCOPE_COMBO_WIDTH: f32 = 300.;
+pub(crate) const SCOPE_COMBO_WIDTH: f32 = 300.;
 /// `mySearchComponent.setColumns(25)`.
 const SEARCH_COLUMNS: f32 = 25.;
 /// The scope chooser's browse button and the directory chooser's (`FixedSizeButton`, as tall as

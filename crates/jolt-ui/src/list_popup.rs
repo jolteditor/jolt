@@ -57,6 +57,8 @@ const CHOOSER_ROW_COUNT: usize = 15;
 const ROW_PADDING: usize = 2;
 /// The gap between the parts of a `listCellRenderer` row (`LcrRowImpl.DEFAULT_GAP`).
 const LCR_GAP: f32 = 6.;
+/// The sides of `CustomComboPopup.customizeListRendererComponent`'s border, in a [`ListStyle::flat`] list.
+const FLAT_INSET: f32 = 8.;
 /// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
 /// (`ActionsList.mnemonicsInsets`).
 const MNEMONIC_LEFT: f32 = 4.;
@@ -126,6 +128,8 @@ pub struct ListItem {
     pub column: Option<SharedString>,
     /// Gray text right after the text (a `<span>` of an action's text).
     pub note: Option<SharedString>,
+    /// Gray text a gap after the text (a `listCellRenderer`'s second one), in a combo box's list.
+    pub comment: Option<SharedString>,
     /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
     pub selected_icon: Option<SharedString>,
     /// Drawn by its owner rather than as an icon, a text and a shortcut.
@@ -134,6 +138,8 @@ pub struct ListItem {
     /// and the row's gap before it for each (`SchemesComboRenderer`).
     pub bold: bool,
     pub indent: usize,
+    /// The text's font, where it isn't the list's.
+    pub font: Option<ItemFont>,
     /// The row's tooltip (`listCellRenderer`'s `toolTipText`).
     pub tooltip: Option<SharedString>,
     /// It opens a next step (`hasSubstep`): the arrow at its end, Right chooses it.
@@ -149,6 +155,26 @@ pub struct ListItem {
     /// The text's color, where it isn't the list's, in a list with [`ListStyle::cells`].
     pub color: Option<gpui::Hsla>,
 }
+
+/// A row's own font (`listCellRenderer`'s `text { font = … }`, `SimpleColoredComponent.setFont`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemFont {
+    pub font: gpui::Font,
+    /// The list's size, when none.
+    pub size: Option<Pixels>,
+    /// Whether the text counts for the list's width. The renderers of the font lists give their rows one
+    /// (`FontInfoRendererBuilder`'s `rowWidth`, `FontFamilyCombo.ITEM_WIDTH`).
+    pub counts: bool,
+}
+
+impl ItemFont {
+    pub fn metrics(&self, list_size: Pixels, cx: &App) -> FontMetrics {
+        FontMetrics::new(&self.font.family, self.size.unwrap_or(list_size), self.font.weight, cx)
+    }
+}
+
+/// The padding of a `SimpleColoredComponent` and its border, before its text.
+pub(crate) const COLORED_ROW_INSET: f32 = crate::colored_text::IPAD_LEFT + crate::colored_text::TEXT_BORDER;
 
 /// When an item shows in a popup with a speed search (`ListPopupImpl.shouldBeShowing` as
 /// `FlatSpeedSearchPopup` and its subclasses decide).
@@ -253,8 +279,10 @@ impl ListItem {
             column: None,
             note: None,
             selected_icon: None,
+            comment: None,
             custom: None,
             bold: false,
+            font: None,
             indent: 0,
             tooltip: None,
             submenu: false,
@@ -367,6 +395,8 @@ pub struct ListStyle {
     pub empty_action: Option<(&'static str, &'static str, &'static str)>,
     pub search_hint: Option<&'static str>,
     pub min_width: f32,
+    /// `JBPopup.setMinimumSize`'s height: background shows under a shorter list.
+    pub min_height: f32,
     /// The list's own width (`JList.setPreferredSize`), which cuts longer rows off; the scroll
     /// pane adds a bar's.
     pub width: Option<f32>,
@@ -394,6 +424,8 @@ pub struct ListStyle {
     /// The rows are drawn by a plain `GroupedItemsListRenderer`: one label for the icon and the text, with all of
     /// `ActionsList.icon.gap` between them.
     pub grouped_renderer: bool,
+    /// The rows are `SimpleColoredComponent`s with their own padding around the text (`GroupedComboBoxRenderer`).
+    pub colored_rows: bool,
     /// The title is HTML in IntelliJ, which measures it differently.
     pub html_title: bool,
     /// The title moves the popup (`setMovable`).
@@ -419,6 +451,9 @@ pub struct ListStyle {
     /// A combo box's Swing popup whose renderer isn't a row of its own (`ComboBoxPopup.isRendererWithInsets`): no insets
     /// around the rows, nor around the selection.
     pub flat: bool,
+    /// Its renderer asks for the selection of a list with the focus, which a combo box's never has
+    /// (`RenderingUtil.getSelectionBackground`, as `SimpleListCellRenderer` does).
+    pub unfocused: bool,
     /// Typing filters the items ([`ListPopup::with_speed_search`]).
     pub speed_search: bool,
     /// The action whose shortcut also chooses the selected item (`IntentionHintComponent`'s
@@ -891,6 +926,30 @@ impl ListPopup {
         }
     }
 
+    /// Selects an item as a `BasicComboPopup` does on opening (`JList.ensureIndexIsVisible`), `from` where the list was when
+    /// it last closed: just into view from there. At first the list has no height yet, which puts the item at its top.
+    pub fn select_from(&mut self, id: &str, from: Option<f32>, cx: &App) {
+        let Some(index) = self.entries.iter().position(|entry| matches!(entry, ListEntry::Item(item) if item.id == id)) else { return };
+        self.selected = Some(index);
+        let cells = self.cells(cx);
+        let Some(row) = cells.iter().position(|(item, ..)| *item == index) else { return };
+        if from.is_some() {
+            return self.show_rows(row, row, cx);
+        }
+        let end = cells.last().map_or(0., |(_, top, height)| top + height) + self.bottom_inset();
+        let offset = (cells[row].1 - self.top_inset()).min(end - self.list_height(cx)).max(0.);
+        self.scroll.set_offset(point(px(0.), px(-offset)));
+    }
+
+    /// How far the list is scrolled.
+    pub fn scrolled(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
+    pub fn scroll_to(&mut self, offset: f32) {
+        self.scroll.set_offset(point(px(0.), px(-offset)));
+    }
+
     /// Shows the list with no row selected.
     pub fn select_nothing(&mut self) {
         self.selected = None;
@@ -913,12 +972,20 @@ impl ListPopup {
 
     /// How far a row's selection is from the list's sides.
     fn selection_inset(&self) -> f32 {
-        self.border(SELECTION_INSET)
+        if self.style.flat { 0. } else { self.border(SELECTION_INSET) }
+    }
+
+    fn selection_radius(&self) -> f32 {
+        if self.style.flat { 0. } else { SELECTION_ARC / 2. }
     }
 
     /// Where a row's content starts.
     fn content_x(&self) -> f32 {
-        self.style.cells.map_or(SELECTION_INSET + INNER_INSET, |cells| cells.border + cells.ipad)
+        if self.style.flat {
+            return FLAT_INSET;
+        }
+        let own = if self.style.colored_rows { COLORED_ROW_INSET } else { 0. };
+        self.style.cells.map_or(SELECTION_INSET + INNER_INSET + own, |cells| cells.border + cells.ipad)
     }
 
     /// The list's cells: each item's row with the separator above it, as (top, height) in the
@@ -935,6 +1002,20 @@ impl ListPopup {
             }
         }
         cells
+    }
+
+    /// Selects the item under a point in the list, given in the popup's coordinates, and returns whether the list is there
+    /// (`BasicComboPopup.updateListBoxSelectionForEvent`, for a mouse button held since before the popup opened).
+    pub fn select_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let area = self.scroll.bounds();
+        if !area.contains(&position) {
+            return false;
+        }
+        let y = f32::from(position.y - area.top() - self.scroll.offset().y);
+        if let Some(&(index, ..)) = self.cells(cx).iter().find(|(_, top, height)| (*top..top + height).contains(&y)) {
+            self.set_selected(index, cx);
+        }
+        true
     }
 
     /// The scroll pane's height (`JBViewport.getPreferredScrollableViewportSize`): the whole list,
@@ -1647,9 +1728,17 @@ impl ListPopup {
                         (Some(column), Some(column_x)) => {
                             column_x + crate::text_metrics::java_text_width(column, &font, size, window).ceil()
                         }
+                        _ if item.font.as_ref().is_some_and(|font| !font.counts) => 0.,
                         _ if self.style.combo_box || self.style.cells.is_some() => {
-                            let font = if item.bold { bold(&font) } else { font.clone() };
-                            crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil() + indent_width(item, window, cx)
+                            let own = item.font.as_ref();
+                            let (font, size) = (own.map_or(&font, |own| &own.font), own.and_then(|own| own.size).unwrap_or(size));
+                            let font = if item.bold { bold(font) } else { font.clone() };
+                            let comment = item
+                                .comment
+                                .as_ref()
+                                .map_or(0., |comment| LCR_GAP + crate::text_metrics::java_text_width(comment, &font, size, window).ceil());
+                            let text = crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil();
+                            text + comment + indent_width(item, window, cx)
                         }
                         // Each run's width is rounded, the first one with the blank between them.
                         _ => match &item.note {
@@ -1717,7 +1806,8 @@ impl ListPopup {
             Some(text) => ad_width(text, width, window, cx),
             None => width,
         };
-        let (width, height) = (width.max(self.style.min_width).ceil(), header + self.list_height(cx) + height + ad);
+        let (width, height) =
+            (width.max(self.style.min_width).ceil(), (header + self.list_height(cx) + height + ad).max(self.style.min_height));
         // A chooser isn't a `WizardPopup`.
         let most = if self.style.chooser || self.style.cells.is_some() { height } else { max_height(height, window, cx) };
         let bar = if height > most { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
@@ -1941,7 +2031,7 @@ impl Render for ListPopup {
         let background = self.background(cx);
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);
         let disabled = theme.color_or("Label.disabledForeground", 0x4C4F56);
-        let selection = theme.color_or("List.selectionBackground", 0x2A4371);
+        let selection = crate::jb_list::selection_background(theme, !self.style.unfocused);
         let shortcut_color = theme.color_or("MenuItem.acceleratorForeground", 0x73767C);
         // `PopupListElementRenderer.customizeComponent`: a selected row's shortcut.
         let selected_shortcut_color = theme.color_or("MenuItem.acceleratorSelectionForeground", 0xBBBBBB);
@@ -1966,12 +2056,12 @@ impl Render for ListPopup {
         // `JBUI.CurrentTheme.Popup.mnemonicForeground`.
         let mnemonic_color = theme.color_chain(&["Popup.mnemonicForeground", "Component.infoForeground"], 0x868A91);
         let column_x = self.column_x(window, cx);
-        let selected_foreground = theme.color_or("List.selectionForeground", 0xD1D3D9);
+        let selected_foreground = crate::jb_list::selection_foreground(theme, !self.style.unfocused);
         let column_color = theme.color_or("Label.infoForeground", 0x73767C);
         let colored = self.style.colored_renderer.is_some();
         let cells = self.style.cells;
         let selected_foreground = cells.map_or(selected_foreground, |cells| cells.selection_foreground);
-        let selection_inset = self.selection_inset();
+        let (selection_inset, selection_radius) = (self.selection_inset(), self.selection_radius());
         let sized_icons = self.style.sized_icons;
         let icon_size = self.icon_size(cx);
         let button_width = button_width(cx);
@@ -2010,9 +2100,9 @@ impl Render for ListPopup {
                                     .absolute()
                                     .top_0()
                                     .bottom_0()
-                                    .left(px(if self.style.flat { 0. } else { SELECTION_INSET }))
-                                    .right(px(if self.style.flat { 0. } else { SELECTION_INSET }))
-                                    .rounded(px(if self.style.flat { 0. } else { SELECTION_ARC / 2. }))
+                                    .left(px(selection_inset))
+                                    .right(px(selection_inset))
+                                    .rounded(px(selection_radius))
                                     .bg(custom.selection.unwrap_or(selection)),
                             )
                         })
@@ -2029,7 +2119,7 @@ impl Render for ListPopup {
                     let expanded = self.expandable.expanded() == Some(&index);
                     let color = if !item.enabled {
                         disabled
-                    } else if selected && (colored || cells.is_some()) {
+                    } else if selected && (colored || cells.is_some() || self.style.flat) {
                         selected_foreground
                     } else if selected {
                         foreground
@@ -2058,7 +2148,7 @@ impl Render for ListPopup {
                                 .bottom_0()
                                 .left(px(selection_inset))
                                 .right(px(selection_inset))
-                                .rounded(px(SELECTION_ARC / 2.))
+                                .rounded(px(selection_radius))
                                 .bg(selection);
                             // A row the hint continues draws as its start, past the list's edge.
                             row.child(if expanded { selection.right_0().rounded_r_none() } else { selection })
@@ -2119,11 +2209,28 @@ impl Render for ListPopup {
                                     color,
                                 ))
                             }
+                            // `SimpleColoredComponent.getTextBaseLine` with the row's font, cut off at the list's edge.
+                            None if let Some(own) = &item.font => {
+                                let metrics = own.metrics(font_size, cx);
+                                let (top, line) = metrics.whole_line(metrics.colored_component_baseline(row_height as i32));
+                                div().absolute().top_0().left(px(text_x)).right_0().h_full().overflow_hidden().child(
+                                    text(item.text.clone(), 0., color)
+                                        .font(own.font.clone())
+                                        .text_size(own.size.unwrap_or(font_size))
+                                        .top(top)
+                                        .line_height(line),
+                                )
+                            }
                             None => text(item.text.clone(), text_x, color).when(item.bold, |text| text.font_weight(FontWeight::SEMIBOLD)),
                         })
                         .children(item.note.clone().map(|note| {
                             let before = java_string_width(&format!("{} ", item.text), &font, font_size, window);
                             text(note, text_x + f32::from(before), crate::color_util::gray())
+                        }))
+                        // `LcrSimpleColoredTextImpl.calculateAttributes`: gray in a selected row too.
+                        .children(item.comment.clone().map(|comment| {
+                            let before = crate::text_metrics::java_text_width(&item.text, &font, font_size, window).ceil();
+                            text(comment, text_x + before + LCR_GAP, if item.enabled { column_color } else { disabled })
                         }))
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own

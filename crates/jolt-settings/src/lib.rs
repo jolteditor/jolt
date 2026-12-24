@@ -6,6 +6,7 @@
 pub mod actions_on_save;
 pub mod default_exclusions;
 mod dialog;
+mod font_families;
 mod form;
 mod keyboard_shortcut_dialog;
 pub mod keymap;

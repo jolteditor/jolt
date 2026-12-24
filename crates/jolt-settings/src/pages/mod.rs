@@ -166,6 +166,7 @@ impl Page {
         matches!(
             self,
             Self::Keymap(_)
+                | Self::Font(_)
                 | Self::DefaultExclusions(_)
                 | Self::InlayHints(_)
                 | Self::LiveTemplates(_)

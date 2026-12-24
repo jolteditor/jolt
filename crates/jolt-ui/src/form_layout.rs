@@ -347,6 +347,8 @@ pub struct Row {
     pub bottom_gap: f32,
     /// A group's title (`TitledSeparator`): the text, then a line to the panel's right edge.
     pub separator: Option<SharedString>,
+    /// The rows from this one on are laid out in a grid of their own (`Panel.group`), with a labels' column of their own.
+    own_grid: bool,
     /// A comment under the row above, `offset` pixels further in (to a check box's text).
     pub comment: Option<(SharedString, f32)>,
     /// An icon before the comment's text (`<icon src='…'>&nbsp;`).
@@ -366,6 +368,7 @@ impl Row {
             top_gap: 0.,
             bottom_gap: 0.,
             separator: None,
+            own_grid: false,
             comment: None,
             comment_icon: None,
             independent: false,
@@ -373,8 +376,13 @@ impl Row {
         }
     }
 
-    /// `group(title)` / `groupRowsRange(title)`: the title row, 20 pixels below what precedes it.
+    /// `group(title)`: the title row, 20 pixels below what precedes it. The rows after it line up among themselves only.
     pub fn group(title: impl Into<SharedString>) -> Self {
+        Self { own_grid: true, ..Self::group_rows_range(title) }
+    }
+
+    /// `groupRowsRange(title)`: as [`Row::group`], but the rows after it line up with the others outside groups too.
+    pub fn group_rows_range(title: impl Into<SharedString>) -> Self {
         Self { separator: Some(title.into()), top_gap: MEDIUM_ROW_GAP, ..Self::new(Vec::new()) }
     }
 
@@ -463,7 +471,20 @@ pub fn layout_with(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highligh
 }
 
 fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>, window: &Window, cx: &App) -> LayoutParts {
-    // The labels' column (`LABEL_ALIGNED`): the widest label and its gap.
+    // The labels' column (`LABEL_ALIGNED`): the widest label and its gap, in each grid: the panel's own, 0, which rows ranges share,
+    // and each group's.
+    let (mut grid, mut grids) = (0, 1);
+    let row_grids: Vec<usize> = rows
+        .iter()
+        .map(|row| {
+            if row.own_grid {
+                (grid, grids) = (grids, grids + 1);
+            } else if row.separator.is_some() {
+                grid = 0;
+            }
+            grid
+        })
+        .collect();
     let mut rows: Vec<(Row, Option<Cell>)> = rows
         .into_iter()
         .map(|mut row| {
@@ -472,15 +493,12 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
             (row, label)
         })
         .collect();
-    let label_column = rows
-        .iter()
-        .filter(|(row, _)| !row.independent)
-        .filter_map(|(row, label)| {
-            let label = label.as_ref()?;
-            let to_toggle = row.cells.first().is_some_and(|cell| cell.is_toggle);
-            Some(label.width + if to_toggle { DEFAULT_GAP } else { SMALL_GAP })
-        })
-        .fold(0., f32::max);
+    let mut label_columns: Vec<f32> = vec![0.; grids];
+    for ((row, label), grid) in rows.iter().zip(&row_grids).filter(|((row, _), _)| !row.independent) {
+        let Some(label) = label else { continue };
+        let to_toggle = row.cells.first().is_some_and(|cell| cell.is_toggle);
+        label_columns[*grid] = label_columns[*grid].max(label.width + if to_toggle { DEFAULT_GAP } else { SMALL_GAP });
+    }
 
     let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
     // The cells' leftmost and rightmost edges, their focus room included.
@@ -614,7 +632,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
             placed.push((cell.element, cell_x, cell_y, cell.width, cell.height));
             // The label column: the first cell after a row's label starts at its end.
             x = if has_label && cell_index == 0 && !row.independent {
-                row.indent as f32 * INDENT + label_column
+                row.indent as f32 * INDENT + label_columns[row_grids[index]]
             } else {
                 x + visible_width + gap
             };

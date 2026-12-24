@@ -318,6 +318,27 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Missing:** search history popup (and Alt+Up/Down through it), field tooltips, camel-hump word
   moves, kill ring actions, the word iterator for ideographs and kana.
 
+#### Combo boxes
+
+- **Works** (`combo_box.rs`):
+  - Every box opens its list as a window of its own, of the kind IntelliJ gives that box: the plain one
+    (`DarculaComboBoxUI.CustomComboPopup`) or the one with speed search (`DarculaJBPopupComboPopup`).
+  - Closed: ↓, Space, ⌥↓ and ⌥↑ open it; Home, End, Page Up, Page Down and typed letters choose at once; ↑ does nothing.
+  - Open, the plain one: the arrows choose at once, Enter takes the row under the pointer, dragging from the box into the
+    list and letting go chooses, the wheel outside closes it.
+  - Open, the other one: the arrows only move, Enter and a click choose, typing filters.
+  - Sizes and places from the renderers' and the theme's insets, in both densities.
+  - Editable boxes: what is typed is taken when the field loses the focus, at once for file masks.
+- **Checked** against the reference, place, size and pixels of the lists:
+  - Dark and light: Appearance, Editor General, Code Folding, Font, Live Templates, Postfix Completion, Reset Head.
+  - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
+  - Compact: Font, Live Templates, Postfix Completion, Reset Head, Rebase.
+- **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
+- **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
+  list scrolled by dragging; Linux and Windows.
+- **Missing:** speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field); completion in the branch
+  fields of Merge, Pull and Rebase.
+
 #### Keyboard focus
 
 - **Works:**
@@ -1881,8 +1902,6 @@ What the language servers tell about a declaration, in a row of its own above it
   - The scope's "..." button (`EditScopesDialog`, marked), so no named scopes.
   - Scopes: Project and Libraries, Scratches and Consoles, Recently Changed Files, Selection, Class
     Hierarchy, and each changelist's.
-  - The module and scope lists near the screen's edge: not moved to fit.
-  - The Directory combo box's list is drawn inside its window, so a wide one moves left to fit.
   - The Clear Read-Only Status dialog before replacing in a read-only file (saving it fails with
     Cannot Save Files instead).
   - Moving on Wayland is up to the window manager, and the place isn't restored there.
@@ -1985,6 +2004,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - The "Add File to Git" question after a file is made, copied or moved.
   - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.
   - Safe delete looks for no usages. Deleting read-only files asks nothing.
+  - The Rename dialog: searching comments and strings, the scope and Preview (marked). "Search for references" works and is
+    remembered, for files and folders apart.
 - **Differs:** folder comparison isn't a port: it is a list of differing files, IntelliJ has `DirDiff`.
 - **Checked** against the reference, dark: the questions before deleting folders, what Undo is called in the menu.
 
@@ -2606,8 +2627,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
-  - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; zoom and antialiasing not saved;
-    Background Image and the color scheme gear do nothing.
+  - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; zoom and antialiasing not saved, zoom's
+    messages for wrong values left out; Background Image and the color scheme gear do nothing; Editor color scheme lists only the
+    theme's own.
+  - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; letter
+    spacing.
+  - Git: the button that widens the protected branches field (`ExpandableTextField`).
+  - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
@@ -2620,6 +2646,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     background for tool windows.
   - Checked against the reference: a menu, Search Everywhere's actions and the Keymap page without icons; the backgrounds, dark
     and light. The toggles and drags only in Jolt.
+- **Font lists** (`font_families.rs`):
+  - Works: monospaced fonts first, then the others, each drawn in its own font; the two lists' own rules for what is monospaced.
+  - Checked against the reference: the Font page, dark and light, normal and compact; the list's rows.
+  - Differs: fonts only the Java runtime brings along aren't there, nor the system's hidden ones (names with a dot first), nor
+    those gpui can't load.
 - **Inlay Hints** (`inlay_hints.rs`, `checkbox_tree.rs`):
   - Checked against the reference, light and dark: both rows' panels, the tree's boxes by click and Space, the divider's
     place. Only the smoothing of the letters differs.

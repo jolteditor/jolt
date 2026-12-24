@@ -1616,6 +1616,33 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ComboBox::set_swing_popup`, `ListStyle::empty_height`).
 - **Fork:** follow the pointer, and don't open an empty list.
 
+### Combo boxes scroll to their choice in two ways
+
+- **IntelliJ:** the first time a plain list opens, the chosen row is at its top; later the list stays where it was, scrolled just as far as
+  the row needs (`BasicComboPopup.show`, `ensureIndexIsVisible`). The lists with speed search open with the row in the middle.
+- **Jolt:** the same (`ComboBox::open`, `ListPopup::select_from`).
+- **Fork:** the middle, always.
+
+### A combo box's list gets wider the second time
+
+- **IntelliJ:** in the dark themes the list loses its border when it first opens, as macOS draws one, but its width was taken with the
+  border left out. From the second opening on a list as wide as its texts is 2 px wider (`CustomComboPopup`, `ComboPopup.border`).
+- **Jolt:** the same (`ComboBox::popup_sides`).
+- **Fork:** one width.
+
+### A list with one row is as tall as its box
+
+- **IntelliJ:** the lists with speed search are at least as large as their box (`DarculaJBPopupComboPopup`), so a single row without
+  insets has a strip of background under it.
+- **Jolt:** the same (`ListStyle::min_height`).
+- **Fork:** as tall as the row.
+
+### ↑ does nothing on a closed combo box
+
+- **IntelliJ:** ↓ opens the list; ↑ is left out, as are both as a way to step through the values (`DarculaComboBoxUI`).
+- **Jolt:** the same (`ComboBox`).
+- **Fork:** open with either.
+
 ### Dragged files: counting and refusing
 
 - **IntelliJ:** the image of 20 or more rows shows 11 of them and "and {n − 10} more files" (`ProjectViewDragImageUtil`). Rows on which a

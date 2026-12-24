@@ -10,12 +10,13 @@
 
 //! A combo box (`DarculaComboBoxUI`): its body with 3 pixels of focus room around it, the
 //! value 12 pixels in on the 21 pixel baseline, a chevron in the 31 pixel arrow area, and a popup
-//! list (`DarculaJBPopupComboPopup`) below it whose text lines up with the value.
+//! list below it whose text lines up with the value: `DarculaComboBoxUI.CustomComboPopup`, whose arrows choose at once, or
+//! with a speed search `DarculaJBPopupComboPopup`. Both are windows of their own.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, actions, anchored, deferred, div, px,
+    ParentElement, Render, SharedString, Styled, Window, actions, div, px,
 };
 
 use crate::text_field::TextField;
@@ -36,16 +37,32 @@ fn padding(cx: &App) -> gpui::Edges<gpui::Pixels> {
 const DIVIDER_INSET: f32 = 1.;
 /// The same from a cell editor's: the rectangle has the insets that the box doesn't (`getArrowButtonRect`).
 const CELL_DIVIDER_INSET: f32 = 3. + DIVIDER_INSET;
-/// The popup's rows (`List.rowHeight`), its list insets, and its selection inset.
+/// The popup's rows (`List.rowHeight`).
 fn popup_row(cx: &App) -> f32 {
     crate::current_theme::list::row_height(cx.theme()).into()
 }
-const POPUP_INSET: f32 = 8.;
 /// The popup's text, 16 pixels from its edge.
 const POPUP_TEXT_X: f32 = 16.;
 /// How far left of the combo box the popup sits for its text to line up with the value (`getPopupHorizontalShift`).
-fn popup_shift(cx: &App) -> f32 {
-    POPUP_TEXT_X - INSETS - f32::from(padding(cx).left)
+/// It is from the box's left inset and its padding.
+fn popup_shift(left_inset: f32, cx: &App) -> f32 {
+    POPUP_TEXT_X - left_inset - f32::from(padding(cx).left)
+}
+/// A Swing popup's border at both sides (`CustomComboPopup.configurePopup`), which `show` takes off a list as wide as the box or
+/// its items. `updateUI` takes the border itself away for good as the popup first shows, where the window draws one: on macOS in
+/// a dark theme and on Windows.
+fn popup_sides(shown_before: bool, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let window_border = cfg!(target_os = "windows") || cfg!(target_os = "macos") && theme.is_dark();
+    match theme.defaults().get("ComboPopup.border") {
+        _ if shown_before && window_border => 0.,
+        Some(jolt_theme::Value::Border(jolt_theme::Border::Empty(insets) | jolt_theme::Border::Line { widths: insets, .. })) => {
+            (insets.left + insets.right) as f32
+        }
+        // `JBUI.Borders.empty()` on macOS, else a line (`IdeBorderFactory.createBorder`).
+        _ if cfg!(target_os = "macos") => 0.,
+        _ => 2.,
+    }
 }
 /// An item's icon and the gap after it (`listCellRenderer`).
 const ICON_SIZE: f32 = 16.;
@@ -111,23 +128,39 @@ enum EditorKind {
     EditorTextField,
 }
 
-actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, Confirm, Cancel, TogglePopup]);
+actions!(combo_box, [SelectNext, SelectPrevious, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, Confirm, Cancel, TogglePopup]);
 
 /// `SimpleListCellRenderer`'s border: the list cells' paddings (`UIUtil.getListCellHPadding`, 7
 /// outside the Mac and Windows 10 looks, and `getListCellVPadding`).
 const SIMPLE_RENDERER_PADDING_X: f32 = 7.;
 const SIMPLE_RENDERER_PADDING_Y: f32 = 1.;
+/// `BasicComboBoxRenderer`'s border.
+const BASIC_RENDERER_BORDER: f32 = 1.;
 
 /// The renderer whose sizes a combo box takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Renderer {
     /// A Kotlin UI DSL `listCellRenderer` row.
     ListCellRenderer,
+    /// `GroupedComboBoxRenderer`: a `SimpleColoredComponent` with its own padding around the text.
+    Grouped,
     /// `SimpleListCellRenderer.create`, inside the list cells' paddings.
     Simple,
     /// `DarculaComboBoxRenderer`, the new UI's `createRenderer` when none is set: a label with no
     /// border when it draws the closed combo box (`index < 0`).
     Default,
+    /// `EditorComboBoxRenderer`, a `BasicComboBoxRenderer` in the editor's font.
+    Editor,
+}
+
+impl Renderer {
+    /// How far the text is from the renderer's side.
+    fn text_inset(self) -> f32 {
+        match self {
+            Self::Grouped => crate::list_popup::COLORED_ROW_INSET,
+            _ => 0.,
+        }
+    }
 }
 
 /// What an item has at its right end, after its text and grey text.
@@ -147,6 +180,8 @@ fn swing_popup_row(cx: &App) -> f32 {
 }
 /// `JComboBox.maximumRowCount`.
 const SWING_POPUP_ROWS: usize = 8;
+/// `AbstractPopup.showUnderneathOf`: how far in a popup under a component is.
+const UNDERNEATH_INSET: f32 = 2.;
 
 /// `LeftRightRenderer` of a `ColoredListCellRenderer` and a `SimpleListCellRenderer`: an item with something at its right
 /// end, on `background`, which the closed box doesn't have there.
@@ -212,10 +247,9 @@ impl gpui::RenderOnce for LeftRightRow {
 /// The gap between a `listCellRenderer` row's texts (`LcrRowImpl.DEFAULT_GAP`).
 const LCR_GAP: f32 = 6.;
 
-/// The keys of a focused combo box (`BasicComboBoxUI`'s actions): Down opens the popup, or moves
-/// down in it; Up moves up in it, or selects the previous item when it is closed; Space toggles
-/// it; Enter chooses the item under the keyboard and Escape closes it, both going on to the
-/// dialog when it is closed.
+/// The keys of a focused combo box (`BasicComboBoxUI`'s actions): Down opens the popup, or moves down in it as Up moves up;
+/// Home, End and the page keys choose an item with it closed too; Space, or Option with Up or Down, toggles it; Enter chooses
+/// the item under the mouse and Escape closes it, both going on to the dialog when it is closed.
 pub fn bind_keys(cx: &mut App) {
     let context = Some("ComboBox");
     cx.bind_keys([
@@ -223,10 +257,88 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SelectPrevious, context),
         KeyBinding::new("home", SelectFirst, context),
         KeyBinding::new("end", SelectLast, context),
+        KeyBinding::new("pagedown", SelectPageDown, context),
+        KeyBinding::new("pageup", SelectPageUp, context),
+        KeyBinding::new("alt-down", TogglePopup, context),
+        KeyBinding::new("alt-up", TogglePopup, context),
         KeyBinding::new("enter", Confirm, context),
         KeyBinding::new("escape", Cancel, context),
         KeyBinding::new("space", TogglePopup, context),
     ]);
+}
+
+/// Which popup lists the items (`ComboBox.setSwingPopup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupKind {
+    /// `DarculaComboBoxUI.CustomComboPopup`, a combo box's by default: the keys choose items at once.
+    Swing,
+    /// `DarculaJBPopupComboPopup`: a list popup with a speed search, where Enter or a click chooses.
+    List,
+}
+
+/// The keys that move in the items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Down,
+    Up,
+    PageDown,
+    PageUp,
+    First,
+    Last,
+}
+
+impl Move {
+    fn of_action(id: &str) -> Option<Self> {
+        Some(match id {
+            "EditorDown" => Self::Down,
+            "EditorUp" => Self::Up,
+            "EditorPageDown" => Self::PageDown,
+            "EditorPageUp" => Self::PageUp,
+            _ => return None,
+        })
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Down => "down",
+            Self::Up => "up",
+            Self::PageDown => "pagedown",
+            Self::PageUp => "pageup",
+            Self::First => "home",
+            Self::Last => "end",
+        }
+    }
+
+    /// The item it goes to from `current` of `count`, a page being as many rows as the popup shows.
+    fn target(self, current: Option<usize>, count: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        Some(match (self, current) {
+            (Self::Down, current) => current.map_or(0, |index| index + 1),
+            (Self::Up, current) => current?.saturating_sub(1),
+            (Self::PageDown, current) => current.map_or(0, |index| index + SWING_POPUP_ROWS),
+            (Self::PageUp, current) => current.unwrap_or_default().saturating_sub(SWING_POPUP_ROWS),
+            (Self::First, _) => 0,
+            (Self::Last, _) => last,
+        })
+        .map(|index| index.min(last))
+    }
+}
+
+/// `ComboBox.timeFactor`: how long after a letter the next one goes on with it.
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// The item that typed letters choose (`JComboBox.KeySelectionManager`): the next one that starts with them, from `selected`
+/// on. A letter typed again goes on to the next item with it.
+fn typed_item(items: &[SharedString], typed: &str, selected: usize) -> Option<usize> {
+    let mut letters = typed.chars();
+    let first = letters.next()?;
+    let (prefix, start) = match letters.next() {
+        Some(_) if typed.chars().all(|letter| letter == first) => (first.to_string(), selected + 1),
+        Some(_) => (typed.to_owned(), selected),
+        None => (typed.to_owned(), selected + 1),
+    };
+    let prefix = prefix.to_lowercase();
+    (0..items.len()).map(|index| (start + index) % items.len()).find(|&index| items[index].to_lowercase().starts_with(&prefix))
 }
 
 /// `DarculaJBPopupComboPopup.getMaximumRowCount`: `max(10, getMaximumRowCount())`, 8 by default.
@@ -248,6 +360,10 @@ pub struct ComboBox {
     items: Vec<SharedString>,
     /// Grey text after an item (`SimpleColoredComponent` fragments), such as "Recommended".
     secondary: Vec<Option<SharedString>>,
+    /// The families the list draws the items in, by index.
+    families: Vec<Option<SharedString>>,
+    /// The font of the items, in the box and in the list, when it isn't the UI's.
+    item_font: Option<(gpui::Font, gpui::Pixels)>,
     /// The items' looks, by index.
     styles: Vec<ItemStyle>,
     selected: usize,
@@ -256,7 +372,6 @@ pub struct ComboBox {
     laid_out_width: Option<f32>,
     enabled: bool,
     open: bool,
-    hovered: Option<usize>,
     focus_handle: FocusHandle,
     /// Icons before the items, by index.
     icons: Vec<Option<SharedString>>,
@@ -276,18 +391,32 @@ pub struct ComboBox {
     measured: Option<SharedString>,
     /// The body's height inside the insets, where the box's preferred height isn't the default.
     body_height: Option<f32>,
-    /// Whether the items show in a list popup (`setSwingPopup(false)`), its separators, the popup
-    /// while it shows, and where the box is in its window, below which it goes.
-    list_popup: bool,
-    /// Whether that popup is a plain one of `DarculaComboBoxUI.CustomComboPopup`.
-    swing_popup: bool,
-    /// The item last chosen in such a popup (`getSelectedItem`), whatever has been typed since.
+    popup: PopupKind,
+    /// The item last chosen in an editable box (`getSelectedItem`), whatever has been typed since.
     chosen: Option<usize>,
+    /// The text of an editable box last committed: its first one, a chosen item's, or what the editor had when it lost the
+    /// focus.
+    committed: SharedString,
+    /// Where a Swing popup's list was when it last closed, which its next opening starts from.
+    scrolled: Option<f32>,
+    /// `JComboBox.setMaximumRowCount`.
+    maximum_rows: Option<usize>,
+    /// The columns of the editor's text field.
+    editor_columns: Option<usize>,
+    /// How wide a grouped renderer's items are.
+    item_width: f32,
+    /// Whether the popup opens with no items too (`TextFieldWithHistory`).
+    opens_empty: bool,
+    /// The letters typed to choose an item, and when.
+    typed: Option<(String, std::time::Instant)>,
+    /// Whether the mouse button that opened the popup is still down.
+    pressed: bool,
     /// Whether the popup may open now (`setPopupVisible` overridden).
     may_open: Option<Box<dyn Fn(&App) -> bool>>,
     /// Whether it edits a table's cell, which it fills.
     is_cell_editor: bool,
     separators: Vec<(usize, SharedString)>,
+    /// The popup while it shows, and where the box is in its window, below which it goes.
     list: Option<OpenList>,
     bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
@@ -321,13 +450,14 @@ impl ComboBox {
         Self {
             items,
             secondary: Vec::new(),
+            families: Vec::new(),
+            item_font: None,
             styles: Vec::new(),
             selected,
             width: 0.,
             laid_out_width: None,
             enabled: true,
             open: false,
-            hovered: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             icons: Vec::new(),
             editor: None,
@@ -338,9 +468,16 @@ impl ComboBox {
             error: false,
             measured: None,
             body_height: None,
-            list_popup: false,
-            swing_popup: false,
+            popup: PopupKind::Swing,
             chosen: None,
+            committed: SharedString::default(),
+            scrolled: None,
+            maximum_rows: None,
+            editor_columns: None,
+            item_width: 0.,
+            opens_empty: false,
+            typed: None,
+            pressed: false,
             may_open: None,
             is_cell_editor: false,
             separators: Vec::new(),
@@ -351,12 +488,12 @@ impl ComboBox {
 
     /// Shows the items in a list popup of its own, with a speed search (`setSwingPopup(false)`).
     pub fn set_list_popup(&mut self) {
-        self.list_popup = true;
+        self.popup = PopupKind::List;
     }
 
-    /// Shows the items in the popup a combo box has by default (`DarculaComboBoxUI.CustomComboPopup`).
-    pub fn set_swing_popup(&mut self) {
-        (self.list_popup, self.swing_popup) = (true, true);
+    /// Makes it a `TextFieldWithHistory`: its text isn't one of the items until one is chosen, and it opens without any too.
+    pub fn set_history(&mut self) {
+        (self.chosen, self.opens_empty) = (None, true);
     }
 
     /// Asks `may_open` before the popup opens (`setPopupVisible` overridden).
@@ -364,8 +501,7 @@ impl ComboBox {
         self.may_open = Some(Box::new(may_open));
     }
 
-    /// Separators with a caption above the items at these indices (`listCellRenderer`'s
-    /// `separator`), in a list popup.
+    /// Separators, with a caption or an empty one, above the items at these indices (`listCellRenderer`'s `separator`).
     pub fn set_separators(&mut self, separators: Vec<(usize, SharedString)>) {
         self.separators = separators;
     }
@@ -375,22 +511,43 @@ impl ComboBox {
         self.open
     }
 
-    /// `DarculaJBPopupComboPopup.show`: the list, at most `max(10, maximumRowCount)` rows, below the
-    /// combo box, its content on the box's (`getPopupHorizontalShift`), at least as wide as the
-    /// box and the same overhang at both sides. The box keeps the focus.
-    fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+    /// Whether its items are drawn by a renderer that takes the popup's insets (`ComboBoxPopup.isRendererWithInsets`).
+    fn has_insets(&self) -> bool {
+        self.ends.is_empty() && !matches!(self.renderer, Renderer::Simple | Renderer::Editor)
+    }
+
+    /// `showPopup`: the list below the combo box, its content on the box's (`getPopupHorizontalShift`), at least as wide as the
+    /// box and the same overhang at both sides (`CustomComboPopup.show`, `DarculaJBPopupComboPopup.show`), at most
+    /// `maximumRowCount` rows or `max(10, maximumRowCount)`. The box keeps the focus.
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::list_popup::{ItemFont, ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+        if self.list.is_some() || self.items.is_empty() && !self.opens_empty {
+            return;
+        }
         if self.may_open.as_ref().is_some_and(|may_open| !may_open(cx)) {
             return;
         }
         self.open = true;
+        // `ComboBox.setPopupVisible`: the editor gets the selected item back, whatever has been typed since.
+        if let Some(editor) = self.editor.as_ref().filter(|_| !self.opens_empty && !self.is_cell_editor) {
+            let committed = self.committed.clone();
+            if editor.read(cx).text() != committed.as_ref() {
+                editor.update(cx, |field, cx| field.set_text(&committed, cx));
+            }
+            self.chosen = self.items.iter().position(|item| *item == committed);
+        }
         let mut entries = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
             if let Some((_, caption)) = self.separators.iter().find(|(at, _)| *at == index) {
-                entries.push(ListEntry::Header(caption.clone()));
+                entries.push(if caption.is_empty() { ListEntry::Separator } else { ListEntry::Header(caption.clone()) });
             }
             let mut entry = ListItem::new(index.to_string(), item.clone());
             entry.icon = self.icons.get(index).cloned().flatten();
+            entry.comment = self.secondary.get(index).cloned().flatten();
+            entry.font = match self.families.get(index).cloned().flatten() {
+                Some(family) => Some(ItemFont { font: gpui::font(family), size: None, counts: false }),
+                None => self.item_font.clone().map(|(font, size)| ItemFont { font, size: Some(size), counts: true }),
+            };
             if let Some(style) = self.styles.get(index).cloned() {
                 (entry.bold, entry.indent, entry.tooltip) = (style.bold, style.indent, style.tooltip);
             }
@@ -406,48 +563,62 @@ impl ComboBox {
             entries.push(ListEntry::Item(entry));
         }
         let bounds = self.bounds.get();
-        let swing = !self.ends.is_empty();
-        // `DarculaComboBoxUI.CustomComboPopup`, moved for its items to start where the value does
-        // (`getPopupHorizontalShift`); a cell editor's is as wide as the box would like to be.
-        let cell = self.is_cell_editor || self.swing_popup;
-        let shift = if swing {
+        // Moved for its items to start where the value does (`getPopupHorizontalShift`).
+        let (swing, insets) = (self.popup == PopupKind::Swing, self.has_insets());
+        let shift = if !insets {
             0.
         } else if self.is_cell_editor {
             POPUP_TEXT_X - f32::from(padding(cx).left)
         } else {
-            popup_shift(cx)
+            popup_shift(self.flat.map_or(INSETS, |flat| flat.outer.1), cx)
         };
-        let natural = if self.is_cell_editor { self.label_renderer_width(0., 0., window, cx) - 2. * INSETS } else { 0. };
+        // `ComboBoxWithWidePopup.getMinimumPopupWidth`: as wide as the box would like to be. A cell editor has no border.
+        let border = if self.is_cell_editor { 2. * INSETS } else { 0. };
+        let natural = if swing { self.natural_width(window, cx) - border } else { 0. };
+        let width = f32::from(bounds.size.width);
+        let wide = if swing { width.max(natural) - popup_sides(self.scrolled.is_some(), cx) } else { width };
         let style = ListStyle {
-            min_width: (f32::from(bounds.size.width) + 2. * shift).max(natural),
-            max_rows: Some(if swing || cell { SWING_POPUP_ROWS } else { LIST_POPUP_ROWS }),
-            whole_rows: swing || cell,
+            min_width: if shift == 0. { wide } else { wide.max(width + 2. * shift) },
+            max_rows: Some(self.maximum_rows.unwrap_or(if swing { SWING_POPUP_ROWS } else { LIST_POPUP_ROWS })),
+            whole_rows: swing,
             combo_box: true,
-            flat: swing,
-            background: swing.then(|| cx.theme().color_or("List.background", 0x26282C)),
+            flat: !insets,
+            unfocused: self.renderer == Renderer::Simple,
+            // `DarculaJBPopupComboPopup.show`: at least as tall as the box.
+            min_height: if swing { 0. } else { bounds.size.height.into() },
+            colored_rows: self.renderer == Renderer::Grouped,
+            // A Swing popup's list keeps its own, a list popup's has the box's (`DarculaJBPopupComboPopup.configureList`).
+            background: (swing && !insets).then(|| cx.theme().color_or("List.background", 0x26282C)),
             // `BasicComboPopup.getPopupHeightForRowCount`: as tall as the combo box without rows.
-            empty_height: cell.then(|| f32::from(bounds.size.height)),
+            empty_height: swing.then(|| f32::from(bounds.size.height)),
             ..Default::default()
         };
         // `getSelectedIndex`: none when a cell's text isn't an item's.
-        let text = self.editor.as_ref().map(|editor| editor.read(cx).text().to_owned());
-        let selected = match text.filter(|_| cell) {
-            Some(_) if self.swing_popup => self.chosen,
-            Some(text) => self.items.iter().position(|item| **item == *text),
+        let selected = match &self.editor {
+            Some(editor) if self.is_cell_editor => {
+                let text = editor.read(cx).text().to_owned();
+                self.items.iter().position(|item| **item == *text)
+            }
+            Some(_) => self.chosen,
             None => Some(self.selected),
         };
+        let scrolled = self.scrolled.filter(|_| swing);
         let popup = cx.new(|cx| {
             let mut popup = ListPopup::new(None, entries, cx).with_style(style);
-            if !swing && !cell {
+            if !swing {
                 popup = popup.with_speed_search();
             }
+            popup.scroll_to(scrolled.unwrap_or_default());
             match selected {
+                Some(selected) if swing => popup.select_from(&selected.to_string(), scrolled, cx),
                 Some(selected) => popup.select_initially(&selected.to_string(), cx),
                 None => popup.select_nothing(),
             }
             popup
         });
-        let origin = window.bounds().origin + bounds.bottom_left() + gpui::point(px(-shift), px(0.));
+        // `DarculaJBPopupComboPopup.show`: without a shift it shows underneath the box (`AbstractPopup.showUnderneathOf`).
+        let left = if !swing && shift == 0. { UNDERNEATH_INSET } else { -shift };
+        let origin = window.bounds().origin + bounds.bottom_left() + gpui::point(px(left), px(0.));
         let this = cx.weak_entity();
         let own = window.window_handle();
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
@@ -455,8 +626,8 @@ impl ComboBox {
             cx.defer(move |cx| {
                 own.update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        this.list = None;
-                        this.open = false;
+                        this.scrolled = this.list.take().map(|list| list.popup.read(cx).scrolled());
+                        (this.open, this.pressed) = (false, false);
                         if let Some(index) = chosen.and_then(|id| id.parse().ok()) {
                             this.choose(index, window, cx);
                         }
@@ -505,30 +676,74 @@ impl ComboBox {
         self.list.as_ref().is_some_and(|list| list.popup.update(cx, |popup, cx| popup.key(keystroke, window, cx)))
     }
 
-    /// `BasicComboBoxUI`'s moves in the open list of an editable box, which select the item at once: a row up or down, or a page.
-    fn move_chosen(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(list) = self.list.as_ref().filter(|_| self.swing_popup) else { return false };
-        let popup = list.popup.clone();
-        let current = popup.read(cx).selected_id().and_then(|id| id.parse::<usize>().ok());
-        let index = match id {
-            "EditorDown" => current.map_or(0, |index| index + 1),
-            "EditorUp" => match current {
-                Some(index) => index.saturating_sub(1),
-                None => return true,
+    /// `BasicComboBoxUI`'s moves: in an open Swing popup they choose the item at once, but a cell editor's only selects it in the
+    /// list as a list popup's do. With the popup closed Down opens it, Up does nothing, and the others choose too.
+    fn move_to(&mut self, to: Move, window: &mut Window, cx: &mut Context<Self>) {
+        let current = match &self.list {
+            Some(_) if self.popup == PopupKind::List || self.is_cell_editor => {
+                self.list_named_key(to.key(), window, cx);
+                return;
+            }
+            Some(list) => list.popup.read(cx).selected_id().and_then(|id| id.parse::<usize>().ok()),
+            None => match to {
+                Move::Down => return self.open(window, cx),
+                Move::Up => return,
+                _ => Some(self.selected),
             },
-            "EditorPageDown" => current.map_or(0, |index| index + SWING_POPUP_ROWS),
-            "EditorPageUp" => current.unwrap_or_default().saturating_sub(SWING_POPUP_ROWS),
-            _ => return false,
         };
-        let index = index.min(self.items.len().saturating_sub(1));
-        if current != Some(index) && !self.items.is_empty() {
-            popup.update(cx, |popup, cx| {
+        if let Some(index) = to.target(current, self.items.len()).filter(|index| current != Some(*index)) {
+            self.select_shown(index, cx);
+        }
+    }
+
+    /// Chooses an item, which the open list shows too.
+    fn select_shown(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(list) = &self.list {
+            list.popup.update(cx, |popup, cx| {
                 popup.select_initially(&index.to_string(), cx);
                 cx.notify();
             });
-            self.select_item(index, cx);
         }
+        self.select_item(index, cx);
+    }
+
+    /// Chooses an item by its first letters (`JComboBox.selectWithKeyChar`), whether the key is such a letter.
+    fn type_letter(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let modifiers = keystroke.modifiers;
+        let Some(letter) = keystroke.key_char.as_ref().filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control())) else {
+            return false;
+        };
+        if modifiers.control || modifiers.platform || modifiers.alt || self.editor.is_some() {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let before = self.typed.take().filter(|(_, at)| now.duration_since(*at) < TYPING_PAUSE);
+        let typed = before.map(|(typed, _)| typed).unwrap_or_default() + letter;
+        if let Some(index) = typed_item(&self.items, &typed, self.selected).filter(|index| *index != self.selected) {
+            self.select_shown(index, cx);
+        }
+        self.typed = Some((typed, now));
         true
+    }
+
+    /// The mouse with the button that opened the popup still down (`BasicComboPopup.Handler`): it selects the item under it.
+    fn drag_to(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(list) = self.list.as_ref().filter(|_| self.pressed && self.popup == PopupKind::Swing) else { return false };
+        let screen = window.bounds().origin + position;
+        list.popup.update(cx, |popup, cx| popup.screen_bounds().is_some_and(|bounds| popup.select_at(screen - bounds.origin, cx)))
+    }
+
+    /// The button let go: over an item it chooses that one, over the box it leaves the popup open, elsewhere it closes it.
+    fn release_at(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup == PopupKind::Swing && self.pressed && !self.bounds.get().contains(&position) {
+            let selects = self.list.as_ref().is_some_and(|list| list.popup.read(cx).selected_id().is_some());
+            if self.drag_to(position, window, cx) && selects {
+                self.list_named_key("enter", window, cx);
+            } else {
+                self.close_list(cx);
+            }
+        }
+        self.pressed = false;
     }
 
     fn list_named_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -559,6 +774,25 @@ impl ComboBox {
         self.renderer = Renderer::Default;
     }
 
+    /// The rows shown before the list scrolls (`JComboBox.setMaximumRowCount`).
+    pub fn set_maximum_rows(&mut self, rows: usize) {
+        self.maximum_rows = Some(rows);
+    }
+
+    /// A `BasicComboBoxEditor` of its owner's own as the editor, whose text field has nine columns
+    /// (`DarculaComboBoxUI.createEditor` takes them from the default one).
+    pub fn set_basic_editor(&mut self) {
+        self.editor_columns = Some(9);
+    }
+
+    /// Selects the text typed so far, as a box does whose owner calls `setSelectedItem` on every change of the document:
+    /// opening the list then keeps it.
+    pub fn commit_text(&mut self, cx: &App) {
+        if let Some(editor) = &self.editor {
+            self.committed = editor.read(cx).text().to_owned().into();
+        }
+    }
+
     /// An editable combo box showing `text`, with `items` to choose from, edited in a text field
     /// (`ComboBox.setEditable`).
     pub fn editable(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
@@ -568,14 +802,13 @@ impl ComboBox {
     /// Makes it the editor of a table's cell of this size (`ComboBoxCellEditor`): without a border, its list a popup.
     pub fn set_cell_editor(&mut self, size: gpui::Size<f32>) {
         self.is_cell_editor = true;
-        self.list_popup = true;
         self.width = size.width;
         self.body_height = Some(size.height);
     }
 
     /// An editable combo box edited in an `EditorTextField` (`EditorComboBoxEditor`).
     pub fn editable_in_editor(items: Vec<SharedString>, text: &str, cx: &mut Context<Self>) -> Self {
-        Self::with_editor(items, text, EditorKind::EditorTextField, cx)
+        Self { renderer: Renderer::Editor, ..Self::with_editor(items, text, EditorKind::EditorTextField, cx) }
     }
 
     fn with_editor(items: Vec<SharedString>, text: &str, editor_kind: EditorKind, cx: &mut Context<Self>) -> Self {
@@ -589,8 +822,9 @@ impl ComboBox {
             }
             field
         });
-        let selected = items.iter().position(|item| item.as_ref() == text).unwrap_or(0);
-        Self { editor: Some(editor), editor_kind, ..Self::new(items, selected, cx) }
+        let chosen = items.iter().position(|item| item.as_ref() == text);
+        let committed = SharedString::from(text.to_owned());
+        Self { editor: Some(editor), editor_kind, chosen, committed, ..Self::new(items, chosen.unwrap_or(0), cx) }
     }
 
     /// The editor of an editable combo box.
@@ -620,7 +854,9 @@ impl ComboBox {
 
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.enabled = enabled;
-        self.open &= enabled;
+        if !enabled {
+            self.close_list(cx);
+        }
         if let Some(editor) = &self.editor {
             editor.update(cx, |field, cx| field.set_enabled(enabled, cx));
         }
@@ -638,10 +874,31 @@ impl ComboBox {
         cx.notify();
     }
 
-    /// Shows the items by a `LeftRightRenderer`, with these at their right ends, in a Swing popup.
+    /// Draws the items by a `GroupedComboBoxRenderer`, each `max_width` wide (its `maxWidth`).
+    pub fn set_grouped_renderer(&mut self, max_width: f32) {
+        self.renderer = Renderer::Grouped;
+        self.item_width = max_width;
+    }
+
+    /// The families the list draws the items in, by index: a font list's own ones.
+    pub fn set_families(&mut self, families: Vec<Option<SharedString>>) {
+        self.families = families;
+    }
+
+    /// Draws the items in a font of their own, in the box and in the list.
+    pub fn set_item_font(&mut self, font: gpui::Font, size: gpui::Pixels) {
+        self.item_font = Some((font, size));
+    }
+
+    /// The font the value is drawn in.
+    fn value_font(&self, cx: &App) -> (gpui::Font, gpui::Pixels) {
+        let theme = cx.theme();
+        self.item_font.clone().unwrap_or_else(|| (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size))
+    }
+
+    /// Shows the items by a `LeftRightRenderer`, with these at their right ends.
     pub fn set_ends(&mut self, ends: Vec<ItemEnd>, cx: &mut Context<Self>) {
         self.ends = ends;
-        self.list_popup = true;
         cx.notify();
     }
 
@@ -706,23 +963,50 @@ impl ComboBox {
     /// `JLabel`, `FontMetrics.stringWidth`.
     fn text_width(&self, text: &str, font: &gpui::Font, size: gpui::Pixels, window: &Window) -> f32 {
         match self.renderer {
-            Renderer::ListCellRenderer => crate::text_metrics::java_text_width(text, font, size, window).ceil(),
-            Renderer::Simple | Renderer::Default => f32::from(java_string_width(text, font, size, window)),
+            Renderer::ListCellRenderer | Renderer::Grouped => crate::text_metrics::java_text_width(text, font, size, window).ceil(),
+            Renderer::Simple | Renderer::Default | Renderer::Editor => f32::from(java_string_width(text, font, size, window)),
         }
     }
 
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        if self.width > 0. {
-            return self.width;
-        }
+        if self.width > 0. { self.width } else { self.natural_width(window, cx) }
+    }
+
+    /// The width its items and its editor ask for (`DarculaComboBoxUI.getPreferredSize`), whatever one was set.
+    fn natural_width(&self, window: &Window, cx: &App) -> f32 {
+        self.items_width(window, cx).max(self.editor_width(window, cx))
+    }
+
+    /// The width a text field in it asks for (`getSizeWithButton`): its columns' or, as `createEditor` leaves it without any, its
+    /// text's, with the padding, the insets and the arrow button's area.
+    fn editor_width(&self, window: &Window, cx: &App) -> f32 {
+        let Some(editor) = self.editor.as_ref().filter(|_| self.editor_kind == EditorKind::TextField && !self.is_cell_editor) else {
+            return 0.;
+        };
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+        let text = match self.editor_columns {
+            // `JTextField.getColumnWidth`.
+            Some(columns) => columns as f32 * width("m"),
+            None => width(editor.read(cx).text()),
+        };
+        let padding = padding(cx);
+        let insets = self.flat.map_or(2. * INSETS, |flat| flat.outer.1 + flat.outer.3);
+        text + insets + f32::from(padding.left + padding.right) + theme.int("Component.arrowAreaWidth", 23) as f32
+    }
+
+    /// The width its items ask for (`BasicComboBoxUI.getMinimumSize`).
+    fn items_width(&self, window: &Window, cx: &App) -> f32 {
         match self.renderer {
             Renderer::Simple => return self.label_renderer_width(SIMPLE_RENDERER_PADDING_X, SIMPLE_RENDERER_PADDING_Y, window, cx),
             Renderer::Default => return self.label_renderer_width(0., 0., window, cx),
+            Renderer::Editor => return self.label_renderer_width(BASIC_RENDERER_BORDER, BASIC_RENDERER_BORDER, window, cx),
+            // Its item is as tall as a row (`GroupedComboBoxRenderer.layout`).
+            Renderer::Grouped => return self.width_around(self.item_width, popup_row(cx), cx),
             Renderer::ListCellRenderer => {}
         }
-        let theme = cx.theme();
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
+        let (font, size) = self.value_font(cx);
         let text = |text: &str| self.text_width(text, &font, size, window);
         let display = self
             .items
@@ -737,15 +1021,19 @@ impl ComboBox {
             })
             .chain(self.measured.iter().map(|value| text(value)))
             .fold(0., f32::max);
-        // `BasicComboBoxUI.getMinimumSize`: a square arrow button, as wide as the renderer is tall inside the padding (a
-        // `SimpleColoredComponent` with a pixel above and below, and `LcrRowImpl.applyCellConstraints`' pixel above it), then
-        // `getSizeWithButton`'s padding once more. The UI DSL's grid, which has these renderers' combo boxes, gives them their
-        // minimum size at least.
+        // A `SimpleColoredComponent` with a pixel above and below, and `LcrRowImpl.applyCellConstraints`' pixel above it.
+        let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
+        self.width_around(display, metrics.height as f32 + 2. + 1., cx)
+    }
+
+    /// `BasicComboBoxUI.getMinimumSize` around items of a size: a square arrow button, as wide as they are tall inside the
+    /// padding, then `getSizeWithButton`'s padding once more. The UI DSL's grid, which has these renderers' combo boxes, gives
+    /// them their minimum size at least.
+    fn width_around(&self, width: f32, height: f32, cx: &App) -> f32 {
         let padding = padding(cx);
         let (left, right) = (f32::from(padding.left), f32::from(padding.right));
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let arrow_button = metrics.height as f32 + 2. + 1. + f32::from(padding.top + padding.bottom);
-        (display + left + right + 2. * INSETS + arrow_button + left).max(minimum_width(cx))
+        let arrow_button = height + f32::from(padding.top + padding.bottom);
+        (width + left + right + 2. * INSETS + arrow_button + left).max(minimum_width(cx))
     }
 
     /// The preferred width with a label renderer (`DarculaComboBoxUI.getSizeWithButton` over
@@ -771,96 +1059,51 @@ impl ComboBox {
         (display_width + insets + display_height + pad_left).max(least_width(insets, cx))
     }
 
-    /// `showPopup`.
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_popup {
-            return self.show_list(window, cx);
-        }
-        self.open = true;
-        self.hovered = Some(self.selected);
-        cx.notify();
-    }
-
-    fn move_hover(&mut self, to: impl Fn(usize, usize) -> usize, cx: &mut Context<Self>) {
-        let len = self.items.len();
-        if len == 0 {
-            return;
-        }
-        let from = self.hovered.unwrap_or(self.selected);
-        self.hovered = Some(to(from, len).min(len - 1));
-        cx.notify();
-    }
-
     fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_named_key("down", window, cx) {
-        } else if self.open {
-            self.move_hover(|from, _| from + 1, cx);
-        } else {
-            self.open(window, cx);
-        }
+        self.move_to(Move::Down, window, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_named_key("up", window, cx) {
-        } else if self.open {
-            self.move_hover(|from, _| from.saturating_sub(1), cx);
-        } else if self.selected > 0 {
-            self.choose(self.selected - 1, window, cx);
-        }
+        self.move_to(Move::Up, window, cx);
     }
 
     fn select_first(&mut self, _: &SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_named_key("home", window, cx) {
-        } else if self.open {
-            self.move_hover(|_, _| 0, cx);
-        } else {
-            cx.propagate();
-        }
+        self.move_to(Move::First, window, cx);
     }
 
     fn select_last(&mut self, _: &SelectLast, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_named_key("end", window, cx) {
-        } else if self.open {
-            self.move_hover(|_, len| len - 1, cx);
-        } else {
-            cx.propagate();
-        }
+        self.move_to(Move::Last, window, cx);
+    }
+
+    fn select_page_down(&mut self, _: &SelectPageDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(Move::PageDown, window, cx);
+    }
+
+    fn select_page_up(&mut self, _: &SelectPageUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(Move::PageUp, window, cx);
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_named_key("enter", window, cx) {
-        } else if self.open {
-            let index = self.hovered.unwrap_or(self.selected);
-            self.choose(index, window, cx);
-        } else {
+        if !self.list_named_key("enter", window, cx) {
             cx.propagate();
         }
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.list_named_key("escape", window, cx) {
-        } else if self.open {
-            self.open = false;
-            cx.notify();
-        } else {
+        if !self.list_named_key("escape", window, cx) {
             cx.propagate();
         }
     }
 
     fn toggle_popup(&mut self, _: &TogglePopup, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(list) = &self.list {
+        match &self.list {
             // A space goes on with the pattern typed.
-            if list.popup.read(cx).is_searching() {
+            Some(list) if list.popup.read(cx).is_searching() => {
                 let space = gpui::Keystroke { key: "space".to_owned(), key_char: Some(" ".to_owned()), ..Default::default() };
                 self.list_key(&space, window, cx);
-            } else {
-                self.close_list(cx);
             }
-        } else if self.open {
-            self.open = false;
-            cx.notify();
-        } else {
-            self.open(window, cx);
+            Some(_) => self.close_list(cx),
+            None => self.open(window, cx),
         }
     }
 
@@ -868,43 +1111,25 @@ impl ComboBox {
     /// popup or moves down in it, Up moves up in it; Enter and Escape choose or close while it is
     /// open, and otherwise go on to the dialog.
     fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.move_chosen(&action.id, cx) {
-            return;
+        let to = Move::of_action(&action.id);
+        let Some(list) = &self.list else {
+            return if to == Some(Move::Down) { self.open(window, cx) } else { cx.propagate() };
+        };
+        if let Some(to) = to {
+            return self.move_to(to, window, cx);
         }
-        if let Some(list) = &self.list {
-            // Enter only closes the list of an editable box (`ComboBox.isEnterSelectablePopup`), a cell's without an item too.
-            let only_closes = self.swing_popup || list.popup.read(cx).selected_id().is_none();
-            let key = match action.id.as_ref() {
-                "EditorEnter" if only_closes => return self.close_list(cx),
-                "EditorDown" => "down",
-                "EditorUp" => "up",
-                "EditorEnter" => "enter",
-                "EditorEscape" => "escape",
-                _ => return cx.propagate(),
-            };
-            if !self.list_named_key(key, window, cx) {
-                self.close_list(cx);
-            }
-            return;
-        }
+        // Enter only closes a Swing popup (`ComboBox.isEnterSelectablePopup`), but in a cell it chooses the item selected.
+        let chooses = self.popup == PopupKind::List || self.is_cell_editor;
         match action.id.as_ref() {
-            "EditorDown" if self.open => self.move_hover(|from, _| from + 1, cx),
-            "EditorDown" => self.open(window, cx),
-            "EditorUp" if self.open => self.move_hover(|from, _| from.saturating_sub(1), cx),
-            "EditorEnter" if self.open => {
-                let index = self.hovered.unwrap_or(self.selected);
-                self.choose(index, window, cx);
+            "EditorEnter" if chooses && list.popup.read(cx).selected_id().is_some() => {
+                self.list_named_key("enter", window, cx);
             }
-            "EditorEscape" if self.open => {
-                self.open = false;
-                cx.notify();
-            }
+            "EditorEnter" | "EditorEscape" => self.close_list(cx),
             _ => cx.propagate(),
         }
     }
 
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = false;
         let focus = self.focus_handle(cx);
         window.focus(&focus, cx);
         self.select_item(index, cx);
@@ -915,6 +1140,7 @@ impl ComboBox {
         self.chosen = Some(index);
         if let (Some(editor), Some(item)) = (&self.editor, self.items.get(index)) {
             let item = item.clone();
+            self.committed = item.clone();
             editor.update(cx, |field, cx| {
                 field.set_text(&item, cx);
                 field.move_to_end(cx);
@@ -933,9 +1159,6 @@ struct Colors {
     border: Hsla,
     focus: Hsla,
     text: Hsla,
-    popup_background: Hsla,
-    popup_border: Hsla,
-    selection: Hsla,
 }
 
 impl Render for ComboBox {
@@ -982,19 +1205,25 @@ impl Render for ComboBox {
             } else {
                 theme.color_or("ComboBox.disabledForeground", 0x4C4F56)
             },
-            popup_background: theme.color_or("Popup.background", 0x26282C),
-            popup_border: theme.color_or("Popup.borderColor", 0x33353B),
-            selection: theme.color_or("List.selectionBackground", 0x2A4371),
         };
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let (font, size) = self.value_font(cx);
+        let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
+        // `BasicComboBoxUI`'s focus listener: an editor that loses the focus commits its text.
+        if let Some(editor) =
+            self.editor.as_ref().map(|editor| editor.read(cx)).filter(|editor| !editor.focus_handle(cx).is_focused(window))
+            && editor.text() != self.committed.as_ref()
+        {
+            self.committed = editor.text().to_owned().into();
+        }
         let editor_focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
         let focused = self.enabled && ((self.focus_handle.is_focused(window) && window.is_window_active()) || self.open || editor_focused);
         // The current value's renderer (a `JLabel`) fills `rectangleForCurrentValue`: inside the
         // insets and `ComboBox.padding` (1 above and below), its text centered as Swing centers.
-        let value_baseline = metrics.label_baseline(body_top as i32 + 1, body_height as i32 - 2);
-        let popup_baseline = metrics.string_y(popup_row(cx) as i32);
+        let value_baseline = match self.item_font {
+            // `SimpleColoredComponent.getTextBaseLine`, which is the label's in the UI's font.
+            Some(_) => body_top as i32 + 1 + metrics.colored_component_baseline(body_height as i32 - 2),
+            None => metrics.label_baseline(body_top as i32 + 1, body_height as i32 - 2),
+        };
         let grey = theme.color_or("Label.infoForeground", 0x73767C);
         let background = Some(theme.color_or("List.background", 0x26282C));
         // An item's grey text follows its text after `listCellRenderer`'s gap.
@@ -1160,6 +1389,7 @@ impl Render for ComboBox {
                     }
                     None => {
                         let icon = self.icons.get(self.selected).cloned().flatten();
+                        let value_x = value_x + self.renderer.text_inset();
                         let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
                         area.children(icon.map(|icon| {
                             div()
@@ -1210,6 +1440,8 @@ impl Render for ComboBox {
                 .on_action(cx.listener(Self::select_previous))
                 .on_action(cx.listener(Self::select_first))
                 .on_action(cx.listener(Self::select_last))
+                .on_action(cx.listener(Self::select_page_down))
+                .on_action(cx.listener(Self::select_page_up))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
                 .on_action(cx.listener(Self::toggle_popup));
@@ -1218,17 +1450,12 @@ impl Render for ComboBox {
                 window.focus(&focus, cx);
                 // The box around an editor would take the focus from it.
                 window.prevent_default();
-                if this.list_popup {
-                    if this.list.is_some() {
-                        this.close_list(cx)
-                    } else {
-                        this.show_list(window, cx)
-                    }
-                    return;
+                if this.list.is_some() {
+                    this.close_list(cx);
+                } else {
+                    this.open(window, cx);
+                    this.pressed = this.list.is_some();
                 }
-                this.open = !this.open;
-                this.hovered = Some(this.selected);
-                cx.notify();
             });
             if editable {
                 // The editor takes clicks on the value; the arrow button opens the popup.
@@ -1246,79 +1473,51 @@ impl Render for ComboBox {
                 combo = combo.on_mouse_down(MouseButton::Left, toggle);
             }
         }
-        if self.list_popup {
-            let bounds = self.bounds.clone();
-            combo = combo
-                .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    if this.list_key(&event.keystroke, window, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                // `cancelOnClickOutside`.
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_list(cx)));
-        } else if self.open {
-            let icon_width = |index: usize| if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + LCR_GAP } else { 0. };
-            let widest = self
-                .items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| icon_width(index) + self.text_width(item, &font, size, window))
-                .fold(0., f32::max);
-            let popup_width = (width + 2. * popup_shift(cx)).max(widest + 2. * POPUP_TEXT_X);
-            let hovered = self.hovered.unwrap_or(self.selected);
-            let rows =
-                self.items.clone().into_iter().enumerate().map(|(index, item)| {
-                    let mut row = div()
-                        .id(("combo-item", index))
-                        .relative()
-                        .h(px(popup_row(cx)))
-                        .w_full()
-                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                            if this.hovered != Some(index) {
-                                this.hovered = Some(index);
-                                cx.notify();
+        let (bounds, this, is_open) = (self.bounds.clone(), cx.weak_entity(), self.list.is_some());
+        let track = move |_, _: (), window: &mut Window, _: &mut App| {
+            if !is_open {
+                return;
+            }
+            let dragged = this.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && event.pressed_button == Some(MouseButton::Left) {
+                    dragged.update(cx, |this, cx| this.drag_to(event.position, window, cx)).ok();
+                }
+            });
+            let released = this.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
+                    released.update(cx, |this, cx| this.release_at(event.position, window, cx)).ok();
+                }
+            });
+            // The wheel outside a menu closes it (`BasicPopupMenuUI.MouseGrabber`).
+            let scrolled = this.clone();
+            window.on_mouse_event(move |_: &gpui::ScrollEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    scrolled
+                        .update(cx, |this, cx| {
+                            if this.popup == PopupKind::Swing {
+                                this.close_list(cx);
                             }
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
-                    if index == hovered {
-                        row = row.child(
-                            div()
-                                .absolute()
-                                .left(px(POPUP_INSET))
-                                .right(px(POPUP_INSET))
-                                .top_0()
-                                .bottom_0()
-                                .rounded(px(crate::current_theme::popup::selection(cx.theme()).2 / 2.))
-                                .bg(colors.selection),
-                        );
-                    }
-                    let icon = self.icons.get(index).cloned().flatten();
-                    let text_x = if icon.is_some() { POPUP_TEXT_X + ICON_SIZE + LCR_GAP } else { POPUP_TEXT_X };
-                    row.children(icon.map(|icon| {
-                        div().absolute().left(px(POPUP_TEXT_X)).top(px((popup_row(cx) - ICON_SIZE) / 2.)).child(crate::icon(icon))
-                    }))
-                    .child(text(item, text_x, popup_baseline, colors.text))
-                    .children(secondary_x(index, text_x).map(|(secondary, x)| text(secondary, x, popup_baseline, grey)))
-                });
-            let popup = div()
-                .id("combo-popup")
-                .occlude()
-                .w(px(popup_width))
-                .py(px(POPUP_INSET))
-                .bg(colors.popup_background)
-                .border_1()
-                .border_color(colors.popup_border)
-                .rounded(px(8.))
-                .children(rows)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.open = false;
-                    cx.notify();
-                }));
-            combo = combo.child(
-                div().absolute().left(px(-popup_shift(cx))).top(px(height)).child(deferred(anchored().child(popup)).with_priority(1)),
-            );
-        }
+                        })
+                        .ok();
+                }
+            });
+        };
+        combo = combo
+            .child(gpui::canvas(move |area, _, _| bounds.set(area), track).absolute().top_0().left_0().size_full())
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let taken = match this.popup {
+                    PopupKind::List if this.list.is_some() => this.list_key(&event.keystroke, window, cx),
+                    _ if this.enabled => this.type_letter(&event.keystroke, cx),
+                    _ => false,
+                };
+                if taken {
+                    cx.stop_propagation();
+                }
+            }))
+            // `cancelOnClickOutside`.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_list(cx)));
         combo.into_any_element()
     }
 }
@@ -1355,4 +1554,33 @@ fn flat_chevron(x: f32, button_width: f32, height: f32, enabled: bool, cx: &App)
     .w(px(button_width))
     .h(px(height))
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_choose_the_next_item_that_starts_with_them() {
+        let items: Vec<SharedString> = ["Space", "Tab", "Enter", "Shift", "Custom..."].map(Into::into).into();
+        assert_eq!(typed_item(&items, "s", 1), Some(3));
+        assert_eq!(typed_item(&items, "s", 3), Some(0));
+        // A letter typed twice goes on, as different ones make a longer start.
+        assert_eq!(typed_item(&items, "ss", 3), Some(0));
+        assert_eq!(typed_item(&items, "sh", 0), Some(3));
+        assert_eq!(typed_item(&items, "sp", 0), Some(0));
+        assert_eq!(typed_item(&items, "x", 0), None);
+        assert_eq!(typed_item(&[], "x", 0), None);
+    }
+
+    #[test]
+    fn moves_stay_in_the_items() {
+        assert_eq!(Move::Down.target(Some(4), 5), Some(4));
+        assert_eq!(Move::Down.target(None, 5), Some(0));
+        assert_eq!(Move::Up.target(Some(0), 5), Some(0));
+        assert_eq!(Move::Up.target(None, 5), None);
+        assert_eq!(Move::PageDown.target(Some(1), 20), Some(1 + SWING_POPUP_ROWS));
+        assert_eq!(Move::PageDown.target(Some(1), 5), Some(4));
+        assert_eq!(Move::Last.target(Some(1), 0), None);
+    }
 }

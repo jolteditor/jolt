@@ -119,6 +119,8 @@ const INFO_MAX_LENGTH: usize = 80;
 const MASK_WIDTH: f32 = 125.;
 /// ...and its height: `ActionToolbar.DEFAULT_MINIMUM_BUTTON_SIZE`'s with the box's insets.
 const MASK_HEIGHT: f32 = 22. + 2. * 3.;
+/// ...and its `maximumRowCount`.
+const MASK_ROWS: usize = 12;
 /// `SePopupContentPane.scrollList`: a page is this much less than the rows in view.
 const PAGE_OVERLAP: usize = 4;
 /// The results are loaded on when less than half the view, or this much, is left below it.
@@ -404,6 +406,9 @@ impl SearchEverywhere {
         let shown = model.file_mask().map_or(all_types, str::to_owned);
         let mask = cx.new(|cx| {
             let mut mask = ComboBox::editable(masks, &shown, cx);
+            mask.set_default_renderer();
+            mask.set_maximum_rows(MASK_ROWS);
+            mask.set_basic_editor();
             mask.set_width(MASK_WIDTH);
             mask.set_height(MASK_HEIGHT);
             mask
@@ -512,6 +517,8 @@ impl SearchEverywhere {
 
     /// `rebuild`: the mask's text is the model's file filter, none while it says all types.
     fn mask_changed(&mut self, cx: &mut Context<Self>) {
+        // `findModelObserver` selects the mask the text has just set.
+        self.mask.update(cx, |mask, cx| mask.commit_text(cx));
         let text = self.mask.read(cx).selected_text(cx).to_string();
         let mask = (!text.trim().is_empty() && text != mask_text(cx)).then_some(text);
         if self.model.file_mask() != mask.as_deref() {

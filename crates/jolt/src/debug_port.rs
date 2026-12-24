@@ -238,8 +238,9 @@ impl State {
             }
             _ => {}
         }
-        let Some(window) = cx.windows().get(self.target).or(cx.windows().first()).copied() else {
-            return "error: no window".into();
+        // Never another window in its place: keys meant for a dialog that has closed would go to the editor.
+        let Some(window) = cx.windows().get(self.target).copied() else {
+            return format!("error: no window {} of {}", self.target, cx.windows().len());
         };
         if command == "cursor" {
             // Mirror Window::reset_cursor_style. The active drag takes

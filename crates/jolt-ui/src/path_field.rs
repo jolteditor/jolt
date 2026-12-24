@@ -66,7 +66,7 @@ impl PathField {
     ) -> Self {
         let combo = cx.new(|cx| {
             let mut combo = ComboBox::editable(history, path, cx);
-            combo.set_swing_popup();
+            combo.set_history();
             combo
         });
         let field = combo.read(cx).editor().cloned().expect("an editable combo box has an editor");

@@ -62,6 +62,12 @@ impl SearchSource {
         Self { root, open, buffers: Arc::new(documents.into_iter().collect()), scopes, local_changes }
     }
 
+    /// A chooser of these scopes on the whole project (`GlobalSearchScope.projectScope`).
+    pub fn scope_chooser(&self, cx: &mut App) -> gpui::Entity<jolt_ui::combo_box::ComboBox> {
+        let project = self.scopes.iter().position(|scope| matches!(scope.files, Files::Project)).unwrap_or(0);
+        super::scope_chooser(&self.scopes, self.local_changes, project, cx)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

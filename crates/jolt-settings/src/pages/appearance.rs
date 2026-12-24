@@ -22,6 +22,7 @@ use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value};
 
 use super::tool_window_preview;
+use crate::font_families::{self, FontList};
 use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 
@@ -29,9 +30,17 @@ const IDE: &str = "messages.IdeBundle";
 /// `EditableSchemesCombo.COMBO_WIDTH`.
 const SCHEMES_COMBO_WIDTH: f32 = 200.;
 /// `UISettings` font sizes (`UIUtil.getStandardFontSizes`).
-const FONT_SIZES: &[&str] = &["8", "9", "10", "11", "12", "13", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
+const FONT_SIZES: &[&str] = &["8", "9", "10", "11", "12", "14", "16", "18", "20", "22", "24", "26", "28", "36", "48", "72"];
 /// The two-column rows' gap (`RightGap.COLUMNS`).
 const COLUMNS_GAP: f32 = 60.;
+/// `IdeScaleTransformer.Settings.presentationModeScaleOptions`, and `UISettingsState.presentationModeIdeScale`'s default.
+const PRESENTATION_SCALES: [&str; 10] = ["100%", "110%", "125%", "150%", "175%", "200%", "225%", "250%", "275%", "300%"];
+const DEFAULT_PRESENTATION_SCALE: &str = "175%";
+
+/// The kinds of antialiasing offered (`AntialiasingType`): macOS has no subpixel one (`canUseSubpixelAAForIDE`).
+fn antialiasing_types() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") { &["Greyscale", "No antialiasing"] } else { &["Subpixel", "Greyscale", "No antialiasing"] }
+}
 
 /// The UI options (`UISettingsState`), with IntelliJ's defaults.
 #[derive(Clone, PartialEq)]
@@ -283,57 +292,69 @@ pub struct AppearancePage {
 }
 
 /// The theme combo's items (`LafComboBoxModelWrapper`): the shown themes' names in their groups,
-/// then "Get More Themes…".
-fn theme_items(cx: &mut App) -> (Vec<&'static str>, Vec<SharedString>) {
-    let themes: Vec<_> = jolt_theme::shown_themes(jolt_theme::Os::current()).into_iter().flatten().collect();
+/// then "Get More Themes…"; and which start a group, with a line above them (`LafManagerImpl.getLookAndFeelCellRenderer`).
+fn theme_items(cx: &mut App) -> (Vec<&'static str>, Vec<SharedString>, Vec<(usize, SharedString)>) {
+    let groups = jolt_theme::shown_themes(jolt_theme::Os::current());
+    let mut lines = Vec::new();
+    let mut count = 0;
+    for group in &groups {
+        count += group.len();
+        lines.push((count, SharedString::default()));
+    }
+    let themes: Vec<_> = groups.into_iter().flatten().collect();
     let ids = themes.iter().map(|theme| theme.id).collect();
     let mut names: Vec<SharedString> = themes.into_iter().map(|theme| theme.name.into()).collect();
     names.push(message(IDE, "link.get.more.themes", cx));
-    (ids, names)
+    (ids, names, lines)
 }
 
 impl AppearancePage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let theme_id = cx.theme().id().to_owned();
-        let (theme_ids, theme_names) = theme_items(cx);
+        let (theme_ids, theme_names, groups) = theme_items(cx);
         let selected = theme_ids.iter().position(|id| *id == theme_id).unwrap_or(0);
-        let theme = cx.new(|cx| ComboBox::new(theme_names, selected, cx));
+        let theme = cx.new(|cx| {
+            let mut combo = ComboBox::new(theme_names, selected, cx);
+            combo.set_list_popup();
+            combo.set_separators(groups);
+            combo
+        });
         // The editor color scheme the theme brings (`EditorSchemesPanel`), its combo
         // `EditableSchemesCombo.COMBO_WIDTH` wide; the theme's own scheme has the grey "Theme
         // default" after its name (`SchemesComboRenderer`).
         let theme_default = message(IDE, "scheme.theme.default", cx);
         let scheme = cx.new(|cx| {
             let mut combo = ComboBox::new(vec![SharedString::from(theme_id.clone())], 0, cx);
+            combo.set_list_popup();
             combo.set_width(SCHEMES_COMBO_WIDTH);
             combo.set_secondary(vec![Some(theme_default)], cx);
             combo
         });
         let custom = CustomFont::current(cx.theme());
-        let mut families: Vec<SharedString> = cx.text_system().all_font_names().into_iter().map(SharedString::from).collect();
-        families.sort_by_key(|family| family.to_lowercase());
-        families.dedup();
-        families.retain(|family| !family.starts_with('.'));
-        if !families.contains(&custom.family) {
-            families.insert(0, custom.family.clone());
-        }
+        let families = font_families::names(FontList::Interface, Some(&custom.family), false, cx);
         let family_index = families.iter().position(|family| *family == custom.family).unwrap_or(0);
         let font_family = cx.new(|cx| {
             let mut combo = ComboBox::new(families.clone(), family_index, cx);
+            font_families::set_up_list(&mut combo, FontList::Interface, &families, cx);
             combo.set_enabled(custom.enabled, cx);
             combo
         });
-        let size_index = FONT_SIZES.iter().position(|size| *size == custom.size.as_ref()).unwrap_or(5);
         // `fontSizeComboBox`: editable, over `UIUtil.getStandardFontSizes`.
         let font_size = cx.new(|cx| {
-            let mut combo =
-                ComboBox::editable(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), FONT_SIZES[size_index], cx);
+            let mut combo = ComboBox::editable(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), &custom.size, cx);
             combo.set_enabled(custom.enabled, cx);
             combo
         });
-        let zoom = cx.new(|cx| ComboBox::new(vec!["100%".into(), "125%".into(), "150%".into(), "175%".into(), "200%".into()], 0, cx));
-        let aa = || vec![SharedString::from("Subpixel"), "Greyscale".into(), "No antialiasing".into()];
-        let antialiasing_ide = cx.new(|cx| ComboBox::new(aa(), 0, cx));
-        let antialiasing_editor = cx.new(|cx| ComboBox::new(aa(), 0, cx));
+        let zoom = cx.new(|cx| ComboBox::editable(PRESENTATION_SCALES.map(SharedString::from).to_vec(), DEFAULT_PRESENTATION_SCALE, cx));
+        let aa: Vec<SharedString> = antialiasing_types().iter().map(|name| SharedString::from(*name)).collect();
+        let antialiasing_ide = cx.new(|cx| ComboBox::new(aa.clone(), 0, cx));
+        // `createAAListCellRenderer(true)`: its items are in the editor's font.
+        let editor_font = (cx.theme().editor_font(), cx.theme().editor_font_size);
+        let antialiasing_editor = cx.new(|cx| {
+            let mut combo = ComboBox::new(aa, 0, cx);
+            combo.set_item_font(editor_font.0, editor_font.1);
+            combo
+        });
         let subscriptions = [&theme, &scheme, &font_family, &font_size, &zoom, &antialiasing_ide, &antialiasing_editor]
             .into_iter()
             .map(|combo| cx.subscribe(combo, |_, _, _: &ComboBoxEvent, cx| cx.notify()))
@@ -723,7 +744,13 @@ impl Render for AppearancePage {
         let background = message(IDE, "background.image.button", cx);
         let background_width = Button::width(&background, window, cx);
         let zoom_width = self.zoom.read(cx).preferred_width(window, cx);
-        let aa_width = self.antialiasing_ide.read(cx).preferred_width(window, cx);
+        let ide_width = self.antialiasing_ide.read(cx).preferred_width(window, cx);
+        let editor_width = self.antialiasing_editor.read(cx).preferred_width(window, cx);
+        // `twoColumnsRow`: the second column starts where the rows above have theirs.
+        let ide_label = Cell::label(message(IDE, "label.text.antialiasing.scope.ide", cx), window, cx);
+        let ide_combo = Cell::combo(self.antialiasing_ide.clone(), ide_width);
+        let ide_visible = ide_width - ide_combo.padding.left - ide_combo.padding.right;
+        let ide_gap = column_width - ide_label.width - jolt_ui::form_layout::COMPONENT_GAP - ide_visible + COLUMNS_GAP;
         let rows = vec![
             Row::new(vec![theme_cell]),
             Row::new(vec![schemes_cell]).indent(1),
@@ -745,36 +772,31 @@ impl Render for AppearancePage {
                 Cell::field(self.font_size.clone(), size_width).searchable_items(items(&self.font_size, cx)),
             ])
             .top_gap(SMALL_ROW_GAP),
-            Row::group(message(IDE, "group.ui.options", cx)),
+            Row::group_rows_range(message(IDE, "group.ui.options", cx)),
             columns.next().expect("UI options"),
             Row::new(vec![
                 Cell::field(Button::new("background-image", background.clone()).unported(), background_width).searchable(background),
             ])
             .indent(1),
-            Row::group("Tree Views"),
+            Row::group_rows_range("Tree Views"),
             columns.next().expect("tree views"),
-            Row::group(message(IDE, "group.window.options", cx)),
+            Row::group_rows_range(message(IDE, "group.window.options", cx)),
             columns.next().expect("tool windows"),
             Row::group(message(IDE, "group.presentation.mode", cx)),
             Row::labeled(
                 message(IDE, "presentation.mode.ide.scale", cx),
-                vec![Cell::combo(self.zoom.clone(), zoom_width).unported().searchable_items(items(&self.zoom, cx))],
+                vec![Cell::field(self.zoom.clone(), zoom_width).unported().searchable_items(items(&self.zoom, cx))],
             )
             .indent(1),
-            Row::group(message(IDE, "group.antialiasing.mode", cx)),
-            Row::labeled(
-                message(IDE, "label.text.antialiasing.scope.ide", cx),
-                vec![
-                    Cell::combo(self.antialiasing_ide.clone(), aa_width)
-                        .unported()
-                        .gap(COLUMNS_GAP)
-                        .searchable_items(items(&self.antialiasing_ide, cx)),
-                    Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
-                    Cell::combo(self.antialiasing_editor.clone(), aa_width)
-                        .unported()
-                        .searchable_items(items(&self.antialiasing_editor, cx)),
-                ],
-            )
+            Row::group_rows_range(message(IDE, "group.antialiasing.mode", cx)),
+            Row::new(vec![
+                ide_label,
+                ide_combo.unported().gap(ide_gap).searchable_items(items(&self.antialiasing_ide, cx)),
+                Cell::label(message(IDE, "label.text.antialiasing.scope.editor", cx), window, cx),
+                Cell::combo(self.antialiasing_editor.clone(), editor_width)
+                    .unported()
+                    .searchable_items(items(&self.antialiasing_editor, cx)),
+            ])
             .indent(1),
         ];
         let (form, width, height) = layout(rows, Some(fill), window, cx);
@@ -832,6 +854,6 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
     }
     hits.push("Tree Views".into());
     hits.extend(theme_items(cx).1);
-    hits.extend(["Subpixel", "Greyscale", "No antialiasing"].map(SharedString::from));
+    hits.extend(antialiasing_types().iter().map(|name| SharedString::from(*name)));
     hits
 }

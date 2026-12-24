@@ -17,10 +17,11 @@ pub const ID: &str = "editor.preferences.smartKeys";
 
 const BUNDLE: &str = "messages.ApplicationBundle";
 const DOUBLE_CTRL: &str = "checkbox.enable.double.ctrl";
+/// `SmartBackspaceMode`, in its order.
 const BACKSPACE: [(SmartBackspace, &str); 3] = [
     (SmartBackspace::Off, "combobox.smart.backspace.off"),
-    (SmartBackspace::Indent, "combobox.smart.backspace.simple"),
     (SmartBackspace::AutoIndent, "combobox.smart.backspace.smart"),
+    (SmartBackspace::Indent, "combobox.smart.backspace.simple"),
 ];
 const PASTE: [&str; 4] = [
     "combobox.paste.reformat.none",

@@ -20,17 +20,21 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::combo_box::{self, ComboBox};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::titled_separator::TitledSeparator;
+use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActiveTheme, FontMetrics};
+
+use crate::find_files::SCOPE_COMBO_WIDTH as SCOPE_WIDTH;
 
 /// The rows' bottom insets: 4 under the label, the empty prefix row and the check boxes, 8 under
 /// the name and the scope.
 const SMALL_GAP: f32 = 4.;
 const LARGE_GAP: f32 = 8.;
-/// `ScopeChooserCombo`: the combo box 300 wide (`setMinimumAndPreferredWidth`), its browse button
-/// after it.
-const SCOPE_WIDTH: f32 = 300.;
 
 const SEARCH_FOR_REFERENCES: &str = "Search for references";
+/// `RefactoringSettings`' field of what the check box was last.
+fn references_setting(is_directory: bool) -> &'static str {
+    if is_directory { "RENAME_SEARCH_FOR_REFERENCES_FOR_DIRECTORY" } else { "RENAME_SEARCH_FOR_REFERENCES_FOR_FILE" }
+}
 const SEARCH_IN_COMMENTS: &str = "Search in comments and strings";
 
 pub(crate) struct RenameDialog {
@@ -46,7 +50,7 @@ pub(crate) struct RenameDialog {
 }
 
 impl RenameDialog {
-    pub fn new(path: &Path, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: &Path, scope: Entity<ComboBox>, cx: &mut Context<Self>) -> Self {
         let is_directory = path.is_dir();
         let old_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         // `getLabelText`: "Rename {type} '{name}' and its usages to:".
@@ -54,7 +58,11 @@ impl RenameDialog {
         let label = format!("Rename {kind} '{old_name}' and its usages to:");
         // `NameSuggestionsField`: the name is the one suggestion; all of it is selected, then a
         // file's name without its extension (`selectNameWithoutExtension`).
-        let name = cx.new(|cx| ComboBox::editable_in_editor(vec![old_name.clone().into()], &old_name, cx));
+        let name = cx.new(|cx| {
+            let mut combo = ComboBox::editable_in_editor(vec![old_name.clone().into()], &old_name, cx);
+            combo.set_list_popup();
+            combo
+        });
         if let Some(editor) = name.read(cx).editor().cloned() {
             let end = match old_name.rfind('.') {
                 Some(dot) if dot > 0 && !is_directory => old_name[..dot].chars().count(),
@@ -63,22 +71,14 @@ impl RenameDialog {
             editor.update(cx, |field, cx| field.select_range(0, end, cx));
             cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         }
-        let scope = cx.new(|cx| {
-            let mut combo = ComboBox::new(scope_names(path), 1, cx);
-            combo.set_width(SCOPE_WIDTH);
-            combo
-        });
-        scope.update(cx, |combo, cx| {
-            let icons =
-                combo.items().iter().map(|item| (item == "All Changed Files").then(|| "expui/fileTypes/changedFiles.svg".into())).collect();
-            combo.set_icons(icons, cx);
-        });
         Self {
             path: path.to_path_buf(),
             old_name,
             label: label.into(),
             name,
-            search_for_references: true,
+            search_for_references: jolt_settings::AppProperties::get(references_setting(is_directory))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
             search_in_comments: !is_directory,
             scope,
         }
@@ -91,6 +91,13 @@ impl RenameDialog {
     /// The new name as typed (`getNewName`, trimmed).
     pub fn new_name(&self, cx: &App) -> String {
         self.name.read(cx).editor().map(|editor| editor.read(cx).text().trim().to_owned()).unwrap_or_default()
+    }
+
+    /// Whether to rename what refers to it too, remembered for next time
+    /// (`RenamePsiFileProcessor`'s dialog's `doAction`).
+    pub fn take_references(&self) -> bool {
+        jolt_settings::AppProperties::set(references_setting(self.path.is_dir()), self.search_for_references.into());
+        self.search_for_references
     }
 
     /// Whether the name is the old one, so the refactoring has nothing to do.
@@ -134,32 +141,6 @@ impl RenameDialog {
             + LARGE_GAP;
         size(width, height)
     }
-}
-
-/// The scopes `ScopeChooserCombo` offers a project with one module and Git
-/// (`PredefinedSearchScopeProvider`, the VCS scopes and the changes' scopes).
-fn scope_names(path: &Path) -> Vec<SharedString> {
-    let module = jolt_git::Repository::discover(path)
-        .and_then(|repository| repository.root().file_name().map(|name| name.to_string_lossy().into_owned()))
-        .unwrap_or_default();
-    [
-        "All Places".to_owned(),
-        "Project Files".to_owned(),
-        "Project and Libraries".to_owned(),
-        "Project Files Excluding Git-ignored".to_owned(),
-        "Project Files Tracked by Git".to_owned(),
-        "Scratches and Consoles".to_owned(),
-        "Recently Viewed Files".to_owned(),
-        "Open Files".to_owned(),
-        format!("Module '{module}'"),
-        "Current File".to_owned(),
-        "Class Hierarchy".to_owned(),
-        "All Changed Files".to_owned(),
-        "Only changes uncommitted to VCS in all files".to_owned(),
-    ]
-    .into_iter()
-    .map(SharedString::from)
-    .collect()
 }
 
 impl Render for RenameDialog {
@@ -208,11 +189,12 @@ impl Render for RenameDialog {
             .child(
                 div().absolute().left_0().top(px(comments_top)).child(
                     CheckBox::new("search-in-comments", SEARCH_IN_COMMENTS, self.search_in_comments)
+                        .unported()
                         .on_toggle(toggle(|this, checked| this.search_in_comments = checked)),
                 ),
             )
             .child(div().absolute().left_0().top(px(scope_top)).child(TitledSeparator::new("Scope:").render(width, window, cx)))
-            .child(div().absolute().left_0().top(px(scope_combo_top)).child(self.scope.clone()))
+            .child(div().absolute().left_0().top(px(scope_combo_top)).child(self.scope.clone()).unported())
             // The browse button edits the scopes (`EditScopesDialog`), which Jolt does not have yet.
             .child(
                 div()
