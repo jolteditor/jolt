@@ -504,7 +504,7 @@ impl EditorArea {
         }
     }
 
-    fn open_in_side(&mut self, dest: usize, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_in_side(&mut self, dest: usize, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let after = self.selected(dest).or(self.active);
         let index = self.open_tab(dest, after, path, false, window, cx);
         self.tabs[index].mirror(dest, window, cx);
@@ -661,6 +661,7 @@ impl EditorArea {
         div().size_full().min_h_0().min_w_0().child(
             div()
                 .id(("editor-group", side))
+                .map(|pane| self.opens_dropped_files(side, pane, cx))
                 .when_some(self.groups.panes.get(&side).cloned(), |d, pane| {
                     d.child(canvas(|_, _, _| {}, move |bounds, _, _, _| pane.set(bounds.size)).absolute().size_full())
                 })

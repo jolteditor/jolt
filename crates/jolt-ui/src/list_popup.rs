@@ -31,7 +31,9 @@ use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme, FontMetrics, icon};
 
 /// `List.rowHeight`, each row fixed at it (`configListRendererFixedHeight`).
-const ROW_HEIGHT: f32 = 24.;
+fn row_height(cx: &App) -> f32 {
+    crate::current_theme::list::row_height(cx.theme()).into()
+}
 /// `Popup.Selection.leftRightInset` and `Popup.Selection.innerInsets` (0, 8): the selection's
 /// distance to the list's sides, and the content's to the selection's.
 const SELECTION_INSET: f32 = 8.;
@@ -39,7 +41,8 @@ const INNER_INSET: f32 = 8.;
 const SELECTION_ARC: f32 = 8.;
 /// The icon and the gap after it (`ActionsList.icon.gap` less 2).
 const ICON_SIZE: f32 = 16.;
-const ICON_GAP: f32 = 6. - 2.;
+const ICON_GAP: f32 = GROUPED_ICON_GAP - 2.;
+const GROUPED_ICON_GAP: f32 = 6.;
 /// `Popup.separatorInsets` (4, 8): the line 4 down, 8 in from the sides, in a row 9 tall.
 const SEPARATOR_HEIGHT: f32 = 9.;
 const SEPARATOR_INSET_Y: f32 = 4.;
@@ -48,6 +51,8 @@ const SEPARATOR_INSET_X: f32 = 8.;
 const BOTTOM_INSET: f32 = 8.;
 /// `ListPopupImpl.DEFAULT_MAX_ROW_COUNT`.
 const DEFAULT_MAX_ROW_COUNT: usize = 30;
+/// `PopupChooserBuilder.myVisibleRowCount`.
+const CHOOSER_ROW_COUNT: usize = 15;
 /// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond the one moved to.
 const ROW_PADDING: usize = 2;
 /// The gap between the parts of a `listCellRenderer` row (`LcrRowImpl.DEFAULT_GAP`).
@@ -367,6 +372,8 @@ pub struct ListStyle {
     pub width: Option<f32>,
     /// The list's empty text (`JBList.getEmptyText`), "Nothing to show" by default.
     pub empty_text: Option<&'static str>,
+    /// How tall an empty list is, which then says nothing.
+    pub empty_height: Option<f32>,
     pub background: Option<gpui::Hsla>,
     /// Where its bottom goes, in its owner's window, when it doesn't fit below its position on the
     /// screen.
@@ -384,6 +391,9 @@ pub struct ListStyle {
     /// A `PopupChooserBuilder`'s list, whose title has the empty icon of `ComponentPopupBuilder`'s
     /// popups.
     pub chooser: bool,
+    /// The rows are drawn by a plain `GroupedItemsListRenderer`: one label for the icon and the text, with all of
+    /// `ActionsList.icon.gap` between them.
+    pub grouped_renderer: bool,
     /// The title is HTML in IntelliJ, which measures it differently.
     pub html_title: bool,
     /// The title moves the popup (`setMovable`).
@@ -398,7 +408,7 @@ pub struct ListStyle {
     /// The items' icons drawn smaller, centered in a slot (`SizedIcon`, as the Paths filter's
     /// recent paths show their check), as (slot, icon) sizes.
     pub sized_icons: Option<(f32, f32)>,
-    /// The rows shown before the list scrolls (`setMaxRowCount`), 30 by default.
+    /// The rows shown before the list scrolls (`setMaxRowCount`), 30 by default and 15 in a chooser.
     pub max_rows: Option<usize>,
     /// No half a cell after them (`BasicComboPopup.getPopupHeightForRowCount`).
     pub whole_rows: bool,
@@ -932,10 +942,14 @@ impl ListPopup {
     /// bottom inset.
     fn list_height(&self, cx: &App) -> f32 {
         let cells = self.cells(cx);
-        if cells.is_empty() && (self.style.width.is_some() || self.style.chooser) {
-            return self.top_inset() + ROW_HEIGHT * NO_ROWS_COUNT + (ROW_HEIGHT / 2.).floor() + self.bottom_inset();
+        if let Some(height) = self.style.empty_height.filter(|_| cells.is_empty()) {
+            return self.top_inset() + height + self.bottom_inset();
         }
-        let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
+        if cells.is_empty() && (self.style.width.is_some() || self.style.chooser) {
+            let row_height = row_height(cx);
+            return self.top_inset() + row_height * NO_ROWS_COUNT + (row_height / 2.).floor() + self.bottom_inset();
+        }
+        let max = self.max_rows();
         let last = cells.get(max.min(cells.len()).wrapping_sub(1));
         let bottom = match last {
             Some(&(_, top, height)) if cells.len() > max => top + height + if self.style.whole_rows { 0. } else { (height / 2.).floor() },
@@ -949,8 +963,11 @@ impl ListPopup {
 
     /// Whether the list is taller than its scroll pane.
     fn scrolls(&self) -> bool {
-        let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
-        self.entries.iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count() > max
+        self.entries.iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count() > self.max_rows()
+    }
+
+    fn max_rows(&self) -> usize {
+        self.style.max_rows.unwrap_or(if self.style.chooser { CHOOSER_ROW_COUNT } else { DEFAULT_MAX_ROW_COUNT })
     }
 
     /// The cells in view (`JList.getFirstVisibleIndex` to `getLastVisibleIndex`), counted.
@@ -1126,7 +1143,7 @@ impl ListPopup {
         let color =
             if item.enabled { theme.color_or("List.foreground", 0xD1D3D9) } else { theme.color_or("Label.disabledForeground", 0x4C4F56) };
         let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
-        let top = metrics.top_for_baseline(metrics.label_baseline(0, ROW_HEIGHT as i32));
+        let top = metrics.top_for_baseline(metrics.label_baseline(0, row_height(cx) as i32));
         let line_height = metrics.line_height();
         let item_text = item.text.clone();
         let painter: crate::expandable_items::ItemPainter = std::rc::Rc::new(move |_, _| {
@@ -1549,7 +1566,8 @@ impl ListPopup {
             let icon = if any || !renderer.icon_when_any { slot } else { 0. };
             return icon + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
         }
-        if any { slot + ICON_GAP } else { 0. }
+        let gap = if self.style.grouped_renderer { GROUPED_ICON_GAP } else { ICON_GAP };
+        if any { slot + gap } else { 0. }
     }
 
     /// Where the items' columns start from the renderer's left (`OptionListCellRenderer`): the
@@ -1591,7 +1609,7 @@ impl ListPopup {
         match &self.entries[index] {
             ListEntry::Separator => self.separator_height(),
             ListEntry::Header(_) => header_height(index == 0, cx),
-            ListEntry::Item(item) => item.custom.as_ref().map_or(ROW_HEIGHT, |custom| custom.height),
+            ListEntry::Item(item) => item.custom.as_ref().map_or_else(|| row_height(cx), |custom| custom.height),
         }
     }
 
@@ -1599,6 +1617,9 @@ impl ListPopup {
     /// bottom inset (`pack`).
     fn empty_text(&self) -> &'static str {
         // `ListWithFilter`'s `message.noMatchesFound`.
+        if self.style.empty_height.is_some() {
+            return "";
+        }
         let usual = if self.style.chooser { "No matches found" } else { crate::status_text::NOTHING_TO_SHOW };
         self.style.empty_text.unwrap_or(usual)
     }
@@ -1686,7 +1707,7 @@ impl ListPopup {
             // `JBList.getPreferredSize`: at least as wide as its empty text even so.
             Some(width) if self.scrolls() => width.max(empty_text) + f32::from(crate::scrollbar::THICKNESS),
             Some(width) => width.max(empty_text),
-            None if self.style.cells.is_some() && self.scrolls() => width + f32::from(crate::scrollbar::THICKNESS),
+            None if (self.style.cells.is_some() || self.style.chooser) && self.scrolls() => width + f32::from(crate::scrollbar::THICKNESS),
             None => width,
         };
         // `setAdText`: the label added (its plain text in its border), then its text wrapped in
@@ -1928,7 +1949,8 @@ impl Render for ListPopup {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let font_size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.label_baseline(0, ROW_HEIGHT as i32);
+        let row_height = row_height(cx);
+        let baseline = metrics.label_baseline(0, row_height as i32);
         let text = |text: SharedString, x: f32, color| {
             div()
                 .absolute()
@@ -2027,7 +2049,7 @@ impl Render for ListPopup {
                         .id(("list-popup-item", index))
                         .relative()
                         .when(item.unported && crate::unported::enabled(), |row| row.child(crate::unported::overlay()))
-                        .h(px(ROW_HEIGHT))
+                        .h(px(row_height))
                         .w(px(width))
                         .when(selected, |row| {
                             let selection = div()
@@ -2056,8 +2078,8 @@ impl Render for ListPopup {
                                     // (`SizedIcon.paintIcon`'s integer halves, toward zero.)
                                     .left(px(content_x + sized_icons.map_or(0., |(slot, size)| ((slot - size) / 2.).trunc())))
                                     .top(px(match sized_icons {
-                                        Some((slot, size)) => ((ROW_HEIGHT - slot) / 2.).floor() + ((slot - size) / 2.).trunc(),
-                                        None => ((ROW_HEIGHT - icon_size) / 2.).floor(),
+                                        Some((slot, size)) => ((row_height - slot) / 2.).floor() + ((slot - size) / 2.).trunc(),
+                                        None => ((row_height - icon_size) / 2.).floor(),
                                     }))
                                     .child({
                                         // An icon with a badge is as large as the others with it.
@@ -2133,7 +2155,7 @@ impl Render for ListPopup {
                                 div()
                                     .absolute()
                                     .left(px(width - border - ICON_SIZE))
-                                    .top(px(((ROW_HEIGHT - ICON_SIZE) / 2.).floor()))
+                                    .top(px(((row_height - ICON_SIZE) / 2.).floor()))
                                     .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
                             )
                         })

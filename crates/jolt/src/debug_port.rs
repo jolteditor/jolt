@@ -4,6 +4,8 @@
 //!
 //! - `move X Y`, `down X Y [N]`, `up X Y [N]`, `click X Y [N]`: mouse input, N the click count;
 //!   `move` while the button is down drags. `rclick X Y` opens a context menu.
+//! - `filedrag X Y PATH ...`, `filedrag X Y`, `filedrop X Y`, `filedragend`: files from another program come over the window,
+//!   move, are dropped, or leave it.
 //! - `layer`: macOS backing layer geometry and placement during a resize.
 //! - `cursor`: the cursor requested at the mouse position (the system cursor is absent from PNGs).
 //! - `menubar NAME`, `group ID`, `perform ID`: inspect the native menu, inspect an action group,
@@ -274,6 +276,17 @@ impl State {
                         trace.mark_move(window.window_handle().window_id());
                     }
                     window.dispatch_event(PlatformInput::MouseMove(event), cx);
+                }
+                // filedrag X Y [PATH ...] | filedrop X Y | filedragend: files from another program.
+                "filedrag" | "filedrop" | "filedragend" => {
+                    let paths: Vec<_> = args.iter().skip(2).map(std::path::PathBuf::from).collect();
+                    let event = match command {
+                        "filedrag" if paths.is_empty() => gpui::FileDropEvent::Pending { position: at()? },
+                        "filedrag" => gpui::FileDropEvent::Entered { position: at()?, paths: gpui::ExternalPaths(paths.into()) },
+                        "filedrop" => gpui::FileDropEvent::Submit { position: at()? },
+                        _ => gpui::FileDropEvent::Exited,
+                    };
+                    window.dispatch_event(PlatformInput::FileDrop(event), cx);
                 }
                 // down|up|click X Y [COUNT] [middle|back|forward]
                 "down" | "up" | "click" => {

@@ -5,7 +5,7 @@
 
 //! What else changes when files are renamed or moved (`workspace/willRenameFiles`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use globset::GlobBuilder;
 use lsp_types::*;
@@ -25,21 +25,23 @@ impl request::Request for WillRename {
 }
 
 impl Client {
-    /// Asks what else to change before a file or folder is renamed or moved from `old` to `new`; none if the server
-    /// doesn't want to know of it.
+    /// Asks what else to change before files or folders are renamed or moved, each from the first path to the second; none
+    /// if the server doesn't want to know of any.
     pub fn will_rename(
         &self,
-        old: &Path,
-        new: &Path,
-        is_folder: bool,
+        files: &[(PathBuf, PathBuf)],
     ) -> Option<impl Future<Output = Result<Vec<FileChange>, String>> + Send + use<>> {
         let filters = self.capabilities().workspace?.file_operations?.will_rename?.filters;
-        let is_inside = self.config().roots.iter().any(|root| old.starts_with(root));
-        if !is_inside || !filters.iter().any(|filter| wants(filter, old, is_folder)) {
+        let is_wanted = |old: &Path| {
+            let is_inside = self.config().roots.iter().any(|root| old.starts_with(root));
+            is_inside && filters.iter().any(|filter| wants(filter, old, old.is_dir()))
+        };
+        let uri = |path: &Path| Some(path_to_uri(path).ok()?.to_string());
+        let files = files.iter().filter(|(old, _)| is_wanted(old));
+        let files: Vec<_> = files.filter_map(|(old, new)| Some(FileRename { old_uri: uri(old)?, new_uri: uri(new)? })).collect();
+        if files.is_empty() {
             return None;
         }
-        let uri = |path: &Path| Some(path_to_uri(path).ok()?.to_string());
-        let files = vec![FileRename { old_uri: uri(old)?, new_uri: uri(new)? }];
         let asked = self.request::<WillRename>(RenameFilesParams { files });
         Some(async move {
             let edit = asked.await.map_err(|error| error.to_string())?;

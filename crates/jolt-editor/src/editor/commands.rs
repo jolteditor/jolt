@@ -63,11 +63,33 @@ impl Editor {
         }
     }
 
+    /// Whether nothing was changed or undone here that would come before undoing, or redoing, a command that this knows nothing of.
+    pub fn is_untouched(&self, redo: bool) -> bool {
+        self.redo.is_empty() && self.undo.iter().all(|edit| redo && edit.command.is_some())
+    }
+
+    /// Gives an editor made anew the commands that its file was a part of, the last one first, each with the text before and
+    /// after it. Those that didn't lead to the text it has now are left out.
+    pub fn recall_commands(&mut self, commands: &[(u64, Arc<Document>, Arc<Document>)]) {
+        if self.has_history() {
+            return;
+        }
+        let mut text = self.document.clone();
+        for (id, before, after) in commands {
+            if !text.same_text(after) {
+                break;
+            }
+            let (start, removed, inserted) = difference(&before.contents(), &after.contents());
+            self.undo.insert(0, self.command_edit(*id, start, removed, inserted));
+            text = before.clone();
+        }
+    }
+
     /// Gives an editor made anew the edit that its file's last editor had for the command, which
     /// turned `before` into `after`; whether it could, having no history and the text for it.
     pub fn restore_command(&mut self, id: u64, before: &Document, after: &Document, redo: bool) -> bool {
         let text = if redo { before } else { after };
-        if self.has_history() || !self.document.same_text(text) {
+        if !self.is_untouched(redo) || !self.document.same_text(text) {
             return false;
         }
         let (start, removed, inserted) = difference(&before.contents(), &after.contents());

@@ -90,6 +90,7 @@ mod tag_dialog;
 mod target_chooser;
 mod target_popup;
 mod tool_window;
+mod transfer_dialogs;
 mod trusted_projects;
 mod unique_names;
 mod unstash_dialog;

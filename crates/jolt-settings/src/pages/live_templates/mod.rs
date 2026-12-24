@@ -34,7 +34,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionKeystrokes, ActionShortcuts, Actio
 use jolt_ui::splitter::Splitter;
 use jolt_ui::table::Table;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
-use jolt_ui::tree::{CellState, TreeDrop, TreeEvent};
+use jolt_ui::tree::{CellState, Dragging, TreeDrop, TreeEvent};
 
 use crate::single_page::SinglePage;
 use crate::text::message;
@@ -158,12 +158,25 @@ impl LiveTemplatesPage {
             CheckboxTree::with_fragments(Vec::new(), policy, fragments, move |node| search_text(&searched.borrow(), node), cx)
         });
         let rows = tree.read(cx).tree().clone();
+        // `TemplateListPanel.addDnDSupport`: templates go to groups that none of them is in.
+        let dropped = model.clone();
+        let dragging = Dragging::new(
+            |mut nodes, _| nodes.all(|node| matches!(node, Node::Template(_))),
+            move |sources, target: &Node, _| {
+                let model = dropped.borrow();
+                let Node::Group(group) = target else { return false };
+                let Some(group) = model.group(*group) else { return false };
+                let is_in = |node: &Node| matches!(node, Node::Template(id) if model.template(*id).is_some_and(|t| t.group == group.name));
+                !sources.iter().any(is_in)
+            },
+        )
+        .with_cells_only();
         rows.update(cx, |rows, _| {
             rows.set_multiple_selection(true);
             rows.set_enter_rows(|_| true);
             rows.set_comparator(jolt_ui::speed_search::Comparator::SUBSTRING);
             rows.set_search_expands(true);
-            rows.drag_rows = true;
+            rows.set_dragging(dragging);
         });
         let names = Self::key_names(cx);
         let default_key = cx.new(|cx| ComboBox::new(names, 1, cx));
@@ -187,7 +200,7 @@ impl LiveTemplatesPage {
                 }
                 _ => {}
             }),
-            cx.subscribe(&rows, |this, _, event: &TreeDrop<Node>, cx| this.dropped(event.1, cx)),
+            cx.subscribe(&rows, |this, _, event: &TreeDrop<Node>, cx| this.dropped(event.target, cx)),
             cx.subscribe(&default_key, |_, _, _: &ComboBoxEvent, cx| cx.notify()),
         ];
         let mut page = Self {

@@ -52,6 +52,8 @@ pub(crate) struct FileContext {
     pub selection: Vec<PathBuf>,
     /// What excludes the file, in the Project view.
     pub exclusion: Exclusion,
+    /// Whether there are files on the clipboard.
+    pub can_paste: bool,
 }
 
 /// `MarkRootActionBase.RootsSelection`, of what is excluded.
@@ -141,7 +143,13 @@ impl FileContext {
             active_editor: None,
             selection: Vec::new(),
             exclusion: Default::default(),
+            can_paste: false,
         }
+    }
+
+    /// The files and folders it is about.
+    pub fn paths(&self) -> &[PathBuf] {
+        if self.selection.is_empty() { std::slice::from_ref(&self.path) } else { &self.selection }
     }
 
     fn is_file(&self) -> bool {
@@ -216,7 +224,9 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Directory".into();
             item.set_enabled(true);
         }
-        "$Cut" | "$Copy" => item.set_enabled(true),
+        // `CopyPasteDelegator.isCutEnabled` and `isCopyEnabled`.
+        "$Cut" => item.set_enabled(!context.is_project_root && crate::workbench::can_move(context.paths())),
+        "$Copy" => item.set_enabled(true),
         "FindUsages" | "ShowUsages" | "ReformatCode" | "OptimizeImports" => {}
         // `SynchronizeCurrentFileAction`: the selected files read again from disk.
         "SynchronizeCurrentFile" => item.set_enabled(true),
@@ -229,7 +239,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         }
         // The paste group shows as Paste when its other actions do not apply.
         "PasteGroup" => {
-            item.set_enabled(true);
+            item.set_enabled(context.can_paste);
             if let Some(paste) = paste_action(item) {
                 item.shortcut = paste.shortcut;
                 item.icon = paste.icon;
@@ -251,15 +261,17 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
                 children.retain(|child| !matches!(child, MenuEntry::Item(child) if child.id == "RenameElement" || child.id == "Inline"));
             }
         }
-        // `CopyFilesOrDirectoriesHandler.getActionName`.
-        "CopyElement" => {
-            item.set_enabled(true);
-            item.text = if file { "Copy File\u{2026}" } else { "Copy Directory\u{2026}" }.into();
-        }
         "SafeDelete" => {}
-        "Move" => {
-            item.set_enabled(true);
-            item.text = if file { "Move File\u{2026}" } else { "Move Directory\u{2026}" }.into()
+        "CopyElement" | "Move" => {
+            let paths = context.paths();
+            let folders = paths.iter().filter(|path| path.is_dir()).count();
+            item.text = crate::workbench::action_text(&item.id, paths.len() - folders, folders).into();
+            item.set_enabled(if item.id == "Move" {
+                // The project's own folder can't move while it is open.
+                !context.is_project_root && crate::workbench::can_move(paths)
+            } else {
+                crate::workbench::can_copy(paths)
+            });
         }
         "popup@ExpandableBookmarkContextMenu" => {}
         // A file without a bookmark gets one.
@@ -1174,6 +1186,11 @@ fn paste_action(item: &MenuItem) -> Option<MenuItem> {
     })
 }
 
+/// `RevealFileAction.getActionName`.
+pub(crate) fn reveal_text() -> String {
+    if cfg!(target_os = "macos") { "Reveal in Finder".to_owned() } else { format!("Show in {}", file_manager_name()) }
+}
+
 /// `RevealFileAction.getFileManagerName`.
 pub(crate) fn file_manager_name() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -1326,7 +1343,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
                 }
                 let text = paths.join("\n");
                 texts.insert(item.id.clone(), text.clone());
-                let row = copy_row(item.text.clone(), item.shortcut.clone(), text.into());
+                let row = copy_row(item.text.clone(), item.shortcut.clone(), text.into(), cx);
                 Some(ListEntry::Item(ListItem { custom: Some(row), ..ListItem::new(item.id, item.text) }))
             }
         })
@@ -1351,16 +1368,21 @@ pub(crate) fn show_copy_reference<V: 'static>(
 
 /// `CopyReferencePopup`'s renderer: a `GridBagLayout` of the action's name,
 /// its shortcut and, at the right, what it copies, cut off where it doesn't fit.
-fn copy_row(name: gpui::SharedString, shortcut: Option<gpui::SharedString>, copied: gpui::SharedString) -> jolt_ui::list_popup::CustomRow {
+fn copy_row(
+    name: gpui::SharedString,
+    shortcut: Option<gpui::SharedString>,
+    copied: gpui::SharedString,
+    cx: &App,
+) -> jolt_ui::list_popup::CustomRow {
     use gpui::{IntoElement as _, ParentElement as _, Styled as _, px};
     use jolt_ui::ActiveTheme as _;
     /// `UIUtil.DEFAULT_HGAP`, before the shortcut and the copied text.
     const HGAP: f32 = 10.;
     /// The labels' `JBUI.Borders.empty(1)`.
     const BORDER: f32 = 1.;
+    let height = f32::from(jolt_ui::current_theme::list::row_height(cx.theme()));
     let render = move |selected: bool, window: &mut gpui::Window, cx: &mut App| {
         let theme = cx.theme();
-        let height = jolt_ui::current_theme::list::row_height(theme);
         let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
         let inset = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
@@ -1368,7 +1390,7 @@ fn copy_row(name: gpui::SharedString, shortcut: Option<gpui::SharedString>, copi
         let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         // `GridBagLayout` centers a cell as tall as the copied text's label, the tallest.
         let line = metrics.height + 2 * BORDER as i32;
-        let top = metrics.top_for_baseline((f32::from(height) as i32 - line) / 2 + BORDER as i32 + metrics.ascent);
+        let top = metrics.top_for_baseline((height as i32 - line) / 2 + BORDER as i32 + metrics.ascent);
         let foreground = theme.color_or(if selected { "List.selectionForeground" } else { "List.foreground" }, 0xD1D3D9);
         // `NamedColorUtil.getInactiveTextColor`.
         let info = if selected { foreground } else { theme.color_or("Component.infoForeground", 0x787878) };
@@ -1397,5 +1419,5 @@ fn copy_row(name: gpui::SharedString, shortcut: Option<gpui::SharedString>, copi
             .child(label(copied.into(), copied_x, info))
             .into_any_element()
     };
-    jolt_ui::list_popup::CustomRow { height: 24., width: 0., selection: None, render: std::rc::Rc::new(render) }
+    jolt_ui::list_popup::CustomRow { height, width: 0., selection: None, render: std::rc::Rc::new(render) }
 }

@@ -1254,7 +1254,7 @@ impl Render for Switcher {
                 window.handle_input(&focus, SpeedSearchInput(this), cx);
             },
         );
-        let element = Self::with_speed_search(div().id("switcher"), cx).on_modifiers_changed(
+        let element = Self::with_speed_search_keys(div().id("switcher"), cx).on_modifiers_changed(
             cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| this.modifiers_changed(event.modifiers, cx)),
         );
         let theme = cx.theme();

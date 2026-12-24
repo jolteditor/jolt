@@ -148,6 +148,7 @@ impl EditorArea {
         let mut tab = EditorTab::new(path.to_path_buf(), 0, false, content);
         tab.attach(cx);
         self.documents.push(tab);
+        self.recall_commands(path, &editor, cx);
         Some(editor)
     }
 
@@ -199,6 +200,10 @@ impl EditorArea {
             self.tabs[index].stamp = kept.stamp;
         }
         self.tabs[index].attach(cx);
+        if let TabContent::Editor(editor) = &self.tabs[index].content {
+            let (path, editor) = (self.tabs[index].path.clone(), editor.clone());
+            self.recall_commands(&path, &editor, cx);
+        }
         index
     }
 

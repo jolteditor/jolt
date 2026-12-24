@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/editor-ui-api/src/com/intellij/ide/ui/UISettings.kt
 // - platform/platform-api/src/com/intellij/ui/MouseDragHelper.java (checkModifiers)
+// - platform/platform-impl/dnd/src/com/intellij/ide/dnd/DnDManagerImpl.java (getDnDActionForPlatformAction)
 
 //! The options of Settings | Appearance that the shared components go by.
 
@@ -35,6 +36,28 @@ impl UiSettings {
     /// `on_drag` only then, so its window needs a new frame as they change ([`Self::drag_keys_changed`]).
     pub fn may_drag(window: &Window, cx: &App) -> bool {
         !Self::get(cx).drag_with_alt || window.modifiers().alt
+    }
+
+    /// `getDnDActionForPlatformAction`: whether what is dragged would be copied, with the keys held now. Dragging with Option (Alt) only
+    /// turns what the key does around.
+    pub fn copies_dragged(window: &Window, cx: &App) -> bool {
+        Self::copies(crate::popup_window::held_modifiers(window, cx), cx)
+    }
+
+    /// The same for files from another program, during whose drag the window hears of no keys.
+    pub fn copies_files(window: &Window, cx: &App) -> bool {
+        let held = crate::popup_window::held_modifiers(window, cx);
+        #[cfg(target_os = "macos")]
+        let held = {
+            let alt = objc2_app_kit::NSEvent::modifierFlags_class().contains(objc2_app_kit::NSEventModifierFlags::Option);
+            gpui::Modifiers { alt: held.alt || alt, ..held }
+        };
+        Self::copies(held, cx)
+    }
+
+    fn copies(held: gpui::Modifiers, cx: &App) -> bool {
+        let held = if cfg!(target_os = "macos") { held.alt } else { held.control };
+        held != Self::get(cx).drag_with_alt
     }
 
     /// For an `on_modifiers_changed` around the elements that [`Self::may_drag`].

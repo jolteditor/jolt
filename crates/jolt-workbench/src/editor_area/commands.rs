@@ -5,6 +5,7 @@
 // - platform/undo/src/com/intellij/openapi/command/impl/UndoRedoStacksHolder.java
 // - platform/undo/src/com/intellij/openapi/command/impl/DefaultUndoReportHandler.java
 // - platform/lvcs-impl/src/com/intellij/openapi/command/impl/FileUndoProvider.java
+// - platform/platform-impl/src/com/intellij/ide/actions/UndoRedoAction.java
 // - platform/lsp/src/api/customization/LspIntentionAction.kt
 
 //! Changes of several files, or of the files themselves, that are one step to undo (a global
@@ -59,7 +60,7 @@ struct TextStep {
 }
 
 #[derive(Clone)]
-pub(super) enum FileStep {
+pub(crate) enum FileStep {
     /// An empty file.
     Create(PathBuf),
     CreateFolder(PathBuf),
@@ -69,18 +70,32 @@ pub(super) enum FileStep {
     },
     /// With what there was; none if it was too much to keep.
     Delete(PathBuf, Option<Vec<Kept>>),
+    /// A file's copy, and what it was like when it was made.
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+        made: std::cell::Cell<Option<Stamp>>,
+    },
+}
+
+/// A file's size and when it was changed.
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
 }
 
 /// A deleted file or folder.
 #[derive(Clone)]
-pub(super) struct Kept {
+pub(crate) struct Kept {
     path: PathBuf,
     content: Content,
     permissions: Option<fs::Permissions>,
 }
 
 #[derive(Clone)]
-pub(super) enum Content {
+enum Content {
     Folder,
     File(Vec<u8>),
     Link(PathBuf),
@@ -157,10 +172,63 @@ fn put_back(kept: &[Kept]) -> Result<(), String> {
 }
 
 impl FileStep {
+    /// Copies a file to where there is none.
+    pub(crate) fn copy(from: &Path, to: &Path) -> Result<Self, String> {
+        let step = Self::Copy { from: from.to_owned(), to: to.to_owned(), made: Default::default() };
+        step.make_copy()?;
+        Ok(step)
+    }
+
+    fn make_copy(&self) -> Result<(), String> {
+        let Self::Copy { from, to, made } = self else { return Ok(()) };
+        if is_there(to) {
+            return Err(format!("{} already exists", to.display()));
+        }
+        fs::copy(from, to).map_err(at(from))?;
+        made.set(stamp(to));
+        Ok(())
+    }
+
+    pub(crate) fn create_folder(path: &Path) -> Result<Self, String> {
+        fs::create_dir(path).map_err(at(path))?;
+        Ok(Self::CreateFolder(path.to_owned()))
+    }
+
+    /// Deletes a file or folder that isn't open.
+    pub(crate) fn delete(path: &Path) -> Result<Self, String> {
+        let mut kept = Vec::new();
+        let is_kept = keep(path, &mut MOST_KEPT.clone(), &mut kept).map_err(at(path))?.is_some();
+        crate::dialogs::delete_files(&[path.to_owned()]);
+        if is_there(path) {
+            return Err(format!("cannot delete {}", path.display()));
+        }
+        Ok(Self::Delete(path.to_owned(), is_kept.then_some(kept)))
+    }
+
+    /// Takes a file away for another in its place. It goes to the trash only if undoing couldn't bring it back.
+    pub(crate) fn make_room(path: &Path) -> Result<Self, String> {
+        let mut kept = Vec::new();
+        if keep(path, &mut MOST_KEPT.clone(), &mut kept).map_err(at(path))?.is_none() {
+            return Self::delete(path);
+        }
+        fs::remove_file(path).map_err(at(path))?;
+        Ok(Self::Delete(path.to_owned(), Some(kept)))
+    }
+
+    /// Whether the step made the file at `path`, as it is now, or moved it there.
+    fn leads_to(&self, path: &Path) -> bool {
+        match self {
+            Self::Create(new) => new == path && fs::metadata(new).is_ok_and(|metadata| metadata.len() == 0),
+            Self::Copy { to, made, .. } => to == path && stamp(to) == made.get(),
+            Self::Rename { new, .. } => path.starts_with(new),
+            Self::CreateFolder(_) | Self::Delete(..) => false,
+        }
+    }
+
     /// Where a file that is at `path` after the step was before it; none if it wasn't there.
     fn before(&self, path: PathBuf) -> Option<PathBuf> {
         match self {
-            Self::Create(new) if *new == path => None,
+            Self::Create(new) | Self::Copy { to: new, .. } if *new == path => None,
             Self::Rename { old, new } => Some(moved(&path, new, old).unwrap_or(path)),
             _ => Some(path),
         }
@@ -203,6 +271,22 @@ impl EditorArea {
         }
         self.run_command(name, asks, files, plain, live, cx);
         Ok(())
+    }
+
+    /// Has what was done to files already as one step to undo.
+    pub(crate) fn add_command(&mut self, name: &str, steps: Vec<FileStep>, window: &mut Window, cx: &mut Context<Self>) {
+        if steps.is_empty() {
+            return;
+        }
+        let had_focus = self.focus_handle.contains_focused(window, cx);
+        let replaced = |step: &FileStep| match step {
+            FileStep::Copy { to, .. } => Some(to.clone()),
+            _ => None,
+        };
+        let replaced: Vec<_> = steps.iter().filter_map(replaced).filter(|path| self.entry(path).is_some()).collect();
+        self.reload(&replaced, window, cx);
+        self.files_changed(had_focus, window, cx);
+        self.run_command(name, true, steps, Vec::new(), None, cx);
     }
 
     /// A closed editor's focus goes to the one shown instead.
@@ -250,7 +334,7 @@ impl EditorArea {
             }
             for path in self.document_paths() {
                 let is_of_step = |step: &FileStep| match step {
-                    FileStep::Create(new) | FileStep::Rename { new, .. } => path.starts_with(new),
+                    FileStep::Create(new) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. } => path.starts_with(new),
                     FileStep::CreateFolder(_) | FileStep::Delete(..) => false,
                 };
                 if !files.iter().any(is_of_step) && used.as_ref() != Some(&path) || texts.iter().any(|text| text.path == path) {
@@ -268,6 +352,31 @@ impl EditorArea {
             self.commands.undo.push(Command { id, name: name.to_owned(), asks, files, texts });
         }
         cx.notify();
+    }
+
+    /// Tells a file's editor, made after them, of the commands to undo there: those that changed, made or moved the file.
+    pub(super) fn recall_commands(&mut self, path: &Path, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        if self.commands.undo.is_empty() || editor.read(cx).has_history() {
+            return;
+        }
+        let text = editor.read(cx).document().clone();
+        let mut recalled = Vec::new();
+        let mut at = path.to_owned();
+        for command in self.commands.undo.iter_mut().rev() {
+            if let Some(step) = command.texts.iter().find(|step| step.path == at) {
+                recalled.push((command.id, step.before.clone(), step.after.clone()));
+            } else if command.files.iter().rev().any(|step| step.leads_to(&at)) {
+                // As if it had been open then.
+                let text = recalled.last().map_or(&text, |(_, before, _)| before).clone();
+                command.texts.push(TextStep { path: at.clone(), before: text.clone(), after: text.clone() });
+                recalled.push((command.id, text.clone(), text));
+            }
+            match command.files.iter().rev().try_fold(at, |path, step| step.before(path)) {
+                Some(before) => at = before,
+                None => break,
+            }
+        }
+        editor.update(cx, |editor, _| editor.recall_commands(&recalled));
     }
 
     /// Does what the changes do to files, and finds what to replace in which document.
@@ -360,6 +469,41 @@ impl EditorArea {
         Ok(found)
     }
 
+    /// Makes an empty file or a folder, and the folders missing on the way to it, as one step to undo (`CreateFileAction`,
+    /// `CreateDirectoryOrPackageHandler`).
+    pub(crate) fn create(
+        &mut self,
+        name: &str,
+        path: &Path,
+        is_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut done = Vec::new();
+        let step = if is_folder { FileStep::CreateFolder(path.to_owned()) } else { FileStep::Create(path.to_owned()) };
+        let made = self.create_folders(path, &mut done).and_then(|()| self.make_step(step, &mut done, cx));
+        self.add_command(name, done, window, cx);
+        made
+    }
+
+    /// Deletes files and folders as one step to undo (`DeleteHandler.deleteInCommand`), up to one that can't be.
+    pub(crate) fn delete_files(
+        &mut self,
+        name: &str,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), (PathBuf, String)> {
+        let had_focus = self.focus_handle.contains_focused(window, cx);
+        let mut done = Vec::new();
+        let deleted = paths.iter().try_for_each(|path| self.delete(path, &mut done, window, cx).map_err(|error| (path.to_owned(), error)));
+        if !done.is_empty() {
+            self.files_changed(had_focus, window, cx);
+            self.run_command(name, true, done, Vec::new(), None, cx);
+        }
+        deleted
+    }
+
     /// `findOrCreateParentDir`.
     fn create_folders(&mut self, path: &Path, done: &mut Vec<FileStep>) -> Result<(), String> {
         let missing: Vec<_> = path.ancestors().skip(1).take_while(|folder| !folder.exists()).map(Path::to_owned).collect();
@@ -392,6 +536,7 @@ impl EditorArea {
         match step {
             FileStep::Create(path) => fs::File::create_new(path).map(drop).map_err(at(path)),
             FileStep::CreateFolder(path) => fs::create_dir(path).map_err(at(path)),
+            FileStep::Copy { .. } => step.make_copy(),
             FileStep::Rename { old, new } => self.rename_file(old, new, cx).map_err(at(old)),
             FileStep::Delete(path, _) => {
                 crate::dialogs::delete_files(std::slice::from_ref(path));
@@ -406,7 +551,7 @@ impl EditorArea {
 
     fn reverse_step(&mut self, step: &FileStep, cx: &mut Context<Self>) -> Result<(), String> {
         match step {
-            FileStep::Create(path) => {
+            FileStep::Create(path) | FileStep::Copy { to: path, .. } => {
                 fs::remove_file(path).map_err(at(path))?;
                 self.close_missing(cx);
                 Ok(())
@@ -431,6 +576,27 @@ impl EditorArea {
         }
         self.renamed(old, new, cx);
         Ok(())
+    }
+
+    /// The name of the command that undoing or redoing comes to: the last one, or in an editor the last thing done there, if that is
+    /// one (`UndoRedoStacksHolder.getLastAction`).
+    pub(crate) fn command_to_undo(&self, redo: bool, in_editor: bool, cx: &App) -> Option<String> {
+        let stack = if redo { &self.commands.redo } else { &self.commands.undo };
+        let content = self.active.filter(|_| in_editor).and_then(|active| self.tabs.get(active)).map(|tab| &tab.content);
+        let command = if let Some(TabContent::Editor(editor)) = content {
+            let id = editor.read(cx).last_command(redo)?;
+            stack.iter().find(|command| command.id == id)
+        } else {
+            stack.last()
+        };
+        command.map(|command| command.name.clone())
+    }
+
+    /// Undoes or redoes the last command, without an editor in use; whether there is one.
+    pub(crate) fn undo_last_command(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.commands.stack(redo).last().map(|command| command.id) else { return false };
+        self.undo_command(id, redo, window, cx);
+        true
     }
 
     /// Undoes or redoes a command that one of its files' editors came to
@@ -570,7 +736,7 @@ impl EditorArea {
                 && self.document_editor(&path, None, window, cx).is_some_and(|editor| {
                     let editor = editor.read(cx);
                     let expected = if redo { &text.before } else { &text.after };
-                    editor.last_command(redo) == Some(command.id) || !editor.has_history() && editor.document().same_text(expected)
+                    editor.last_command(redo) == Some(command.id) || editor.is_untouched(redo) && editor.document().same_text(expected)
                 });
             if !is_ready {
                 found.changed.push(path);
@@ -594,6 +760,17 @@ impl EditorArea {
                         found.changed.push(path.clone());
                     }
                     if redo { (None, Some(path)) } else { (Some(path), None) }
+                }
+                FileStep::Copy { from, to, made } => {
+                    let has_text = command.texts.iter().any(|text| text.path == *to);
+                    if !redo && !has_text && stamp(to) != made.get() {
+                        found.changed.push(to.clone());
+                    }
+                    // The one it is copied from stays.
+                    if redo && !is_there(from) {
+                        found.changed.push(from.clone());
+                    }
+                    if redo { (None, Some(to)) } else { (Some(to), None) }
                 }
                 FileStep::Rename { old, new } => {
                     let (from, to) = if redo { (old, new) } else { (new, old) };

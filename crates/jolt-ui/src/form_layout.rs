@@ -151,6 +151,19 @@ impl Cell {
         cell
     }
 
+    /// A label in bold (`Cell.bold`), which stands on its own.
+    pub fn bold_label(text: impl Into<SharedString>, window: &Window, cx: &App) -> Self {
+        let text = text.into();
+        let theme = cx.theme();
+        let font = gpui::Font { weight: gpui::FontWeight::BOLD, ..crate::fonts::ui_font(&theme.ui_font_family) };
+        let width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::BOLD, cx);
+        let color = theme.color_or("Label.foreground", 0xD1D3D9);
+        let label = crate::form::text_at(text, 0., metrics.ascent, theme.ui_font_size, color, cx).font(font);
+        let element = div().relative().w(px(width)).h(px(metrics.height as f32)).child(label);
+        Self::new(element, width, metrics.height as f32, Padding::default(), Some(metrics.ascent))
+    }
+
     /// A check box: insets (4, 4, 4, 0) around what is drawn, baseline 17.
     pub fn checkbox(element: impl IntoElement, width: f32) -> Self {
         let (top, left, bottom, right) = crate::checkbox::INSETS;

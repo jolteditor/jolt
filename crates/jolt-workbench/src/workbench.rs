@@ -77,11 +77,14 @@ mod problems;
 mod stripe_drag;
 mod stripes;
 mod transfers;
+pub(crate) use transfers::{action_text, can_copy, can_move};
 mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
     frame_bounds: gpui::Bounds<Pixels>,
-    file_clipboard: Option<(PathBuf, bool)>,
+    file_clipboard: Option<transfers::FileClipboard>,
+    /// Whether there were files on the clipboard when it was last looked at.
+    can_paste_files: bool,
     root: PathBuf,
     pub(crate) processes: Entity<crate::background_processes::BackgroundProcesses>,
     pub(crate) progress_panel: Entity<crate::progress_panel::ProgressPanel>,
@@ -209,8 +212,11 @@ impl Workbench {
             }
         })
         .detach();
+        jolt_ui::clipboard::observe(cx, |this, cx| this.clipboard_changed(cx)).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                // Another application may have copied something.
+                this.clipboard_changed(cx);
                 // The floating tool windows are the frame's (`FloatingDecorator` is its dialog):
                 // they come to the front with it.
                 // So does the Find in Files popup, a dialog of the frame's too.
@@ -319,7 +325,11 @@ impl Workbench {
             cx.notify();
         });
         cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, window, cx| {
-            this.drop_path(&event.0, &event.1, window, cx);
+            this.drop_rows(&event.sources, &event.target, event.copy, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::FilesDrop<PathBuf>, window, cx| {
+            this.drop_files(&event.paths, &event.target, event.copy, window, cx);
         })
         .detach();
         let project_menu = cx.subscribe_in(&project_view, window, |this, _, event: &ShowContextMenu, window, cx| {
@@ -354,6 +364,7 @@ impl Workbench {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
                 crate::main_menu::set_editor(editors.read(cx).edit_menu_state(window, cx), cx);
+                crate::main_menu::set_undo(this.commands_to_undo(window, cx), cx);
                 crate::main_menu::set_places(editors.read(cx).places_state(), cx);
             }
             cx.notify();
@@ -598,6 +609,7 @@ impl Workbench {
             floating: Default::default(),
             frame_bounds: window.bounds(),
             file_clipboard: None,
+            can_paste_files: false,
             toolbar: MainToolbarModel {
                 project_name,
                 branch: current_branch(&root).filter(|_| trusted).map(Into::into),
@@ -2469,6 +2481,7 @@ impl Workbench {
             active_editor: None,
             selection: Vec::new(),
             exclusion: Default::default(),
+            can_paste: false,
         };
         let items = context_menus::new_items(&context, cx);
         self.activate(layout::PROJECT, window, cx);
@@ -2501,15 +2514,24 @@ impl Workbench {
             cancel: exclusions.cancel(&path, context.is_directory),
         };
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
+        context.can_paste = !jolt_ui::clipboard::files(cx).is_empty();
         context
     }
 
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let context = self.file_context(path.clone(), cx);
+        let in_view = |this: &Self, path: PathBuf, cx: &App| {
+            let selection = this.project_view.read(cx).selection(cx);
+            let mut context = this.file_context(path, cx);
+            if selection.len() > 1 && selection.contains(&context.path) {
+                context.selection = selection;
+            }
+            context
+        };
+        let context = in_view(self, path.clone(), cx);
         let entries = move |this: &Self, cx: &App| {
-            let mut entries = context_menus::project_view_menu(&this.file_context(path.clone(), cx), cx);
+            let mut entries = context_menus::project_view_menu(&in_view(this, path.clone(), cx), cx);
             this.present_fetch(&mut entries, cx);
             entries
         };
@@ -2838,7 +2860,7 @@ impl Workbench {
             }
             "CopyElement" | "Move" => {
                 let Some(path) = self.editors.read(cx).active_path().map(|path| self.root.join(path)) else { return false };
-                return self.file_operation(id, &path, window, cx);
+                return self.file_operation(id, &[path], window, cx);
             }
             // `TextSearchAction`: on its Text tab.
             "TextSearchAction" => self.show_search_everywhere("TextSearchContributor", window, cx),
@@ -2922,7 +2944,8 @@ impl Workbench {
 
     /// Runs a file action from a popup menu.
     fn perform_on_file(&mut self, id: &str, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_operation(id, &context.path, window, cx) || self.perform_vcs_action(id, window, cx) {
+        let selection = if context.selection.is_empty() { std::slice::from_ref(&context.path) } else { &context.selection };
+        if self.file_operation(id, selection, window, cx) || self.perform_vcs_action(id, window, cx) {
             return;
         }
         match id {
@@ -2964,11 +2987,19 @@ impl Workbench {
                     popup,
                     move |this, name, window, cx| {
                         let path = normalize(&directory.join(name.as_ref()));
-                        let result = if file {
-                            path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::File::create_new(&path).map(|_| ()))
-                        } else {
-                            std::fs::create_dir_all(&path)
+                        const IDE: &str = "messages.IdeBundle";
+                        let message = |key: &str, arguments: &[&str]| {
+                            jolt_ui::popup_menu::ActionTexts::message(IDE, key, arguments, cx).unwrap_or_default()
                         };
+                        let (command, error_title) = if file {
+                            let folder = directory.to_string_lossy();
+                            let command = message("progress.creating.file", &[&folder, std::path::MAIN_SEPARATOR_STR, name.as_ref()]);
+                            (command, message("title.cannot.create.file", &[]))
+                        } else {
+                            // CommonBundle `title.error`.
+                            (message("command.create.directory", &[]), "Error".into())
+                        };
+                        let result = this.editors.update(cx, |editors, cx| editors.create(&command, &path, !file, window, cx));
                         match result {
                             Ok(()) => {
                                 this.project_view.update(cx, |view, cx| view.select(&path, cx));
@@ -2976,7 +3007,8 @@ impl Workbench {
                                     this.editors.update(cx, |editors, cx| editors.open(path, window, cx));
                                 }
                             }
-                            Err(error) => log::error!("cannot create {}: {error}", path.display()),
+                            // `ElementCreator.handleException`.
+                            Err(error) => crate::dialogs::show_error(&error_title, error, &["OK"], window, |_, _| {}, cx),
                         }
                     },
                     window,
@@ -3042,11 +3074,39 @@ impl Workbench {
 
     /// `DeleteHandler.deletePsiElement`: asks with `SafeDeleteDialog`, then deletes the files and
     /// closes their editors.
-    fn confirm_delete(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let content = crate::dialogs::SafeDeleteContent::new(&paths);
+    fn confirm_delete(&mut self, mut paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        // `PsiTreeUtil.filterAncestors`.
+        let folders = paths.clone();
+        paths.retain(|path| !folders.iter().any(|folder| folder != path && path.starts_with(folder)));
+        let (workbench, handle) = (cx.weak_entity(), window.window_handle());
+        let question = crate::dialogs::delete_folders_question(&paths);
+        let files = paths.clone();
+        let delete = move |cx: &mut App| {
+            cx.update_window(handle, |_, window, cx| {
+                workbench.update(cx, |this, cx| this.delete(&paths, window, cx)).ok();
+            })
+            .ok();
+        };
+        if let Some(question) = question {
+            let options = jolt_ui::alert_dialog::AlertOptions {
+                title: "Delete".into(),
+                message: question.into(),
+                options: vec!["Delete".into(), "Cancel".into()],
+                default: 0,
+                icon: jolt_ui::alert_dialog::AlertIcon::Question,
+                do_not_ask: None,
+                help: false,
+            };
+            let answered = move |choice, cx: &mut App| {
+                if choice == Some(0) {
+                    delete(cx);
+                }
+            };
+            return jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
+        }
+        let content = crate::dialogs::SafeDeleteContent::new(&files);
         let content_size = content.preferred_size(window, cx);
         let content = cx.new(|_| content);
-        let workbench = cx.weak_entity();
         let options = jolt_ui::dialog::DialogOptions {
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
@@ -3056,20 +3116,40 @@ impl Workbench {
             options,
             window,
             move |result, cx| {
-                if result != jolt_ui::dialog::DialogResult::Button(1) {
-                    return;
+                if result == jolt_ui::dialog::DialogResult::Button(1) {
+                    delete(cx);
                 }
-                crate::dialogs::delete_files(&paths);
-                workbench
-                    .update(cx, |this, cx| {
-                        this.project_view.update(cx, |view, cx| view.refresh(cx));
-                        this.editors.update(cx, |editors, cx| editors.close_missing(cx));
-                        this.commit_view.update(cx, |view, cx| view.refresh(cx));
-                    })
-                    .ok();
             },
             cx,
         );
+    }
+
+    /// `DeleteHandler.deleteInCommand`.
+    fn delete(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        // RefactoringBundle `safe.delete.command` with `RefactoringUIUtil.calculatePsiElementDescriptionList`.
+        let describe = |path: &PathBuf| {
+            let kind = if path.is_dir() { "directory" } else { "file" };
+            format!("{kind} {}", path.file_name().unwrap_or_default().to_string_lossy())
+        };
+        let mut described: Vec<_> = Vec::new();
+        for text in paths.iter().map(describe) {
+            if !described.contains(&text) {
+                described.push(text);
+            }
+        }
+        let command = format!("Deleting {}", described.join(", "));
+        let deleted = self.editors.update(cx, |editors, cx| editors.delete_files(&command, paths, window, cx));
+        self.project_view.update(cx, |view, cx| view.refresh(cx));
+        self.commit_view.update(cx, |view, cx| view.refresh(cx));
+        if let Err((path, error)) = deleted {
+            let reveal = context_menus::reveal_text();
+            let answered = move |choice, _: &mut App| {
+                if choice == Some(0) {
+                    context_menus::reveal(&path);
+                }
+            };
+            crate::dialogs::show_error("Error", error, &[&reveal, "Close"], window, answered, cx);
+        }
     }
 
     /// `RenameElementAction` on a file or folder (`PsiElementRenameHandler`): the Rename dialog, then
@@ -3124,32 +3204,18 @@ impl Workbench {
             crate::dialogs::show_refactoring_error("Rename", format!("Directory '{}' already exists.", new.display()), window, cx);
             return false;
         }
-        let directory = old.parent().map(|parent| parent.display().to_string()).unwrap_or_default();
-        let options = jolt_ui::alert_dialog::AlertOptions {
-            do_not_ask: None,
-            help: false,
-            title: "Rename".into(),
-            message: format!("File '{name}' already exists in directory '{directory}'").into(),
-            options: vec!["Overwrite".into(), "Skip".into()],
-            default: 0,
-            icon: jolt_ui::alert_dialog::AlertIcon::Question,
-        };
+        let directory = old.parent().unwrap_or(&old).to_owned();
         let (workbench, owner) = (cx.weak_entity(), window.window_handle());
-        jolt_ui::alert_dialog::AlertDialog::show(
-            options,
-            window,
-            move |choice, cx| {
-                // Cancelled is skipped (`SkipOverwriteChoice.askUser`).
-                if choice == Some(0) {
-                    cx.update_window(owner, |_, window, cx| {
-                        workbench.update(cx, |this, cx| this.rename_now(old, new, true, window, cx)).ok();
-                    })
-                    .ok();
-                }
-                cx.update_window(dialog, |_, window, _| window.remove_window()).ok();
-            },
-            cx,
-        );
+        let answered = move |choice, cx: &mut App| {
+            if choice == transfers::SkipOverwrite::Overwrite {
+                cx.update_window(owner, |_, window, cx| {
+                    workbench.update(cx, |this, cx| this.rename_now(old, new, true, window, cx)).ok();
+                })
+                .ok();
+            }
+            cx.update_window(dialog, |_, window, _| window.remove_window()).ok();
+        };
+        transfers::SkipOverwrite::ask(&directory, &name, "Rename", false, window, cx, answered);
         false
     }
 
@@ -3161,50 +3227,57 @@ impl Workbench {
         let kind = if old.is_dir() { "directory" } else { "file" };
         // RefactoringBundle `renaming.0.1.to.2`.
         let command = format!("Renaming {kind} {} to {}", name(&old), name(&new));
-        self.relocate(old, new, overwrite, command, window, cx);
+        self.relocate_all(vec![transfers::Relocation { old, new, overwrite }], true, command, window, cx, |_, _, _, _| {});
     }
 
-    /// Renames or moves a file or folder, and with it what refers to it as the language servers know it
-    /// (`LspWillRenameFilesHandler`), all as one step to undo.
-    pub(super) fn relocate(
+    /// Renames or moves files and folders, and with them what refers to them as the language servers know it
+    /// (`LspWillRenameFilesHandler`) if `with_references`, all as one step to undo. `then` gets where they are.
+    fn relocate_all(
         &mut self,
-        old: PathBuf,
-        new: PathBuf,
-        overwrite: bool,
+        moves: Vec<transfers::Relocation>,
+        with_references: bool,
         command: String,
         window: &mut Window,
         cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let (old_path, new_path) = (old.clone(), new.clone());
+        let pairs: Vec<_> = moves.iter().map(|moved| (moved.old.clone(), moved.new.clone())).collect();
         let finish = move |this: &mut Self, references: Vec<jolt_lsp::FileChange>, window: &mut Window, cx: &mut Context<Self>| {
-            let rename = || jolt_lsp::FileChange::Rename { old: old.clone(), new: new.clone(), overwrite, ignore_if_exists: false };
-            let is_inside = old.starts_with(&this.root) && new.starts_with(&this.root);
+            let renames = || {
+                moves.iter().map(|transfers::Relocation { old, new, overwrite }| jolt_lsp::FileChange::Rename {
+                    old: old.clone(),
+                    new: new.clone(),
+                    overwrite: *overwrite,
+                    ignore_if_exists: false,
+                })
+            };
+            let is_inside = moves.iter().all(|moved| moved.old.starts_with(&this.root) && moved.new.starts_with(&this.root));
             let made = this.editors.update(cx, |editors, cx| {
                 if !is_inside {
-                    return editors.rename_file(&old, &new, cx).map_err(|error| error.to_string());
+                    let mut moved = moves.iter().map(|moved| editors.rename_file(&moved.old, &moved.new, cx));
+                    return moved.try_for_each(|moved| moved).map_err(|error| error.to_string());
                 }
-                let with_references = references.iter().cloned().chain([rename()]).collect();
+                let with_references = references.iter().cloned().chain(renames()).collect();
                 match editors.make_changes(&command, true, with_references, window, cx) {
-                    // The file is to be renamed all the same.
+                    // The files are to be renamed all the same.
                     Err(error) if !references.is_empty() => {
-                        log::error!("cannot change what refers to {}: {error}", old.display());
-                        editors.make_changes(&command, true, vec![rename()], window, cx)
+                        log::error!("cannot change what refers to renamed files: {error}");
+                        editors.make_changes(&command, true, renames().collect(), window, cx)
                     }
                     made => made,
                 }
             });
+            let moved: Vec<_> = moves.into_iter().map(|moved| (moved.old, moved.new)).collect();
+            this.project_view.update(cx, |view, cx| if made.is_ok() { view.relocated(&moved, cx) } else { view.refresh(cx) });
+            this.commit_view.update(cx, |view, cx| view.refresh(cx));
             if let Err(error) = made {
-                log::error!("cannot move {} to {}: {error}", old.display(), new.display());
+                log::error!("cannot move files: {error}");
                 return notify_error(window, "file.operation", "File operation failed", &error, cx);
             }
-            this.project_view.update(cx, |view, cx| {
-                view.refresh(cx);
-                view.select(&new, cx);
-            });
-            this.commit_view.update(cx, |view, cx| view.refresh(cx));
+            then(this, moved.into_iter().map(|(_, new)| new).collect(), window, cx);
         };
         let asked = self.language_servers.update(cx, |servers, cx| {
-            let answer = servers.will_rename(&old_path, &new_path, cx)?;
+            let answer = servers.will_rename(&pairs, cx).filter(|_| with_references)?;
             // LspBundle `lsp.will.rename.files.progress.title`.
             Some(servers.wait_for("Collecting references\u{2026}", answer, cx))
         });
@@ -4453,6 +4526,11 @@ impl Render for Workbench {
                     cx.notify();
                 }
             }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.key_left_over(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
@@ -4463,7 +4541,8 @@ impl Render for Workbench {
                     this.nav_bar_selection(window, cx)
                 };
                 if let Some(path) = selected {
-                    if this.file_operation(&action.id, &path, window, cx) {
+                    let selection = if in_project_view { this.project_view.read(cx).selection(cx) } else { vec![path.clone()] };
+                    if this.file_operation(&action.id, &selection, window, cx) {
                         return;
                     }
                     // `DeleteAction` and `RenameElementAction` from the keyboard, as from the

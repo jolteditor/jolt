@@ -167,6 +167,11 @@ impl Model {
             }
         }
     }
+    /// Whether a folder has nothing to show.
+    pub fn is_empty(&self, folder: &Path) -> bool {
+        !entries(folder).any(|(path, is_dir)| self.accepts(&path, is_dir))
+    }
+
     pub fn children(&self, path: &Path) -> Vec<(PathBuf, bool)> {
         let mut entries = list_dir(path);
         entries.retain(|(p, d)| self.accepts(p, *d));

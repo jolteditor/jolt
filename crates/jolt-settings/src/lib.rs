@@ -16,6 +16,7 @@ mod patterns_panel;
 pub use keymap::{Keymaps, Overrides};
 pub use keymap_schemes::KeymapSchemes;
 pub mod recent_projects;
+pub mod recents;
 pub mod registry;
 mod schemes_panel;
 mod search;

@@ -105,6 +105,11 @@ pub(crate) fn enter_modal<T: 'static>(window: &Window, dialog: &Entity<T>, cx: &
     cx.refresh_windows();
 }
 
+/// Whether `window` is a modal dialog (`PlatformCoreDataKeys.IS_MODAL_CONTEXT`).
+pub fn is_modal(window: &Window, cx: &App) -> bool {
+    cx.try_global::<ModalWindows>().is_some_and(|windows| windows.0.contains(&window.window_handle()))
+}
+
 /// The modal dialog that blocks `window`, if one does.
 fn modal_blocker(window: &Window, cx: &App) -> Option<gpui::AnyWindowHandle> {
     let top = *cx.try_global::<ModalWindows>()?.0.last()?;

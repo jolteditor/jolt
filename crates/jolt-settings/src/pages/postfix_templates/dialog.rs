@@ -18,10 +18,9 @@ use gpui::{
 use jolt_editor::postfix::{Body, Condition};
 use jolt_editor::{Document, Editor, EditorKind};
 use jolt_ui::checkbox::{self, CheckBox};
-use jolt_ui::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, field_height, text_at};
-use jolt_ui::jb_list::{JbList, ListRow, ListSelectionChanged, selection_foreground};
+use jolt_ui::jb_list::{JbList, ListRow, ListSelectionChanged, paint_text, text_width};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::status_text::NOTHING_TO_SHOW;
@@ -107,33 +106,19 @@ fn width(text: &str, window: &Window, cx: &App) -> f32 {
     f32::from(java_string_width(text, &jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window))
 }
 
-/// `textListCellRenderer`; the selection's focus is none in a row that isn't selected.
-fn type_cell(types: &[Condition], row: usize, selection: Option<bool>, height: f32, cx: &App) -> Option<ColoredCell> {
-    let theme = cx.theme();
-    let color = selection.map_or_else(|| theme.color_or("List.foreground", 0xDFE1E5), |focused| selection_foreground(theme, focused));
-    // `PatchedSimpleColoredComponent` has no border around its text.
-    let side = JbList::panel_text_x(cx) - TEXT_BORDER;
-    Some(ColoredCell::new(height).ipad(side, side).append(Fragment::new(types.get(row)?.presentable_name(), color)))
-}
-
 impl BodyForm {
     fn new(group: &'static str, body: Body, window: &mut Window, cx: &mut Context<TemplateForm>) -> Self {
         let count = body.conditions.len();
         let types = Rc::new(RefCell::new(body.conditions));
-        let row_height = ColoredCell::preferred_height(cx);
         let list = cx.new(|cx| {
             let (rows, widths) = (types.clone(), types.clone());
+            let name = |types: &RefCell<Vec<Condition>>, row: usize| types.borrow().get(row).map(|condition| condition.presentable_name());
             let renderer = move |row: &ListRow, _: &mut Window, cx: &mut App| {
-                let height = row_height.max(f32::from(jolt_ui::current_theme::list::row_height(cx.theme())));
-                let cell = type_cell(&rows.borrow(), row.row, row.is_selected.then_some(row.is_focused), height, cx);
-                cell.map_or_else(jolt_ui::tree::paint_nothing, |cell| jolt_ui::tree::paint_once(cell.into_any_element()))
+                name(&rows, row.row).map_or_else(jolt_ui::tree::paint_nothing, |name| paint_text(name, row, cx))
             };
-            let list = JbList::new(count, row_height, renderer, cx);
+            let list = JbList::new(count, 0., renderer, cx);
             let mut list = list.without_border().with_panel_rows().with_visible_rows(VISIBLE_TYPES).empty_text(NOTHING_TO_SHOW);
-            list.set_cell_width(move |row, window, cx| {
-                let row = row.row;
-                type_cell(&widths.borrow(), row, None, row_height, cx).map_or(0., |cell| cell.preferred_width(window, cx))
-            });
+            list.set_cell_width(move |row, window, cx| name(&widths, row.row).map_or(0., |name| text_width(name, window, cx)));
             list
         });
         cx.subscribe(&list, |_, _, _: &ListSelectionChanged, cx| cx.notify()).detach();

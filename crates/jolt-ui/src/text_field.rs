@@ -238,6 +238,8 @@ pub struct TextField {
     magic_x: Option<Pixels>,
     /// The text's bounds and shaped lines at the last paint, for hit testing.
     layout: Option<Layout>,
+    /// Where the text was painted last, also when there is none.
+    painted: Bounds<Pixels>,
     /// A press made before the field was laid out.
     pressed: Option<Point<Pixels>>,
     dragging: bool,
@@ -294,6 +296,7 @@ impl TextField {
             style: None,
             enabled: true,
             layout: None,
+            painted: Bounds::default(),
             pressed: None,
             dragging: false,
             undo: Vec::new(),
@@ -480,6 +483,24 @@ impl TextField {
         self.text.char_indices().nth(char_index).map_or(self.text.len(), |(byte, _)| byte)
     }
 
+    /// The caret's character index (`getCaretPosition`).
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// The caret's rectangle in the window, a pixel wide, in a field of one line (`modelToView`).
+    pub fn caret_bounds(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        if self.multiline {
+            return None;
+        }
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let before = crate::text_metrics::java_text_width(&self.text[..self.byte(self.caret)], &font, theme.ui_font_size, window);
+        let (x, bounds) = (px(before) - self.scroll_x, self.painted);
+        // At whole pixels, as Swing has it.
+        Some(Bounds::new(point((bounds.origin.x + x).floor(), bounds.origin.y), size(px(1.), bounds.size.height)))
+    }
+
     fn selection(&self) -> (usize, usize) {
         let anchor = self.anchor.unwrap_or(self.caret);
         (anchor.min(self.caret), anchor.max(self.caret))
@@ -599,7 +620,7 @@ impl TextField {
                 }
             }
             "paste-from-clipboard" => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                if let Some(text) = crate::clipboard::read(cx) {
                     self.replace(start, end, &text, cx);
                 }
             }
@@ -780,7 +801,7 @@ impl TextField {
                 }
             }
             "$Paste" => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                if let Some(text) = crate::clipboard::read(cx) {
                     self.replace(start, end, &text, cx);
                 }
             }
@@ -1088,6 +1109,7 @@ impl Render for TextField {
                             let layout = (!text.is_empty()).then_some(Layout { bounds: text_bounds, lines, line_height: row_height });
                             entity.update(cx, |this, cx| {
                                 this.layout = layout;
+                                this.painted = text_bounds;
                                 this.scroll_x = scroll_x;
                                 this.scroll_y = scroll_y;
                                 if let Some(position) = this.pressed.take() {

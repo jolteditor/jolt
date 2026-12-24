@@ -68,6 +68,8 @@ pub mod notification_balloon;
 pub mod on_off_button;
 pub mod owned_window;
 pub mod parameter_info;
+pub mod path_completion;
+pub mod path_field;
 pub mod popup_menu;
 pub mod popup_window;
 pub mod progress_bar;

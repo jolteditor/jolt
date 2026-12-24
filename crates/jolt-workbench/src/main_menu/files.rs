@@ -28,6 +28,9 @@ pub(crate) struct FileState {
     /// How many of them are folders, and read-only.
     pub folders: usize,
     pub read_only: usize,
+    /// Whether they can be copied and moved together.
+    pub can_copy: bool,
+    pub can_move: bool,
     pub in_editor: bool,
     /// A single file's, once it is open.
     pub format: Option<FileFormat>,
@@ -180,10 +183,8 @@ impl FileState {
             // `RenameElementAction`, `MoveAction` and `CopyElementAction` on a file or a folder.
             "RenameElement" if !self.in_editor && count > 0 => item.enabled = count == 1,
             "Move" | "CopyElement" if !self.in_editor && count > 0 => {
-                item.enabled = count == 1;
-                if let Some(name) = crate::refactor_this::file_action_text(id).filter(|_| self.folders == 0) {
-                    item.text = name.into();
-                }
+                item.enabled = if id == "Move" { self.can_move } else { self.can_copy };
+                item.text = crate::workbench::action_text(id, count - self.folders, self.folders).into();
             }
             // `FindInPathAction`: in any project.
             "FindInPath" | "ReplaceInPath" => {}

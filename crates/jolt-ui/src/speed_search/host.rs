@@ -145,6 +145,11 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     /// `SearchPopup.updateSelection`: a match is selected and the text shows normally; without
     /// one the text turns red and the selection stays.
     fn update_search_selection(&mut self, found: Option<usize>, cx: &mut Context<Self>) {
+        self.show_search_selection(found, cx);
+    }
+
+    /// `SpeedSearchBase`'s own `updateSelection`.
+    fn show_search_selection(&mut self, found: Option<usize>, cx: &mut Context<Self>) {
         if let Some(index) = found {
             self.select_element(index, cx);
         }
@@ -311,7 +316,7 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
     }
 
     /// The speed search's keys and actions on the component's element.
-    fn with_speed_search<E: InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
+    fn with_speed_search_keys<E: InteractiveElement>(element: E, cx: &mut Context<Self>) -> E {
         element
             .on_key_down(cx.listener(Self::search_key))
             .on_action(cx.listener(Self::search_action))

@@ -1165,7 +1165,7 @@ impl Table {
         let input_focus = self.focus_handle.clone();
         let background = self.look.background.unwrap_or_else(|| table::background(cx.theme()));
         let search_popup = self.render_search_popup(self.rows_bounds.get().origin, window, cx);
-        Self::with_speed_search(div().id("table"), cx)
+        Self::with_speed_search_keys(div().id("table"), cx)
             .children(search_popup)
             .relative()
             .size_full()

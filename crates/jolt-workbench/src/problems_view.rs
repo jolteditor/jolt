@@ -8,7 +8,6 @@
 // - platform/problemsView/ui/src/com/intellij/analysis/problemsView/toolWindow/ProblemNode.kt
 // - platform/problemsView/ui/src/com/intellij/analysis/problemsView/toolWindow/NodeAction.kt
 // - platform/problemsView/ui/src/com/intellij/analysis/problemsView/toolWindow/ShowProblemsViewQuickFixesAction.kt
-// - platform/ui.tree/src/com/intellij/ui/tree/RestoreSelectionListener.java
 
 //! The Problems tool window: the problems of the selected editor's file, and the errors that were
 //! found in the project's files.
@@ -159,21 +158,12 @@ impl Panel {
         let new: Vec<_> = new.map(|file| NodeId::File(file.path.clone())).collect();
         self.files = files;
         self.tree.update(cx, |tree, cx| {
-            let before = tree.selected().cloned();
             // `TreeUtil.promiseExpand`; a file that has gone is no longer expanded.
             let mut expanded: HashSet<_> = tree.expanded().clone();
             expanded.retain(|id| self.files.iter().any(|file| file.path == *id.path()));
             expanded.extend(new);
             tree.set_expanded_set(expanded, cx);
             tree.set_roots(self.files.iter().map(FileProblems::node).collect(), cx);
-            // `RestoreSelectionListener`: the nearest node above that is left, or the first one.
-            if let (Some(before), None) = (before, tree.selected()) {
-                let file = self.files.iter().find(|file| file.path == *before.path()).or(self.files.first());
-                match file {
-                    Some(file) => tree.select(Some(NodeId::File(file.path.clone())), cx),
-                    None => cx.emit(TreeEvent::SelectionChanged(None)),
-                }
-            }
         });
     }
 }
@@ -216,7 +206,7 @@ impl ProblemsView {
                 }
                 None => jolt_ui::tree::paint_nothing(),
             };
-            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx).root_handles(tab == Tab::ProjectErrors);
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx).root_handles(tab == Tab::ProjectErrors).restores_selection();
             tree.set_multiple_selection(true);
             tree.set_cell_width(move |row, window, cx| {
                 width_view.upgrade().map_or(0., |view| view.read(cx).cell(tab, &row.id, 0., cx).preferred_width(window, cx))

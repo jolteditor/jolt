@@ -4,7 +4,9 @@
 // - platform/platform-impl/src/com/intellij/ide/CopyPasteManagerEx.java
 
 //! Text copied in this application, shared across project windows and never persisted.
-use gpui::{App, ClipboardItem, Global, SharedString};
+use std::path::PathBuf;
+
+use gpui::{App, ClipboardEntry, ClipboardItem, Context, ExternalPaths, Global, SharedString, Subscription};
 
 /// `clipboard.history.max.items` and `clipboard.history.max.memory` (registry.properties).
 const MAX_ITEMS: usize = 100;
@@ -151,6 +153,64 @@ fn add_rich(rich: &Rich) {
 
 #[cfg(not(target_os = "macos"))]
 fn add_rich(_: &Rich) {}
+
+/// The files last copied here, and the text that went with them. They count as on the clipboard as long as it has the text,
+/// where files can't be written to it.
+struct WrittenFiles {
+    paths: Vec<PathBuf>,
+    text: String,
+}
+impl Global for WrittenFiles {}
+
+/// Copies files and folders, with a text for what takes no files (`PsiCopyPasteManager.MyTransferable`).
+pub fn write_files(paths: &[PathBuf], text: String, cx: &mut App) {
+    let item = ClipboardItem::new_string(text.clone());
+    cx.default_global::<History>().remember(item.clone(), None);
+    if cx.has_global::<Private>() {
+        let files = ClipboardEntry::ExternalPaths(ExternalPaths(paths.iter().cloned().collect()));
+        let entries = std::iter::once(files).chain(item.into_entries()).collect();
+        return put(ClipboardItem { entries }, None, cx);
+    }
+    put(item, None, cx);
+    add_files(paths);
+    cx.set_global(WrittenFiles { paths: paths.to_vec(), text });
+}
+
+/// Adds the files, which gpui can only read, to what it just put on the clipboard.
+#[cfg(target_os = "macos")]
+fn add_files(paths: &[PathBuf]) {
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::{NSArray, NSString};
+    #[expect(deprecated, reason = "the form that gpui reads, and that other applications know")]
+    let kind = unsafe { objc2_app_kit::NSFilenamesPboardType };
+    let pasteboard = NSPasteboard::generalPasteboard();
+    // SAFETY: the type is AppKit's own constant, there is no owner, and a list of strings is what the type holds.
+    unsafe { pasteboard.addTypes_owner(&NSArray::from_slice(&[kind]), None) };
+    let names: Vec<_> = paths.iter().map(|path| NSString::from_str(&path.to_string_lossy())).collect();
+    unsafe { pasteboard.setPropertyList_forType(&NSArray::from_retained_slice(&names), kind) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn add_files(_: &[PathBuf]) {}
+
+/// The files and folders on the clipboard, of this application or another one.
+pub fn files(cx: &App) -> Vec<PathBuf> {
+    let Some(item) = item(cx) else { return Vec::new() };
+    let files = item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+        _ => None,
+    });
+    let written = || {
+        let written = cx.try_global::<WrittenFiles>().filter(|_| !cx.has_global::<Private>())?;
+        (item.text()? == written.text).then(|| written.paths.clone())
+    };
+    files.or_else(written).unwrap_or_default()
+}
+
+/// Tells when something is copied in this application.
+pub fn observe<T: 'static>(cx: &mut Context<T>, changed: impl FnMut(&mut T, &mut Context<T>) + 'static) -> Subscription {
+    cx.observe_global::<History>(changed)
+}
 
 /// The clipboard of a test, which leaves the system's alone.
 struct Private(Option<ClipboardItem>);

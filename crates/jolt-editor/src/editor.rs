@@ -3789,7 +3789,8 @@ impl Editor {
                 self.edit(end, end, &format!("\n{indent}"), false, cx);
                 return;
             }
-            "EditorEscape" if selection.is_some() => {
+            // `EscapeAction.Handler.isEnabledForCaret`: a field leaves it to its dialog.
+            "EditorEscape" if selection.is_some() && !(self.one_line && jolt_ui::dialog::is_modal(window, cx)) => {
                 self.anchor = None;
                 cx.notify();
                 return;

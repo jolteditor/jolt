@@ -94,8 +94,12 @@ pub(super) struct Presentation {
     pub parents: HashMap<PathBuf, PathBuf>,
     pub files_with_children: HashSet<PathBuf>,
     pub compacted: HashMap<PathBuf, PathBuf>,
+    /// The folders without children, which have no control to expand them (`AsyncTreeModel.isLeaf`).
+    pub empty_folders: HashSet<PathBuf>,
     /// How deep below the expansion anchor the deepest listed folder is.
     pub deepest: usize,
+    /// The files and folders cut to the clipboard.
+    pub cut: HashSet<PathBuf>,
 }
 
 impl Presentation {
@@ -210,7 +214,11 @@ impl Presentation {
                 }
             }
         }
-        TreeNode::branch(path, nodes)
+        let is_empty = if expanded.contains(&path) { nodes.is_empty() } else { model.is_empty(&path) };
+        if is_empty {
+            self.empty_folders.insert(path.clone());
+        }
+        TreeNode { id: path, leaf: is_empty, children: nodes }
     }
 }
 

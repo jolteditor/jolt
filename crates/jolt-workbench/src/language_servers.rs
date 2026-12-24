@@ -501,14 +501,16 @@ impl LanguageServers {
         })
     }
 
-    /// What else the servers would change if a file or folder were renamed or moved from `old` to `new`
+    /// What else the servers would change if files or folders were renamed or moved, each from the first path to the second
     /// (`sendWillRenameFilesRequests`); none if they don't want to know of it.
-    pub(crate) fn will_rename(&self, old: &Path, new: &Path, cx: &App) -> Option<impl Future<Output = Vec<FileChange>> + Send + use<>> {
+    pub(crate) fn will_rename(
+        &self,
+        files: &[(PathBuf, PathBuf)],
+        cx: &App,
+    ) -> Option<impl Future<Output = Vec<FileChange>> + Send + use<>> {
         /// `WILL_RENAME_FILES_TIMEOUT`.
         const PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
-        let is_folder = old.is_dir();
-        let asked =
-            self.running.iter().filter_map(|running| Some((running.client.clone(), running.client.will_rename(old, new, is_folder)?)));
+        let asked = self.running.iter().filter_map(|running| Some((running.client.clone(), running.client.will_rename(files)?)));
         let asked: Vec<_> = asked.map(|(client, answer)| (client, answer, cx.background_executor().timer(PATIENCE))).collect();
         (!asked.is_empty()).then(|| async move {
             let one = |(client, answer, patience): (Client, _, _)| async move {

@@ -398,6 +398,12 @@ impl ColoredCell {
         self.fragments.iter().take(count).map(|fragment| fragment.text.as_ref()).collect()
     }
 
+    /// Only the first `count` fragments.
+    pub fn first_fragments(mut self, count: usize) -> Self {
+        self.fragments.truncate(count);
+        self
+    }
+
     pub fn append_all(mut self, fragments: impl IntoIterator<Item = Fragment>) -> Self {
         self.fragments.extend(fragments);
         self

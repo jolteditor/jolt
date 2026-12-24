@@ -8,7 +8,7 @@
 // - platform/platform-impl/src/com/intellij/ui/ListExpandableItemsHandler.java
 // - platform/platform-api/src/com/intellij/ui/components/JBViewport.java (getPreferredScrollableViewportSize)
 // - platform/platform-api/src/com/intellij/ui/components/WideSelectionListUI.java (getItemPreferredSize)
-// - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (initItem)
+// - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (getListCellRendererComponent, initItem)
 
 //! A list in a scroll pane (`JBList` in a `JBScrollPane`), its rows drawn by a
 //! renderer: Swing's `DefaultListCellRenderer` by default, a label inside a one-pixel empty border.
@@ -24,10 +24,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::ActiveTheme as _;
+use crate::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
 use crate::list_filter::ListFilter;
-use crate::list_selection::{self, KeyMove, ListSelection, Viewport};
+use crate::list_selection::{self, KeyMove, ListSelection, RowShape, TABLE_KEY_CONTEXT, TableKey, Viewport};
 use crate::scrollbar::{self, Scrollbar};
-use crate::speed_search::{SpeedSearch, SpeedSearchHost, SpeedSearchInput};
+use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 
 actions!(jb_list, [SelectPreviousRow, SelectNextRow, SelectFirstRow, SelectLastRow, ScrollUp, ScrollDown]);
 
@@ -37,6 +38,9 @@ const FILTER_KEY_CONTEXT: &str = "JBList ListWithFilter";
 
 /// `DefaultListCellRenderer.noFocusBorder`: an `EmptyBorder(1, 1, 1, 1)` around the label.
 pub const CELL_BORDER: f32 = 1.;
+
+/// The gap above a UI DSL renderer's cell (`LcrRowImpl.applyCellConstraints`), which is centered with it.
+const CELL_TOP_GAP: gpui::Pixels = px(1.);
 
 /// `JList.getVisibleRowCount`'s default.
 const VISIBLE_ROW_COUNT: usize = 8;
@@ -120,6 +124,7 @@ pub struct JbList {
     /// The press that goes on, which selects the row it is dragged to.
     drag: Option<Drag>,
     filter: Option<Filter>,
+    search: Option<Search>,
     key_hook: Option<KeyHook>,
     _keys: Option<gpui::Subscription>,
     row_height: f32,
@@ -157,6 +162,12 @@ struct Filter {
     text: Rc<dyn Fn(usize) -> String>,
 }
 
+/// `ListSpeedSearch`: typing selects the rows it is found in.
+struct Search {
+    state: SpeedSearch,
+    text: Rc<dyn Fn(usize) -> String>,
+}
+
 impl EventEmitter<ListSelectionChanged> for JbList {}
 impl EventEmitter<RowDoubleClicked> for JbList {}
 
@@ -181,6 +192,7 @@ impl JbList {
             multiple: false,
             drag: None,
             filter: None,
+            search: None,
             key_hook: None,
             _keys: None,
             row_height,
@@ -221,6 +233,18 @@ impl JbList {
                 cx.stop_propagation();
             }
         }));
+        self
+    }
+
+    /// `MULTIPLE_INTERVAL_SELECTION`, with `BasicListUI`'s keys for it.
+    pub fn with_multiple_selection(mut self) -> Self {
+        self.multiple = true;
+        self
+    }
+
+    /// Typing finds the rows by their items' `text` (`TreeUIHelper.installListSpeedSearch`).
+    pub fn with_speed_search(mut self, text: impl Fn(usize) -> String + 'static) -> Self {
+        self.search = Some(Search { state: SpeedSearch::new(Comparator::DEFAULT), text: Rc::new(text) });
         self
     }
 
@@ -284,7 +308,10 @@ impl JbList {
             item: self.item(row),
             is_selected: self.selection.contains(row),
             is_focused: focused,
-            matcher: self.filter.as_ref().and_then(|filter| filter.state.matcher()),
+            matcher: match &self.search {
+                Some(search) => search.state.shown_matcher(),
+                None => self.filter.as_ref().and_then(|filter| filter.state.matcher()),
+            },
         }
     }
 
@@ -567,27 +594,57 @@ impl JbList {
         self.ensure_visible(row, cx);
     }
 
+    /// The keys the speed search takes while it shows.
+    fn is_found(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.search.is_some() && self.search_navigate(key, cx)
+    }
+
+    /// Closes the speed search, which the page keys do.
+    fn end_search(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            self.hide_search(cx);
+        }
+    }
+
+    fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
+        self.change(cx, |selection, viewport| _ = list_selection::perform(&key.action, selection, viewport));
+    }
+
     fn select_previous(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_found("up", cx) {
+            return;
+        }
         self.select_visible(self.selection.lead().map_or(0, |row| row.saturating_sub(1)), cx);
     }
 
     fn select_next(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_found("down", cx) {
+            return;
+        }
         self.select_visible(self.selection.lead().map_or(0, |row| row + 1), cx);
     }
 
     fn select_first(&mut self, _: &SelectFirstRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_found("home", cx) {
+            return;
+        }
         self.select_visible(0, cx);
     }
 
     fn select_last(&mut self, _: &SelectLastRow, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_found("end", cx) {
+            return;
+        }
         self.select_visible(self.row_count().saturating_sub(1), cx);
     }
 
     fn scroll_up(&mut self, _: &ScrollUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_search(cx);
         self.change(cx, |selection, viewport| list_selection::page_list(selection, viewport, false, false));
     }
 
     fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_search(cx);
         self.change(cx, |selection, viewport| list_selection::page_list(selection, viewport, true, false));
     }
 
@@ -608,6 +665,35 @@ impl JbList {
         self.start_search(&format!("{typed}{text}"), window, cx);
         true
     }
+}
+
+/// The text of a row [`with_panel_rows`](JbList::with_panel_rows) (`textListCellRenderer`), colored as in a list whose focus
+/// `selection` tells if the row is selected, with the matches of what is searched marked.
+fn text_cell(
+    text: impl Into<SharedString>,
+    selection: Option<bool>,
+    matcher: Option<&crate::name_matcher::MinusculeMatcher>,
+    cx: &App,
+) -> ColoredCell {
+    let theme = cx.theme();
+    let color = selection.map_or_else(|| theme.color_or("List.foreground", 0xDFE1E5), |focused| selection_foreground(theme, focused));
+    // `PatchedSimpleColoredComponent` has no border around its text.
+    let side = JbList::panel_text_x(cx) - TEXT_BORDER;
+    let cell = ColoredCell::new(ColoredCell::preferred_height(cx) - 2. * TEXT_BORDER).ipad(side, side);
+    crate::speed_search::highlight(cell.append(Fragment::new(text, color)), 1, matcher)
+}
+
+/// Draws a row that is a text.
+pub fn paint_text(text: impl Into<SharedString>, row: &ListRow, cx: &App) -> crate::tree::CellPainter {
+    let cell = text_cell(text, row.is_selected.then_some(row.is_focused), row.matcher.as_deref(), cx);
+    let (height, own) = (crate::current_theme::list::row_height(cx.theme()), px(ColoredCell::preferred_height(cx) - 2. * TEXT_BORDER));
+    let top = ((height - own - CELL_TOP_GAP) / 2.).floor().max(px(0.)) + CELL_TOP_GAP;
+    Rc::new(move |_, _| div().h(height.max(own)).pt(top).child(cell.clone()).into_any_element())
+}
+
+/// The preferred width of a row that is a text.
+pub fn text_width(text: impl Into<SharedString>, window: &Window, cx: &App) -> f32 {
+    text_cell(text, None, None, cx).preferred_width(window, cx)
 }
 
 /// `JBUI.CurrentTheme.List.Selection.background`.
@@ -643,6 +729,7 @@ impl JbList {
         let list_row = self.list_row(row, focused);
         let selected = list_row.is_selected;
         let content = (self.renderer)(&list_row, window, cx)(window, cx);
+        let row_index = row;
         let theme = cx.theme();
         div()
             .id(("jb-list-row", row))
@@ -657,7 +744,15 @@ impl JbList {
             .when(selected && !self.panel_rows, |d| d.bg(list_selection_background(theme)))
             .when(selected && self.panel_rows, |row| {
                 let (inset, _, arc) = crate::current_theme::popup::selection(theme);
-                let selection = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).rounded(px(arc / 2.));
+                // `selectionArcCorners`: rows selected together are one shape.
+                let (is_top, is_bottom) = match self.selection.shape(row_index) {
+                    RowShape::Single => (true, true),
+                    RowShape::Top => (true, false),
+                    RowShape::Middle => (false, false),
+                    RowShape::Bottom => (false, true),
+                };
+                let selection = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset));
+                let selection = selection.when(is_top, |it| it.rounded_t(px(arc / 2.))).when(is_bottom, |it| it.rounded_b(px(arc / 2.)));
                 row.child(selection.bg(selection_background(theme, focused)))
             })
             // `handleMouseEvent`: the row under the mouse is the hint's key; a key press
@@ -803,6 +898,14 @@ impl JbList {
         }
     }
 
+    /// `BasicListUI`'s keys for several rows, on the element around the focused one.
+    fn with_table_keys(&self, list: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !self.multiple || self._keys.is_some() {
+            return list.into_any_element();
+        }
+        div().size_full().key_context(TABLE_KEY_CONTEXT).on_action(cx.listener(Self::table_key)).child(list).into_any_element()
+    }
+
     /// The scroll pane inside its border, `area` large.
     fn render_pane(&mut self, area: gpui::Size<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
@@ -824,11 +927,14 @@ impl JbList {
 
 impl SpeedSearchHost for JbList {
     fn speed_search(&mut self) -> &mut SpeedSearch {
-        &mut self.filter.as_mut().expect("only a list with a filter is searched").state.search
+        match (&mut self.search, &mut self.filter) {
+            (Some(search), _) => &mut search.state,
+            (None, filter) => &mut filter.as_mut().expect("only a list that can be searched is").state.search,
+        }
     }
 
     fn can_search(&self) -> bool {
-        self.filter.is_some()
+        self.filter.is_some() || self.search.is_some()
     }
 
     fn element_count(&self) -> usize {
@@ -836,7 +942,8 @@ impl SpeedSearchHost for JbList {
     }
 
     fn element_text(&self, index: usize, _: &App) -> Option<String> {
-        self.filter.as_ref().map(|filter| (filter.text)(self.item(index)))
+        let text = self.search.as_ref().map(|search| &search.text).or(self.filter.as_ref().map(|filter| &filter.text))?;
+        Some(text(self.item(index)))
     }
 
     fn selected_element(&self) -> Option<usize> {
@@ -844,16 +951,17 @@ impl SpeedSearchHost for JbList {
     }
 
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.select(Some(index), cx);
+        // `ListSpeedSearch.selectElement`.
+        if self.search.is_some() { self.select_item(index, cx) } else { self.select(Some(index), cx) }
     }
 
-    /// The list is filtered instead (`follow_filter`).
-    fn find_element(&mut self, _: &str, _: &App) -> Option<usize> {
-        self.selected()
+    /// A list that filters is filtered instead (`follow_filter`).
+    fn find_element(&mut self, pattern: &str, cx: &App) -> Option<usize> {
+        if self.search.is_some() { self.find_element_in_order(pattern, cx) } else { self.selected() }
     }
 
-    fn update_search_selection(&mut self, _: Option<usize>, cx: &mut Context<Self>) {
-        cx.notify();
+    fn update_search_selection(&mut self, found: Option<usize>, cx: &mut Context<Self>) {
+        if self.search.is_some() { self.show_search_selection(found, cx) } else { cx.notify() }
     }
 }
 
@@ -876,12 +984,12 @@ impl Render for JbList {
         } else {
             self.render_pane(Default::default(), window, cx)
         };
-        let (is_filtered, focus) = (self.filter.is_some(), self.focus_handle.clone());
+        let (is_searchable, focus) = (self.can_search(), self.focus_handle.clone());
         let list = div()
             .id("jb-list")
             .when(self.enabled, |list| {
                 list.track_focus(&self.focus_handle)
-                    .key_context(if is_filtered { FILTER_KEY_CONTEXT } else { KEY_CONTEXT })
+                    .key_context(if is_searchable { FILTER_KEY_CONTEXT } else { KEY_CONTEXT })
                     .on_action(cx.listener(Self::select_previous))
                     .on_action(cx.listener(Self::select_next))
                     .on_action(cx.listener(Self::select_first))
@@ -890,8 +998,10 @@ impl Render for JbList {
                     .on_action(cx.listener(Self::scroll_down))
             })
             .size_full();
+        let popup = if self.search.is_some() { self.render_search_popup(self.scroll.bounds().origin, window, cx) } else { None };
+        let (border_kind, scale) = (self.border, window.scale_factor());
         let framed = |list: gpui::Stateful<gpui::Div>| {
-            list.map(|list| match self.border {
+            list.map(|list| match border_kind {
                 ListBorder::All => list.border_1().border_color(border),
                 ListBorder::BelowToolbar => list.border_1().border_t_0().border_color(border),
                 ListBorder::None => list.relative(),
@@ -902,13 +1012,16 @@ impl Render for JbList {
             .children(status)
             // `JBColor.border()` in a `drawRect` with the default stroke.
             .children(
-                (self.border == ListBorder::Default)
-                    .then(|| crate::java2d::RectOutline::new(window.scale_factor()).elements(border))
-                    .into_iter()
-                    .flatten(),
+                (border_kind == ListBorder::Default).then(|| crate::java2d::RectOutline::new(scale).elements(border)).into_iter().flatten(),
             )
         };
-        let Some(filter) = &self.filter else { return framed(list) };
+        if self.search.is_some() {
+            let host = cx.entity();
+            let input = gpui::canvas(|_, _, _| {}, move |_, _, window, cx| window.handle_input(&focus, SpeedSearchInput(host), cx));
+            let list = Self::with_speed_search_keys(framed(list), cx);
+            return self.with_table_keys(list.child(input.absolute().top_0().left_0().size_full()).children(popup), cx);
+        }
+        let Some(filter) = &self.filter else { return self.with_table_keys(framed(list), cx) };
         let (this, host) = (cx.weak_entity(), cx.entity());
         let clear = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.hide_search(cx)));
         let field = filter.state.is_holding().then(|| {
@@ -924,7 +1037,7 @@ impl Render for JbList {
         });
         let input = gpui::canvas(|_, _, _| {}, move |_, _, window, cx| window.handle_input(&focus, SpeedSearchInput(host), cx));
         let pane = framed(div().id("jb-list-pane").size_full());
-        Self::with_speed_search(list, cx)
+        Self::with_speed_search_keys(list, cx)
             .on_action(cx.listener(Self::paste_into_filter))
             .relative()
             .flex()
@@ -932,6 +1045,7 @@ impl Render for JbList {
             .child(input.absolute().top_0().left_0().size_full())
             .children(field)
             .child(div().flex_1().min_h_0().child(pane))
+            .into_any_element()
     }
 }
 

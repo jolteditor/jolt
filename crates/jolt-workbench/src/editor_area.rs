@@ -29,8 +29,10 @@
 
 mod analysis_ignore_banner;
 mod commands;
+pub(crate) use commands::FileStep;
 mod context_actions;
 mod documents;
+mod dropped_files;
 mod editor_config_banner;
 mod file_dialogs;
 mod files;

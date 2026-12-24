@@ -1,7 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/refactoring/safeDelete/SafeDeleteDialog.java
-// - platform/lang-impl/src/com/intellij/ide/util/DeleteUtil.kt (generateSafeDeleteWarningMessage)
+// - platform/lang-impl/src/com/intellij/ide/util/DeleteUtil.kt
+// - platform/lang-impl/src/com/intellij/ide/util/DeleteTypeDescriptionLocation.java
 // - platform/lang-impl/src/com/intellij/ide/util/DeleteHandler.java
 // - platform/platform-util-io/src/com/intellij/util/io/TrashBin.java
 // - platform/lang-api/src/com/intellij/refactoring/util/RefactoringMessageDialog.java
@@ -16,6 +17,50 @@ use gpui::{
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
+
+/// `DeleteUtil.generateSafeDeleteWarningMessage`: "Delete file "name"?", or how many of each kind.
+fn delete_question(paths: &[PathBuf]) -> String {
+    // `DeleteTypeDescriptionLocation`.
+    let kinds = [("file", "files"), ("directory", "directories"), ("symlink", "symlinks")];
+    let kind = |path: &PathBuf| match path {
+        path if path.is_symlink() => 2,
+        path if path.is_dir() => 1,
+        _ => 0,
+    };
+    if let [path] = paths {
+        return format!("Delete {} \"{}\"?", kinds[kind(path)].0, path.file_name().unwrap_or_default().to_string_lossy());
+    }
+    // The order of `generateSafeDeleteWarningMessage`'s hash map: files or directories first, whichever are among the paths first.
+    let mut order: Vec<usize> = Vec::new();
+    for kind in paths.iter().map(kind) {
+        if !order.contains(&kind) {
+            order.push(kind);
+        }
+    }
+    order.sort_by_key(|index| *index == 2);
+    let part = |index: usize| {
+        let count = paths.iter().filter(|path| kind(path) == index).count();
+        format!("{count} {}", if count == 1 { kinds[index].0 } else { kinds[index].1 })
+    };
+    format!("Delete {}?", order.into_iter().map(part).collect::<Vec<_>>().join(" and "))
+}
+
+/// What is asked before deleting folders, for which there is no safe delete (`DeleteUtil.generateDeleteWarningMessage`); none if
+/// there is no folder among `paths`.
+pub(crate) fn delete_folders_question(paths: &[PathBuf]) -> Option<String> {
+    if !paths.iter().any(|path| path.is_dir()) {
+        return None;
+    }
+    let question = delete_question(paths);
+    let Some(folder) = paths.iter().find(|path| path.is_dir() && !path.is_symlink()) else { return Some(question) };
+    let place = match paths {
+        [_] => format!("\"{}\"", folder.file_name().unwrap_or_default().to_string_lossy()),
+        _ => "the selected directory(s)".to_owned(),
+    };
+    // IdeBundle `warning.delete.all.files.and.subdirectories`.
+    let warning = format!("All files and subdirectories in {place} will be deleted.\nYou might not be able to fully undo this operation!");
+    Some(format!("{question}\n{warning}"))
+}
 
 /// `SafeDeleteDialog`'s north panel: the warning, then "Safe delete" and "Search in comments and
 /// strings", each in a cell with insets (4, 8), the check boxes' without a bottom inset.
@@ -34,18 +79,9 @@ const SAFE_DELETE: &str = "Safe delete (with usage search)";
 const SEARCH_IN_COMMENTS: &str = "Search in comments and strings";
 
 impl SafeDeleteContent {
-    /// The dialog for deleting `paths` (`DeleteUtil.generateSafeDeleteWarningMessage`): "Delete
-    /// file "name"?" for one file or folder.
+    /// The dialog for deleting files.
     pub fn new(paths: &[PathBuf]) -> Self {
-        let message = match paths {
-            [path] => {
-                let kind = if path.is_dir() { "directory" } else { "file" };
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                format!("Delete {kind} \"{name}\"?")
-            }
-            _ => format!("Delete {} files?", paths.len()),
-        };
-        Self { message: message.into(), safe_delete: true, search_in_comments: true }
+        Self { message: delete_question(paths).into(), safe_delete: true, search_in_comments: true }
     }
 
     /// The panel's preferred size (`GridBagLayout`): the widest row with its insets, the rows'
@@ -133,6 +169,27 @@ pub(crate) fn delete_files(paths: &[PathBuf]) {
     }
 }
 
+/// `Messages.showDialog` with the error icon, the first of `options` being the default. `answered` gets which was chosen.
+pub(crate) fn show_error(
+    title: &str,
+    message: String,
+    options: &[&str],
+    window: &Window,
+    answered: impl FnOnce(Option<usize>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let options = jolt_ui::alert_dialog::AlertOptions {
+        title: title.to_owned().into(),
+        message: message.into(),
+        options: options.iter().map(|option| option.to_string().into()).collect(),
+        default: 0,
+        icon: jolt_ui::alert_dialog::AlertIcon::Error,
+        do_not_ask: None,
+        help: false,
+    };
+    jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
+}
+
 /// The system's trash (`TrashBin`: `java.awt.Desktop.moveToTrash`, which on macOS asks
 /// `NSFileManager`, not Finder, whose automation needs the user's leave).
 fn trash_context() -> trash::TrashContext {
@@ -174,10 +231,11 @@ impl Render for RefactoringMessage {
         // The label fills the panel's height, its lines centered in it as Swing centers.
         let text_height = metrics.height * self.lines.len() as i32;
         let top = (height as i32 - text_height) / 2;
+        let icon_top = ((height - MESSAGE_ICON) / 2.).floor();
         div()
             .relative()
             .size_full()
-            .child(div().absolute().left_0().top_0().child(jolt_ui::icon("expui/general/errorDialog.svg").size(px(MESSAGE_ICON))))
+            .child(div().absolute().left_0().top(px(icon_top)).child(jolt_ui::icon("expui/general/errorDialog.svg").size(px(MESSAGE_ICON))))
             .children(self.lines.iter().enumerate().map(|(index, line)| {
                 div()
                     .absolute()
@@ -201,4 +259,29 @@ pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut 
         ..jolt_ui::dialog::DialogOptions::new(title.to_owned(), cx.new(|_| content), content_size)
     };
     jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_folders_is_asked_otherwise() {
+        let root = std::env::temp_dir().join(format!("jolt-delete-question-{}", std::process::id()));
+        let paths = ["a", "b", "c.txt", "d.txt"].map(|name| root.join(name));
+        std::fs::create_dir_all(&paths[0]).unwrap();
+        std::fs::create_dir_all(&paths[1]).unwrap();
+        for file in &paths[2..] {
+            std::fs::write(file, "").unwrap();
+        }
+        assert_eq!(delete_question(&paths[2..3]), "Delete file \"c.txt\"?");
+        assert_eq!(delete_question(&paths[2..]), "Delete 2 files?");
+        assert_eq!(delete_question(&paths[1..]), "Delete 1 directory and 2 files?");
+        assert_eq!(delete_folders_question(&paths[2..]), None);
+        let one = delete_folders_question(&paths[..1]).unwrap();
+        assert!(one.starts_with("Delete directory \"a\"?\nAll files and subdirectories in \"a\" will be deleted.\n"));
+        let all = delete_folders_question(&paths).unwrap();
+        assert!(all.starts_with("Delete 2 directories and 2 files?\nAll files and subdirectories in the selected directory(s) will"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

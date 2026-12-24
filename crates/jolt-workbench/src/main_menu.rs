@@ -56,6 +56,7 @@ struct MainMenuContext {
     /// The other projects opened before: the text of each and where it is.
     recent_projects: Vec<(String, PathBuf)>,
     places: PlacesState,
+    undo: [Option<String>; 2],
     window: WindowState,
     /// What Search Everywhere's actions see, for the window it is shown over.
     search: SearchContext,
@@ -474,6 +475,17 @@ fn present_action(
     if let Some(enabled) = state.places.enabled(id) {
         return Some(MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false });
     }
+    // `UndoManagerImpl.getUndoOrRedoActionNameAndDescription`.
+    let undone = match id {
+        "$Undo" => state.undo[0].as_ref().zip(Some("undo.command")),
+        "$Redo" => state.undo[1].as_ref().zip(Some("redo.command")),
+        _ => None,
+    };
+    if let Some((name, key)) = undone {
+        let shown = if name.chars().count() > 30 { name.chars().take(30).chain("...".chars()).collect() } else { name.clone() };
+        let text = message("messages.IdeBundle", key, &[&shown], cx);
+        return Some(MenuPresentation { checked: false, visible: true, enabled: true, text, unported: false });
+    }
     if let Some(item) = state.window.present(id, text, cx).or_else(|| state.present_git_file_action(id, text)) {
         return Some(item);
     }
@@ -652,6 +664,15 @@ pub(crate) fn set_editor(editor: Option<jolt_editor::EditMenuState>, cx: &mut Ap
     let state = cx.default_global::<MainMenuContext>();
     if state.editor != editor {
         state.editor = editor;
+        rebuild(cx);
+    }
+}
+
+/// The names of the changes to files that Undo and Redo come to next.
+pub(crate) fn set_undo(names: [Option<String>; 2], cx: &mut App) {
+    let state = cx.default_global::<MainMenuContext>();
+    if state.undo != names {
+        state.undo = names;
         rebuild(cx);
     }
 }

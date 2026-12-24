@@ -1593,3 +1593,45 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   when the project is opened again (`FrameTitleBuilder.getProjectTitle`, asked once per frame).
 - **Jolt:** the same (`Workbench::project_title`).
 - **Fork:** change both.
+
+### "Checked files will be overwritten" without check boxes
+
+- **IntelliJ:** a copy onto existing files lists them under that text, but the list is a plain one: the selected files are overwritten,
+  and none is selected at first (`ModPlanCopyRefactoring`'s question). A move asks about the same with Skip and Overwrite buttons.
+- **Jolt:** the same (`ExistingFiles` in `transfer_dialogs.rs`, `SkipOverwrite` in `transfers.rs`).
+- **Fork:** one dialog with check boxes for both.
+
+### Path completion doubles a folder
+
+- **IntelliJ:** Tab before a separator inserts the folder and keeps the rest of the old name: `sr|/links` becomes `sr/src/links`. The
+  best match is chosen by comparing the uppercased name with what was typed, so lower case never matches, and none is chosen
+  where a folder's own content is listed (`FileTextFieldImpl`).
+- **Jolt:** the same (`path_completion.rs`).
+- **Fork:** replace the whole name, and select the first match.
+
+### The history list of the target folder ignores the pointer
+
+- **IntelliJ:** Enter takes the row chosen with the arrows, not the hovered one; the row that is the field's text isn't marked; an
+  empty history opens as a blank box.
+- **Jolt:** the same (`ComboBox::set_swing_popup`, `ListStyle::empty_height`).
+- **Fork:** follow the pointer, and don't open an empty list.
+
+### Dragged files: counting and refusing
+
+- **IntelliJ:** the image of 20 or more rows shows 11 of them and "and {n − 10} more files" (`ProjectViewDragImageUtil`). Rows on which a
+  drop does nothing are outlined all the same: the files' own folder, or a file under files from another app. The outline isn't cut
+  off at the tree's edge.
+- **Jolt:** the same (`project_view/dragging.rs`, `tree/dragging.rs`).
+- **Fork:** count right, and outline only where something would happen.
+
+### The Live Templates page drags an image wider than its row
+
+- **IntelliJ:** the image is made from a check box with a border that the tree's own rows don't have: 4 px of empty room at its end.
+- **Jolt:** not reproduced: the image is as wide as the row.
+
+### Deleting a folder skips safe delete
+
+- **IntelliJ:** files are deleted through a dialog that offers a usage search; a folder, or files with a folder among them, through a plain
+  question that warns Undo may not bring all back, though it does (`DeleteHandler.deletePsiElement`).
+- **Jolt:** the same (`Workbench::confirm_delete`).
+- **Fork:** one dialog, and no warning where everything is kept.

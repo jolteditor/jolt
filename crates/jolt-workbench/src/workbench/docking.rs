@@ -61,6 +61,22 @@ impl Render for Detached {
             .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
             .text_size(theme.ui_font_size)
             .text_color(window_theme::foreground(theme))
+            // As in the frame (`Workbench::key_left_over`), whose editors take the focus.
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if !jolt_ui::popup_menu::ActionKeystrokes::matches("FocusEditor", &event.keystroke, cx) {
+                    return;
+                }
+                cx.stop_propagation();
+                let Some(owner) = this.owner.upgrade() else { return };
+                cx.defer(move |cx| {
+                    cx.with_window(owner.entity_id(), |window, cx| {
+                        window.activate_window();
+                        owner.update(cx, |workbench, cx| {
+                            workbench.editors.update(cx, |editors, cx| editors.focus_active(window, cx));
+                        });
+                    });
+                });
+            }))
             .children(decorator)
             .children(blocker)
     }

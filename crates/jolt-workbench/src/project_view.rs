@@ -15,6 +15,7 @@
 mod nesting_dialog;
 pub(crate) use scope::remove_exclude_folder;
 
+mod dragging;
 mod options;
 mod presentation;
 use presentation::Presentation;
@@ -74,6 +75,7 @@ pub struct ProjectView {
 }
 
 impl EventEmitter<jolt_ui::tree::TreeDrop<PathBuf>> for ProjectView {}
+impl EventEmitter<jolt_ui::tree::FilesDrop<PathBuf>> for ProjectView {}
 impl EventEmitter<OpenFile> for ProjectView {}
 impl EventEmitter<ShowContextMenu> for ProjectView {}
 
@@ -105,10 +107,9 @@ impl ProjectView {
         };
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
-            let mut tree = Tree::new(layout, renderer, cx);
+            let mut tree = Tree::new(layout, renderer, cx).restores_selection();
             // `ProjectViewPane`'s tree selects several nodes (`DISCONTIGUOUS_TREE_SELECTION`).
             tree.set_multiple_selection(true);
-            tree.drag_rows = true;
             tree.cache_row_width();
             let names = rows.clone();
             tree.set_search_text(move |p| names.borrow().name(p));
@@ -119,6 +120,11 @@ impl ProjectView {
                 let rows = excluded.borrow();
                 rows.exclusions.is_excluded(path, path.is_dir()).then(|| non_project_color(cx))
             });
+            {
+                let (rows, root, location) = (rows.clone(), root.clone(), location.clone());
+                let cell = move |row: &_, height, cx: &App| project_cell(row, &root, &location, height, &rows.borrow(), cx);
+                tree.set_dragging(dragging::dragging(cell));
+            }
             let rows = rows.clone();
             let root = root.clone();
             tree.set_cell_width(move |row, window, cx| {
@@ -133,13 +139,13 @@ impl ProjectView {
             window,
             cx,
         );
-        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, cx| {
-            cx.emit(jolt_ui::tree::TreeDrop(event.0.clone(), event.1.clone()))
-        })
-        .detach();
+        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, cx| cx.emit(event.clone())).detach();
+        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::FilesDrop<PathBuf>, cx| cx.emit(event.clone())).detach();
         cx.subscribe(&tree, |this, _, event: &TreeEvent<PathBuf>, cx| match event {
             // Folders load their children when they expand.
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
+            // A folder without children is a leaf like a file, but doesn't open.
+            TreeEvent::Activated(path) if this.rows.borrow().empty_folders.contains(path) => {}
             TreeEvent::Activated(path) => {
                 this.navigation = None;
                 cx.emit(OpenFile(path.clone()))
@@ -374,7 +380,7 @@ impl ProjectView {
                 let done = rows.deepest < depth;
                 expanded = next.clone();
                 let applied = this.update(cx, |this, cx| {
-                    *this.rows.borrow_mut() = rows;
+                    this.present(rows);
                     this.tree.update(cx, |tree, cx| {
                         tree.set_expanded_set(next, cx);
                         tree.set_roots(roots, cx);
@@ -426,11 +432,47 @@ impl ProjectView {
         self.rebuild(cx);
     }
 
+    /// Reads the folders again after files have been given other names or places. One that keeps its folder is the same node.
+    pub(crate) fn relocated(&mut self, moves: &[(PathBuf, PathBuf)], cx: &mut Context<Self>) {
+        let renamed: Vec<_> = moves.iter().filter(|(old, new)| old.parent() == new.parent()).cloned().collect();
+        self.tree.update(cx, |tree, _| {
+            tree.rename_ids(|id| {
+                let (new, rest) = renamed.iter().find_map(|(old, new)| Some((new, id.strip_prefix(old).ok()?)))?;
+                Some(if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) })
+            });
+        });
+        self.rebuild(cx);
+    }
+
+    /// Shows other rows, of which those cut stay so.
+    fn present(&self, mut rows: Presentation) {
+        let mut shown = self.rows.borrow_mut();
+        rows.cut = std::mem::take(&mut shown.cut);
+        *shown = rows;
+    }
+
+    /// Greys the rows of what is cut to the clipboard.
+    pub(crate) fn set_cut(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let cut: HashSet<_> = paths.into_iter().collect();
+        if self.rows.borrow().cut != cut {
+            self.rows.borrow_mut().cut = cut;
+            self.tree.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     /// Reads the folders again if any that shows its children has changed.
     pub(crate) fn files_changed(&mut self, changes: &crate::file_watcher::Changes, cx: &mut Context<Self>) {
         let root = self.tree_root();
         let expanded = self.tree.read(cx).expanded();
-        let shown = |folder: &Path| folder == root || expanded.contains(folder) || self.rows.borrow().parents.contains_key(folder);
+        let rows = self.tree.read(cx).rows();
+        // Whether a closed folder has children shows too.
+        let is_other = |folder: &Path| {
+            let is_empty = self.rows.borrow().empty_folders.contains(folder);
+            (is_empty || rows.iter().any(|row| row.id == folder)) && is_empty != self.model.is_empty(folder)
+        };
+        let shown = |folder: &Path| {
+            folder == root || expanded.contains(folder) || self.rows.borrow().parents.contains_key(folder) || is_other(folder)
+        };
         let changed = changes.files.iter().any(|file| {
             file.path.parent().is_some_and(shown) || file.path.file_name().is_some_and(|name| name == crate::analysis_ignore::FILE_NAME)
         });
@@ -465,7 +507,7 @@ impl ProjectView {
             }
             let compacted = selected.and_then(|p| rows.compacted.get(&p).cloned());
             rows.exclusions = exclusions;
-            *self.rows.borrow_mut() = rows;
+            self.present(rows);
             if &expanded != tree.expanded() {
                 tree.set_expanded_set(expanded, cx);
             }
@@ -498,15 +540,18 @@ fn project_cell(
     rows: &Presentation,
     cx: &App,
 ) -> ColoredCell {
+    /// `CopyPasteManager.CUT_COLOR`.
+    const CUT: u32 = 0xA0A0A0;
     let theme = cx.theme();
     let foreground = tree_theme::foreground(theme);
     let is_root = row.id == root;
+    let is_cut = rows.cut.contains(&row.id);
     let name = if is_root {
         root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
     } else {
         rows.name(&row.id)
     };
-    let file = row.leaf || rows.files_with_children.contains(&row.id);
+    let file = row.leaf && !rows.empty_folders.contains(&row.id) || rows.files_with_children.contains(&row.id);
     let excluded = height != 0. && !is_root && rows.exclusions.is_excluded(&row.id, !file);
     let node_icon = if row.id.as_os_str().is_empty() {
         "expui/fileTypes/scratches.svg"
@@ -530,11 +575,13 @@ fn project_cell(
         cell = cell.icon_layer(nodes::EXCLUDED_FROM_COMPILE);
     }
     if is_root {
-        cell.append(Fragment::bold(name, foreground)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
+        let color = if is_cut { gpui::rgb(CUT).into() } else { foreground };
+        cell.append(Fragment::bold(name, color)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
     } else {
         // `ProjectViewNode.getFileStatus`: a file's name in its status's color; folders keep theirs
         // (`SHOW_DIRECTORIES_WITH_CHANGED_DESCENDANTS` is off).
         let color = match crate::commit_view::FileStatuses::of(&row.id, cx) {
+            _ if is_cut => gpui::rgb(CUT).into(),
             Some(status) if file => crate::commit_view::status_color(status, theme),
             _ => foreground,
         };
@@ -578,16 +625,15 @@ pub(crate) fn is_ignored(name: &str) -> bool {
 
 /// The visible entries, before scope filtering and sorting.
 pub(crate) fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let entries: Vec<(PathBuf, bool)> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| !is_ignored(&entry.file_name().to_string_lossy()))
-        .map(|entry| {
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false) || entry.path().is_dir();
-            (entry.path(), is_dir)
-        })
-        .collect();
-    entries
+    entries(dir).collect()
+}
+
+fn entries(dir: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok);
+    entries.filter(|entry| !is_ignored(&entry.file_name().to_string_lossy())).map(|entry| {
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false) || entry.path().is_dir();
+        (entry.path(), is_dir)
+    })
 }
 
 /// `~/Projects/jolt` style location for the root node.

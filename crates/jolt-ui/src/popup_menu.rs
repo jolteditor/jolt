@@ -43,9 +43,12 @@ pub fn window_corner_radius(theme: &crate::Theme) -> gpui::Pixels {
     gpui::px(theme.int("PopupMenu.borderCornerRadius", CORNER_RADIUS as i32) as f32)
 }
 /// An item's height (`IdeaMenuUI.patchPreferredSize`: `List.rowHeight` and the selection's
-/// outer insets) and its insets (`DarculaMenuItemBorder`: the selection's inner insets, 0 and 6,
-/// with its outer insets, 1 and 7).
-const ITEM_HEIGHT: f32 = 24. + 2.;
+/// outer insets).
+fn item_height(cx: &App) -> f32 {
+    f32::from(crate::current_theme::list::row_height(cx.theme())) + 2. * SELECTION_INSET_Y
+}
+/// An item's insets (`DarculaMenuItemBorder`: the selection's inner insets, 0 and 6, with its outer
+/// insets, 1 and 7).
 const ITEM_INSET_X: f32 = 6. + 7.;
 const ITEM_INSET_Y: f32 = 1.;
 /// The selection's outer insets and arc (`JBUI.CurrentTheme.PopupMenu.Selection`).
@@ -75,7 +78,7 @@ const SWING_ARROW_AREA: f32 = 21.;
 impl ItemLook {
     fn height(self, cx: &App) -> f32 {
         match self {
-            Self::Action => ITEM_HEIGHT,
+            Self::Action => item_height(cx),
             Self::Swing => {
                 let theme = cx.theme();
                 let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
@@ -742,7 +745,7 @@ impl PopupMenu {
                                     .left(px(SELECTION_INSET_X))
                                     .top(px(SELECTION_INSET_Y))
                                     .w(px(width - 2. * SELECTION_INSET_X))
-                                    .h(px(ITEM_HEIGHT - 2. * SELECTION_INSET_Y))
+                                    .h(px(item_height - 2. * SELECTION_INSET_Y))
                                     .rounded(px(SELECTION_ARC / 2.))
                                     .bg(colors.selection),
                             )
@@ -752,7 +755,7 @@ impl PopupMenu {
                             div()
                                 .absolute()
                                 .left(px(ITEM_INSET_X + (GUTTER / 2.).floor() - (ICON_SIZE / 2.).floor()))
-                                .top(px(((ITEM_HEIGHT - ICON_SIZE) / 2.).floor()))
+                                .top(px(((item_height - ICON_SIZE) / 2.).floor()))
                                 .child(icon(path).disabled(disabled))
                         }))
                         .child(text(item.text.clone(), text_x, foreground));
@@ -762,7 +765,7 @@ impl PopupMenu {
                             div()
                                 .absolute()
                                 .left(px(width - ITEM_INSET_X - ICON_SIZE))
-                                .top(px(((ITEM_HEIGHT - ICON_SIZE) / 2.).floor() + if cfg!(target_os = "macos") { 1. } else { 0. }))
+                                .top(px(((item_height - ICON_SIZE) / 2.).floor() + if cfg!(target_os = "macos") { 1. } else { 0. }))
                                 .child(icon(ARROW).disabled(!item.enabled)),
                         );
                     } else if let Some(shortcut) = &item.shortcut {

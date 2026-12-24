@@ -620,8 +620,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 #### Compact mode
 
 - **Works:** switches at once, without a restart:
-  - The theme's compact values: heights of buttons, fields, combo boxes, toolbars, table and tree rows, popup titles; insets
-    and indents.
+  - The theme's compact values: heights of buttons, fields, combo boxes, toolbars, table and tree rows, menu and popup rows, popup
+    titles; insets and indents.
   - Main toolbar (height, icons, font), tool window bars and titles, editor tabs, status bar.
   - Gutter, Find and Replace bars, banners, parameter info.
   - Commit window, Git log's rows, the Git dialogs' command fields, Settings.
@@ -630,7 +630,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Checked:** normal and compact against the reference, dark: main window, Git log, Commit window; Settings | Appearance, Editor
   Appearance and Keymap; Find and Replace bars; Merge, Rebase, Pull, Push, Reset, Stash, New Tag, Update Project, Remotes; Find in
   Files; compact only: Search Everywhere, Recent Files, Branches, File Structure. Light, compact: main window, Appearance, Reset,
-  Merge, Replace bar.
+  Merge, Replace bar, a context menu, the Copy dialog with its lists.
 - **Not checked:** themes without islands, a custom font, 1x screens, Windows and Linux.
 
 #### Sync theme with OS
@@ -849,7 +849,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   only indents. `iop` and `ior` show for every Java version, IntelliJ has them from Java 25 on.
 - **Missing:**
   - Java's templates for `main` in classes that need Java 25 (IntelliJ's two subgroups in Java).
-  - The page: the image of the row that is dragged; Save as Live Template….
+  - The page: Save as Live Template….
   - Emmet's abbreviations (`ul>li*3`); only its single elements expand.
   - Macros that ask the types of a project: `subtypes`, `expectedType` and others give nothing.
   - Scripts inside HTML, JSX's own contexts. XML has its contexts, but no templates of its own.
@@ -1977,15 +1977,48 @@ What the language servers tell about a declaration, in a row of its own above it
   - The header and gear menu; Expand opens the selection level by level.
   - Multiple selection with Cmd and Shift clicks; Delete takes them all.
   - Rename (⇧F6) and Delete (Delete, Backspace) from the keyboard.
+  - [Copy, Move, Cut and Paste](#copying-and-moving-files), dragging, and undoing all of them, new files and deletions.
+  - After a move or rename the selection stays where it was, or goes to the row beside it. Empty folders have no arrow.
 - **Missing:**
-  - Copy, Cut, Move, Compare and the other menu actions, except Copy Path/Reference, take only the
-    clicked file.
+  - Compare takes only the clicked file.
   - Shift with the arrows doesn't extend the selection.
-  - Drops from outside the app.
+  - The "Add File to Git" question after a file is made, copied or moved.
   - Find Usages, Reformat, Local History, Apply Patch and most of the Git submenu are disabled.
-- **Differs:** Copy, Move, Compare With and folder comparison aren't ports: they use typed paths,
-  Jolt's own popups, a list of differing files and "Move X to Y?". IntelliJ has
-  `CopyFilesOrDirectoriesDialog`, `MoveFilesOrDirectoriesDialog`, a file chooser and `DirDiff`.
+  - Safe delete looks for no usages. Deleting read-only files asks nothing.
+- **Differs:** folder comparison isn't a port: it is a list of differing files, IntelliJ has `DirDiff`.
+- **Checked** against the reference, dark: the questions before deleting folders, what Undo is called in the menu.
+
+#### Copying and moving files
+
+`transfer_dialogs.rs`, `workbench/transfers.rs`, `project_view/dragging.rs` and `editor_area/dropped_files.rs` in `jolt-workbench`,
+`path_field.rs`, `path_completion.rs` and `tree/dragging.rs` in `jolt-ui`.
+
+- **Works:**
+  - The Copy (F5) and Move (F6) dialogs, for one or several files and folders: new name, target folder with its history, a folder
+    chooser, "Open in editor". A target that isn't there is made.
+  - Path completion (⌃Space, and while typing): folders by the start of their names, Tab replaces the rest, the list beside the text.
+  - Existing files: one list for a copy ("Checked files will be overwritten"); Skip or Overwrite, also for all, for a move.
+  - Cut, Copy and Paste of files, with other apps too on macOS. Cut rows are grey until pasted; Escape forgets them.
+  - Dragging rows onto a folder moves them, with ⌥ (Ctrl elsewhere) it copies them, both through the dialogs. The rows' image follows
+    the pointer, the target is outlined, the tree scrolls at its edges, Escape cancels.
+  - Rows and files from other apps dropped on an editor or its tabs open there; a folder is selected in the tree. Rows dragged out of
+    the window are files for other apps.
+  - A copy, move or paste is one step to undo, overwritten files included. Editors, Git and what the language servers know follow a move.
+- **Missing:**
+  - Path variables (`$HOME$`) in the completion.
+  - Cut and copied files for other apps on Linux and Windows.
+  - "Clone…" (`CloneElement`), and updating references of moved code beyond what servers do.
+  - The caret where a file dragged over an editor's text would drop.
+- **Differs:**
+  - A text file is copied as it is; IntelliJ writes its text anew, with its own line ends and encoding.
+  - IntelliJ makes the target folder before it asks about existing files, and leaves it there after Cancel and Undo.
+  - The dragged rows' image lists them from top to bottom; IntelliJ's in the order they were selected.
+  - Outside the window the system's file icons follow the pointer in place of the image.
+  - Several files moved outside the project aren't one step to undo.
+- **Checked** against the reference: both dialogs, their history, completion and errors, existing files, the move questions, the drag
+  image, the highlight, 14 drops; dark, partly light and compact. The same sizes, places and pixels but for text smoothing. What is
+  on disk after Skip, Overwrite, both for all, undo and redo.
+- **Not checked:** real drags from and to Finder; pointers and window edges on screen; 20 or more dragged rows live; Windows and Linux.
 
 ### Code insight
 
@@ -2136,10 +2169,11 @@ IntelliJ's command completion. `command_completion.rs` and `editor/offered_comma
     Cannot Undo dialog with the files; a double click or Enter opens one.
   - It still works after the files were saved, or closed with the same text. A deleted file comes back with
     its content and permissions.
+  - Outside the editors (the Project tool window), Undo and Redo take the last such step: files made, deleted, renamed, copied or
+    moved. A file opened later can undo what was done to it before.
+  - The Edit menu says what it is ("Undo Move").
 - **Missing:**
-  - Undo without an editor (in the Project tool window). There, a rename or deletion can't be undone.
-  - A file that was closed when it was renamed doesn't have the rename to undo.
-  - What a command is called in the Edit menu ("Undo Replace").
+  - What a change in one editor is called in the Edit menu ("Undo Typing").
   - More than 20 MB deleted at once can't be undone, which the dialog says.
 - **Checked:** the questions and the Cannot Undo dialog against the reference after the same changes, dark
   and light: when each comes, sizes, places and pixels but for text smoothing. Undo and redo of made,
@@ -2225,7 +2259,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - The Rename dialog (⇧F6 twice), suggested names, and the options next to the name (comments, texts).
   - Renaming a file from the name of what is in it.
-  - Copy and Move ask for a path in a small box of Jolt's own, not in IntelliJ's Copy and Move dialogs.
   - Servers that ask to be told of renames only after they have started (dynamic registration).
   - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on paste, and folders.
   - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste, and on folders for any language.

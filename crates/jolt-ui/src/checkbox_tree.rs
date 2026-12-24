@@ -182,6 +182,30 @@ fn cell_of<T>(
     cell.append_all(fragments(id, state, cx))
 }
 
+/// The preferred width of a row's box and text.
+fn renderer_width<T: TreeId>(
+    row: &TreeRow<T>,
+    row_height: f32,
+    fragments: &Fragments<T>,
+    icons: &RefCell<Option<Box<Icons<T>>>>,
+    window: &Window,
+    cx: &App,
+) -> f32 {
+    let state = crate::tree::CellState {
+        index: 0,
+        depth: row.depth,
+        leaf: row.leaf,
+        expanded: false,
+        selected: false,
+        focused: false,
+        lead: false,
+        speed_search: None,
+        hovered: false,
+        row_height,
+    };
+    CHECKBOX_WIDTH + cell_of(&row.id, &state, fragments, icons, cx).preferred_width(window, cx)
+}
+
 impl<T: TreeId> CheckboxTree<T> {
     /// A tree of `roots`, all of them checked, with the texts that `text` gives.
     pub fn new(roots: Vec<TreeNode<T>>, policy: CheckPolicy, text: impl Fn(&T) -> SharedString + 'static, cx: &mut Context<Self>) -> Self {
@@ -205,6 +229,7 @@ impl<T: TreeId> CheckboxTree<T> {
         let shown_fragments = fragments.clone();
         let icons: Rc<RefCell<Option<Box<Icons<T>>>>> = Rc::default();
         let shown_icons = icons.clone();
+        let (measured_fragments, measured_icons) = (fragments.clone(), icons.clone());
         let tree = cx.new(|cx| {
             let cell = move |row: &crate::tree::TreeRow<T>, state: crate::tree::CellState, _: &mut Window, cx: &mut App| {
                 let cell = cell_of(&row.id, &state, &*shown_fragments, &shown_icons, cx);
@@ -231,6 +256,9 @@ impl<T: TreeId> CheckboxTree<T> {
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), cell, cx);
             tree.set_search_text(search_text);
+            tree.set_cell_width(move |row, window, cx| {
+                renderer_width(row, TreeLayout::from_theme(cx).row_height, &*measured_fragments, &measured_icons, window, cx)
+            });
             // `getToggleClickCount` -1.
             tree.set_double_click_any_row(true);
             tree.set_roots(roots, cx);
@@ -255,23 +283,8 @@ impl<T: TreeId> CheckboxTree<T> {
         gpui::size(widths.fold(0., f32::max) + layout.inset_right, layout.inset_top + rows + layout.inset_bottom)
     }
 
-    /// The preferred width of a row's box and text.
     fn renderer_width(&self, row: &TreeRow<T>, window: &Window, cx: &App) -> f32 {
-        let row_height = self.tree.read(cx).layout().row_height;
-        let state = crate::tree::CellState {
-            index: 0,
-            depth: row.depth,
-            leaf: row.leaf,
-            expanded: false,
-            selected: false,
-            focused: false,
-            lead: false,
-            speed_search: None,
-            hovered: false,
-            row_height,
-        };
-        let cell = cell_of(&row.id, &state, &*self.fragments, &self.icons, cx);
-        CHECKBOX_WIDTH + cell.preferred_width(window, cx)
+        renderer_width(row, self.tree.read(cx).layout().row_height, &*self.fragments, &self.icons, window, cx)
     }
 
     /// `getPathBounds`: where a row's box and text are in the window.

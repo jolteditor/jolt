@@ -705,7 +705,7 @@ impl Render for RecentLocations {
                 window.handle_input(&focus, SpeedSearchInput(this), cx);
             },
         );
-        let element = Self::with_speed_search(div().id("recent-locations"), cx);
+        let element = Self::with_speed_search_keys(div().id("recent-locations"), cx);
         let theme = cx.theme();
         element
             .key_context(KEY_CONTEXT)

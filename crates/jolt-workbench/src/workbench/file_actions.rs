@@ -57,20 +57,23 @@ impl Workbench {
         };
         // Many files aren't asked about at each frame.
         let known = crate::main_menu::last_files(cx).filter(|last| paths.len() > 1 && last.paths == paths);
-        let counts = known.map(|last| (last.folders, last.read_only));
-        let (folders, read_only) = counts.unwrap_or_else(|| {
+        let known = known.map(|last| (last.folders, last.read_only, last.can_copy, last.can_move));
+        let (folders, read_only, can_copy, can_move) = known.unwrap_or_else(|| {
             let folders = if in_editor { 0 } else { paths.iter().filter(|path| path.is_dir()).count() };
-            (folders, paths.iter().filter(is_read_only).count())
+            let can_move = !paths.contains(&self.root) && super::can_move(&paths);
+            (folders, paths.iter().filter(is_read_only).count(), super::can_copy(&paths), can_move)
         });
         FileState {
             folders,
             read_only,
+            can_copy,
+            can_move,
             in_editor,
             format: single.and_then(|path| editors.format_of(path)),
             annotated: single.is_some_and(|path| editors.is_annotated(path, cx)),
             bookmarks: editor.as_ref().is_some_and(|path| editors.has_bookmarks(path)),
             any_bookmarks: editors.has_any_bookmarks(),
-            can_paste: self.file_clipboard.is_some(),
+            can_paste: self.can_paste_files,
             editor,
             paths,
         }

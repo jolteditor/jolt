@@ -13,6 +13,8 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/MinimizeCurrentWindowAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ZoomCurrentWindowAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/MacEmojiAndSymbolsInputAction.java
+// - platform/lang-impl/src/com/intellij/ide/PsiCopyPasteManager.java (EscapeHandler)
+// - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/EditorsSplitters.kt (ACTIVATE_EDITOR_ON_ESCAPE_HANDLER)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/MaximizeToolWindowAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/ActiveStack.java
 // - platform/platform-impl/src/com/intellij/toolWindow/ToolWindowPane.kt (stretch, setMaximized)
@@ -27,6 +29,21 @@ use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 const TOOL_OPTION: &str = "ToolWindowOption:";
 
 impl Workbench {
+    /// A key that nothing has taken; whether it does something here. Escape in the Project view lets go of what is cut
+    /// (`PsiCopyPasteManager.EscapeHandler`), and outside the editors it goes back to them.
+    pub(super) fn key_left_over(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_escape = stroke.key == "escape" && !stroke.modifiers.modified();
+        if is_escape && self.project_view.focus_handle(cx).contains_focused(window, cx) && self.forget_cut(cx) {
+            return true;
+        }
+        let in_editors = self.editors.focus_handle(cx).contains_focused(window, cx);
+        if in_editors || !jolt_ui::popup_menu::ActionKeystrokes::matches("FocusEditor", stroke, cx) {
+            return false;
+        }
+        self.editors.update(cx, |editors, cx| editors.focus_active(window, cx));
+        true
+    }
+
     /// `HideToolWindowAction.Manager.shouldBeHiddenByShortCut`: it shows docked in the frame.
     fn is_docked_open(&self, tool: &ToolWindowInfo) -> bool {
         tool.visible && !tool.floating && self.available(tool)
@@ -55,9 +72,18 @@ impl Workbench {
         if !window.is_window_active() {
             return;
         }
-        let state = self.window_state(window, cx);
+        let (state, undo) = (self.window_state(window, cx), self.commands_to_undo(window, cx));
         // Rebuilding the menu bar from a render would change what is being rendered.
-        cx.defer(move |cx| crate::main_menu::set_window(state, cx));
+        cx.defer(move |cx| {
+            crate::main_menu::set_window(state, cx);
+            crate::main_menu::set_undo(undo, cx);
+        });
+    }
+
+    /// The names of the changes to files that Undo and Redo come to next, where the focus is.
+    pub(super) fn commands_to_undo(&self, window: &Window, cx: &App) -> [Option<String>; 2] {
+        let in_editor = self.editors.focus_handle(cx).contains_focused(window, cx);
+        [false, true].map(|redo| self.editors.read(cx).command_to_undo(redo, in_editor, cx))
     }
 
     fn window_state(&self, window: &Window, cx: &App) -> WindowState {
@@ -162,6 +188,9 @@ impl Workbench {
                 }
                 let anchor = tool.anchor;
                 self.hide_tool_windows(|tool| tool.anchor == anchor, window, cx);
+            }
+            "$Undo" | "$Redo" => {
+                return self.editors.update(cx, |editors, cx| editors.undo_last_command(id == "$Redo", window, cx));
             }
             "HideBottomWindows" => self.hide_tool_windows(|tool| tool.anchor == Anchor::Bottom, window, cx),
             "HideAllWindows" => {

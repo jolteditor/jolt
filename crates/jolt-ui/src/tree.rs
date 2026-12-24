@@ -3,6 +3,7 @@
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/DefaultTreeUI.java (row and selection painting)
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/Control.java
 // - platform/ui.tree/src/com/intellij/ui/tree/ui/ClassicPainter.java (control and renderer offsets)
+// - platform/ui.tree/src/com/intellij/ui/tree/RestoreSelectionListener.java
 // - platform/platform-api/src/com/intellij/ui/treeStructure/Tree.java (selection on right click)
 // - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
 // - platform/platform-impl/src/com/intellij/ui/TreeSpeedSearch.java
@@ -19,6 +20,10 @@
 //! ([`Tree::set_roots`]), rebuilding it when its model changes or when the tree expands a node
 //! whose children it loads lazily. The tree keeps the expansion, the selection and the scroll
 //! position, and reports what the user does as [`TreeEvent`]s.
+
+mod dragging;
+
+pub use dragging::{Dragging, FilesDrop, TreeDrop, takes_rows};
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -334,6 +339,7 @@ pub struct Tree<T: TreeId> {
     /// (`getToggleClickCount` -1, `ChangesTreeHandlers`).
     double_click_any_row: bool,
     smart_expander: bool,
+    restores_selection: bool,
     /// `JTree.getShowsRootHandles`.
     root_handles: bool,
     /// A row's own background, under the selection (`Tree.getFileColorFor`).
@@ -361,7 +367,8 @@ pub struct Tree<T: TreeId> {
     content_width: Option<f32>,
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
     /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
-    pub drag_rows: bool,
+    dragging: Option<Rc<Dragging<T>>>,
+    drag_over: dragging::DragOver,
     /// The row pressed among several that are selected, which it alone will be once released without a drag
     /// (`DnDAwareTree.processMouseEvent`).
     pressed_among: Option<T>,
@@ -391,16 +398,6 @@ struct MeasuredTree {
 
 type RowBackground<T> = dyn Fn(&T, &App) -> Option<gpui::Hsla>;
 type CellWidth<T> = dyn Fn(&TreeRow<T>, &Window, &App) -> f32;
-
-pub struct TreeDrop<T>(pub T, pub T);
-struct DragRow<T>(T);
-struct RowImage;
-impl Render for RowImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
-impl<T: TreeId> EventEmitter<TreeDrop<T>> for Tree<T> {}
 
 impl<T: TreeId> EventEmitter<TreeEvent<T>> for Tree<T> {}
 
@@ -525,6 +522,7 @@ impl<T: TreeId> Tree<T> {
             single_click_dirs: false,
             double_click_any_row: false,
             smart_expander: false,
+            restores_selection: false,
             root_handles: true,
             row_background: None,
             empty_text: None,
@@ -544,7 +542,8 @@ impl<T: TreeId> Tree<T> {
             enter_rows: None,
             measured: None,
             content_width: None,
-            drag_rows: false,
+            dragging: None,
+            drag_over: Default::default(),
             pressed_among: None,
             popup: false,
             separators: None,
@@ -812,6 +811,12 @@ impl<T: TreeId> Tree<T> {
         offset < top + layout.row_height && top < offset + self.view_height
     }
 
+    /// `RestoreSelectionListener`: when all that was selected has gone, the nearest node above it is selected.
+    pub fn restores_selection(mut self) -> Self {
+        self.restores_selection = true;
+        self
+    }
+
     pub fn smart_expander(mut self, on: bool) -> Self {
         self.smart_expander = on;
         self
@@ -851,15 +856,36 @@ impl<T: TreeId> Tree<T> {
 
     /// Replaces the structure, keeping the expansion and the selection where their nodes remain.
     pub fn set_roots(&mut self, roots: Vec<TreeNode<T>>, cx: &mut Context<Self>) {
-        self.roots = roots;
+        let before = std::mem::replace(&mut self.roots, roots);
         self.rebuild_rows();
-        if let Some(selected) = &self.selected
-            && !self.rows.iter().any(|row| &row.id == selected)
-            && !contains(&self.roots, selected)
-        {
-            self.selected = None;
+        // `removeDescendantSelectedPaths`: what has gone isn't selected any more, and the last one left leads if the lead has.
+        let roots = &self.roots;
+        self.also_selected.retain(|id| contains(roots, id));
+        self.anchor.take_if(|id| !contains(roots, id));
+        if let Some(gone) = self.selected.take_if(|id| !contains(roots, id)) {
+            self.selected = self.also_selected.pop();
+            if self.selected.is_none() && self.restores_selection {
+                // The nearest node above it that is left, or the first one.
+                let mut above = Vec::new();
+                path_to(&before, &gone, &mut above);
+                let left = above.into_iter().rev().find(|id| self.rows.iter().any(|row| row.id == *id));
+                self.selected = left.or_else(|| self.rows.first().map(|row| row.id.clone()));
+                self.anchor = self.selected.clone();
+                cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+            }
         }
         cx.notify();
+    }
+
+    /// Gives nodes another id, as when a file is renamed: they stay selected and expanded. Followed by [`Self::set_roots`].
+    pub fn rename_ids(&mut self, renamed: impl Fn(&T) -> Option<T>) {
+        let rename = |id: &mut T| {
+            if let Some(new) = renamed(id) {
+                *id = new;
+            }
+        };
+        self.selected.iter_mut().chain(&mut self.also_selected).chain(&mut self.anchor).for_each(rename);
+        self.expanded = std::mem::take(&mut self.expanded).into_iter().map(|id| renamed(&id).unwrap_or(id)).collect();
     }
 
     pub fn roots(&self) -> &[TreeNode<T>] {
@@ -1075,19 +1101,6 @@ impl<T: TreeId> Tree<T> {
     /// `expandsSelectedPaths`), the last one the lead and the anchor; nodes the tree doesn't
     /// hold are left out.
     pub fn select_many(&mut self, ids: Vec<T>, cx: &mut Context<Self>) {
-        fn path_to<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, path: &mut Vec<T>) -> bool {
-            for node in nodes {
-                if &node.id == id {
-                    return true;
-                }
-                path.push(node.id.clone());
-                if path_to(&node.children, id, path) {
-                    return true;
-                }
-                path.pop();
-            }
-            false
-        }
         let mut found = Vec::new();
         for id in ids {
             let mut ancestors = Vec::new();
@@ -1371,7 +1384,7 @@ impl<T: TreeId> Tree<T> {
             cx.notify();
             return;
         }
-        if self.drag_rows && !self.also_selected.is_empty() && self.is_selected(&row.id) {
+        if self.dragging.is_some() && !self.also_selected.is_empty() && self.is_selected(&row.id) {
             self.pressed_among = Some(row.id.clone());
             return;
         }
@@ -1567,27 +1580,23 @@ impl<T: TreeId> Tree<T> {
         let cell_width = self.cell_width.as_ref().filter(|_| unshrunk).map(|width| width(&row, window, cx));
         let renderer = self.renderer.clone();
         let cell = renderer(&row, state, window, cx)(window, cx);
+        let row_element = self.draggable(&row.id, false, div().id(("tree-row", index)), window, cx);
+        let cell_element = self.draggable(&row.id, true, div().id(("tree-cell", index)), window, cx);
         let theme = cx.theme();
         let radius = tree::selection_radius(theme);
         let hover_id = row.id.clone();
         let chevron_id = row.id.clone();
-        let may_drag = crate::UiSettings::may_drag(window, cx);
-        div()
-            .id(("tree-row", index))
-            .when(self.drag_rows, |d| {
-                let (target, released) = (row.id.clone(), row.id.clone());
-                let release = cx.listener(move |this, _: &gpui::MouseUpEvent, _, cx| {
-                    if this.pressed_among.take().is_some_and(|pressed| pressed == released && !cx.has_active_drag()) {
-                        this.set_selected(Some(released.clone()), false, cx);
-                    }
-                });
-                d.on_mouse_up(MouseButton::Left, release)
-                    .when(may_drag, |d| d.on_drag(DragRow(row.id.clone()), |_, _, _, cx| cx.new(|_| RowImage)))
-                    .on_drop(cx.listener(move |_, source: &DragRow<T>, _, cx| {
-                        if source.0 != target {
-                            cx.emit(TreeDrop(source.0.clone(), target.clone()));
+        row_element
+            .when(self.dragging.is_some(), |row_element| {
+                let released = row.id.clone();
+                row_element.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseUpEvent, _, cx| {
+                        if this.pressed_among.take().is_some_and(|pressed| pressed == released) {
+                            this.set_selected(Some(released.clone()), false, cx);
                         }
-                    }))
+                    }),
+                )
             })
             .relative()
             .h(px(height))
@@ -1668,7 +1677,7 @@ impl<T: TreeId> Tree<T> {
                 )
             })
             .child(
-                div()
+                cell_element
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -1743,6 +1752,21 @@ fn ancestors<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, found: &mut Ve
     })
 }
 
+/// The nodes above `id`, from the top.
+fn path_to<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, path: &mut Vec<T>) -> bool {
+    for node in nodes {
+        if &node.id == id {
+            return true;
+        }
+        path.push(node.id.clone());
+        if path_to(&node.children, id, path) {
+            return true;
+        }
+        path.pop();
+    }
+    false
+}
+
 fn contains<T: PartialEq>(nodes: &[TreeNode<T>], id: &T) -> bool {
     find(nodes, id).is_some()
 }
@@ -1806,7 +1830,7 @@ impl<T: TreeId> Tree<T> {
             popup.set_error(false);
         }
         let search_popup = self.render_search_popup(self.search_origin.unwrap_or(self.origin), window, cx);
-        Self::with_speed_search(div().id("tree"), cx)
+        Self::with_speed_search_keys(div().id("tree"), cx)
             .relative()
             .size_full()
             .flex()
@@ -1814,7 +1838,7 @@ impl<T: TreeId> Tree<T> {
             .key_context(KEY_CONTEXT)
             .children(search_popup)
             .when(self.enabled, |tree| tree.track_focus(&self.focus_handle))
-            .when(self.drag_rows, |tree| tree.on_modifiers_changed(|_, window, cx| crate::UiSettings::drag_keys_changed(window, cx)))
+            .map(|tree| self.droppable(tree, cx))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))
@@ -1891,6 +1915,7 @@ impl<T: TreeId> Tree<T> {
             )
             // `StatusText`, over the empty tree.
             .children(status)
+            .children(self.drop_outline(cx))
             // While both bars show, the vertical one stops above the horizontal one, which
             // leaves the corner between them.
             .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false).bottom(if horizontal_shows {
