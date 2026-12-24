@@ -12,7 +12,7 @@ use crate::{Language, Syntax};
 /// Longer texts have none, as they are read whole.
 const LIMIT: usize = 4 * 1024 * 1024;
 /// HTML elements whose text has no tags in it.
-const RAW_ELEMENTS: &[&str] = &["script", "style", "textarea", "title"];
+pub(crate) const RAW_ELEMENTS: &[&str] = &["script", "style", "textarea", "title"];
 
 /// Ranges are of bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +228,28 @@ impl Syntax {
         })
     }
 
+    /// A tag of the tree, without what it goes with.
+    pub(crate) fn tag_part(&self, rope: &Rope, node: Node) -> TagPart {
+        let tag = markup::tag(node);
+        let nameless = node.start_byte() + if tag == Some(Tag::End) { 2 } else { 1 };
+        let name_range = markup::name(node).map_or(nameless..nameless, |name| name.byte_range());
+        let name = rope.get_byte_slice(name_range.clone()).map(|name| name.to_string()).unwrap_or_default();
+        let mut cursor = node.walk();
+        let attributes = node.children(&mut cursor).filter(|child| markup::is_attribute(*child));
+        let is_void = self.language().name == "html" && VOID_ELEMENTS.contains(&name.to_lowercase().as_str());
+        TagPart {
+            range: node.byte_range(),
+            name,
+            name_range,
+            is_end: tag == Some(Tag::End),
+            is_whole: tag == Some(Tag::Empty) || tag == Some(Tag::Start) && is_void,
+            is_ended: !node.child(node.child_count().saturating_sub(1) as u32).is_some_and(|last| last.is_missing()),
+            values: attributes.filter_map(|attribute| Some(attribute.child(2)?.byte_range())).collect(),
+            pair: None,
+            until: 0,
+        }
+    }
+
     /// The tags of the text; of code those that its tree has.
     pub fn tags(&self, rope: &Rope) -> Option<Tags> {
         let language = self.language();
@@ -240,23 +262,8 @@ impl Syntax {
         let mut parts = Vec::new();
         let mut open: Vec<Node> = vec![self.tree()?.root_node()];
         while let Some(node) = open.pop() {
-            if let Some(tag) = markup::tag(node) {
-                let nameless = node.start_byte() + if tag == Tag::End { 2 } else { 1 };
-                let name = markup::name(node).map_or(nameless..nameless, |name| name.byte_range());
-                let mut cursor = node.walk();
-                let attributes = node.children(&mut cursor).filter(|child| markup::is_attribute(*child));
-                let values: Vec<_> = attributes.filter_map(|attribute| Some(attribute.child(2)?.byte_range())).collect();
-                parts.push(TagPart {
-                    range: node.byte_range(),
-                    name: rope.get_byte_slice(name.clone()).map(|name| name.to_string()).unwrap_or_default(),
-                    name_range: name,
-                    is_end: tag == Tag::End,
-                    is_whole: tag == Tag::Empty,
-                    is_ended: !node.child(node.child_count().saturating_sub(1) as u32).is_some_and(|last| last.is_missing()),
-                    values,
-                    pair: None,
-                    until: 0,
-                });
+            if markup::tag(node).is_some() {
+                parts.push(self.tag_part(rope, node));
             }
             open.extend((0..node.child_count()).rev().filter_map(|index| node.child(index as u32)));
         }

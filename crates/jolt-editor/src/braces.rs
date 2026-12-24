@@ -22,17 +22,33 @@ const REACH: usize = 512 * 1024;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Highlighted {
     /// The brackets, and whether they have a match.
-    pub braces: Vec<(usize, bool)>,
+    pub braces: Vec<(Range<usize>, bool)>,
     /// The brackets of the pair, or of the block around the caret, whose indent guide changes color.
     pub pair: Option<(usize, usize)>,
     /// The bracket the pair was found by.
     pub at: Option<usize>,
 }
 
+/// A bracket, or that of a tag, a quote around an attribute's value or an end of `CDATA`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Token {
+    range: Range<usize>,
+    is_opening: bool,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kind {
+    Bracket(char),
+    /// With the one that matches it.
+    Tag(Option<Range<usize>>),
+}
+
 /// `BraceHighlightingAndNavigationContext`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Context {
-    brace: usize,
+    brace: Token,
+    other: Range<usize>,
     target: usize,
     after: bool,
 }
@@ -67,6 +83,11 @@ impl Braces<'_> {
         if found.is_empty() {
             return found;
         }
+        // Those in a page's text are only text.
+        if let Some(syntax) = self.document.syntax().filter(|syntax| syntax.language().is_markup()) {
+            let rope = self.document.rope();
+            found.retain(|(at, _)| syntax.is_in_script(rope.char_to_byte(range.start + at) + 1));
+        }
         let literals: Vec<(Range<usize>, Literal)> = self.document.literals(range.clone());
         let mut literals = literals.iter().peekable();
         found.retain_mut(|(at, bracket)| {
@@ -80,6 +101,28 @@ impl Braces<'_> {
 
     fn at(&self, offset: usize) -> Option<char> {
         (offset < self.document.len_chars()).then(|| self.in_range(offset..offset + 1).first().map(|(_, c)| *c)).flatten()
+    }
+
+    fn token_at(&self, offset: usize) -> Option<Token> {
+        if offset >= self.document.len_chars() {
+            return None;
+        }
+        let rope = self.document.rope();
+        let tag = self.document.syntax().filter(|syntax| syntax.language().has_tags());
+        if let Some(bracket) = tag.and_then(|syntax| syntax.tag_bracket(rope, rope.char_to_byte(offset))) {
+            let chars = |range: Range<usize>| rope.byte_to_char(range.start)..rope.byte_to_char(range.end);
+            let kind = Kind::Tag(bracket.other.map(chars));
+            return Some(Token { range: chars(bracket.range), is_opening: bracket.is_opening, kind });
+        }
+        let bracket = self.at(offset)?;
+        Some(Token { range: offset..offset + 1, is_opening: is_opening(bracket), kind: Kind::Bracket(bracket) })
+    }
+
+    fn other(&self, token: &Token) -> Option<Range<usize>> {
+        match &token.kind {
+            Kind::Bracket(bracket) => self.matching(token.range.start, *bracket).map(|at| at..at + 1),
+            Kind::Tag(other) => other.clone(),
+        }
     }
 
     /// The brackets from `offset` on, or those before it backwards.
@@ -121,23 +164,28 @@ impl Braces<'_> {
 
     /// `computeHighlightingAndNavigationContext`.
     fn context(&self, offset: usize, block_caret: bool) -> Option<Context> {
-        let here = self.at(offset).map(|c| (offset, c));
-        let before = offset.checked_sub(1).and_then(|at| Some((at, self.at(at)?)));
-        let context = |brace: Option<(usize, char)>, opening: bool, after: bool| {
-            let (at, bracket) = brace.filter(|(_, c)| is_opening(*c) == opening)?;
-            let target = self.matching(at, bracket)?;
-            Some(Context { brace: at, target: if opening && !block_caret { target + 1 } else { target }, after })
+        let here = self.token_at(offset);
+        let before = offset.checked_sub(1).and_then(|at| self.token_at(at));
+        let context = |brace: &Option<Token>, opening: bool, after: bool| {
+            let brace = brace.clone().filter(|brace| brace.is_opening == opening)?;
+            let other = self.other(&brace)?;
+            let target = match (opening, block_caret) {
+                (true, false) => other.end,
+                (true, true) => other.end - 1,
+                (false, _) => other.start,
+            };
+            Some(Context { brace, other, target, after })
         };
         if block_caret {
-            context(here, true, false)
-                .or_else(|| context(here, false, false))
-                .or_else(|| context(before, false, true))
-                .or_else(|| context(before, true, true))
+            context(&here, true, false)
+                .or_else(|| context(&here, false, false))
+                .or_else(|| context(&before, false, true))
+                .or_else(|| context(&before, true, true))
         } else {
-            context(before, false, true)
-                .or_else(|| context(here, true, false))
-                .or_else(|| context(before, true, true))
-                .or_else(|| context(here, false, false))
+            context(&before, false, true)
+                .or_else(|| context(&here, true, false))
+                .or_else(|| context(&before, true, true))
+                .or_else(|| context(&here, false, false))
         }
     }
 }
@@ -159,20 +207,20 @@ pub(crate) fn highlighted(document: &Document, caret: usize, block_caret: bool) 
         }
     }
     let mut result = Highlighted::default();
-    let Some(Context { brace, after, .. }) = context else { return result };
-    let Some(bracket) = braces.at(brace) else { return result };
-    let Some(other) = braces.matching(brace, bracket) else { return result };
-    result.braces.extend([(brace, true), (other, true)]);
-    result.pair = Some((brace.min(other), brace.max(other)));
-    result.at = Some(brace);
+    let Some(Context { brace, other, after, .. }) = context else { return result };
+    let start = brace.range.start;
+    result.pair = Some((start.min(other.start), start.max(other.start)));
+    result.at = Some(start);
+    let is_opening = brace.is_opening;
+    result.braces.extend([(brace.range, true), (other, true)]);
     // The one before an opening bracket too, here always one without a match, or it would have been taken.
-    if is_opening(bracket)
+    if is_opening
         && !(after || adjusted || block_caret)
-        && let Some(before) = brace.checked_sub(1)
-        && braces.at(before).is_some_and(|bracket| !is_opening(bracket))
+        && let Some(before) = start.checked_sub(1).and_then(|before| braces.token_at(before))
+        && !before.is_opening
         && document.syntax().is_some()
     {
-        result.braces.push((before, false));
+        result.braces.push((before.range, false));
     }
     result
 }
@@ -210,16 +258,21 @@ pub(crate) fn match_target(document: &Document, caret: usize, block_caret: bool)
         return None;
     }
     let mut closed = 0;
-    for (at, bracket) in braces.from(caret + 1, false) {
-        if !is_opening(bracket) {
+    let bracket = braces.from(caret + 1, false).find(|(_, bracket)| match (is_opening(*bracket), closed) {
+        (false, _) => {
             closed += 1;
-        } else if closed == 0 {
-            return Some(at);
-        } else {
-            closed -= 1;
+            false
         }
-    }
-    None
+        (true, 0) => true,
+        (true, _) => {
+            closed -= 1;
+            false
+        }
+    });
+    let rope = document.rope();
+    let tag = document.syntax().filter(|syntax| syntax.language().has_tags());
+    let tag = tag.and_then(|syntax| syntax.bracket_around(rope, rope.char_to_byte(caret))).map(|at| rope.byte_to_char(at));
+    bracket.map(|(at, _)| at).max(tag)
 }
 
 /// `calcBlockEndOffset` and `calcBlockStartOffset`: before the bracket that ends the block the caret is in, or past the
@@ -276,6 +329,8 @@ mod tests {
             let (document, caret) = document(text);
             highlighted(&document, caret, false).braces
         };
+        let braces =
+            |text| braces(text).into_iter().map(|(range, matched): (Range<usize>, bool)| (range.start, matched)).collect::<Vec<_>>();
         assert_eq!(braces("f|(a)"), [(1, true), (3, true)]);
         assert_eq!(braces("f(|a)"), [(1, true), (3, true)]);
         assert_eq!(braces("f((a)|)"), [(4, true), (2, true)]);

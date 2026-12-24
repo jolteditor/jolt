@@ -876,6 +876,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Double clicks take whole CSS names with their hyphens: in classes and in style sheets.
   - Elements fold, also while a tag is unfinished. Comments and `CDATA` keep their lines on Enter.
   - Settings | Editor | General | Smart Keys | HTML/CSS turns each off.
+  - The two tags of the element at the caret are highlighted (`tag_tree.rs`). With elements of the same name in each other, all
+    around the caret, each in a color of its own with a line in the gutter. Editor Appearance has its options.
+  - The names in both tags, or an attribute's, are highlighted as usages of each other.
 - **Differs:**
   - `</` also ends an element inside one that is already ended, and a script; IntelliJ leaves `</`. Right
     before an end tag that fits it stays `</`, where IntelliJ adds a second one in XML.
@@ -887,6 +890,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   20), quotes in 11, brackets and Backspace in text (all), editing names in 20 places with typing and deleting (all), and
   undoing it (the same texts). Enter in 32 places in XML (30), Auto-Indent in 14 (all). Folding in 13 XML files, 4 of them broken (the same).
   28 mixes of deletions and undo (all). The page, light: only the tree beside it differs. JSX by tests only, as the reference has none.
+  Highlighted tags at 52 places in HTML and XML: the same background for each character but where the reference shows warnings
+  or misses a script's language; dark in XML (20 of 20); two levels at 0.3 opacity, and none. Text colors in light and dark:
+  the same in HTML; in XML Jolt also colors declarations in a `DOCTYPE`.
+- **Not checked:** highlighted tags in wrapped and folded lines.
 
 #### Matching brackets
 
@@ -896,16 +903,18 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The indent guide of a highlighted pair, and the one the caret is at, change color; with Current scope on, that of
     the block around the caret too.
   - Match Brace goes to the other bracket, or to the one the caret is inside, for every caret.
+  - In HTML, XML and JSX an element's first `<` and last `>` are a pair, as are a value's quotes and the ends of `CDATA`.
   - Move Caret to Code Block Start and End, with and without selection, by `{}` or the indent guide at the caret.
 - **Differs:** a match more than 512K characters from the caret isn't looked for.
 - **Missing:**
   - The hint with the opening line when it is scrolled out of view.
-  - The start and end tags of HTML and XML, and languages whose blocks are words.
+  - Languages whose blocks are words.
   - In split editors each one shows its pair, not only the active one.
   - Moving to a block's edge isn't a step for Back.
 - **Checked:** against the reference, in Java: the three moves from each of 158 places and 7 odd texts (485 of 495
   match; in one invalid text `<>` isn't known to surround types; the others were at indent guides, which the
   reference hadn't made yet). Colors, light: only text smoothing differs, in Java and Python. Dark in Jolt only.
+  Match Brace from 52 places in HTML and XML (51; the other is in a script, a language the reference doesn't know).
 - **Not checked:** block moves along an indent guide and Current scope's guide against the reference (it draws no
   guides without a JDK), folded and wrapped lines.
 
@@ -2347,9 +2356,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
-  - Editor Appearance: rendered documentation, focus on the
-    current declaration and the inlays' settings are left out.
-  - Inlay Hints: the number fields don't follow the mouse wheel.
+  - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - The divider between the settings tree and the page can't be dragged.
@@ -2360,6 +2367,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Differs, on purpose: clearing Code vision while the lenses in it are already off can be applied; IntelliJ misses the
     change.
   - Not checked: dragging the divider, the narrow dialog.
+- **Spinners** (`spinner.rs`):
+  - Works: the arrows, held ones again and again; typing, where a text that is no number goes back; the mouse wheel on a
+    focused one of whole numbers, by 3; ↑ and ↓ on Linux and Windows, where macOS moves the caret.
+  - Differs: a typed number counts at once, not when the field loses the focus.
+  - Checked against the reference, light: enabled, disabled and focused, the caret or selection after each input.
+  - Not checked: dark, Linux and Windows.
 - **Number fields** (`int_text_field.rs`):
   - Works: a red outline for anything but a number in range, the reason over the field with the focus or the mouse on
     it, ↑ and ↓ changing delays by 100, Tab and ⇧Tab through a page.

@@ -4,6 +4,8 @@
 (erroneous_end_tag_name) @tag
 (attribute_name) @html.attribute
 (quoted_attribute_value) @string
-(doctype) @plain
-["<" ">" "</" "/>"] @punctuation.bracket
+(doctype) @html.attribute
+["<!" "doctype"] @tag.bracket
+"=" @string
+["<" ">" "</" "/>"] @tag.bracket
 (entity) @html.entity

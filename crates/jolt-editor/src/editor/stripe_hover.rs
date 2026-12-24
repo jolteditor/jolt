@@ -11,7 +11,7 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, ScrollDelta};
+use gpui::AnyElement;
 use jolt_ui::balloon::{self, BalloonStyle};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
@@ -36,9 +36,6 @@ const PREVIEW_DELAY: Duration = Duration::from_millis(300);
 /// `EditorFragmentPreviewPanel.R`: the messages' arc and what is around their texts.
 const R: f32 = 6.;
 const MESSAGE_FONT_SCALE: f32 = 0.8;
-/// `MouseWheelEvent.getScrollAmount`, and how far a wheel turned for a distance on a trackpad.
-const SCROLL_AMOUNT: i32 = 3;
-const ROTATION_PER_PIXEL: f32 = 0.1;
 
 const CUSTOMIZE_LEVEL: &str = "customize-level";
 const CODE_LENS: &str = "code-lens";
@@ -68,7 +65,7 @@ pub(super) struct StripeHover {
     preview: Option<Preview>,
     /// `myWheelAccumulator`, and the part of a turn left.
     wheel: i32,
-    rotation: f32,
+    turned: jolt_ui::wheel::Wheel,
     pub(super) menu: ContextMenu,
 }
 
@@ -174,13 +171,7 @@ impl Editor {
     pub(super) fn on_stripe_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(line) = self.stripe_hover.preview.as_ref().map(|preview| preview.line) else { return };
         cx.stop_propagation();
-        let hover = &mut self.stripe_hover;
-        hover.rotation -= match event.delta {
-            ScrollDelta::Pixels(delta) => f32::from(delta.y) * ROTATION_PER_PIXEL,
-            ScrollDelta::Lines(delta) => delta.y,
-        };
-        let units = hover.rotation.trunc() as i32 * SCROLL_AMOUNT;
-        hover.rotation = hover.rotation.fract();
+        let units = self.stripe_hover.turned.turn(&event.delta) * jolt_ui::wheel::SCROLL_AMOUNT;
         if units == 0 {
             return;
         }
@@ -254,7 +245,7 @@ impl Editor {
     /// `hideMyEditorPreviewHint`.
     fn hide_preview(&mut self, cx: &mut Context<Self>) {
         self.stripe_hover.wheel = 0;
-        self.stripe_hover.rotation = 0.;
+        self.stripe_hover.turned = Default::default();
         if self.stripe_hover.preview.take().is_some() {
             cx.notify();
         }

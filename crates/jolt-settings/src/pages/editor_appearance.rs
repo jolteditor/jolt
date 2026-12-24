@@ -1,5 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/lang-impl/src/com/intellij/application/options/editor/EditorAppearanceConfigurable.kt.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/lang-impl/src/com/intellij/application/options/editor/EditorAppearanceConfigurable.kt
+// - xml/impl/src/com/intellij/codeInsight/daemon/impl/tagTreeHighlighting/XmlTagTreeHighlightingConfigurable.kt
 
 //! Editor | General | Appearance (`EditorAppearanceConfigurable`): the caret, code structure and
 //! presentation options. Caret blinking, line numbers, the right margin and rounded highlighting
@@ -8,21 +10,29 @@
 use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use jolt_editor::EditorSettings;
 use jolt_editor::settings::BLINK_PERIOD_RANGE;
+use jolt_editor::{EditorSettings, TagTree};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form::field_width;
 use jolt_ui::int_text_field::{self, IntTextField};
+use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use serde_json::{Map, Value};
 
-use crate::form::{Cell, Row, SMALL_GAP, layout};
+use crate::form::{Cell, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 use crate::text::message;
 
 const APPLICATION: &str = "messages.ApplicationBundle";
 const IDE: &str = "messages.IdeBundle";
+const XML: &str = "messages.XmlBundle";
 const CODE_LENS: &str = "checkbox.show.editor.preview.popup";
+const TAG_TREE: &str = "settings.enable.html.xml.tag.tree.highlighting";
+const LEVELS: &str = "settings.levels.to.highlight";
+const OPACITY: &str = "settings.opacity";
+/// The levels to highlight, at least and at most.
+const LEVEL_RANGE: (i64, i64) = (1, 50);
+const OPACITY_STEP: f64 = 0.05;
 
 /// Editor appearance controls and their defaults.
 #[derive(Clone, PartialEq)]
@@ -43,6 +53,8 @@ pub struct EditorAppearanceOptions {
     pub trailing_whitespaces: bool,
     pub selection_whitespaces: bool,
     pub intention_preview: bool,
+    pub editor_font_in_hints: bool,
+    pub tag_tree: TagTree,
 }
 
 impl EditorAppearanceOptions {
@@ -54,6 +66,8 @@ impl EditorAppearanceOptions {
         s.block_caret = self.block_caret;
         s.full_height = self.full_line_height_caret;
         s.highlight_occurrences = self.highlight_occurrences;
+        s.editor_font_in_hints = self.editor_font_in_hints;
+        s.tag_tree = self.tag_tree;
     }
 }
 impl Default for EditorAppearanceOptions {
@@ -75,6 +89,8 @@ impl Default for EditorAppearanceOptions {
             trailing_whitespaces: true,
             selection_whitespaces: true,
             intention_preview: true,
+            editor_font_in_hints: false,
+            tag_tree: TagTree::default(),
         }
     }
 }
@@ -102,6 +118,9 @@ macro_rules! json_fields {
                 $(map.insert(stringify!($field).into(), Value::Bool(self.$field));)*
                 map.insert("caret_easing".into(), Value::from(self.caret_easing));
                 map.insert("line_numeration".into(), Value::from(self.line_numeration));
+                map.insert("tag_tree".into(), Value::Bool(self.tag_tree.enabled));
+                map.insert("tag_tree_levels".into(), Value::from(self.tag_tree.levels));
+                map.insert("tag_tree_opacity".into(), Value::from(self.tag_tree.opacity));
                 map
             }
 
@@ -115,6 +134,16 @@ macro_rules! json_fields {
                 }
                 if let Some(value) = map.get("line_numeration").and_then(Value::as_u64) {
                     options.line_numeration = value as usize;
+                }
+                if let Some(value) = map.get("tag_tree").and_then(Value::as_bool) {
+                    options.tag_tree.enabled = value;
+                }
+                let number = |key: &str, most: u64| map.get(key).and_then(Value::as_u64).filter(|value| *value <= most);
+                if let Some(value) = number("tag_tree_levels", LEVEL_RANGE.1 as u64) {
+                    options.tag_tree.levels = value as u32;
+                }
+                if let Some(value) = number("tag_tree_opacity", 100) {
+                    options.tag_tree.opacity = value as u32;
                 }
                 options
             }
@@ -136,7 +165,8 @@ json_fields!(
     inner_whitespaces,
     trailing_whitespaces,
     selection_whitespaces,
-    intention_preview
+    intention_preview,
+    editor_font_in_hints
 );
 
 pub struct EditorAppearancePage {
@@ -145,6 +175,8 @@ pub struct EditorAppearancePage {
     period: Entity<TextField>,
     easing: Entity<ComboBox>,
     numeration: Entity<ComboBox>,
+    levels: Entity<TextField>,
+    opacity: Entity<TextField>,
     /// The page's width, which the group titles' lines reach.
     width: f32,
     /// The width the rows need (the panel's preferred width), from the last layout.
@@ -174,7 +206,29 @@ impl EditorAppearancePage {
             message(APPLICATION, "line.numeration.type.hybrid", cx),
         ];
         let numeration = cx.new(|cx| ComboBox::new(numeration_items, options.line_numeration, cx));
+        let number = |value: f64, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut field = TextField::new(cx);
+                field.set_text(&Spinner::text(value), cx);
+                field
+            })
+        };
+        let levels = number(options.tag_tree.levels.into(), cx);
+        let opacity = number(f64::from(options.tag_tree.opacity) * 0.01, cx);
+        // Until a number is one of those possible, the last one that was counts.
         let subscriptions = vec![
+            cx.subscribe(&levels, |this, field, _: &TextFieldEvent, cx| {
+                if let Some(levels) = Spinner::value(&field, LEVEL_RANGE.0 as f64, LEVEL_RANGE.1 as f64, cx) {
+                    this.options.tag_tree.levels = levels as u32;
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&opacity, |this, field, _: &TextFieldEvent, cx| {
+                if let Some(opacity) = Spinner::value(&field, 0., 1., cx) {
+                    this.options.tag_tree.opacity = (opacity * 100.).round() as u32;
+                }
+                cx.notify();
+            }),
             cx.subscribe(&period, |_, _, _: &TextFieldEvent, cx| cx.notify()),
             cx.subscribe(&easing, |this, combo, _: &ComboBoxEvent, cx| {
                 this.options.caret_easing = combo.read(cx).selected();
@@ -185,7 +239,18 @@ impl EditorAppearancePage {
                 cx.notify();
             }),
         ];
-        Self { settings, options, period, easing, numeration, width: 0., preferred_width: 0., _subscriptions: subscriptions }
+        Self {
+            settings,
+            options,
+            period,
+            easing,
+            numeration,
+            levels,
+            opacity,
+            width: 0.,
+            preferred_width: 0.,
+            _subscriptions: subscriptions,
+        }
     }
 
     /// The page's editor settings, the blinking period from its field when it parses and is in
@@ -236,7 +301,12 @@ impl EditorAppearancePage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Cell {
-        let text = message(if key == CODE_LENS { IDE } else { APPLICATION }, key, cx);
+        let bundle = match key {
+            CODE_LENS => IDE,
+            TAG_TREE => XML,
+            _ => APPLICATION,
+        };
+        let text = message(bundle, key, cx);
         let width = CheckBox::width(&text, window, cx);
         let page = cx.weak_entity();
         // Saved but not applied yet, marked as unported.
@@ -265,6 +335,8 @@ impl Render for EditorAppearancePage {
         let period_width = field_width(5, window, cx);
         let easing_width = self.easing.read(cx).preferred_width(window, cx);
         let numeration_width = self.numeration.read(cx).preferred_width(window, cx);
+        let spinner_width = Spinner::width(LEVEL_RANGE.1, window, cx);
+        let spinner = |spinner: Spinner| vec![Cell::field(spinner.enabled(o.tag_tree.enabled), spinner_width)];
         let rows = vec![
             Row::group(message(IDE, "title.caret", cx)),
             Row::new(vec![
@@ -441,6 +513,33 @@ impl Render for EditorAppearancePage {
                 cx,
             )])
             .indent(2),
+            Row::new(vec![self.checkbox(
+                "editor-font-in-hints",
+                "use.editor.font.for.inlays",
+                o.editor_font_in_hints,
+                true,
+                |p, v| p.options.editor_font_in_hints = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::new(vec![self.checkbox(
+                "tag-tree",
+                TAG_TREE,
+                o.tag_tree.enabled,
+                true,
+                |p, v| p.options.tag_tree.enabled = v,
+                window,
+                cx,
+            )])
+            .indent(1),
+            Row::labeled(message(XML, LEVELS, cx), spinner(Spinner::new(self.levels.clone(), LEVEL_RANGE.0, LEVEL_RANGE.1)))
+                .label_enabled(o.tag_tree.enabled)
+                .indent(2),
+            Row::labeled(message(XML, OPACITY, cx), spinner(Spinner::decimal(self.opacity.clone(), 0., 1., OPACITY_STEP)))
+                .label_enabled(o.tag_tree.enabled)
+                .indent(2)
+                .bottom_gap(SMALL_ROW_GAP),
             Row::group(message(IDE, "title.code.assistance", cx)),
             Row::new(vec![self.checkbox(
                 "intention-bulb",
@@ -493,6 +592,7 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
         "checkbox.show.inner.whitespaces",
         "checkbox.show.trailing.whitespaces",
         "checkbox.show.selection.whitespaces",
+        "use.editor.font.for.inlays",
         "checkbox.show.intention.bulb",
         "checkbox.show.intention.preview",
         "settings.editor.animated.caret.snappy",
@@ -505,5 +605,6 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
     for key in ["title.caret", "title.code.structure", "title.presentation", "title.code.assistance", CODE_LENS] {
         hits.push(message(IDE, key, cx));
     }
+    hits.extend([TAG_TREE, LEVELS, OPACITY].map(|key| message(XML, key, cx)));
     hits
 }

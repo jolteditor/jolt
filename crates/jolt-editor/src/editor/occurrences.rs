@@ -145,14 +145,14 @@ impl Editor {
             self.occurrences.request = None;
             return;
         }
-        let Some(provider) = self.occurrences.provider.clone().filter(|_| usages) else {
+        if !usages || self.occurrences.provider.is_none() && !self.has_tags() {
             self.occurrences.request = None;
             return self.set_occurrences(|found| std::mem::take(&mut found.used).len(), cx);
-        };
+        }
         let text = self.document.rope().clone();
         self.occurrences.request = Some(cx.spawn(async move |this, cx| {
             // What is asked hears of the text's last change first.
-            let Ok(asked) = this.update(cx, |_, cx| provider.occurrences(start, cx)) else { return };
+            let Ok(asked) = this.update(cx, |this, cx| this.ask_for_occurrences(start, cx)) else { return };
             let found = match asked {
                 Some(asked) => asked.await,
                 None => Vec::new(),
@@ -174,6 +174,24 @@ impl Editor {
             })
             .ok();
         }));
+    }
+
+    fn has_tags(&self) -> bool {
+        self.document.syntax().is_some_and(|syntax| syntax.language().has_tags())
+    }
+
+    /// Where the thing at an offset is used. The names of an element's two tags need nobody to ask.
+    fn ask_for_occurrences(&mut self, offset: usize, cx: &mut App) -> Option<gpui::Task<Vec<Occurrence>>> {
+        if self.has_tags() {
+            self.document.parse(Some(highlighting::PARSE_BUDGET));
+            let rope = self.document.rope();
+            let names = self.document.syntax().map(|syntax| syntax.tag_names_at(rope, rope.char_to_byte(offset))).unwrap_or_default();
+            if !names.is_empty() {
+                let names = names.into_iter().map(|name| (rope.byte_to_char(name.start)..rope.byte_to_char(name.end), false));
+                return Some(gpui::Task::ready(names.collect()));
+            }
+        }
+        self.occurrences.provider.clone()?.occurrences(offset, cx)
     }
 
     /// `highlightSelection`: the selected text elsewhere, whatever its case, if it is on one line.
@@ -231,12 +249,9 @@ impl Editor {
             return self.find_too(&text, window, cx);
         }
         let caret = self.caret_offset();
-        let provider = self.occurrences.provider.clone();
         cx.spawn_in(window, async move |this, cx| {
             // What is asked hears of the text's last change first.
-            let Ok((text, asked)) =
-                this.update(cx, |this, cx| (this.document.rope().clone(), provider.and_then(|provider| provider.occurrences(caret, cx))))
-            else {
+            let Ok((text, asked)) = this.update(cx, |this, cx| (this.document.rope().clone(), this.ask_for_occurrences(caret, cx))) else {
                 return;
             };
             let Some(asked) = asked else {

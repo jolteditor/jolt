@@ -7,6 +7,8 @@
 
 //! Matching brackets in the editor: their highlighting, and moving between them.
 
+use std::ops::Range;
+
 use super::*;
 use crate::braces::{self, Highlighted};
 use crate::settings::CodeEditingSettings;
@@ -45,10 +47,10 @@ impl Editor {
     /// The pair over the text, below everything else that is above the problems.
     pub(super) fn painted_braces(&self, span: impl Fn((Position, Position)) -> Span, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
         let theme = cx.theme();
-        let paint = |&(at, matched): &(usize, bool)| {
-            let key = if matched { "MATCHED_BRACE_ATTRIBUTES" } else { "UNMATCHED_BRACE_ATTRIBUTES" };
+        let paint = |(range, matched): &(Range<usize>, bool)| {
+            let key = if *matched { "MATCHED_BRACE_ATTRIBUTES" } else { "UNMATCHED_BRACE_ATTRIBUTES" };
             Some(diagnostics::PaintedDiagnostic {
-                span: span((self.position_of(at), self.position_of(at + 1))),
+                span: span((self.position_of(range.start), self.position_of(range.end))),
                 after_end_of_line: false,
                 attributes: theme.scheme_attributes(key)?.clone(),
             })

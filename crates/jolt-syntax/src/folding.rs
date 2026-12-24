@@ -24,7 +24,7 @@ use ropey::Rope;
 use tree_sitter::Node;
 
 use crate::elements::{brackets, child, range as trimmed};
-use crate::tags::Tags;
+use crate::tags::{RAW_ELEMENTS, Tags};
 use crate::typing::{Literal, literal};
 use crate::{Syntax, for_each_tree, markup};
 
@@ -146,6 +146,12 @@ fn named_count(node: Node, kinds: &[&str]) -> usize {
 }
 
 impl<'a> Finder<'a> {
+    /// Whether an element's text is read as it is, but for its entities (`HtmlDefaultEmbeddedContentSupport`).
+    fn is_raw(&self, element: Node) -> bool {
+        let name = markup::opening(element).and_then(markup::name).map_or("", |name| self.text(name.byte_range()));
+        self.language == "html" && RAW_ELEMENTS.iter().any(|raw| name.eq_ignore_ascii_case(raw))
+    }
+
     fn range(&self, node: Node) -> Range<usize> {
         trimmed(node, &|byte| self.text.as_bytes().get(byte).copied())
     }
@@ -670,7 +676,7 @@ impl<'a> Finder<'a> {
                     self.add(value, Some(FoldKind::DataUri), "data:");
                 }
             }
-            "entity" | "EntityRef" if node.parent().is_none_or(|parent| parent.kind() != "AttValue") => {
+            "entity" | "EntityRef" if node.parent().is_none_or(|parent| parent.kind() != "AttValue" && !self.is_raw(parent)) => {
                 // `StringUtil.unescapeXmlEntities`.
                 let shown = match self.text(range.clone()) {
                     "&amp;" => "&",
@@ -871,6 +877,7 @@ mod tests {
         let html = "<div class=\"a\"\n  id=\"b\">\n  <p style=\"color: red\">&amp;</p>\n</div>\n<style>\n  a {\n    b: c;\n  }\n</style>\n";
         let expected = [" > ...", "color: red > ...", "&amp; > &", "> > ...", "{ > {...}"];
         assert_eq!(shown("a.html", html), expected);
+        assert_eq!(shown("a.html", "<title>a &amp; b</title><textarea>&lt;</textarea>"), [""; 0]);
         let markdown = "# One\n\nText\n\n## Two\n\n- a\n- b\n\n[c](https://example.com)\n";
         let expected = ["# One > h1: # One", "## Two > h2: ## Two", "- a > unordered list: - a\n- b", "https://example.com > ..."];
         assert_eq!(shown("a.md", markdown), expected);

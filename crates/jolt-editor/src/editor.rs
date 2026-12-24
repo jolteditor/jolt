@@ -72,6 +72,7 @@ pub(crate) mod snippet;
 mod stripe_hover;
 mod surrounding;
 mod tag_names;
+mod tag_tree;
 mod text_actions;
 mod unwrapping;
 mod usage_example;
@@ -512,6 +513,7 @@ pub struct Editor {
     /// A caret kept trailing spaces that the next save strips.
     strip_later: bool,
     braces: braces::Cache,
+    tag_tree: tag_tree::Cache,
     /// The snippets being filled in, one inside another.
     templates: Vec<snippet::Template>,
     /// What the next change of the text is made of, each with its start, its end and the new length, in order.
@@ -606,7 +608,7 @@ pub struct Editor {
     /// Its own, unlike the scheme's (`EditorColorSchemeDelegate`).
     font_size: Option<Pixels>,
     /// How far the wheel has turned without changing the font's size yet.
-    wheel_turn: f32,
+    wheel_turn: jolt_ui::wheel::Wheel,
     /// A press on the selected text.
     kept: Option<drag_text::Kept>,
     /// Where dragged text would go, for the caret to show there.
@@ -916,6 +918,7 @@ struct Frame {
     highlighters: Vec<PaintedHighlighter>,
     /// The lines of the pair of brackets at the caret, if they differ.
     brace_lines: Option<(usize, usize)>,
+    tag_lines: Vec<(usize, usize, Hsla)>,
     diagnostics: Vec<diagnostics::PaintedDiagnostic>,
     /// The gutter at the right, painted mirrored.
     mirrored: bool,
@@ -1350,6 +1353,7 @@ impl Editor {
             changed_lines: Default::default(),
             strip_later: false,
             braces: Default::default(),
+            tag_tree: Default::default(),
             templates: Vec::new(),
             parts_changed: None,
             navigation: Default::default(),
@@ -1409,7 +1413,7 @@ impl Editor {
             marker_hover_y: None,
             field_font: None,
             font_size: None,
-            wheel_turn: 0.,
+            wheel_turn: Default::default(),
             kept: None,
             drop_caret: None,
             device_scale: Cell::new(window.scale_factor()),
@@ -3892,6 +3896,7 @@ impl Editor {
             highlights: self.highlights.clone(),
             names: self.names(),
             diagnostics: self.painted_diagnostics(&span, cx),
+            tag_lines: self.tag_lines(&pos, cx),
             brace_lines: self
                 .highlighted_braces(cx)
                 .pair
@@ -4468,6 +4473,14 @@ impl Frame {
         }
 
         self.paint_highlighters(bounds, gutter, text_area, first, last, window);
+        // `XmlTagTreeHighlightingPass.createHighlighter`, in the free painters' area, which is empty.
+        for &(from, to, color) in self.tag_lines.iter().filter(|_| !embedded) {
+            let (top, bottom) = (line_top(from).max(bounds.top()), (line_top(to) + line_height).min(bounds.bottom()));
+            if top < bottom {
+                let x = self.gutter_x(bounds, gutter.folding_area().0 - 1., 2.);
+                window.paint_quad(fill(Bounds::new(point(x, top), size(px(2.), bottom - top)), color));
+            }
+        }
         self.paint_diagnostic_backgrounds(bounds, text_area, first, last, window);
 
         // Find matches, then the selection, over the caret row in the text area (`EditorPainter`

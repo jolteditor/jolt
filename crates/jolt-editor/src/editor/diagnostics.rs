@@ -243,7 +243,7 @@ impl Editor {
             })
         });
         // The brackets are above all (`HighlighterLayer.LAST + 1`), the occurrences between the link and the problems.
-        let occurrences = self.painted_occurrences(&span, cx);
+        let occurrences = self.painted_occurrences(&span, cx).into_iter().chain(self.painted_tags(&span, cx));
         self.painted_braces(&span, cx).into_iter().chain(link).chain(occurrences).chain(problems).collect()
     }
 

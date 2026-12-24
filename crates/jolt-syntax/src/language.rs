@@ -97,7 +97,7 @@ static LANGUAGES: [Language; 22] = [
     language(
         "javascript",
         tree_sitter_javascript::LANGUAGE,
-        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY, ours!("javascript")],
+        &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY, ours!("javascript"), ours!("jsx")],
     )
     .aliases(&["js", "jsx"])
     .extensions(&["js", "mjs", "cjs", "jsx"]),
@@ -117,6 +117,7 @@ static LANGUAGES: [Language; 22] = [
             tree_sitter_typescript::HIGHLIGHTS_QUERY,
             ours!("javascript"),
             ours!("typescript"),
+            ours!("jsx"),
         ],
     )
     .extensions(&["tsx"]),

@@ -18,7 +18,8 @@ use gpui::{
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::form::{BorderedField, Spinner};
+use jolt_ui::form::BorderedField;
+use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
@@ -29,6 +30,9 @@ use crate::text::message;
 
 const GIT: &str = "messages.GitBundle";
 const VCS: &str = "messages.VcsBundle";
+
+/// The most megabytes to warn of a larger file.
+const LARGEST_FILES: i64 = 100_000;
 
 /// The Git options (`GitVcsApplicationSettings` and `GitVcsProjectSettings`), with their
 /// defaults.
@@ -237,7 +241,7 @@ impl GitPage {
         let applied = cx.try_global::<GitOptions>().cloned().unwrap_or_default();
         GitOptions {
             executable: self.executable.read(cx).text().trim().to_owned(),
-            large_files_mb: self.large_files.read(cx).text().trim().parse().unwrap_or(applied.large_files_mb),
+            large_files_mb: Spinner::value(&self.large_files, 1., LARGEST_FILES as f64, cx).map_or(applied.large_files_mb, |mb| mb as u32),
             protected_branches: self.protected_branches.read(cx).text().to_owned(),
             ..self.options.clone()
         }
@@ -385,7 +389,7 @@ impl Render for GitPage {
         let theme = cx.theme();
         let info = theme.color_or("Label.infoForeground", 0x868A91);
         let editor_font = theme.editor_font();
-        let spinner_width = Spinner::width(100_000, window, cx);
+        let spinner_width = Spinner::width(LARGEST_FILES, window, cx);
         let gpg_button = message(GIT, "settings.sign.gpg.configure.link.text", cx);
         let gpg_button_width = Button::width(&gpg_button, window, cx);
         let gpg_status = self.gpg_status.clone();
@@ -440,7 +444,8 @@ impl Render for GitPage {
                     cx,
                 )
                 .gap(SMALL_GAP),
-                Cell::field(Spinner::new(self.large_files.clone(), 1, 100_000).enabled(o.warn_large_files), spinner_width).gap(SMALL_GAP),
+                Cell::field(Spinner::new(self.large_files.clone(), 1, LARGEST_FILES).enabled(o.warn_large_files), spinner_width)
+                    .gap(SMALL_GAP),
                 Cell::label(message(GIT, "settings.large.files.suffix", cx), window, cx),
             ])
             .indent(1),

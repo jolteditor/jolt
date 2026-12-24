@@ -17,9 +17,8 @@ use jolt_editor::GeneralSettings;
 use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::combo_box::ComboBox;
-use jolt_ui::form::Spinner;
 use jolt_ui::form_layout::DEFAULT_GAP;
-use jolt_ui::int_text_field;
+use jolt_ui::spinner::Spinner;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::TreeNode;
@@ -148,8 +147,7 @@ impl InlayHintsPage {
     }
 
     fn lenses_above(&self, cx: &App) -> Option<u32> {
-        int_text_field::value(&self.above, None, cx)
-            .and_then(|count| u32::try_from(i64::from(count).clamp(*COUNTS.start(), *COUNTS.end())).ok())
+        Spinner::value(&self.above, *COUNTS.start() as f64, *COUNTS.end() as f64, cx).map(|count| count as u32)
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {

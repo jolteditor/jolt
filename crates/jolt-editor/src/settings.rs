@@ -37,6 +37,26 @@ pub struct EditorSettings {
     pub intention_bulb: bool,
     /// `HIGHLIGHT_SELECTION_OCCURRENCES`.
     pub highlight_occurrences: bool,
+    pub tag_tree: TagTree,
+    /// `isUseEditorFontInInlays`.
+    pub editor_font_in_hints: bool,
+}
+
+/// Highlighting the tags around the caret (`WebEditorOptions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TagTree {
+    /// `isTagTreeHighlightingEnabled`.
+    pub enabled: bool,
+    /// `getTagTreeHighlightingLevelCount`.
+    pub levels: u32,
+    /// `getTagTreeHighlightingOpacity`, in percent.
+    pub opacity: u32,
+}
+
+impl Default for TagTree {
+    fn default() -> Self {
+        Self { enabled: true, levels: 6, opacity: 10 }
+    }
 }
 
 impl Default for EditorSettings {
@@ -57,6 +77,8 @@ impl Default for EditorSettings {
             code_lens: true,
             intention_bulb: true,
             highlight_occurrences: true,
+            tag_tree: TagTree::default(),
+            editor_font_in_hints: false,
         }
     }
 }

@@ -1457,3 +1457,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   (`EditorConfigLoadErrorHandler`, `EditorConfigPropertiesService`).
 - **Jolt:** the same, in `ConfigFile::parse` (`crates/jolt-workbench/src/editor_config/file.rs`).
 - **Fork:** skip the line, as the specification says, and mark it in the editor.
+
+### The mouse wheel steps a spinner by three
+
+- **IntelliJ:** `JBIntSpinner.mouseWheelMoved` adds `getUnitsToScroll`, which is meant for lines of text: 3 for each notch. Numbers
+  between can't be reached with the wheel. Spinners of numbers with a fraction don't take the wheel at all.
+- **Jolt:** `Spinner` in `crates/jolt-ui/src/spinner.rs` does the same.
+- **Fork:** one step for each notch, in both.

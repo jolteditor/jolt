@@ -13,6 +13,7 @@ mod moving;
 mod place;
 mod postfix;
 mod surrounding;
+mod tag_pairs;
 mod tags;
 mod typing;
 mod unwrapping;
@@ -36,6 +37,7 @@ pub use moving::{Between, Indent, Moved, Movement, element_movement};
 pub use place::{CodePlace, Owners, PlaceKind, Variable};
 pub use postfix::{Candidate, Creates};
 pub use surrounding::{Declared, Expression, Place, Sort, Statements, Surroundable, Values};
+pub use tag_pairs::{TagBracket, TagPair};
 pub use tags::{TagPart, Tags};
 pub use typing::{Literal, Typing};
 pub use unwrapping::{Part, Unwrapping};
@@ -61,6 +63,8 @@ struct Parsed {
     tree: Tree,
     /// The trees of the embedded texts painted so far, by language and range.
     embedded: Mutex<HashMap<(&'static str, usize, usize), Option<Tree>>>,
+    /// The tags of XML that has errors, once something asked for them.
+    tags: OnceLock<Option<Tags>>,
 }
 
 /// Bytes of the text and the color scheme keys for them.
@@ -132,7 +136,7 @@ impl Syntax {
             return false;
         };
         // Another clone may have been faster, with the same tree.
-        self.parsed.set(Parsed { tree, embedded: Mutex::default() }).ok();
+        self.parsed.set(Parsed { tree, embedded: Mutex::default(), tags: OnceLock::new() }).ok();
         true
     }
 
@@ -210,6 +214,9 @@ fn paint(
                 // `XmlNsPrefixAnnotator`.
                 if let Some(prefix) = markup::prefix(rope, capture.node) {
                     found.push((prefix, found_match.pattern_index, &["XML_NS_PREFIX", "DEFAULT_INSTANCE_FIELD"]));
+                }
+                for entity in markup::entities_in_value(rope, capture.node) {
+                    found.push((entity, found_match.pattern_index, keys::HTML_ENTITY));
                 }
             }
         }
@@ -364,6 +371,17 @@ mod tests {
             "a.html",
             "<p id=\"a\"><script>let x = 1</script><style>a { b: 2px }</style>",
             &[("p", "HTML_TAG_NAME"), ("let", "DEFAULT_KEYWORD"), ("b", "DEFAULT_INSTANCE_FIELD")],
+        );
+        check(
+            "a.html",
+            "<!DOCTYPE html><p id=\"a &quot; & b\">&lt;</p>",
+            &[
+                ("<!DOCTYPE", "HTML_TAG"),
+                ("=\"a ", "DEFAULT_STRING"),
+                ("&quot;", "HTML_ENTITY_REFERENCE"),
+                (" & b\"", "DEFAULT_STRING"),
+                ("&lt;", "HTML_ENTITY_REFERENCE"),
+            ],
         );
         check(
             "a.md",

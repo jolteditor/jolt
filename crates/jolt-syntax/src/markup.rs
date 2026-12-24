@@ -76,6 +76,21 @@ pub(crate) fn prefix(rope: &Rope, name: Node) -> Option<Range<usize>> {
     (tag(named).is_some() || is_attribute(named)).then_some(prefix)
 }
 
+/// The entities in an attribute's value in HTML, which the grammar doesn't tell apart.
+pub(crate) fn entities_in_value(rope: &Rope, value: Node) -> Vec<Range<usize>> {
+    if value.kind() != "quoted_attribute_value" {
+        return Vec::new();
+    }
+    let text = rope.byte_slice(value.byte_range()).to_string();
+    let entity = |(at, _): (usize, &str)| {
+        let len = text[at..].find(';')?;
+        let name = text[at + 1..at + len].trim_start_matches('#');
+        let start = value.start_byte() + at;
+        (!name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())).then(|| start..start + len + 1)
+    };
+    text.match_indices('&').filter_map(entity).collect()
+}
+
 /// The element that a node is right in.
 pub(crate) fn element_around(node: Node) -> Option<Node> {
     let parent = node.parent()?;

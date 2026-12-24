@@ -310,6 +310,8 @@ pub struct Row {
     pub comment_icon: Option<SharedString>,
     /// `RowLayout.INDEPENDENT`: the label is not in the labels' column; the cells follow it.
     pub independent: bool,
+    /// `Row.enabled`: whether its label is drawn as enabled.
+    pub label_enabled: bool,
 }
 
 impl Row {
@@ -324,6 +326,7 @@ impl Row {
             comment: None,
             comment_icon: None,
             independent: false,
+            label_enabled: true,
         }
     }
 
@@ -355,6 +358,11 @@ impl Row {
     /// `layout(RowLayout.INDEPENDENT)`.
     pub fn independent(mut self) -> Self {
         self.independent = true;
+        self
+    }
+
+    pub fn label_enabled(mut self, enabled: bool) -> Self {
+        self.label_enabled = enabled;
         self
     }
 
@@ -397,7 +405,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
     let mut rows: Vec<(Row, Option<Cell>)> = rows
         .into_iter()
         .map(|mut row| {
-            let label = row.label.take().map(|text| Cell::label(text, window, cx));
+            let label = row.label.take().map(|text| Cell::label_enabled(text, row.label_enabled, window, cx));
             (row, label)
         })
         .collect();

@@ -214,16 +214,10 @@ impl Editor {
         }
     }
 
-    /// `CodeVisionThemeInfoProvider.font`.
-    fn lens_font(&self, cx: &App) -> (gpui::Font, Pixels) {
-        let size = (f32::from(self.font_size(cx)) - 1.).max(1.);
-        (jolt_ui::fonts::ui_font(&cx.theme().ui_font_family), px(size))
-    }
-
     /// The lenses in view.
     pub(super) fn shown_lenses(&self, cx: &App) -> Option<ShownLenses> {
         let view = self.projection(cx).filter(|_| self.has_lens_rows())?;
-        let (font, size) = self.lens_font(cx);
+        let (font, size) = super::inlay_hints::HintStyle::font(self, cx);
         let metrics = self.metrics(cx);
         let line_height = metrics.line_height_px();
         let first = (self.scroll.y / line_height).floor().max(0.) as usize;
@@ -271,8 +265,8 @@ impl Editor {
         let text = jolt_ui::current_theme::editor::foreground(theme);
         Some(ShownLenses {
             rows,
-            metrics: FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx),
-            family: theme.ui_font_family.clone(),
+            metrics: FontMetrics::new(&font.family, size, gpui::FontWeight::NORMAL, cx),
+            family: font.family.clone(),
             font,
             size,
             color: attribute("INLAY_TEXT_WITHOUT_BACKGROUND").unwrap_or(text),

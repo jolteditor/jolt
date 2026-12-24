@@ -14,7 +14,7 @@
 (Attribute (AttValue) @string)
 (EntityRef) @xml.entity
 (CharRef) @xml.entity
-["<" ">" "</" "/>"] @punctuation.bracket
+["<" ">" "</" "/>"] @xml.tag.bracket
 
 "xml" @xml.tag
 ["version" "encoding" "standalone"] @xml.attribute
@@ -25,7 +25,7 @@
 (PI (PITarget) @xml.tag)
 
 (doctypedecl "DOCTYPE" @keyword)
-(doctypedecl (Name) @plain)
+(doctypedecl (Name) @xml.attribute)
 (PubidLiteral) @string
 (SystemLiteral) @string
 (SystemLiteral (URI) @string)
@@ -42,3 +42,5 @@
 ["EMPTY" "ANY"] @keyword
 ["<?" "?>"] @xml.prologue
 "<!" @punctuation.bracket
+(doctypedecl ["<!" ">"] @xml.tag)
+(PseudoAtt (Name) @xml.attribute)

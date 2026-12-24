@@ -17,6 +17,7 @@
 pub type Keys = &'static [&'static str];
 
 const IDENTIFIER: &str = "DEFAULT_IDENTIFIER";
+pub(crate) const HTML_ENTITY: Keys = &["HTML_ENTITY_REFERENCE", "DEFAULT_ENTITY", "DEFAULT_VALID_STRING_ESCAPE"];
 
 /// In lookup order: a capture takes the longest entry that is it or its dotted prefix.
 const CAPTURES: &[(&str, Keys)] = &[
@@ -36,7 +37,7 @@ const CAPTURES: &[(&str, Keys)] = &[
     ("function.macro", &["DEFAULT_FUNCTION_DECLARATION", IDENTIFIER]),
     ("function.special", &["DEFAULT_FUNCTION_DECLARATION", IDENTIFIER]),
     ("html.attribute", &["HTML_ATTRIBUTE_NAME", "DEFAULT_ATTRIBUTE", IDENTIFIER]),
-    ("html.entity", &["HTML_ENTITY_REFERENCE", "DEFAULT_ENTITY", "DEFAULT_VALID_STRING_ESCAPE"]),
+    ("html.entity", HTML_ENTITY),
     ("keyword", &["DEFAULT_KEYWORD"]),
     // Not `DEFAULT_LABEL`: the old default scheme makes it bold and underlined.
     ("label", &[IDENTIFIER]),
@@ -62,6 +63,7 @@ const CAPTURES: &[(&str, Keys)] = &[
     ("string", &["DEFAULT_STRING"]),
     ("string.escape", &["DEFAULT_VALID_STRING_ESCAPE"]),
     ("tag", &["HTML_TAG_NAME", "DEFAULT_KEYWORD"]),
+    ("tag.bracket", &["HTML_TAG", "DEFAULT_TAG"]),
     ("type", &["DEFAULT_CLASS_REFERENCE", IDENTIFIER]),
     ("type.builtin", &["DEFAULT_KEYWORD"]),
     ("type.keyword", &["DEFAULT_KEYWORD"]),
@@ -72,6 +74,7 @@ const CAPTURES: &[(&str, Keys)] = &[
     ("xml.entity", &["XML_ENTITY_REFERENCE", "DEFAULT_ENTITY", "DEFAULT_VALID_STRING_ESCAPE"]),
     ("xml.prologue", &["XML_PROLOGUE"]),
     ("xml.tag", &["XML_TAG_NAME", "DEFAULT_KEYWORD"]),
+    ("xml.tag.bracket", &["XML_TAG", "DEFAULT_TAG"]),
     ("yaml.key", &["YAML_SCALAR_KEY", "DEFAULT_KEYWORD"]),
 ];
 

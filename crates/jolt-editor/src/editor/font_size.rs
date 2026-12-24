@@ -9,7 +9,7 @@
 
 //! The font size of one editor, or of all: by actions and with the wheel.
 
-use gpui::{BorrowAppContext as _, ScrollDelta};
+use gpui::BorrowAppContext as _;
 
 use super::*;
 use crate::GeneralSettings;
@@ -20,8 +20,6 @@ const SMALLEST: f32 = 4.;
 const SMALLEST_BY_ACTION: f32 = 8.;
 /// `getMaxEditorFontSize`.
 const LARGEST: f32 = 40.;
-/// How many pixels of a precise wheel or a trackpad are a turn of a wheel by one, as Java counts them.
-const PIXELS_PER_TURN: f32 = 10.;
 
 /// The size that Reset Font Size in All Editors goes back to (`fontSizeToResetEditor`).
 #[derive(Clone, Copy)]
@@ -144,15 +142,10 @@ impl Editor {
         let mac = cfg!(target_os = "macos");
         let zooms = held == gpui::Modifiers { platform: mac, control: !mac, ..Default::default() };
         if !settings.wheel_zooms || !zooms || self.embedded.is_some() || self.one_line || self.excerpt.is_some() {
-            self.wheel_turn = 0.;
+            self.wheel_turn = Default::default();
             return false;
         }
-        self.wheel_turn += match event.delta {
-            ScrollDelta::Lines(lines) => lines.y,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / PIXELS_PER_TURN,
-        };
-        let turned = self.wheel_turn.trunc();
-        self.wheel_turn -= turned;
+        let turned = -self.wheel_turn.turn(&event.delta) as f32;
         let of_all = settings.wheel_zooms_all;
         let size = if of_all { f32::from(cx.theme().editor_font_size) } else { self.font_size(cx) } + turned;
         if turned != 0. && size >= SMALLEST {

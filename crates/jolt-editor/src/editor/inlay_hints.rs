@@ -187,9 +187,12 @@ pub(super) struct HintStyle {
 }
 
 impl HintStyle {
-    fn font(editor: &Editor, cx: &App) -> (gpui::Font, Pixels) {
+    /// Lenses have it too (`CodeVisionThemeInfoProvider.font`).
+    pub fn font(editor: &Editor, cx: &App) -> (gpui::Font, Pixels) {
         let size = (f32::from(editor.font_size(cx)) - 1.).max(1.);
-        (jolt_ui::fonts::ui_font(&cx.theme().ui_font_family), px(size))
+        let theme = cx.theme();
+        let of_editor = EditorSettings::get(cx).editor_font_in_hints;
+        (if of_editor { theme.editor_font() } else { jolt_ui::fonts::ui_font(&theme.ui_font_family) }, px(size))
     }
 
     pub fn new(editor: &Editor, cx: &App) -> Self {
@@ -213,7 +216,7 @@ impl HintStyle {
         Self {
             height: ink("Albpq@"),
             baseline: ink("Alb"),
-            metrics: FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx),
+            metrics: FontMetrics::new(&font.family, size, gpui::FontWeight::NORMAL, cx),
             color: text,
             background: color(|attributes| attributes.background).map(|color| Hsla { a: color.a * BACKGROUND_ALPHA, ..color }),
             link_color: link.unwrap_or(text),
