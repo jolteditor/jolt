@@ -1,8 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community, for syntax trees of any language:
 // - java/java-impl/src/com/intellij/codeInsight/template/postfix/util/JavaPostfixTemplatesUtils.java
-// - java/java-impl-refactorings/src/com/intellij/refactoring/util/CommonJavaRefactoringUtil.java
-// - plugins/InspectionGadgets/InspectionGadgetsAnalysis/src/com/siyeh/ig/psiutils/BoolUtils.java
+// - java/java-impl/src/com/intellij/util/CommonJavaRefactoringUtil.java
+// - java/java-analysis-impl/src/com/siyeh/ig/psiutils/BoolUtils.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/templates/PostfixTemplateExpressionSelectorBase.java
 // - python/python-code-insight/src/com/jetbrains/python/codeInsight/postfix/PyPostfixUtils.java
 

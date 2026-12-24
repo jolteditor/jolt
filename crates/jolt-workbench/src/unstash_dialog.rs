@@ -3,22 +3,22 @@
 // - plugins/git4idea/backend/src/ui/GitUnstashDialog.java
 // - plugins/git4idea/backend/src/ui/GitUnstashDialog.form
 // - plugins/git4idea/backend/src/ui/StashInfo.kt
-// - plugins/git4idea/backend/src/branch/GitBranchValidator.kt (validateName)
+// - plugins/git4idea/backend/src/validators/GitBranchValidator.kt (validateName)
 
 //! The Unstash Changes dialog (`GitUnstashDialog`), a GUI Designer form: the repository and its
 //! current branch, the stashes with View, Drop and Clear, whether to pop the stash and reinstate
 //! the index, and a branch to unstash as.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, size,
+    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div,
 };
 use jolt_git::{RefKind, Repository, StashInfo};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
-use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item, Layout};
-use jolt_ui::gui_form::{bounds, label, label_item, label_size, nested_bounds, place};
+use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item};
+use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_bounds, place, place_combo};
 use jolt_ui::jb_list::{CELL_BORDER, JbList, ListSelectionChanged};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme as _, Insets};
@@ -79,12 +79,14 @@ impl UnstashDialog {
             let mut list = JbList::new(
                 0,
                 row_height,
-                move |row, selected, _, _, cx| {
+                move |row, _, cx| {
+                    let (row, selected) = (row.row, row.is_selected);
                     this.upgrade().map_or_else(jolt_ui::tree::paint_nothing, |dialog| dialog.read(cx).render_stash(row, selected, cx))
                 },
                 cx,
             );
             list.set_cell_width(move |row, window, cx| {
+                let row = row.row;
                 width_this.upgrade().map_or(0., |dialog| dialog.read(cx).stash_width(row, window, cx))
             });
             list
@@ -267,7 +269,7 @@ impl UnstashDialog {
     }
 
     /// The form's grid (`GridLayoutManager(5, 3)`).
-    fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
+    pub fn form(&self, window: &Window, cx: &App) -> GridForm {
         let field_height = jolt_ui::form::field_height(cx) as i32;
         let root = jolt_ui::Size::new(self.root.read(cx).preferred_width(window, cx) as i32, field_height);
         let branch = label_size(&self.current_branch, window, cx);
@@ -326,26 +328,7 @@ impl UnstashDialog {
             Item::new(C::new(2, 1, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_want, shrink_want), list_minimum, list),
             Item::grid(C::new(3, 1, 1, 2, C::ANCHOR_CENTER, C::FILL_BOTH, shrink_grow, shrink_grow), checks),
         ];
-        (GridLayoutManager::with_margin_and_gaps(5, 3, Insets::all(0), -1, -1), items)
-    }
-
-    pub fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
-        let (layout, items) = self.grid(window, cx);
-        let preferred = layout.preferred_size(&items, Insets::all(0));
-        size(preferred.width as f32, preferred.height as f32)
-    }
-
-    /// The content's minimum size (`minimumLayoutSize`), which the dialog can't shrink below.
-    pub fn minimum_size(&self, window: &Window, cx: &App) -> Size<f32> {
-        let (layout, items) = self.grid(window, cx);
-        let minimum = layout.minimum_size(&items, Insets::all(0));
-        size(minimum.width as f32, minimum.height as f32)
-    }
-
-    /// The grid laid out in the content's bounds, `area` (`layoutContainer`).
-    fn layout(&self, area: Size<f32>, window: &Window, cx: &App) -> Layout {
-        let (layout, items) = self.grid(window, cx);
-        layout.layout(&items, Insets::all(0), jolt_ui::Size::new(area.width as i32, area.height as i32))
+        GridForm::new(5, 3, items)
     }
 }
 
@@ -360,7 +343,7 @@ impl Render for UnstashDialog {
 
 impl UnstashDialog {
     fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let layout = self.layout(area, window, cx);
+        let layout = self.form(window, cx).layout(area);
         let b = |index: usize| bounds(&layout, index);
         let has_stashes = self.has_stashes();
         let selected = self.selected_stash(cx);
@@ -400,7 +383,7 @@ impl UnstashDialog {
             .relative()
             .size_full()
             .children(label(ROOT_LABEL, b(0), cx))
-            .children(place(b(1), self.root.clone()))
+            .children(place_combo(b(1), &self.root, cx))
             .children(label(BRANCH_LABEL, b(2), cx))
             .children(label(self.current_branch.clone(), b(3), cx))
             .children(label(STASHES_LABEL, b(4), cx))

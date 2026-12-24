@@ -308,6 +308,14 @@ impl StructureChooser {
     pub(crate) fn preferred_size() -> gpui::Size<f32> {
         size(PANEL_WIDTH, PANEL_HEIGHT)
     }
+
+    /// The tree's scroll pane over the message's label, an empty one in its border.
+    fn minimum_size() -> gpui::Size<f32> {
+        const SCROLL_PANE_BORDER: f32 = 1.;
+        const LABEL_BORDER: f32 = 2.;
+        let (width, height) = jolt_ui::scrollbar::scroll_pane_minimum_size(SCROLL_PANE_BORDER, false);
+        size(width, height + 2. * LABEL_BORDER)
+    }
 }
 
 impl Render for StructureChooser {
@@ -389,31 +397,22 @@ pub(crate) fn show(
     cx: &mut App,
     on_ok: impl FnOnce(Vec<String>, &mut App) + 'static,
 ) {
-    let root = root.to_path_buf();
+    let (root, place_root) = (root.to_path_buf(), root);
     let content = cx.new(|cx| StructureChooser::new(&root, &initial, cx));
     let read = content.clone();
     let enabled = content.downgrade();
     let focus = content.read(cx).tree.read(cx).focus_handle(cx);
     let options = jolt_ui::dialog::DialogOptions {
-        title: "Select Paths to Filter by".into(),
-        content: content.into(),
-        content_size: StructureChooser::preferred_size(),
-        content_min_size: None,
         buttons: vec![
             jolt_ui::dialog::DialogButton::new("Cancel"),
             jolt_ui::dialog::DialogButton::default("OK")
                 .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).has_selection())),
         ],
-        help: false,
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
         // `getPreferredFocusedComponent`: the tree.
         focus: Some(focus),
-        error: None,
-        before_close: None,
+        content_min_size: Some(StructureChooser::minimum_size()),
+        place: Some(jolt_settings::window_state::dialog_place(&place_root, "git4idea.history.wholeTree.VcsStructureChooser", window, cx)),
+        ..jolt_ui::dialog::DialogOptions::new("Select Paths to Filter by", content, StructureChooser::preferred_size())
     };
     jolt_ui::dialog::DialogWrapper::open(
         options,

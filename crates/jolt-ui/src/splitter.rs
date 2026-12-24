@@ -18,6 +18,8 @@ use crate::ActiveTheme as _;
 
 /// `OnePixelSplitter`'s divider width.
 const DIVIDER_WIDTH: f32 = 1.;
+/// `Splitter`'s own divider width, a plain `JBSplitter`'s.
+pub const PLAIN_DIVIDER_WIDTH: f32 = 7.;
 /// `ide.splitter.mouseZone`: how far from the divider a drag starts.
 const MOUSE_ZONE: f32 = 6.;
 
@@ -95,6 +97,11 @@ impl Splitter {
         self
     }
 
+    /// The divider of a `JBSplitter`, which shows nothing.
+    pub fn plain_divider(self) -> Self {
+        self.divider(PLAIN_DIVIDER_WIDTH, div())
+    }
+
     /// The components' minimum sizes along the split, which the splitter honors
     /// (`isHonorMinimumSize`).
     pub fn minimum_sizes(mut self, first: f32, second: f32) -> Self {
@@ -121,10 +128,14 @@ pub fn first_component_size(total: f32, proportion: f32, first_minimum: f32, sec
 
 /// `OnePixelDivider.processMouseMotionEvent`: the proportion a drag to `position` (from the
 /// splitter's start) sets in a splitter `thickness` long, each part kept to its minimum
-/// (`getMinProportion`).
+/// (`getMinProportion`) of the room less the divider.
 pub fn drag_proportion(position: f32, thickness: f32, first_minimum: f32, second_minimum: f32) -> f32 {
+    drag_proportion_with_divider(position, thickness, first_minimum, second_minimum, DIVIDER_WIDTH)
+}
+
+fn drag_proportion_with_divider(position: f32, thickness: f32, first_minimum: f32, second_minimum: f32, divider_width: f32) -> f32 {
     let thickness = if thickness == 0. { 1. } else { thickness };
-    let total = thickness - DIVIDER_WIDTH;
+    let total = thickness - divider_width;
     let min_proportion = |minimum: f32| if total > 0. { minimum / total } else { 0. };
     let ratio = position / thickness;
     ratio.max(min_proportion(first_minimum)).min(1. - min_proportion(second_minimum)).clamp(0., 1.)
@@ -237,7 +248,13 @@ impl RenderOnce for Splitter {
                             } else {
                                 (event.position.x - bounds.origin.x, bounds.size.width)
                             };
-                            let proportion = drag_proportion(f32::from(position), f32::from(thickness), first_minimum, second_minimum);
+                            let proportion = drag_proportion_with_divider(
+                                f32::from(position),
+                                f32::from(thickness),
+                                first_minimum,
+                                second_minimum,
+                                divider_width,
+                            );
                             moved.update(cx, |state, _| state.proportion = Some(proportion));
                             window.refresh();
                         });

@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionToolbarImpl.kt
-// - platform/platform-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
+// - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Toolbar.horizontalToolbarInsets)
 
 //! A toolbar of action buttons (`ActionToolbarImpl`), horizontal or vertical: its insets, each
@@ -56,6 +56,14 @@ pub fn minimum_height(theme: &Theme) -> f32 {
 pub fn vertical_width(theme: &Theme) -> f32 {
     let insets = vertical_insets(theme);
     BUTTON_HEIGHT + insets.left + insets.right
+}
+
+/// The toolbar's height until its actions are known (`ActionToolbarImpl.addLoadingIcon`): an icon with an action
+/// button's border.
+pub fn loading_height(theme: &Theme) -> f32 {
+    const LOADING_ICON_SIZE: f32 = 16.;
+    let insets = insets(theme);
+    insets.top + LOADING_ICON_SIZE + 2. * BUTTON_INSET_Y + insets.bottom
 }
 
 /// The toolbar's preferred height.

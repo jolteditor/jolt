@@ -20,7 +20,7 @@ impl Editor {
     /// The brackets highlighted now (`BackgroundHighlightingUtil.needMatching`): none while something is selected or a
     /// snippet is filled in.
     pub(super) fn highlighted_braces(&self, cx: &App) -> Rc<Highlighted> {
-        let kept = self.embedded.is_none() && !self.one_line && self.selection().is_none() && !self.fills_in();
+        let kept = self.highlights_at_caret() && self.selection().is_none() && !self.fills_in();
         let settings = CodeEditingSettings::get(cx);
         if !kept || !settings.matched_brace || self.document.needs_parsing() {
             return Rc::default();

@@ -145,6 +145,12 @@ pub struct CheckboxTree<T: TreeId> {
 
 impl<T: TreeId> EventEmitter<NodesChanged<T>> for CheckboxTree<T> {}
 
+impl<T: TreeId> gpui::Focusable for CheckboxTree<T> {
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.tree.focus_handle(cx)
+    }
+}
+
 /// The colour of a row's text (`Tree.foreground`), the selection's while selected.
 pub fn foreground(state: &crate::tree::CellState, cx: &App) -> gpui::Hsla {
     let key = if state.selected && state.focused { "Tree.selectionForeground" } else { "Tree.foreground" };

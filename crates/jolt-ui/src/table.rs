@@ -35,18 +35,18 @@ use crate::{ActiveTheme, FontMetrics};
 type Footer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type EmptyLines = Rc<dyn Fn(&App) -> Vec<crate::status_text::StatusLine>>;
 
-actions!(table, [SelectPreviousRow, SelectNextRow, SelectNextRowCell]);
+actions!(table, [SelectPreviousRow, SelectNextRow, Enter]);
 
 const KEY_CONTEXT: &str = "JoltTable";
 
-/// `BasicTableUI`'s keys for a table that selects rows: up and down, and Enter, which moves to the
-/// next row (`selectNextRowCell`) and from the last back to the first.
+/// `BasicTableUI`'s keys for a table that selects rows: up and down. Enter isn't among them
+/// (`LookAndFeelThemeAdapter`, which leaves out its `selectNextRowCell`), but ends a speed search.
 pub fn bind_keys(cx: &mut App) {
     crate::speed_search::bind_keys(KEY_CONTEXT, cx);
     cx.bind_keys([
         KeyBinding::new("up", SelectPreviousRow, Some(KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
-        KeyBinding::new("enter", SelectNextRowCell, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", Enter, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -88,6 +88,8 @@ pub struct CellState {
     pub selected: bool,
     /// Whether the mouse is over the row (`TableHoverListener.getHoveredRow`).
     pub hovered: bool,
+    /// Whether the cell has the lead in a table with the focus.
+    pub has_focus: bool,
     /// The cell's width.
     pub width: f32,
     /// The text color: the selection's while selected (`RenderingUtil.getForeground`).
@@ -130,8 +132,10 @@ type SearchText = dyn Fn(usize, &App) -> Option<String>;
 
 pub struct Table {
     columns: Vec<TableColumn>,
-    editable: bool,
+    enabled: bool,
     fixed_first: Option<f32>,
+    /// The columns' widths at the last layout.
+    widths: Vec<f32>,
     row_count: usize,
     selection: ListSelection,
     /// `ListSelectionModel.MULTIPLE_INTERVAL_SELECTION`: clicks with modifiers and drags select
@@ -262,8 +266,9 @@ impl Table {
         let viewport_width = columns.iter().map(|column| column.preferred_width).sum();
         Self {
             columns,
-            editable: false,
+            enabled: true,
             fixed_first: None,
+            widths: Vec::new(),
             row_count: 0,
             selection: ListSelection::new(),
             multiple: false,
@@ -348,6 +353,19 @@ impl Table {
         }
     }
 
+    /// `getIntercellSpacing`: the grid's lines, which `getCellRect(row, column, false)` leaves out.
+    fn spacing(&self) -> f32 {
+        if self.look.grid { 1. } else { 0. }
+    }
+
+    /// `prepareRenderer`'s `hasFocus`.
+    fn is_focused_cell(&self, row: usize, column: usize, window: &Window) -> bool {
+        self.selected_column == Some(column)
+            && self.selection.lead() == Some(row)
+            && self.focus_handle.is_focused(window)
+            && window.is_window_active()
+    }
+
     /// `TableExpandableItemsHandler.getCellRendererAndBounds`: the cell's renderer at its
     /// preferred width (`getCellRect`), over its row's background.
     fn expanded_details(
@@ -368,8 +386,15 @@ impl Table {
         let state = CellState {
             selected,
             hovered: self.hovered == Some(row),
+            has_focus: self.is_focused_cell(row, column, window),
             width,
-            foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
+            foreground: if selected {
+                table::selection_foreground(theme, focused)
+            } else if self.enabled {
+                table::foreground(theme)
+            } else {
+                table::disabled_foreground(theme)
+            },
             speed_search: self.speed_search.shown_matcher(),
         };
         // `findSelectablePanel`: a renderer painting its own selection rounds the hint with its
@@ -540,20 +565,24 @@ impl Table {
         self.fixed_first = Some(width);
     }
 
-    /// JTextField cell editors retain focus when the enclosing row is selected.
-    pub fn editable(&mut self) {
-        self.editable = true;
+    /// `setEnabled`: a disabled table takes no input, its text and its header's grey.
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled = enabled;
+        cx.notify();
     }
+
+    /// A column's width at the last layout.
+    pub fn column_width(&self, column: usize) -> f32 {
+        self.widths.get(column).copied().unwrap_or_default()
+    }
+
     /// The rows `spanning` tells are one cell, the first column's, across the table.
     pub fn set_spanning_rows(&mut self, spanning: impl Fn(usize) -> bool + 'static) {
         self.spanning = Some(Rc::new(spanning));
     }
 
     fn effective_height(&self, cx: &App) -> f32 {
-        if let Some(height) = self.look.row_height {
-            return height;
-        }
-        if self.editable { crate::form::field_height(cx) + 1. } else { Self::row_height(cx) }
+        self.look.row_height.unwrap_or_else(|| Self::row_height(cx))
     }
 
     /// The header's height, none when the table shows no header.
@@ -615,7 +644,9 @@ impl Table {
             height: f32::from(handle.bounds().size.height),
             row_height: self.effective_height(cx),
             rows: self.row_count,
+            is_list: false,
             inset: self.look.list_inset,
+            bar_room: 0.,
             ends: None,
         }
     }
@@ -742,17 +773,17 @@ impl Table {
         self.select(Some(row), cx);
     }
 
-    fn select_next_row_cell(&mut self, _: &SelectNextRowCell, _: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         // `SearchField.processKeyEvent`: Enter closes the popup and goes on.
         self.hide_search(cx);
-        let row = self.selected().map_or(0, |row| if row + 1 < self.row_count { row + 1 } else { 0 });
-        self.select(Some(row), cx);
+        cx.propagate();
     }
 
     fn mouse_down(&mut self, row: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editable {
-            cx.stop_propagation();
-        } else if self.look.focusable {
+        if !self.enabled {
+            return;
+        }
+        if self.look.focusable {
             window.focus(&self.focus_handle, cx);
         } else {
             cx.emit(TableEvent::Pressed);
@@ -855,7 +886,7 @@ impl Table {
             .flex_none()
             .h(px(height))
             .w_full()
-            .text_color(table::header_foreground(theme))
+            .text_color(if self.enabled { table::header_foreground(theme) } else { table::header_disabled_foreground(theme) })
             .child(div().absolute().top_0().left_0().w(px(total)).h(px(height)).bg(table::header_background(theme)))
             .child(div().absolute().left_0().top(px(height - 1.)).w(px(total)).h(px(1.)).bg(table::header_bottom_separator(theme)))
             .children(cells)
@@ -881,19 +912,31 @@ impl Table {
         let state = CellState {
             selected,
             hovered: self.hovered == Some(index),
+            has_focus: false,
             width: 0.,
-            foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
+            foreground: if selected {
+                table::selection_foreground(theme, focused)
+            } else if self.enabled {
+                table::foreground(theme)
+            } else {
+                table::disabled_foreground(theme)
+            },
             speed_search: self.speed_search.shown_matcher(),
         };
         let height = self.effective_height(cx);
-        let renderer = self.renderer.clone();
+        let (renderer, preferred, spacing) = (self.renderer.clone(), self.cell_width.clone(), self.spacing());
         let mut x = 0.;
         let mut cells = Vec::new();
         let whole = [widths.iter().sum()];
         let spans = self.spanning.as_ref().is_some_and(|spanning| spanning(index));
         for (column, width) in if spans { &whole } else { widths }.iter().enumerate() {
-            let cell = renderer(index, column, CellState { width: *width, ..state.clone() }, window, cx)(window, cx);
             let key = (index, column);
+            let area = gpui::size(width - spacing, height - spacing);
+            // `ExpandedItemRendererComponentWrapper`: an expanded cell is laid out at its preferred width.
+            let expanded = preferred.as_ref().filter(|_| self.expandable.expanded() == Some(&key));
+            let cell_width = expanded.map_or(area.width, |preferred| preferred(index, column, window, cx).max(area.width));
+            let state = CellState { width: cell_width, has_focus: self.is_focused_cell(index, column, window), ..state.clone() };
+            let cell = renderer(index, column, state, window, cx)(window, cx);
             cells.push(
                 div()
                     .id(("table-cell", index * 64 + column))
@@ -902,8 +945,15 @@ impl Table {
                     .left(px(x))
                     .w(px(*width))
                     .h(px(height))
-                    .overflow_hidden()
-                    .child(cell)
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(area.width))
+                            .h(px(area.height))
+                            .overflow_hidden()
+                            .child(div().w(px(cell_width)).h_full().child(cell))
+                            .children(self.expandable.bounds_recorder(&key)),
+                    )
                     // `handleMouseEvent`: the cell under the mouse is the hint's key, on each move
                     // too; a key press leaves it.
                     .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
@@ -928,7 +978,6 @@ impl Table {
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _, _| this.selected_column = Some(column)),
                     )
-                    .children(self.expandable.bounds_recorder(&key))
                     .into_any_element(),
             );
             x += width;
@@ -1083,6 +1132,7 @@ impl Table {
             || (self.look.always_focused && crate::popup_window::is_active(window, cx))
             || crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let widths = self.column_widths(size.width);
+        self.widths.clone_from(&widths);
         let header = self.look.header.then(|| self.render_header(&widths, window, cx));
         let range = self.scrollbar.read(cx).range();
         let handle = self.scroll_handle.clone();
@@ -1126,12 +1176,12 @@ impl Table {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_previous_row))
             .on_action(cx.listener(Self::select_next_row))
-            .on_action(cx.listener(Self::select_next_row_cell))
+            .on_action(cx.listener(Self::enter))
             .on_mouse_move(move |_, _, cx| scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    if this.look.focusable {
+                    if this.look.focusable && this.enabled {
                         window.focus(&this.focus_handle, cx)
                     } else {
                         // GPUI would focus it.

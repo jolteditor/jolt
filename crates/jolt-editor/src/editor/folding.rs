@@ -6,14 +6,14 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/EditorImpl.java (presses on an arrow and a placeholder)
 // - platform/platform-impl/src/com/intellij/openapi/editor/ex/util/EditorScrollingPositionKeeper.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/FoldingPopupManager.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/DocumentFragmentTooltipRenderer.java
+// - platform/platform-impl/src/com/intellij/codeInsight/hint/DocumentFragmentTooltipRenderer.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentHint.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentComponent.java
-// - platform/util/ui/src/com/intellij/util/animation/ShowHideAnimator.kt
+// - platform/platform-impl/src/com/intellij/util/animation/ShowHideAnimator.kt
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/UpdateFoldRegionsOperation.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseSelectionHandler.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseExpandDocCommentsHandler.java
-// - platform/foldings/src/com/intellij/codeInsight/folding/impl/FoldingUtil.java
+// - platform/platform-impl/src/com/intellij/codeInsight/folding/impl/FoldingUtil.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/actions/BaseFoldingHandler.java, and the actions beside it
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseBlockHandlerImpl.java
 

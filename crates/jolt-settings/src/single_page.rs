@@ -5,6 +5,7 @@
 
 //! A page of the settings in a dialog of its own (`ShowSettingsUtil.editConfigurable`).
 
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, size};
@@ -25,6 +26,7 @@ pub(crate) trait SinglePage: Render {
 
 /// Shows a page, given with its preferred and its least size.
 pub(crate) fn open<P: SinglePage>(
+    root: &Path,
     title: SharedString,
     page: Entity<P>,
     preferred: Size<f32>,
@@ -37,20 +39,14 @@ pub(crate) fn open<P: SinglePage>(
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         PageContent { page: page.clone() }
     });
+    // `ShowSettingsUtilImpl.createDimensionKey`.
+    let key = format!("#{}", title.replace(['\n', ' '], "_"));
     let options = DialogOptions {
-        title,
-        content: content.into(),
-        content_size: around(preferred),
+        place: Some(crate::window_state::dialog_place(root, &key, window, cx)),
         content_min_size: Some(around(least)),
         content_border: false,
         help: true,
-        do_not_ask: None,
-        south_additional: None,
-        pack: None,
-        focus: None,
-        left_buttons: Vec::new(),
         buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
-        error: None,
         before_close: Some(Rc::new(move |result, window, cx| {
             if result != DialogResult::Button(1) || !page.read(cx).is_modified(cx) {
                 return true;
@@ -66,6 +62,7 @@ pub(crate) fn open<P: SinglePage>(
                 }
             }
         })),
+        ..DialogOptions::new(title, content, around(preferred))
     };
     DialogWrapper::open(options, window, |_, _| {}, cx);
 }

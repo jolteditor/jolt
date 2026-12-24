@@ -196,20 +196,9 @@ pub(crate) fn show_refactoring_error(title: &str, message: String, window: &mut 
     let content = RefactoringMessage { lines: message.lines().map(|line| SharedString::from(line.to_owned())).collect() };
     let content_size = content.preferred_size(window, cx);
     let options = jolt_ui::dialog::DialogOptions {
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
-        title: title.to_owned().into(),
-        content: cx.new(|_| content).into(),
-        content_size,
-        content_min_size: None,
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
         help: true,
-        focus: None,
-        error: None,
-        before_close: None,
+        ..jolt_ui::dialog::DialogOptions::new(title.to_owned(), cx.new(|_| content), content_size)
     };
     jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
 }

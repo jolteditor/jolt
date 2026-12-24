@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/pull/GitPullDialog.kt
 // - plugins/git4idea/backend/src/pull/GitPullOption.kt
-// - plugins/git4idea/backend/src/pull/GitPullSettings.java
+// - plugins/git4idea/backend/src/config/GitPullSettings.java
 
 //! The Pull dialog (`GitPullDialog`) for the project's one repository: "git pull", the remote and
 //! the branch to pull, joined into one field; the options chosen from "Modify options" as tags
@@ -93,7 +93,7 @@ pub(crate) struct PullDialog {
     branches: Vec<(String, Vec<String>)>,
     remote: Entity<ComboBox>,
     branch: Entity<ComboBox>,
-    options: Options<PullOption>,
+    pub options: Options<PullOption>,
     /// Pull was pressed: the branch is checked as it changes (`startTrackingValidation`).
     validating: bool,
     branch_origin: Rc<Cell<Point<Pixels>>>,
@@ -190,23 +190,23 @@ impl PullDialog {
         self.branch.focus_handle(cx)
     }
 
-    fn remote_width(&self, window: &Window, cx: &App) -> f32 {
-        self.remote.read(cx).preferred_width(window, cx)
-    }
-
     /// The command row, and the tags' row under it while options are chosen.
     pub fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
-        size(CMD_WIDTH + self.remote_width(window, cx) + BRANCH_MIN_WIDTH, self.preferred_height(cx))
+        size(CMD_WIDTH + self.remote.read(cx).preferred_width(window, cx) + BRANCH_MIN_WIDTH, self.preferred_height(cx))
     }
 
     pub fn preferred_height(&self, cx: &App) -> f32 {
         row_height(cx) + self.options.tags_height(cx)
     }
 
-    /// The branch field fills the row's rest (`growX`).
-    pub fn fill(&self, width: f32, window: &Window, cx: &mut App) {
-        let remote_width = self.remote_width(window, cx);
-        self.branch.update(cx, |combo, _| combo.set_width((width - CMD_WIDTH - remote_width).max(BRANCH_MIN_WIDTH)));
+    /// Lays the row out: the branch field fills its rest (`growX`), and the remotes' field gives way where there is
+    /// none. Returns the latter's width.
+    fn lay_out(&self, width: f32, window: &Window, cx: &mut App) -> f32 {
+        let remote = self.remote.read(cx).preferred_width(window, cx);
+        let remote = remote.min(width - CMD_WIDTH - BRANCH_MIN_WIDTH).max(REMOTE_MIN_WIDTH);
+        self.remote.update(cx, |combo, _| combo.lay_out(remote));
+        self.branch.update(cx, |combo, _| combo.lay_out((width - CMD_WIDTH - remote).max(BRANCH_MIN_WIDTH)));
+        remote
     }
 
     /// `doValidateAll`: the branch must be one of the remote's.
@@ -246,8 +246,17 @@ impl PullDialog {
 }
 
 impl Render for PullDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let remote_width = self.remote_width(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Laid out in the bounds the dialog gives the content, which grow and shrink with it.
+        jolt_ui::size_aware(
+            cx.processor(|this, area: gpui::Size<gpui::Pixels>, window, cx| this.render_at(area.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl PullDialog {
+    fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let remote_width = self.lay_out(area.width, window, cx);
         let error = self.validating.then(|| self.validation(cx)).flatten();
         show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
         let tags = (!self.options.chosen.is_empty())

@@ -10,7 +10,7 @@
 // - platform/platform-api/src/com/intellij/ui/components/WideSelectionListUI.java (getItemPreferredSize)
 // - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (initItem)
 
-//! A single-selection list in a scroll pane (`JBList` in a `JBScrollPane`), its rows drawn by a
+//! A list in a scroll pane (`JBList` in a `JBScrollPane`), its rows drawn by a
 //! renderer: Swing's `DefaultListCellRenderer` by default, a label inside a one-pixel empty border.
 //! A row cut off at the list's edge shows whole in a hint (`ListExpandableItemsHandler`), which
 //! `JBList` installs.
@@ -20,12 +20,20 @@ use gpui::{
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 
+use std::rc::Rc;
+use std::time::Duration;
+
 use crate::ActiveTheme as _;
+use crate::list_filter::ListFilter;
+use crate::list_selection::{self, KeyMove, ListSelection, Viewport};
 use crate::scrollbar::{self, Scrollbar};
+use crate::speed_search::{SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 
 actions!(jb_list, [SelectPreviousRow, SelectNextRow, SelectFirstRow, SelectLastRow, ScrollUp, ScrollDown]);
 
 const KEY_CONTEXT: &str = "JBList";
+/// A list that filters has the speed search's keys as well.
+const FILTER_KEY_CONTEXT: &str = "JBList ListWithFilter";
 
 /// `DefaultListCellRenderer.noFocusBorder`: an `EmptyBorder(1, 1, 1, 1)` around the label.
 pub const CELL_BORDER: f32 = 1.;
@@ -49,18 +57,38 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pageup", ScrollUp, Some(KEY_CONTEXT)),
         KeyBinding::new("pagedown", ScrollDown, Some(KEY_CONTEXT)),
     ]);
+    crate::speed_search::bind_keys("ListWithFilter", cx);
 }
 
 /// The selection changed (`ListSelectionListener.valueChanged`).
 pub struct ListSelectionChanged(pub Option<usize>);
 
+/// A row was double-clicked (`DoubleClickListener`).
+pub struct RowDoubleClicked(pub usize);
+
+/// What a renderer draws (`getListCellRendererComponent`).
+pub struct ListRow {
+    /// Its place among the rows that show, and how many those are.
+    pub row: usize,
+    pub count: usize,
+    /// Its place among all items, which only a filter makes another.
+    pub item: usize,
+    pub is_selected: bool,
+    pub is_focused: bool,
+    /// Finds what is typed, for a list that filters.
+    pub matcher: Option<Rc<crate::name_matcher::MinusculeMatcher>>,
+}
+
+/// Takes a key before the list does, told whether something is typed. Returns whether it has.
+type KeyHook = Rc<dyn Fn(&gpui::Keystroke, bool, &mut Window, &mut App) -> bool>;
+
 /// A row, from its index, whether it is selected and whether the list has the focus: the renderer
 /// reads what the row shows and returns the painter drawing it, which must not read an entity
 /// (the hint paints it in a window of its own; see [`crate::tree::Renderer`]).
-type Renderer = dyn Fn(usize, bool, bool, &mut Window, &mut App) -> crate::tree::CellPainter;
+type Renderer = dyn Fn(&ListRow, &mut Window, &mut App) -> crate::tree::CellPainter;
 
 /// A row's renderer's preferred width.
-type CellWidth = dyn Fn(usize, &mut Window, &mut App) -> f32;
+type CellWidth = dyn Fn(&ListRow, &mut Window, &mut App) -> f32;
 
 /// The lines around the list (its scroll pane's border).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,9 +101,27 @@ enum ListBorder {
     Default,
 }
 
+/// How often a list scrolls while a drag is outside its view.
+const AUTOSCROLL_DELAY: Duration = Duration::from_millis(100);
+
+/// A press on a list that goes on.
+struct Drag {
+    /// Where the mouse is, in the window.
+    at: gpui::Point<gpui::Pixels>,
+    /// Goes on with the drag while the mouse rests outside the view (`JComponent.setAutoscrolls`, on in a `JList`).
+    autoscroll: Option<gpui::Task<()>>,
+}
+
 pub struct JbList {
-    rows: usize,
-    selected: Option<usize>,
+    items: usize,
+    selection: ListSelection,
+    /// Whether several rows can be selected (`MULTIPLE_INTERVAL_SELECTION`).
+    multiple: bool,
+    /// The press that goes on, which selects the row it is dragged to.
+    drag: Option<Drag>,
+    filter: Option<Filter>,
+    key_hook: Option<KeyHook>,
+    _keys: Option<gpui::Subscription>,
     row_height: f32,
     renderer: Box<Renderer>,
     cell_width: Option<Box<CellWidth>>,
@@ -94,11 +140,25 @@ pub struct JbList {
     border: ListBorder,
     /// Whether the rows are `SelectablePanel`s, as the UI DSL's `textListCellRenderer` makes them.
     panel_rows: bool,
+    /// The list's background, where it isn't `List.background` (`setBackground`).
+    background: Option<fn(&crate::Theme) -> gpui::Hsla>,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
+    /// The widest row's preferred width, measured once for the rows that show (`BasicListUI.updateLayoutState`).
+    widest: Option<f32>,
+    /// For a list as wide as its widest row.
+    horizontal_scrollbar: Option<Entity<Scrollbar>>,
+}
+
+/// `ListWithFilter` around the list.
+struct Filter {
+    state: ListFilter,
+    /// An item's text (`namer`).
+    text: Rc<dyn Fn(usize) -> String>,
 }
 
 impl EventEmitter<ListSelectionChanged> for JbList {}
+impl EventEmitter<RowDoubleClicked> for JbList {}
 
 impl Focusable for JbList {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -107,17 +167,22 @@ impl Focusable for JbList {
 }
 
 impl JbList {
-    /// A list of `rows` rows `row_height` tall, drawn by `renderer`.
+    /// A list of `items` rows `row_height` tall, drawn by `renderer`.
     pub fn new(
-        rows: usize,
+        items: usize,
         row_height: f32,
-        renderer: impl Fn(usize, bool, bool, &mut Window, &mut App) -> crate::tree::CellPainter + 'static,
+        renderer: impl Fn(&ListRow, &mut Window, &mut App) -> crate::tree::CellPainter + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
         let scroll = ScrollHandle::new();
         Self {
-            rows,
-            selected: None,
+            items,
+            selection: ListSelection::new(),
+            multiple: false,
+            drag: None,
+            filter: None,
+            key_hook: None,
+            _keys: None,
             row_height,
             renderer: Box::new(renderer),
             cell_width: None,
@@ -130,8 +195,185 @@ impl JbList {
             empty_text: None,
             border: ListBorder::All,
             panel_rows: false,
+            background: None,
             scrollbar: scrollbar::for_handle(&scroll, cx),
+            widest: None,
+            horizontal_scrollbar: None,
             scroll,
+        }
+    }
+
+    /// `ScrollingUtil.installActions`: the keymap's shortcuts for the editor's caret move the selection, and going on
+    /// past an end starts at the other. With `multiple`, several rows can be selected.
+    pub fn with_scrolling_actions(mut self, multiple: bool, cx: &mut Context<Self>) -> Self {
+        self.multiple = multiple;
+        let this = cx.weak_entity();
+        self._keys = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(list) = this.upgrade() else { return };
+            let read = list.read(cx);
+            if !read.focus_handle.is_focused(window) {
+                return;
+            }
+            let (hook, is_searching) = (read.key_hook.clone(), read.is_filtering());
+            let is_taken = hook.is_some_and(|hook| hook(&event.keystroke, is_searching, window, cx))
+                || list.update(cx, |list, cx| list.scrolling_key(&event.keystroke, cx) || list.paste_key(&event.keystroke, window, cx));
+            if is_taken {
+                cx.stop_propagation();
+            }
+        }));
+        self
+    }
+
+    /// Lets `hook` take keys before the list does (`addKeyListener`), told whether something is typed.
+    pub fn on_key(mut self, hook: impl Fn(&gpui::Keystroke, bool, &mut Window, &mut App) -> bool + 'static) -> Self {
+        self.key_hook = Some(Rc::new(hook));
+        self
+    }
+
+    /// Typing filters the list by its items' `text` (`ListWithFilter.wrap`), and finds nothing to say so.
+    pub fn with_filter(mut self, text: impl Fn(usize) -> String + 'static, cx: &mut Context<Self>) -> Self {
+        self.filter = Some(Filter { state: ListFilter::new(self.items, cx), text: Rc::new(text) });
+        self.empty_text(crate::list_filter::NO_MATCHES)
+    }
+
+    /// Scrolls sideways to what doesn't fit, by the rows' widths ([`set_cell_width`](Self::set_cell_width)).
+    pub fn with_horizontal_scrollbar(mut self, cx: &mut Context<Self>) -> Self {
+        self.horizontal_scrollbar = Some(scrollbar::for_handle_horizontal(&self.scroll, cx));
+        self
+    }
+
+    /// `setBackground`.
+    pub fn with_background(mut self, background: fn(&crate::Theme) -> gpui::Hsla) -> Self {
+        self.background = Some(background);
+        self
+    }
+
+    /// `ScrollingUtil.ensureSelectionExists` before the list is laid out: the first row, scrolled to the top of a view
+    /// that has no height yet, so past the list's inset.
+    pub fn with_first_selected(mut self, cx: &App) -> Self {
+        if self.row_count() > 0 {
+            self.selection = ListSelection::single(0);
+            self.scroll.set_offset(gpui::point(px(0.), -crate::current_theme::list::insets(cx.theme()).top));
+        }
+        self
+    }
+
+    fn list_background(&self, theme: &crate::Theme) -> gpui::Hsla {
+        self.background.map_or_else(|| theme.color_or("List.background", 0x2B2D30), |background| background(theme))
+    }
+
+    /// Whether something is typed (`isPopupActive`).
+    pub fn is_filtering(&self) -> bool {
+        self.filter.as_ref().is_some_and(|filter| filter.state.search.is_active() && filter.state.search.text() != Some(""))
+    }
+
+    /// The item in `row`.
+    fn item(&self, row: usize) -> usize {
+        self.filter.as_ref().and_then(|filter| filter.state.shown().get(row)).copied().unwrap_or(row)
+    }
+
+    /// The selected items, by their index (`getSelectedValuesList`).
+    pub fn selected_items(&self) -> Vec<usize> {
+        self.selection.rows().filter(|&row| row < self.row_count()).map(|row| self.item(row)).collect()
+    }
+
+    fn list_row(&self, row: usize, focused: bool) -> ListRow {
+        ListRow {
+            row,
+            count: self.row_count(),
+            item: self.item(row),
+            is_selected: self.selection.contains(row),
+            is_focused: focused,
+            matcher: self.filter.as_ref().and_then(|filter| filter.state.matcher()),
+        }
+    }
+
+    fn viewport(&self, cx: &App) -> Viewport {
+        let insets = crate::current_theme::list::insets(cx.theme());
+        // Whether the bar over the list shows: by the rows' widths once they are measured, as it was at the last layout till then.
+        let shows_bar = self.horizontal_scrollbar.as_ref().is_some_and(|bar| {
+            let (bar, area) = (bar.read(cx), self.scroll.bounds().size.width);
+            let range = bar.range().get();
+            let overflows = self.widest.map_or(range.content > range.viewport, |widest| px(widest) + insets.left + insets.right > area);
+            overflows && !bar.takes_space(cx)
+        });
+        Viewport {
+            offset: -f32::from(self.scroll.offset().y),
+            height: f32::from(self.scroll.bounds().size.height),
+            row_height: self.row_height(cx),
+            rows: self.row_count(),
+            is_list: true,
+            inset: f32::from(insets.top),
+            bar_room: if shows_bar { f32::from(scrollbar::THICKNESS) } else { 0. },
+            ends: None,
+        }
+    }
+
+    /// Changes the selection, and scrolls to it.
+    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ListSelection, &mut Viewport)) {
+        let (before, mut viewport) = (self.selection.clone(), self.viewport(cx));
+        change(&mut self.selection, &mut viewport);
+        self.scroll_to(viewport.offset);
+        if before != self.selection {
+            cx.emit(ListSelectionChanged(self.selected()));
+        }
+        cx.notify();
+    }
+
+    /// Scrolls down to `offset`, where a row shows, and to its left end (`scrollRectToVisible` of its cell's bounds).
+    fn scroll_to(&self, offset: f32) {
+        self.scroll.set_offset(gpui::point(px(0.), px(-offset)));
+    }
+
+    fn scrolling_key(&mut self, stroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(step) = KeyMove::of(stroke, self.multiple, cx) else { return false };
+        self.change(cx, |selection, viewport| step.apply(selection, viewport));
+        true
+    }
+
+    /// `getLastVisibleIndex`.
+    pub fn last_visible_row(&self, cx: &App) -> Option<usize> {
+        self.viewport(cx).visible_rows().map(|(_, last)| last)
+    }
+
+    /// Replaces the items, what is typed going on to filter them, and selects the first (`rebuildListContent`).
+    pub fn refill(&mut self, items: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.items = items;
+        self.widest = None;
+        if let Some(filter) = &mut self.filter {
+            let text = filter.text.clone();
+            if filter.state.refill(items, |item| text(item)).is_none() && items > 0 {
+                // `resetFilter`.
+                self.hide_search(cx);
+                self.follow_filter(cx);
+            }
+        }
+        self.selection = ListSelection::new();
+        if self.row_count() > 0 {
+            self.select_item(0, cx);
+        }
+        self.measure_rows(window, cx);
+    }
+
+    /// `ScrollingUtil.selectItem`.
+    fn select_item(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.change(cx, |selection, viewport| {
+            viewport.ensure_index_visible(row as isize, 0);
+            selection.set_interval(row, row);
+        });
+    }
+
+    /// `onSpeedSearchPatternChanged`, once the text typed has changed.
+    fn follow_filter(&mut self, cx: &mut Context<Self>) {
+        let before = self.selection.min().map(|row| self.item(row));
+        let Some(filter) = &mut self.filter else { return };
+        let text = filter.text.clone();
+        let Some(row) = filter.state.follow(self.items, |item| text(item), before, cx) else { return };
+        self.widest = None;
+        self.selection = ListSelection::new();
+        match row {
+            Some(row) => self.select_item(row, cx),
+            None => cx.emit(ListSelectionChanged(None)),
         }
     }
 
@@ -190,17 +432,14 @@ impl JbList {
 
     /// `ensureIndexIsVisible`.
     pub fn ensure_visible(&self, row: usize, cx: &App) {
-        let height = self.row_height(cx);
-        let top = f32::from(crate::current_theme::list::insets(cx.theme()).top) + row as f32 * height;
-        let viewport = f32::from(self.scroll.bounds().size.height);
-        let offset = -f32::from(self.scroll.offset().y);
-        let to = if top < offset || viewport <= 0. { top } else { offset.max(top + height - viewport) };
-        self.scroll.set_offset(gpui::point(px(0.), px(-to)));
+        let mut viewport = self.viewport(cx);
+        viewport.scroll_row_to_visible(row);
+        self.scroll_to(viewport.offset);
     }
 
     /// The rows' renderers' preferred widths, by which a row cut off at the list's edge shows
     /// whole in a hint.
-    pub fn set_cell_width(&mut self, width: impl Fn(usize, &mut Window, &mut App) -> f32 + 'static) {
+    pub fn set_cell_width(&mut self, width: impl Fn(&ListRow, &mut Window, &mut App) -> f32 + 'static) {
         self.cell_width = Some(Box::new(width));
     }
 
@@ -214,24 +453,24 @@ impl JbList {
         cx: &mut Context<Self>,
     ) -> Option<crate::expandable_items::ExpandableDetails> {
         let row = *row;
-        if row >= self.rows {
+        if row >= self.row_count() {
             return None;
         }
-        let width = (self.cell_width.as_ref()?)(row, window, cx);
         let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
-        let selected = self.selected == Some(row);
+        let list_row = self.list_row(row, focused);
+        let width = (self.cell_width.as_ref()?)(&list_row, window, cx);
         let theme = cx.theme();
         let background =
-            if selected && !self.panel_rows { list_selection_background(theme) } else { theme.color_or("List.background", 0x2B2D30) };
+            if list_row.is_selected && !self.panel_rows { list_selection_background(theme) } else { self.list_background(theme) };
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
-            visible_right: bounds.right(),
+            visible_right: bounds.right().min(self.scroll.bounds().right()),
             arc: 0.,
             inset_right: 0.,
             border: crate::expandable_items::BORDER,
         };
         // The renderer as the row lays it out: centered in the row's height.
-        let content = (self.renderer)(row, selected, focused, window, cx);
+        let content = (self.renderer)(&list_row, window, cx);
         let painter: crate::expandable_items::ItemPainter =
             std::rc::Rc::new(move |window, cx| div().size_full().flex().items_center().child(content(window, cx)).into_any_element());
         Some(crate::expandable_items::ExpandableDetails { item, background, painter })
@@ -243,11 +482,11 @@ impl JbList {
     fn expandable_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-        let seen = (self.selected, self.rows);
+        let seen = (self.selection.single_row(), self.row_count());
         if seen != self.expandable_seen {
             self.expandable_seen = seen;
             self.expandable.selection_change(
-                self.selected,
+                self.selection.single_row(),
                 false,
                 focused,
                 |this| &mut this.expandable,
@@ -260,24 +499,30 @@ impl JbList {
 
     /// Replaces the rows (`DefaultListModel.clear` and `addElement`), clearing the selection.
     pub fn set_rows(&mut self, rows: usize, cx: &mut Context<Self>) {
-        self.rows = rows;
+        self.items = rows;
+        self.widest = None;
+        if let Some(filter) = &mut self.filter {
+            filter.state.reset(rows);
+        }
         self.select(None, cx);
     }
 
+    /// The first selected row (`getSelectedIndex`).
     pub fn selected(&self) -> Option<usize> {
-        self.selected
+        self.selection.min()
     }
 
+    /// How many rows show.
     pub fn row_count(&self) -> usize {
-        self.rows
+        self.filter.as_ref().map_or(self.items, |filter| filter.state.shown().len())
     }
 
     /// `setSelectedIndex`: selects a row, or clears the selection.
     pub fn select(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
-        let row = row.filter(|&row| row < self.rows);
-        if row != self.selected {
-            self.selected = row;
-            cx.emit(ListSelectionChanged(row));
+        let selection = row.filter(|&row| row < self.row_count()).map_or_else(ListSelection::new, ListSelection::single);
+        if selection != self.selection {
+            self.selection = selection;
+            cx.emit(ListSelectionChanged(self.selected()));
         }
         cx.notify();
     }
@@ -296,14 +541,14 @@ impl JbList {
         let theme = cx.theme();
         let insets = crate::current_theme::list::insets(theme);
         let (dx, dy) = (f32::from(insets.left + insets.right), f32::from(insets.top + insets.bottom));
-        if self.rows == 0 {
+        if self.items == 0 {
             let row = f32::from(crate::current_theme::list::row_height(theme));
             let visible = self.visible_rows.unwrap_or(EMPTY_VISIBLE_ROWS);
             return (EMPTY_WIDTH + dx, dy + row * visible as f32 + (row / 2.).floor());
         }
         let row = self.row_height(cx);
-        let visible = self.visible_rows.unwrap_or(self.rows.min(VISIBLE_ROW_COUNT));
-        let extra = if self.rows > visible { (row / 2.).floor() } else { 0. };
+        let visible = self.visible_rows.unwrap_or(self.items.min(VISIBLE_ROW_COUNT));
+        let extra = if self.items > visible { (row / 2.).floor() } else { 0. };
         (widest + dx, dy + row * visible as f32 + extra)
     }
 
@@ -314,20 +559,20 @@ impl JbList {
 
     /// A key's selection, which scrolls to its row.
     fn select_visible(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self.rows == 0 {
+        if self.row_count() == 0 {
             return;
         }
-        let row = row.min(self.rows - 1);
+        let row = row.min(self.row_count() - 1);
         self.select(Some(row), cx);
         self.ensure_visible(row, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_visible(self.selected.map_or(0, |row| row.saturating_sub(1)), cx);
+        self.select_visible(self.selection.lead().map_or(0, |row| row.saturating_sub(1)), cx);
     }
 
     fn select_next(&mut self, _: &SelectNextRow, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_visible(self.selected.map_or(0, |row| row + 1), cx);
+        self.select_visible(self.selection.lead().map_or(0, |row| row + 1), cx);
     }
 
     fn select_first(&mut self, _: &SelectFirstRow, _: &mut Window, cx: &mut Context<Self>) {
@@ -335,36 +580,33 @@ impl JbList {
     }
 
     fn select_last(&mut self, _: &SelectLastRow, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_visible(self.rows.saturating_sub(1), cx);
+        self.select_visible(self.row_count().saturating_sub(1), cx);
     }
 
-    /// The first and last rows shown (`getFirstVisibleIndex`, `getLastVisibleIndex`).
-    fn shown_rows(&self, cx: &App) -> (usize, usize) {
-        let height = self.row_height(cx);
-        let inset = f32::from(crate::current_theme::list::insets(cx.theme()).top);
-        let top = -f32::from(self.scroll.offset().y) - inset;
-        let bottom = top + f32::from(self.scroll.bounds().size.height);
-        ((top / height).max(0.) as usize, ((bottom - 1.) / height).max(0.) as usize)
-    }
-
-    /// `BasicListUI.Actions.getNextPageIndex` up: the first row shown, or a page above it.
     fn scroll_up(&mut self, _: &ScrollUp, _: &mut Window, cx: &mut Context<Self>) {
-        let (first, last) = self.shown_rows(cx);
-        let row = match self.selected {
-            Some(lead) if lead <= first => lead.saturating_sub(last.saturating_sub(first)),
-            _ => first,
-        };
-        self.select_visible(row, cx);
+        self.change(cx, |selection, viewport| list_selection::page_list(selection, viewport, false, false));
     }
 
-    /// `getNextPageIndex` down: the last row shown, or a page below it.
     fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
-        let (first, last) = self.shown_rows(cx);
-        let row = match self.selected {
-            Some(lead) if lead >= last => lead + last.saturating_sub(first),
-            _ => last,
-        };
-        self.select_visible(row, cx);
+        self.change(cx, |selection, viewport| list_selection::page_list(selection, viewport, true, false));
+    }
+
+    /// The list's Paste types the clipboard's text (`TransferHandler.getPasteAction`).
+    fn paste_into_filter(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if action.id != "$Paste" || !self.paste(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn paste_key(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.filter.is_some() && crate::popup_menu::ActionKeystrokes::matches("$Paste", stroke, cx) && self.paste(window, cx)
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = crate::clipboard::read(cx) else { return false };
+        let typed = self.speed_search().text().unwrap_or_default().to_owned();
+        self.start_search(&format!("{typed}{text}"), window, cx);
+        true
     }
 }
 
@@ -396,93 +638,250 @@ pub fn selection_foreground(theme: &crate::Theme, focused: bool) -> gpui::Hsla {
     theme.color_or(key, 0xDFE1E5)
 }
 
+impl JbList {
+    fn render_row(&self, row: usize, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let list_row = self.list_row(row, focused);
+        let selected = list_row.is_selected;
+        let content = (self.renderer)(&list_row, window, cx)(window, cx);
+        let theme = cx.theme();
+        div()
+            .id(("jb-list-row", row))
+            .flex_none()
+            .h(px(self.row_height(cx)))
+            .w_full()
+            .flex()
+            .items_center()
+            .relative()
+            // The viewport cuts a row off at the list's edge.
+            .overflow_hidden()
+            .when(selected && !self.panel_rows, |d| d.bg(list_selection_background(theme)))
+            .when(selected && self.panel_rows, |row| {
+                let (inset, _, arc) = crate::current_theme::popup::selection(theme);
+                let selection = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).rounded(px(arc / 2.));
+                row.child(selection.bg(selection_background(theme, focused)))
+            })
+            // `handleMouseEvent`: the row under the mouse is the hint's key; a key press
+            // leaves it.
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                let next = if *hovered {
+                    Some(row)
+                } else if this.hovered == Some(row) {
+                    None
+                } else {
+                    return;
+                };
+                this.hovered = next;
+                let focused = this.focus_handle.is_focused(window);
+                this.expandable.mouse_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+            }))
+            // `handleMouseEvent` on each move: a key the hint dropped comes back.
+            .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
+                let focused = this.focus_handle.is_focused(window);
+                this.expandable.mouse_key(Some(row), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
+            }))
+            .children(self.expandable.bounds_recorder(&row))
+            .child(content)
+            .into_any_element()
+    }
+
+    /// `JList.locationToIndex`: the row closest to a point in the window.
+    fn row_at(&self, at: gpui::Point<gpui::Pixels>, cx: &App) -> Option<usize> {
+        let y = at.y - self.scroll.bounds().top() - self.scroll.offset().y;
+        self.viewport(cx).row_at(f32::from(y).max(0.))
+    }
+
+    /// `BasicListUI`'s mouse listener.
+    fn press(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        let Some(row) = self.row_at(event.position, cx) else { return };
+        let (toggle, extend) = if self.multiple { (event.modifiers.secondary(cx), event.modifiers.shift) } else { (false, false) };
+        self.drag = (!toggle && !extend).then(|| Drag { at: event.position, autoscroll: None });
+        // A press scrolls to nothing.
+        let before = self.selection.clone();
+        self.selection.change(row, toggle, extend);
+        if before != self.selection {
+            cx.emit(ListSelectionChanged(self.selected()));
+        }
+        cx.notify();
+    }
+
+    fn release(&mut self, event: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.drag = None;
+        if self.enabled
+            && event.click_count > 1
+            && event.click_count.is_multiple_of(2)
+            && let Some(row) = self.row_at(event.position, cx)
+        {
+            cx.emit(RowDoubleClicked(row));
+        }
+    }
+
+    /// The mouse has gone to `at` since the press: selects the row there, and scrolls on from outside the view.
+    fn drag_to(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let is_inside = self.scroll.bounds().contains(&at);
+        let Some(drag) = &mut self.drag else { return };
+        drag.at = at;
+        if is_inside {
+            drag.autoscroll = None;
+        } else if drag.autoscroll.is_some() {
+            // Its timer goes on with the drag.
+            return;
+        } else {
+            drag.autoscroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(AUTOSCROLL_DELAY).await;
+                    let Ok(()) = this.update(cx, |this, cx| this.select_dragged(cx)) else { return };
+                }
+            }));
+        }
+        self.select_dragged(cx);
+    }
+
+    fn select_dragged(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.drag.as_ref().and_then(|drag| self.row_at(drag.at, cx)) else { return };
+        let (before, mut viewport) = (self.selection.clone(), self.viewport(cx));
+        list_selection::change_selection(&mut self.selection, &mut viewport, row, false, false);
+        let offset = gpui::point(self.scroll.offset().x, px(-viewport.offset));
+        if before != self.selection {
+            cx.emit(ListSelectionChanged(self.selected()));
+        } else if self.scroll.offset() == offset {
+            return;
+        }
+        self.scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    /// Follows a press on the list to wherever the mouse goes.
+    fn drag_listener(cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let listen = move |_, _, window: &mut Window, _: &mut App| {
+            let ended = this.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    let is_pressed = event.pressed_button == Some(gpui::MouseButton::Left);
+                    this.update(cx, |this, cx| if is_pressed { this.drag_to(event.position, cx) } else { this.drag = None }).ok();
+                }
+            });
+            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, cx| {
+                if phase == gpui::DispatchPhase::Bubble {
+                    ended.update(cx, |this, _| this.drag = None).ok();
+                }
+            });
+        };
+        gpui::canvas(|_, _, _| {}, listen).absolute().size_0()
+    }
+
+    /// The rows inside the list's insets (`List.border`), in the viewport.
+    fn render_rows(&self, focused: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let insets = crate::current_theme::list::insets(cx.theme());
+        let rows: Vec<AnyElement> = (0..self.row_count()).map(|row| self.render_row(row, focused, window, cx)).collect();
+        // The insets of an empty list would be something to scroll.
+        div()
+            .when(!rows.is_empty(), |list| list.pt(insets.top).pb(insets.bottom))
+            .pl(insets.left)
+            .pr(insets.right)
+            // The list fills its view (`getScrollableTracksViewportHeight`).
+            .min_h_full()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release))
+            .children(rows)
+            .children(self.drag.is_some().then(|| Self::drag_listener(cx)))
+    }
+
+    /// Measures the rows, unless they have been since they last changed.
+    pub fn measure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.widest.is_none()
+            && let Some(cell_width) = self.cell_width.take()
+        {
+            let rows = 0..self.row_count();
+            self.widest = Some(rows.map(|row| cell_width(&self.list_row(row, false), window, cx)).fold(0., f32::max));
+            self.cell_width = Some(cell_width);
+        }
+    }
+
+    /// The scroll pane inside its border, `area` large.
+    fn render_pane(&mut self, area: gpui::Size<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
+        let rows = self.render_rows(focused, window, cx);
+        let Some(horizontal) = self.horizontal_scrollbar.clone() else {
+            let content = div().id("jb-list-viewport").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(rows);
+            return scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full().into_any_element();
+        };
+        self.measure_rows(window, cx);
+        let widest = self.widest.unwrap_or(0.);
+        let insets = crate::current_theme::list::insets(cx.theme());
+        let width = px(widest) + insets.left + insets.right;
+        // `JBViewport.ViewBorder`: the room under a scroll bar that lies over the list.
+        let bar_room = if width > area.width && !horizontal.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+        let rows = rows.flex_none().w(width.max(area.width)).when(bar_room > px(0.), |rows| rows.pb(insets.bottom + bar_room));
+        scrollbar::scroll_pane("jb-list-viewport", rows, &self.scroll, &self.scrollbar, &horizontal, cx).size_full().into_any_element()
+    }
+}
+
+impl SpeedSearchHost for JbList {
+    fn speed_search(&mut self) -> &mut SpeedSearch {
+        &mut self.filter.as_mut().expect("only a list with a filter is searched").state.search
+    }
+
+    fn can_search(&self) -> bool {
+        self.filter.is_some()
+    }
+
+    fn element_count(&self) -> usize {
+        self.row_count()
+    }
+
+    fn element_text(&self, index: usize, _: &App) -> Option<String> {
+        self.filter.as_ref().map(|filter| (filter.text)(self.item(index)))
+    }
+
+    fn selected_element(&self) -> Option<usize> {
+        self.selected()
+    }
+
+    fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.select(Some(index), cx);
+    }
+
+    /// The list is filtered instead (`follow_filter`).
+    fn find_element(&mut self, _: &str, _: &App) -> Option<usize> {
+        self.selected()
+    }
+
+    fn update_search_selection(&mut self, _: Option<usize>, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+}
+
 impl Render for JbList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_filter(cx);
         self.expandable_track(window, cx);
-        let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let theme = cx.theme();
-        let background = theme.color_or("List.background", 0x2B2D30);
+        let background = self.list_background(theme);
         // `IdeBorderFactory.createBorder()`: a `SideBorder` of `JBColor.border()` on every side.
         let border = theme.color_or("Borders.color", 0x393B40);
-        let insets = crate::current_theme::list::insets(theme);
-        let row_height = self.row_height(cx);
-        let rows: Vec<AnyElement> = (0..self.rows)
-            .map(|row| {
-                let selected = self.selected == Some(row);
-                let content = (self.renderer)(row, selected, focused, window, cx)(window, cx);
-                let theme = cx.theme();
-                div()
-                    .id(("jb-list-row", row))
-                    .h(px(row_height))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .relative()
-                    // The viewport cuts a row off at the list's edge.
-                    .overflow_hidden()
-                    .when(selected && !self.panel_rows, |d| d.bg(list_selection_background(theme)))
-                    .when(selected && self.panel_rows, |row| {
-                        let (inset, _, arc) = crate::current_theme::popup::selection(theme);
-                        let selection = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).rounded(px(arc / 2.));
-                        row.child(selection.bg(selection_background(theme, focused)))
-                    })
-                    // `handleMouseEvent`: the row under the mouse is the hint's key; a key press
-                    // leaves it.
-                    .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                        let next = if *hovered {
-                            Some(row)
-                        } else if this.hovered == Some(row) {
-                            None
-                        } else {
-                            return;
-                        };
-                        this.hovered = next;
-                        let focused = this.focus_handle.is_focused(window);
-                        this.expandable.mouse_key(next, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-                    }))
-                    // `handleMouseEvent` on each move: a key the hint dropped comes back.
-                    .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, window, cx| {
-                        let focused = this.focus_handle.is_focused(window);
-                        this.expandable.mouse_key(Some(row), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
-                    }))
-                    .children(self.expandable.bounds_recorder(&row))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            if !this.enabled {
-                                return;
-                            }
-                            window.focus(&this.focus_handle, cx);
-                            this.select(Some(row), cx);
-                        }),
-                    )
-                    .child(content)
-                    .into_any_element()
-            })
-            .collect();
-        let status = self.empty_text.clone().filter(|_| self.rows == 0).map(|text| {
+        let status = self.empty_text.clone().filter(|_| self.row_count() == 0).map(|text| {
             let status = move |area: gpui::Size<gpui::Pixels>, window: &mut Window, cx: &mut App| {
                 crate::status_text::status_text(text.clone(), area.map(f32::from), true, window, cx)
             };
             div().absolute().top_0().left_0().size_full().child(crate::size_aware(status))
         });
-        // `List.border`'s insets around the rows, inside the viewport.
-        let content = div()
-            .id("jb-list-viewport")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            // The insets of an empty list would be something to scroll.
-            .when(self.rows > 0, |viewport| viewport.pt(insets.top).pb(insets.bottom))
-            .pl(insets.left)
-            .pr(insets.right)
-            .children(rows);
-        div()
+        let pane = if self.horizontal_scrollbar.is_some() {
+            crate::size_aware(cx.processor(|this, area, window, cx| this.render_pane(area, window, cx))).into_any_element()
+        } else {
+            self.render_pane(Default::default(), window, cx)
+        };
+        let (is_filtered, focus) = (self.filter.is_some(), self.focus_handle.clone());
+        let list = div()
             .id("jb-list")
             .when(self.enabled, |list| {
-                list.key_context(KEY_CONTEXT)
-                    .track_focus(&self.focus_handle)
+                list.track_focus(&self.focus_handle)
+                    .key_context(if is_filtered { FILTER_KEY_CONTEXT } else { KEY_CONTEXT })
                     .on_action(cx.listener(Self::select_previous))
                     .on_action(cx.listener(Self::select_next))
                     .on_action(cx.listener(Self::select_first))
@@ -490,15 +889,16 @@ impl Render for JbList {
                     .on_action(cx.listener(Self::scroll_up))
                     .on_action(cx.listener(Self::scroll_down))
             })
-            .size_full()
-            .map(|list| match self.border {
+            .size_full();
+        let framed = |list: gpui::Stateful<gpui::Div>| {
+            list.map(|list| match self.border {
                 ListBorder::All => list.border_1().border_color(border),
                 ListBorder::BelowToolbar => list.border_1().border_t_0().border_color(border),
                 ListBorder::None => list.relative(),
                 ListBorder::Default => list.relative().p(px(1.)),
             })
             .bg(background)
-            .child(scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full())
+            .child(pane)
             .children(status)
             // `JBColor.border()` in a `drawRect` with the default stroke.
             .children(
@@ -507,6 +907,31 @@ impl Render for JbList {
                     .into_iter()
                     .flatten(),
             )
+        };
+        let Some(filter) = &self.filter else { return framed(list) };
+        let (this, host) = (cx.weak_entity(), cx.entity());
+        let clear = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.hide_search(cx)));
+        let field = filter.state.is_holding().then(|| {
+            let clear = Rc::new(clear);
+            div().flex_none().w_full().h(px(crate::form::field_height(cx))).child(crate::size_aware(cx.processor(
+                move |this: &mut Self, area: gpui::Size<gpui::Pixels>, _, cx| {
+                    let clear = clear.clone();
+                    let filter = this.filter.as_ref().map(|filter| &filter.state);
+                    let field = filter.and_then(|filter| filter.render_field(area.width.into(), move |window, cx| clear(window, cx), cx));
+                    field.unwrap_or_else(|| gpui::Empty.into_any_element())
+                },
+            )))
+        });
+        let input = gpui::canvas(|_, _, _| {}, move |_, _, window, cx| window.handle_input(&focus, SpeedSearchInput(host), cx));
+        let pane = framed(div().id("jb-list-pane").size_full());
+        Self::with_speed_search(list, cx)
+            .on_action(cx.listener(Self::paste_into_filter))
+            .relative()
+            .flex()
+            .flex_col()
+            .child(input.absolute().top_0().left_0().size_full())
+            .children(field)
+            .child(div().flex_1().min_h_0().child(pane))
     }
 }
 

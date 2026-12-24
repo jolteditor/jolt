@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ui/WindowRoundedCornersManager.java
 // - platform/platform-impl/src/com/intellij/ui/popup/AbstractPopup.java (show)
-// - platform/platform-impl/src/com/intellij/ui/PopupBorder.java
+// - platform/util/ui/src/com/intellij/ui/PopupBorder.java
 // - platform/lang-impl/src/com/intellij/ui/popup/PopupPositionManager.java (PositionAdjuster)
 
 //! A heavyweight popup's window (`AbstractPopup.show` on a `HeavyWeightWindow`): borderless,

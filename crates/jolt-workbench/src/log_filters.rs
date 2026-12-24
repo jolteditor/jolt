@@ -12,7 +12,7 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogUserFilterImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogUserResolver.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogUiPropertiesImpl.kt (recent groups)
-// - platform/vcs-log/impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
+// - platform/vcs-impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
 // - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForBranchFilter, isFavorite)
 
 //! The log's Branch, User and Date filters: their values, how they choose commits, how they read

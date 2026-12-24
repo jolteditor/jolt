@@ -156,21 +156,9 @@ pub(crate) fn show(
     let content_size = content.read(cx).preferred_size(window, cx);
     let read = content.clone();
     let options = jolt_ui::dialog::DialogOptions {
-        // `DialogBuilder` with only `addOkAction`.
-        title: "Select Period".into(),
-        content: content.into(),
-        content_size,
-        content_min_size: None,
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
-        help: false,
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
-        focus: None,
-        error: None,
-        before_close: None,
+        // `DialogBuilder` with only `addOkAction`.
+        ..jolt_ui::dialog::DialogOptions::new("Select Period", content, content_size)
     };
     jolt_ui::dialog::DialogWrapper::open(
         options,

@@ -1,6 +1,6 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from
-// platform/analysis-impl/src/com/intellij/codeInsight/template/impl/TemplateSettings.java.
+// platform/lang-impl/src/com/intellij/codeInsight/template/impl/TemplateSettings.java.
 
 //! Keeps the user's live templates: a file for each group in the configuration's `templates` folder, as IntelliJ writes them,
 //! with the templates that aren't as they came.

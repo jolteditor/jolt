@@ -9,7 +9,7 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/ui/JBListWithOpenInRightSplit.java
 // - platform/platform-api/src/com/intellij/ui/components/WideSelectionListUI.java (getBackground)
 // - platform/util/ui/src/com/intellij/ui/paint/PaintUtil.java (cutContainerText)
-// - platform/util/ui/src/com/intellij/util/ui/StandardTrimmerStrategy.java
+// - platform/platform-impl/src/com/intellij/util/ui/StandardTrimmerStrategy.java
 
 //! Recent Files and the Switcher: the tool windows and the files last used, side by side. Recent
 //! Files stays until something is chosen, and typing narrows it down; the Switcher goes when the
@@ -423,7 +423,9 @@ impl Switcher {
             height: f32::from(list.scroll.bounds().size.height),
             row_height: Self::row_height(cx),
             rows: list.shown.len(),
+            is_list: true,
             inset: LIST_INSET,
+            bar_room: 0.,
             ends: None,
         }
     }

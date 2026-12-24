@@ -2,8 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/util/ElementsChooser.java
 // - platform/platform-impl/src/com/intellij/ide/util/MultiStateElementsChooser.java
-// - platform/platform-api/src/com/intellij/ui/BooleanTableCellRenderer.java
-// - platform/platform-api/src/com/intellij/ui/TableUtil.java (setupCheckboxColumn)
+// - platform/core-ui/src/ui/BooleanTableCellRenderer.java
+// - platform/util/ui/src/com/intellij/ui/TableUtil.java (setupCheckboxColumn)
 
 //! A list of elements to mark (`ElementsChooser`): a table with a check box and an element in each
 //! row, those not marked greyed. Its one user is a popup that never has the focus, so what the

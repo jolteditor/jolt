@@ -175,11 +175,21 @@ pub type ErrorCheck = dyn Fn(&App) -> Option<SharedString>;
 /// The content's preferred size, read as the dialog renders (`pack` after the content changes).
 pub type PackCheck = dyn Fn(&App) -> Size<f32>;
 
+/// What a dialog's content packs the window around.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Packed {
+    /// How often it has asked for it.
+    pub times: usize,
+    pub size: Size<f32>,
+    /// Whether the window keeps its width where it is wider: the content's preferred width is a part of its width.
+    pub keeps_width: bool,
+}
+
 /// How a dialog's window follows its content's size as that changes.
 #[derive(Clone)]
 pub enum Follow {
-    /// To the content's preferred size (`pack` after each change).
-    Preferred(std::rc::Rc<PackCheck>),
+    /// To the content's preferred size, each time it asks for it (`pack`).
+    Preferred(std::rc::Rc<dyn Fn(&App) -> Packed>),
     /// Only up to the content's minimum size, as every dialog's root pane has it
     /// (`DialogRootPane.validate`, `Window.setMinimumSize`): it grows to it and never shrinks back.
     Minimum(std::rc::Rc<PackCheck>),
@@ -275,25 +285,49 @@ pub struct DialogWrapper {
     south_additional: Option<SouthAdditional>,
     do_not_ask: Option<DoNotAsk>,
     left_buttons: Vec<DialogButton>,
-    /// The content's preferred height as the dialog last packed to it, and how to read it again.
-    content_height: f32,
-    content_width: f32,
+    /// How often the content has packed the window.
+    packed: usize,
     pack: Option<Follow>,
-    /// The content's minimum size the window was last given.
-    min_content: Option<Size<f32>>,
+    /// The window's least size without an error, and the one it was last given (`myLastMinimumSize`).
+    min_size: Size<Pixels>,
+    set_min_size: Size<Pixels>,
+    /// Whether that least size is the dialog's own, whatever its content's (`isAutoAdjustable`).
+    fixed_min_size: bool,
     /// The open options popup of an option button: the button's index.
     options_popup: crate::popup_menu::ContextMenu,
     error: Option<std::rc::Rc<ErrorCheck>>,
     before_close: Option<std::rc::Rc<CloseCheck>>,
+    keep_place: Option<KeptPlace>,
     /// The south panel's width with its insets, the least the dialog's can be.
     min_width: Pixels,
-    /// The window's size without an error, and whether it has grown to show one.
+    /// The window's size without an error (`myActualSize`), and whether it has grown to show one.
     size: Size<Pixels>,
     error_shown: bool,
+    /// The window's size when the dialog asked for another, and that one, until it has changed (`myResizeInProgress`).
+    resizing: Option<(Size<Pixels>, Size<Pixels>)>,
     on_close: Option<CloseHandler>,
     focus_handle: FocusHandle,
     /// The south panel's buttons' focus handles: the left side's, then the right side's.
     button_focus: Vec<FocusHandle>,
+}
+
+/// What a dialog knows of its place as it closes.
+struct KeptPlace {
+    keep: std::rc::Rc<dyn Fn(Bounds<Pixels>, &Window, &App)>,
+    /// `myInitialSize`: the size it opened with.
+    initial_size: Size<Pixels>,
+    last_size: Option<Size<Pixels>>,
+}
+
+impl KeptPlace {
+    /// `MyWindowListener.saveSize`: the location, and the size once the user has changed it.
+    fn save(&self, size: Size<Pixels>, window: &Window, cx: &App) {
+        let mut bounds = Bounds::new(window.bounds().origin, size);
+        if bounds.size == self.initial_size {
+            bounds.size = self.last_size.unwrap_or_default();
+        }
+        (self.keep)(bounds, window, cx);
+    }
 }
 
 impl Focusable for DialogWrapper {
@@ -312,6 +346,9 @@ pub struct DialogOptions {
     /// The content's minimum size (`getMinimumSize`), which sets the dialog's least size; none
     /// keeps the dialog from shrinking below the size it opens at.
     pub content_min_size: Option<Size<f32>>,
+    /// The window's own least size (`Window.setMinimumSize`), of a dialog that isn't auto-adjustable; it goes before its
+    /// content's.
+    pub window_min_size: Option<Size<f32>>,
     pub buttons: Vec<DialogButton>,
     pub help: bool,
     /// Whether the content sits inside the content pane's insets (`createContentPaneBorder`), or
@@ -329,6 +366,40 @@ pub struct DialogOptions {
     pub error: Option<std::rc::Rc<ErrorCheck>>,
     /// Asked before the dialog closes; it stays open when this says no.
     pub before_close: Option<std::rc::Rc<CloseCheck>>,
+    /// Where it was the last time (`getDimensionServiceKey`); none opens it over its parent each time.
+    pub place: Option<DialogPlace>,
+}
+
+impl DialogOptions {
+    /// A dialog without buttons, which packs around its content once; see the fields for the rest.
+    pub fn new(title: impl Into<SharedString>, content: impl Into<AnyView>, content_size: Size<f32>) -> Self {
+        Self {
+            title: title.into(),
+            content: content.into(),
+            content_size,
+            content_min_size: None,
+            window_min_size: None,
+            buttons: Vec::new(),
+            help: false,
+            content_border: true,
+            south_additional: None,
+            do_not_ask: None,
+            left_buttons: Vec::new(),
+            pack: None,
+            focus: None,
+            error: None,
+            before_close: None,
+            place: None,
+        }
+    }
+}
+
+/// The last place of a dialog (`WindowStateService`), and what keeps the next one.
+pub struct DialogPlace {
+    /// The display and the bounds there; empty ones have a location only, as the user never changed the size.
+    pub last: Option<(gpui::DisplayId, Bounds<Pixels>)>,
+    /// Keeps the bounds of the window as it closes, such ones too.
+    pub keep: std::rc::Rc<dyn Fn(Bounds<Pixels>, &Window, &App)>,
 }
 
 impl DialogWrapper {
@@ -354,7 +425,11 @@ impl DialogWrapper {
         let window_size = window_size_for(content_size, options.content_border, south_width, cx);
         // The dialog's least size: its content pane's minimum (`BorderLayout.minimumLayoutSize`),
         // the content's minimum or the south panel's, whichever is wider.
-        let min_size = options.content_min_size.map_or(window_size, |min| window_size_for(min, options.content_border, south_width, cx));
+        let min_size = match (options.window_min_size, options.content_min_size) {
+            (Some(min), _) => min.map(px),
+            (None, Some(min)) => window_size_for(min, options.content_border, south_width, cx),
+            (None, None) => window_size,
+        };
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
         // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
         let parent_bounds = parent.bounds();
@@ -365,7 +440,15 @@ impl DialogWrapper {
             ),
             window_size,
         );
-        if let Some(display) = parent.display(cx) {
+        // `DialogWrapperPeerImpl.show`: the last location, and the last size if there is one.
+        let last = options.place.as_ref().and_then(|place| place.last);
+        let display = last.and_then(|(display, _)| cx.find_display(display)).or_else(|| parent.display(cx));
+        let last_size = last.map(|(_, last)| last.size).filter(|size| *size != Default::default());
+        if let Some((_, last)) = last {
+            bounds = Bounds::new(last.origin, last_size.map_or(window_size, |size| size.max(&min_size)));
+        }
+        let initial_size = bounds.size;
+        if let Some(display) = &display {
             crate::help_tooltip::fit_to_screen(&mut bounds, display.visible_bounds());
         }
         let window_size = bounds.size;
@@ -378,6 +461,7 @@ impl DialogWrapper {
                 traffic_light_position: None,
             }),
             window_min_size: Some(min_size),
+            display_id: display.map(|display| display.id()),
             is_minimizable: false,
             ..Default::default()
         };
@@ -394,8 +478,10 @@ impl DialogWrapper {
             focus,
             error,
             before_close,
+            place,
             ..
         } = options;
+        let keep_place = place.map(|place| KeptPlace { keep: place.keep, initial_size, last_size });
         let on_close: CloseHandler = Box::new(on_close);
         let (left_count, right_count) = (left_buttons.len(), buttons.len());
         let modal = ModalGuard::new();
@@ -411,16 +497,19 @@ impl DialogWrapper {
                 south_additional,
                 do_not_ask,
                 left_buttons,
-                content_height: content_size.height,
-                content_width: content_size.width,
+                packed: 0,
                 pack,
-                min_content: options.content_min_size,
+                min_size,
+                set_min_size: min_size,
+                fixed_min_size: options.window_min_size.is_some(),
                 options_popup: Default::default(),
                 error,
                 before_close,
+                keep_place,
                 min_width: px(south_width + 2. * INSET_X),
                 size: window_size,
                 error_shown: false,
+                resizing: None,
                 on_close: Some(on_close),
                 focus_handle: cx.focus_handle(),
                 button_focus: (0..left_count + right_count).map(|_| cx.focus_handle()).collect(),
@@ -434,6 +523,11 @@ impl DialogWrapper {
             });
             let focus = focus.unwrap_or_else(|| dialog.focus_handle(cx));
             window.focus(&focus, cx);
+            // `MyWindowListener.windowClosing`: the window's close button cancels.
+            let closing = dialog.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing.update(cx, |dialog, cx| dialog.close(DialogResult::Cancel, window, cx)).is_err()
+            });
             modal.hold_for(&dialog, cx);
             enter_modal(window, &dialog, cx);
             dialog
@@ -462,6 +556,9 @@ impl DialogWrapper {
             _ => false,
         };
         COMPLETED.store(!cancelled, std::sync::atomic::Ordering::Relaxed);
+        if let Some(place) = &self.keep_place {
+            place.save(self.size, window, cx);
+        }
         if let Some(on_close) = self.on_close.take() {
             on_close(result, cx);
         }
@@ -624,41 +721,49 @@ impl Render for DialogWrapper {
             crate::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx)
         };
         let error_height = ERROR_TOP + metrics.height as f32 + ERROR_BOTTOM;
-        // The dialog grows by the error's height while it shows one (`ErrorText`'s listener).
+        let grown = |shown: bool| if shown { px(error_height) } else { px(0.) };
+        // `myResizeListener`: the user resized the window, unless the dialog did.
+        let window_size = window.viewport_size();
+        match self.resizing {
+            Some((from, _)) if from == window_size => {}
+            Some((_, to)) if to == window_size => self.resizing = None,
+            _ => {
+                self.resizing = None;
+                self.size = size(window_size.width, window_size.height - grown(self.error_shown));
+            }
+        }
         // `pack`: the window follows the content's preferred size.
         if let Some(Follow::Preferred(pack)) = self.pack.clone() {
-            let wanted = pack(cx);
-            if wanted.height != self.content_height || wanted.width != self.content_width {
-                self.size.height += px(wanted.height - self.content_height);
-                self.size.width += px(wanted.width - self.content_width);
-                self.content_height = wanted.height;
-                self.content_width = wanted.width;
-                let grown = if self.error_shown { px(error_height) } else { px(0.) };
-                let size = size(self.size.width, self.size.height + grown);
-                window.defer(cx, move |window, _| window.resize(size));
+            let packed = pack(cx);
+            if packed.times != self.packed {
+                self.packed = packed.times;
+                let south_width = f32::from(self.min_width) - 2. * INSET_X;
+                let width = self.size.width;
+                self.size = window_size_for(packed.size, self.content_border, south_width, cx);
+                if packed.keeps_width {
+                    self.size.width = self.size.width.max(width);
+                }
+                if !self.fixed_min_size {
+                    self.min_size = self.size;
+                }
             }
         }
         if let Some(Follow::Minimum(minimum)) = self.pack.clone() {
-            let min = minimum(cx);
-            if self.min_content != Some(min) {
-                self.min_content = Some(min);
-                let south_width = f32::from(self.min_width) - 2. * INSET_X;
-                let min = window_size_for(min, self.content_border, south_width, cx);
-                let size = window.viewport_size().max(&min);
-                self.size = size;
-                window.defer(cx, move |window, _| {
-                    set_min_size(window, min);
-                    if window.viewport_size() != size {
-                        window.resize(size);
-                    }
-                });
-            }
+            let south_width = f32::from(self.min_width) - 2. * INSET_X;
+            self.min_size = window_size_for(minimum(cx), self.content_border, south_width, cx);
+            self.size = self.size.max(&self.min_size);
         }
-        if error.is_some() != self.error_shown {
-            self.error_shown = error.is_some();
-            let grown = if self.error_shown { px(error_height) } else { px(0.) };
-            let size = size(self.size.width, self.size.height + grown);
-            window.defer(cx, move |window, _| window.resize(size));
+        // The dialog grows by the error's height while it shows one (`ErrorText`'s listener).
+        self.error_shown = error.is_some();
+        let least = size(self.min_size.width, self.min_size.height + grown(self.error_shown && !self.fixed_min_size));
+        if least != self.set_min_size {
+            self.set_min_size = least;
+            window.defer(cx, move |window, _| set_min_size(window, least));
+        }
+        let wanted = size(self.size.width, self.size.height + grown(self.error_shown));
+        if wanted != window_size && self.resizing.is_none() {
+            self.resizing = Some((window_size, wanted));
+            window.defer(cx, move |window, _| window.resize(wanted));
         }
         let blocker = input_blocker(window, cx);
         let south_additional = self.south_additional.clone().map(|panel| (panel.render)(window, cx));

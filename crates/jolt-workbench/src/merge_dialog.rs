@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/merge/GitMergeDialog.kt
 // - plugins/git4idea/backend/src/merge/GitMergeOption.kt
-// - plugins/git4idea/backend/src/merge/GitMergeSettings.java
+// - plugins/git4idea/backend/src/config/GitMergeSettings.java
 
 //! The Merge dialog (`GitMergeDialog`) for the project's one repository: "git merge" and the
 //! branch to merge, the options chosen from "Modify options" as tags under them, and the commit
@@ -102,7 +102,7 @@ pub(crate) struct MergeRequest {
 pub(crate) struct MergeDialog {
     root: std::path::PathBuf,
     branch: Entity<ComboBox>,
-    options: Options<MergeOption>,
+    pub options: Options<MergeOption>,
     message: Entity<Editor>,
     /// The branches not merged into the current one (`git branch --all --no-merged`), once read.
     unmerged: Rc<std::cell::RefCell<Option<HashSet<String>>>>,
@@ -204,8 +204,8 @@ impl MergeDialog {
         row_height(cx) + self.options.tags_height(cx) + message
     }
 
-    pub fn fill(&self, width: f32, cx: &mut App) {
-        self.branch.update(cx, |combo, _| combo.set_width((width - CMD_WIDTH).max(BRANCH_MIN_WIDTH)));
+    fn fill(&self, width: f32, cx: &mut App) {
+        self.branch.update(cx, |combo, _| combo.lay_out((width - CMD_WIDTH).max(BRANCH_MIN_WIDTH)));
     }
 
     /// `validateBranchField`: a branch of the list, not merged yet.
@@ -249,7 +249,7 @@ impl MergeDialog {
     }
 
     /// `createCommitMsgPanel`: "Commit message:" and the text area under it, in a scroll pane
-    /// whose border draws its line 2 in.
+    /// whose border draws its line 2 in; they fill the rest of the dialog (`CC().push().grow()`).
     fn render_message(&self, top: f32, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
@@ -260,6 +260,7 @@ impl MergeDialog {
             .left_0()
             .right_0()
             .top(px(top))
+            .bottom_0()
             .child(
                 div()
                     .absolute()
@@ -276,7 +277,7 @@ impl MergeDialog {
                     .left_0()
                     .right_0()
                     .top(px(label_height + GAP))
-                    .h(px(MESSAGE_MIN_HEIGHT))
+                    .bottom_0()
                     .child(
                         div()
                             .absolute()
@@ -292,7 +293,17 @@ impl MergeDialog {
 }
 
 impl Render for MergeDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Laid out in the bounds the dialog gives the content, which grow and shrink with it.
+        jolt_ui::size_aware(
+            cx.processor(|this, area: gpui::Size<gpui::Pixels>, window, cx| this.render_at(area.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl MergeDialog {
+    fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        self.fill(area.width, cx);
         let error = self.validating.then(|| self.validation(cx)).flatten();
         show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
         let tags_top = row_height(cx) + GAP;

@@ -267,6 +267,10 @@ pub struct Viewport {
     pub rows: usize,
     /// A list's insets above its first row and below its last (`JList.getInsets`), none for a table.
     pub inset: f32,
+    /// Whether it is a `JList` rather than a `JTable`, which `ScrollingUtil` moves about in differently.
+    pub is_list: bool,
+    /// A list's room under its last row for a horizontal scroll bar over it (`JBViewport.ViewBorder`).
+    pub bar_room: f32,
     /// Where each row ends from the first one's top, for rows not of one height (a list's without
     /// `fixedCellHeight`).
     pub ends: Option<std::rc::Rc<[f32]>>,
@@ -277,7 +281,7 @@ const ROW_PADDING: isize = 2;
 
 impl Viewport {
     /// `JTable.rowAtPoint`.
-    fn row_at(&self, y: f32) -> Option<usize> {
+    pub fn row_at(&self, y: f32) -> Option<usize> {
         if y < 0. || self.row_height <= 0. {
             return None;
         }
@@ -287,7 +291,7 @@ impl Viewport {
             Some(ends) => ends.partition_point(|&end| end <= y),
             None => (y / self.row_height).floor() as usize,
         };
-        let row = if self.inset > 0. { row.min(self.rows.saturating_sub(1)) } else { row };
+        let row = if self.is_list { row.min(self.rows.saturating_sub(1)) } else { row };
         (row < self.rows).then_some(row)
     }
 
@@ -326,7 +330,8 @@ impl Viewport {
 
     /// `JBViewport.scrollRectToVisible` for the rows from `top` to `bottom` (the union of their
     /// cell rectangles): cut to the viewport's height from their top, then Swing's least scroll
-    /// that shows them (`JViewport.scrollRectToVisible`), kept within the table.
+    /// that shows them (`JViewport.scrollRectToVisible`), kept within the table. The room for a bar
+    /// over the list counts with them.
     pub fn scroll_rows_to_visible(&mut self, top: isize, bottom: isize) {
         let rect = |row: isize| {
             let y = self.row_top(row);
@@ -335,7 +340,7 @@ impl Viewport {
         let ((top_start, top_end), (bottom_start, bottom_end)) = (rect(top), rect(bottom));
         let (start, end) = (top_start.min(bottom_start), top_end.max(bottom_end));
         let (at, extent) = (start - self.offset, self.height);
-        let size = (end - start).min(extent);
+        let size = (end - start + self.bar_room).min(extent);
         // `JViewport.positionAdjustment`: how far the span moves within the viewport.
         let adjustment = if (at >= 0. && size + at <= extent) || (at <= 0. && size + at >= extent) {
             0.
@@ -346,8 +351,9 @@ impl Viewport {
         } else {
             extent - size - at
         };
-        let limit = (self.row_top(self.rows as isize) + self.inset - self.height).max(0.);
-        self.offset = (self.offset - adjustment).clamp(0., limit);
+        let limit = (self.row_top(self.rows as isize) + self.inset + self.bar_room - self.height).max(0.);
+        // Rows that have gone since the last layout pull the view back first, and then it moves as far as from where it was.
+        self.offset = (self.offset.min(limit) - adjustment).clamp(0., limit);
     }
 
     /// `ScrollingUtil._ensureIndexIsVisible`: the row moved to, with `ROW_PADDING` rows beyond it
@@ -365,8 +371,44 @@ impl Viewport {
         self.scroll_rows_to_visible(top.max(0), bottom.min(self.rows as isize - 1));
     }
 
+    /// The last row that is whole in a view from `top` on, and the first in one that ends at `bottom`.
+    fn last_whole_row(&self, top: f32) -> isize {
+        let row = self.row_at(top + self.height - 1.).map_or(0, |row| row as isize);
+        if self.row_top(row + 1) > top + self.height { row - 1 } else { row }
+    }
+
+    fn first_whole_row(&self, bottom: f32) -> isize {
+        let top = (bottom - self.height).max(0.);
+        let row = self.row_at(top).map_or(0, |row| row as isize);
+        if self.row_top(row) < top { row + 1 } else { row }
+    }
+
+    /// Where Page Down or Page Up takes a `JList`'s selection from `lead`: to the last row that shows whole or the first
+    /// that shows at all, and from there on by the rows that a view has room for.
+    fn list_page_row(&self, lead: isize, forwards: bool) -> isize {
+        if forwards {
+            let last = self.last_whole_row(self.offset);
+            if lead < last { last } else { self.last_whole_row(self.row_top(lead)).max(lead) }
+        } else {
+            let first = self.leading_row();
+            if lead > first { first } else { self.first_whole_row(self.row_top(lead + 1)).min(lead).max(0) }
+        }
+    }
+
+    /// Shows the row a page took a `JList`'s selection to, with as many whole rows as fit before it or, going up, after it.
+    fn scroll_to_page_row(&mut self, row: isize, forwards: bool) {
+        let (top, bottom) = (self.row_top(row), self.row_top(row + 1));
+        if top >= self.offset && bottom <= self.offset + self.height {
+            self.scroll_rows_to_visible(row, row);
+        } else if forwards {
+            self.scroll_rows_to_visible(self.first_whole_row(bottom).min(row), row);
+        } else {
+            self.scroll_rows_to_visible(row, self.last_whole_row(top).max(row));
+        }
+    }
+
     /// `JTable.changeSelection`'s autoscroll: the row's cell brought into view.
-    fn scroll_row_to_visible(&mut self, row: usize) {
+    pub fn scroll_row_to_visible(&mut self, row: usize) {
         self.scroll_rows_to_visible(row as isize, row as isize);
     }
 }
@@ -531,7 +573,11 @@ fn scroll_after_page_move(selection: &mut ListSelection, viewport: &mut Viewport
     }
     viewport.scroll_rows_to_visible(top, bottom.min(viewport.rows as isize - 1));
     selection.set_interval(index as usize, index as usize);
-    viewport.ensure_index_visible(index, 0);
+    if viewport.is_list {
+        viewport.scroll_row_to_visible(index as usize);
+    } else {
+        viewport.ensure_index_visible(index, 0);
+    }
 }
 
 /// `BasicTableUI`'s extending moves: the lead moved by `rows` within the table, the rows from the
@@ -547,11 +593,23 @@ fn extend_by(selection: &mut ListSelection, viewport: &mut Viewport, rows: isize
 }
 
 /// `BasicTableUI`'s extending page moves: the lead moved by the viewport's height, at least a row.
+/// Page Down or Page Up in a `JList` without `ScrollingUtil`'s actions, or extending the selection.
+pub fn page_list(selection: &mut ListSelection, viewport: &mut Viewport, forwards: bool, extend: bool) {
+    if viewport.rows == 0 {
+        return;
+    }
+    let row = viewport.list_page_row(selection.lead().map_or(-1, |lead| lead as isize), forwards);
+    selection.change(row as usize, false, extend);
+    viewport.scroll_to_page_row(row, forwards);
+}
 fn extend_by_page(selection: &mut ListSelection, viewport: &mut Viewport, forwards: bool) {
     if viewport.rows == 0 {
         return;
     }
     let lead = selection.lead().map_or(-1, |lead| lead as isize);
+    if viewport.is_list {
+        return page_list(selection, viewport, forwards, true);
+    }
     let top = viewport.row_top(lead);
     let y = if forwards { top + viewport.height.max(viewport.row_height) } else { top - viewport.height };
     let row = match viewport.row_at(y) {
@@ -568,13 +626,53 @@ mod tests {
 
     fn viewport(offset: f32, rows: usize) -> Viewport {
         // 10 rows of 26 pixels show in part or whole in a 250-pixel viewport.
-        Viewport { offset, height: 250., row_height: 26., rows, inset: 0., ends: None }
+        Viewport { offset, height: 250., row_height: 26., rows, is_list: false, inset: 0., bar_room: 0., ends: None }
+    }
+
+    #[test]
+    fn a_page_in_a_list_shows_just_the_row_it_goes_to() {
+        // 11 rows with a bar over their end, as the paste dialog has them.
+        let view = Viewport { offset: 165., height: 121., row_height: 24., rows: 11, is_list: true, inset: 4., bar_room: 14., ends: None };
+        let (mut selection, mut list) = (ListSelection::single(10), view);
+        perform("scrollUp", &mut selection, &mut list);
+        assert_eq!((selection.min(), list.offset), (Some(6), 65.));
+    }
+
+    #[test]
+    fn a_filtered_list_moves_from_where_it_was() {
+        // What a `JList` 87 pixels high does as the first of `rows` rows is selected.
+        let select = |offset: f32, rows: usize| {
+            let mut view = Viewport { offset, height: 87., row_height: 24., rows, is_list: true, inset: 4., bar_room: 14., ends: None };
+            view.ensure_index_visible(0, 0);
+            view.offset
+        };
+        assert_eq!([select(0., 11), select(4., 9), select(51., 9), select(165., 9)], [3., 4., 4., 0.]);
+    }
+
+    #[test]
+    fn a_page_extends_a_list_by_whole_rows() {
+        let page = |lead: usize, offset: f32, forwards: bool| {
+            let (rows, height) = (11, 121.);
+            let mut view = Viewport { offset, height, row_height: 24., rows, is_list: true, inset: 4., bar_room: 14., ends: None };
+            let mut selection = ListSelection::single(lead);
+            extend_by_page(&mut selection, &mut view, forwards);
+            (selection.lead().unwrap(), view.offset)
+        };
+        // What a `JList` of these rows does.
+        let down = [(0, 0., 3, 0.), (6, 65., 10, 148.), (6, 100., 8, 113.), (6, 148., 10, 161.), (4, 20., 8, 100.), (8, 100., 10, 148.)];
+        for (lead, offset, to, scrolled) in down {
+            assert_eq!(page(lead, offset, true), (to, scrolled));
+        }
+        let up = [(0, 0., 0, 0.), (6, 65., 2, 52.), (6, 100., 4, 100.), (6, 148., 2, 52.), (4, 20., 0, 4.), (10, 165., 6, 148.)];
+        for (lead, offset, to, scrolled) in up {
+            assert_eq!(page(lead, offset, false), (to, scrolled));
+        }
     }
 
     #[test]
     fn rows_of_different_heights_scroll_into_view() {
         let ends = Some([100., 250., 300., 500.].into());
-        let mut view = Viewport { offset: 0., height: 200., row_height: 1., rows: 4, inset: 4., ends };
+        let mut view = Viewport { offset: 0., height: 200., row_height: 1., rows: 4, is_list: false, inset: 4., bar_room: 0., ends };
         assert_eq!(view.visible_rows(), Some((0, 1)));
         view.scroll_rows_to_visible(2, 2);
         assert_eq!(view.offset, 104.);
@@ -638,7 +736,8 @@ mod tests {
     #[test]
     fn keys_match_the_reference() {
         let mut selection = ListSelection::single(0);
-        let mut view = Viewport { offset: 0., height: 246., row_height: 26., rows: 66, inset: 0., ends: None };
+        let mut view =
+            Viewport { offset: 0., height: 246., row_height: 26., rows: 66, is_list: false, inset: 0., bar_room: 0., ends: None };
         for _ in 0..7 {
             perform("selectNextRow", &mut selection, &mut view);
         }

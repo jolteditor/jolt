@@ -1,11 +1,12 @@
 //! Drawing a GUI Designer form laid out by [`crate::grid_layout_manager`]: its components'
 //! sizes as Swing gives them, and each element placed at the bounds the layout gives it.
 
-use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
-use crate::grid_layout_manager::{GridConstraints as C, Item, Layout, Rectangle};
+use crate::combo_box::ComboBox;
+use crate::grid_layout_manager::{GridConstraints as C, GridLayoutManager, Item, Layout, Rectangle};
 use crate::text_metrics::java_string_width;
-use crate::{ActiveTheme, FontMetrics, Size};
+use crate::{ActiveTheme, FontMetrics, Insets, Size};
 
 /// A `JLabel`'s size: its text's width and the font's height.
 pub fn label_size(text: &str, window: &Window, cx: &App) -> Size {
@@ -19,6 +20,34 @@ pub fn label_size(text: &str, window: &Window, cx: &App) -> Size {
 pub fn label_item(row: usize, anchor: i32, text: &str, window: &Window, cx: &App) -> Item {
     let size = label_size(text, window, cx);
     Item::new(C::new(row, 0, 1, 1, anchor, C::FILL_NONE, C::SIZEPOLICY_FIXED, C::SIZEPOLICY_FIXED), size, size)
+}
+
+/// The form's root panel: its grid, without a margin, and the components in it.
+pub struct GridForm {
+    grid: GridLayoutManager,
+    items: Vec<Item>,
+}
+
+impl GridForm {
+    pub fn new(rows: usize, columns: usize, items: Vec<Item>) -> Self {
+        Self { grid: GridLayoutManager::with_margin_and_gaps(rows, columns, Insets::all(0), -1, -1), items }
+    }
+
+    pub fn preferred_size(&self) -> gpui::Size<f32> {
+        let size = self.grid.preferred_size(&self.items, Insets::all(0));
+        gpui::size(size.width as f32, size.height as f32)
+    }
+
+    /// `minimumLayoutSize`, which a dialog around the form can't shrink below.
+    pub fn minimum_size(&self) -> gpui::Size<f32> {
+        let size = self.grid.minimum_size(&self.items, Insets::all(0));
+        gpui::size(size.width as f32, size.height as f32)
+    }
+
+    /// The form laid out in its panel's bounds, `area` (`layoutContainer`).
+    pub fn layout(&self, area: gpui::Size<f32>) -> Layout {
+        self.grid.layout(&self.items, Insets::all(0), Size::new(area.width as i32, area.height as i32))
+    }
 }
 
 /// An item's bounds in the layout, `None` for one not placed.
@@ -67,4 +96,10 @@ pub fn label(text: impl Into<SharedString>, bounds: Option<Rectangle>, cx: &App)
                 .child(text.into()),
         ),
     )
+}
+
+/// A combo box at a layout's bounds, as wide as they are.
+pub fn place_combo(bounds: Option<Rectangle>, combo: &Entity<ComboBox>, cx: &mut App) -> Option<AnyElement> {
+    combo.update(cx, |combo, _| combo.lay_out(bounds.map_or(0., |bounds| bounds.width as f32)));
+    place(bounds, combo.clone())
 }

@@ -127,21 +127,11 @@ pub(super) fn ask_reload_from_disk(
         false
     });
     let options = DialogOptions {
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
-        title: "File Cache Conflict".into(),
-        content: cx.new(|_| content).into(),
-        content_size,
-        content_min_size: None,
         buttons,
         // `setHelpId("reference.dialogs.fileCacheConflict")`.
         help: true,
-        focus: None,
-        error: None,
         before_close: Some(before_close),
+        ..DialogOptions::new("File Cache Conflict", cx.new(|_| content), content_size)
     };
     DialogWrapper::open(
         options,
@@ -168,22 +158,7 @@ fn show_difference(title: &str, disk: String, editor: &Entity<jolt_editor::Edito
     let buttons =
         order.iter().map(|&(text, index)| if index == 0 { DialogButton::default(text) } else { DialogButton::new(text) }).collect();
     let conflict = window.window_handle();
-    let options = DialogOptions {
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
-        title: title.to_owned().into(),
-        content: diff.into(),
-        content_size,
-        content_min_size: None,
-        buttons,
-        help: false,
-        focus: None,
-        error: None,
-        before_close: None,
-    };
+    let options = DialogOptions { buttons, ..DialogOptions::new(title.to_owned(), diff, content_size) };
     DialogWrapper::open(
         options,
         window,
@@ -273,21 +248,9 @@ pub(super) fn show_save_failures(errors: Vec<String>, window: &mut Window, on_re
     let order = south_order(&actions);
     let revert_at = order.iter().position(|&(_, index)| index == 0);
     let options = DialogOptions {
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
-        title: "Cannot Save Files".into(),
-        content: cx.new(|_| content).into(),
-        content_size,
-        content_min_size: None,
         // `myOKAction.putValue(DEFAULT_ACTION, null)`: no default button.
         buttons: order.iter().map(|&(text, _)| DialogButton::new(text)).collect(),
-        help: false,
-        focus: None,
-        error: None,
-        before_close: None,
+        ..DialogOptions::new("Cannot Save Files", cx.new(|_| content), content_size)
     };
     DialogWrapper::open(
         options,

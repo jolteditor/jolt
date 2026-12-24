@@ -25,7 +25,7 @@
 // - platform/vcs-impl/src/com/intellij/vcs/VcsLocaleHelper.kt
 // - plugins/git4idea/backend/src/repo/GitRecentCheckoutBranches.kt
 // - plugins/git4idea/backend/src/commands/GitImplBase.java (looksLikeProgress)
-// - plugins/git4idea/backend/src/config/GitExecutableManager.kt
+// - plugins/git4idea/backend/src/config/GitExecutableManager.java
 
 //! Git support, as git4idea gives it: a repository's state read from its `.git` directory, and
 //! the rest from the `git` executable (`git status --porcelain -z`, `git commit -F`).

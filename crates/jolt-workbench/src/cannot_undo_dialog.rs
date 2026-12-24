@@ -14,7 +14,7 @@ use gpui::{
 };
 use jolt_ui::dialog::{ConfirmDialog, DialogButton, DialogOptions, DialogWrapper};
 use jolt_ui::form_layout::{COMPONENT_GAP, Cell, MEDIUM_ROW_GAP};
-use jolt_ui::jb_list::JbList;
+use jolt_ui::jb_list::{JbList, ListRow};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::titled_separator::{SEPARATOR_LEFT_INSET, TitledSeparator};
@@ -175,8 +175,9 @@ pub(crate) fn show(text: &str, files: Vec<PathBuf>, area: WeakEntity<EditorArea>
     let (top, line_height) = (metrics.top_for_baseline(metrics.label_baseline(0, height as i32)), metrics.line_height());
     let list = cx.new(|cx| {
         let shown = names.clone();
-        let renderer = move |row: usize, selected: bool, _: bool, _: &mut Window, cx: &mut App| {
-            let Some(name) = shown.get(row).cloned() else { return jolt_ui::tree::paint_nothing() };
+        let renderer = move |row: &ListRow, _: &mut Window, cx: &mut App| {
+            let selected = row.is_selected;
+            let Some(name) = shown.get(row.row).cloned() else { return jolt_ui::tree::paint_nothing() };
             let theme = cx.theme();
             let color =
                 if selected { jolt_ui::jb_list::list_selection_foreground(theme) } else { theme.color_or("List.foreground", 0xDFE1E5) };
@@ -187,6 +188,7 @@ pub(crate) fn show(text: &str, files: Vec<PathBuf>, area: WeakEntity<EditorArea>
         };
         let mut list = JbList::new(rows, height, renderer, cx).with_default_border();
         list.set_cell_width(move |row, window, cx| {
+            let row = row.row;
             let theme = cx.theme();
             let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
             names.get(row).map_or(0., |name| f32::from(java_string_width(name, &font, theme.ui_font_size, window)) + 2. * CELL_X)
@@ -197,20 +199,10 @@ pub(crate) fn show(text: &str, files: Vec<PathBuf>, area: WeakEntity<EditorArea>
     let content = CannotUndoDialog { lines, group, files, list, area };
     let (content_size, minimum) = content.sizes(window, cx);
     let options = DialogOptions {
-        title: title.into(),
-        content: cx.new(|_| content).into(),
-        content_size,
         content_min_size: Some(minimum),
         buttons: vec![DialogButton::default("OK")],
-        help: false,
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
         focus: Some(focus),
-        error: None,
-        before_close: None,
+        ..DialogOptions::new(title, cx.new(|_| content), content_size)
     };
     DialogWrapper::open(options, window, |_, _| {}, cx);
 }

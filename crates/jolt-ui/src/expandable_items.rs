@@ -65,6 +65,8 @@ struct Hint {
     owner: gpui::AnyWindowHandle,
     /// The hint's origin in the owner window, to translate positions.
     origin_in_owner: Point<Pixels>,
+    /// Closes the hint with its owner, as a `JWindow` goes with the window that owns it.
+    _owner_closed: gpui::Subscription,
 }
 
 impl Render for Hint {
@@ -260,7 +262,25 @@ impl ExpandableItems {
             // `MovablePopup`'s window isn't focusable: a click on the hint leaves the owner active.
             crate::drag_image::make_unfocusable(window);
             let arc = item.arc;
-            cx.new(|_| Hint { painter, shift, item_size, background, arc, line: item.border, owner: owner_handle, origin_in_owner })
+            let own = window.window_handle();
+            let owner_closed = cx.on_window_closed(move |cx, closed| {
+                if closed == owner_handle.window_id() {
+                    cx.defer(move |cx| {
+                        own.update(cx, |_, window, _| window.remove_window()).ok();
+                    });
+                }
+            });
+            cx.new(|_| Hint {
+                painter,
+                shift,
+                item_size,
+                background,
+                arc,
+                line: item.border,
+                owner: owner_handle,
+                origin_in_owner,
+                _owner_closed: owner_closed,
+            })
         });
         let slot: HintSlot = Rc::default();
         let opened = slot.clone();

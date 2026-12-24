@@ -6,7 +6,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/command/CommandCompletionProvider.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/completion/command/commands/PsiElementCommentCompletionCommand.kt, and the other
 //   commands beside it
-// - platform/structure-view-impl/src/com/intellij/platform/structureView/impl/ViewStructureCompletionCommandProvider.kt
+// - platform/structure-view-impl/backend/src/completion/commands/ViewStructureCompletionCommandProvider.kt
 
 //! Command completion: actions that are offered after a dot behind the code they are for, or two.
 

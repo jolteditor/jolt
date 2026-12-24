@@ -5,7 +5,7 @@
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/PushController.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/SingleRepositoryNode.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/CommitNode.java
-// - platform/dvcs-impl/src/com/intellij/dvcs/push/PushSettings.java
+// - platform/dvcs-api/src/com/intellij/dvcs/push/PushSettings.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/CommittedChangesTreeBrowser.java (zipChanges)
 // - plugins/git4idea/backend/src/push/GitPushSupport.java
 // - plugins/git4idea/backend/src/push/GitPushTargetPanel.java
@@ -335,6 +335,14 @@ impl PushDialog {
     /// The log and the options panel under it, edge to edge in the dialog.
     pub fn preferred_size(&self) -> Size<f32> {
         size(LOG_WIDTH, LOG_HEIGHT + OPTIONS_PANEL_HEIGHT)
+    }
+
+    /// The least size: the tree's scroll pane and the divider beside it (the changes have none), over the log's line
+    /// and the options panel.
+    pub fn minimum_size() -> Size<f32> {
+        const LINE: f32 = 1.;
+        let (width, height) = jolt_ui::scrollbar::scroll_pane_minimum_size(0., false);
+        size(width + LINE, height + LINE + OPTIONS_PANEL_HEIGHT)
     }
 
     /// `PushController.isPushAllowed`: a target to push to, in a repository with commits.
@@ -774,7 +782,7 @@ impl Render for PushDialog {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_none().h(px(LOG_HEIGHT)).border_b_1().border_color(border).child(Splitter::new(
+            .child(div().flex_1().min_h_0().border_b_1().border_color(border).child(Splitter::new(
                 "push-log-splitter",
                 false,
                 TREE_PROPORTION,

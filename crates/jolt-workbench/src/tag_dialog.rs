@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/ui/GitTagDialog.java
 // - plugins/git4idea/backend/src/ui/GitReferenceValidator.java
-// - plugins/git4idea/backend/src/ui/GitUIUtil.java (setupRootChooser)
+// - plugins/git4idea/backend/src/util/GitUIUtil.java (setupRootChooser)
 
 //! The Tag dialog (`GitTagDialog`), a GUI Designer form: the repository and its current branch,
 //! the tag's name, whether to force it over an existing tag, the commit to tag (checked by
@@ -14,15 +14,15 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use jolt_editor::{Document, Editor};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form::BorderedField;
-use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item, Layout};
-use jolt_ui::gui_form::{bounds, label, label_item, label_size, nested_bounds, place};
+use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, GridPanel, Item};
+use jolt_ui::gui_form::{GridForm, bounds, label, label_item, label_size, nested_bounds, place, place_combo};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme, FontMetrics, Insets};
 
@@ -144,7 +144,7 @@ impl TagDialog {
 
     /// The form's grid (`GridLayoutManager(6, 2)`, and the commit row's `(1, 2)`), its components
     /// with their sizes.
-    fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
+    pub fn form(&self, window: &Window, cx: &App) -> GridForm {
         let label = |row: usize, anchor: i32, text: &str| label_item(row, anchor, text, window, cx);
         let field_height = jolt_ui::form::field_height(cx) as i32;
         // `JTextField`: the field's minimum, 49 wide (`TextField.minimumSize` and its insets).
@@ -158,6 +158,8 @@ impl TagDialog {
             FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx)
         };
         let scroll_inset = 2 * SCROLL_INSET as i32;
+        let message_minimum = jolt_ui::scrollbar::scroll_pane_minimum_size(SCROLL_INSET, false);
+        let message_minimum = jolt_ui::Size::new(message_minimum.0 as i32, message_minimum.1 as i32);
         let message = jolt_ui::Size::new(1 + scroll_inset, MESSAGE_ROWS * metrics.height + scroll_inset);
         let grow = C::SIZEPOLICY_WANT_GROW;
         let both = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_CAN_GROW;
@@ -189,26 +191,14 @@ impl TagDialog {
             label(5, C::ANCHOR_NORTHWEST, MESSAGE_LABEL),
             Item::new(
                 C::new(5, 1, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, C::SIZEPOLICY_CAN_SHRINK | grow, C::SIZEPOLICY_CAN_SHRINK | grow),
-                message,
+                message_minimum,
                 message,
             ),
             label(4, C::ANCHOR_WEST, COMMIT_LABEL),
             Item::new(C::new(3, 1, 1, 1, C::ANCHOR_WEST, C::FILL_NONE, both, C::SIZEPOLICY_FIXED), force, force),
             Item::grid(C::new(4, 1, 1, 1, C::ANCHOR_CENTER, C::FILL_BOTH, both, both), commit_row),
         ];
-        (GridLayoutManager::with_margin_and_gaps(6, 2, Insets::all(0), -1, -1), items)
-    }
-
-    pub fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
-        let (layout, items) = self.grid(window, cx);
-        let preferred = layout.preferred_size(&items, Insets::all(0));
-        size(preferred.width as f32, preferred.height as f32)
-    }
-
-    fn layout(&self, window: &Window, cx: &App) -> Layout {
-        let (layout, items) = self.grid(window, cx);
-        let preferred = layout.preferred_size(&items, Insets::all(0));
-        layout.layout(&items, Insets::all(0), preferred)
+        GridForm::new(6, 2, items)
     }
 
     /// `GitReferenceValidator`'s button: resolves the commit's text, remembered with the result.
@@ -221,8 +211,17 @@ impl TagDialog {
 }
 
 impl Render for TagDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = self.layout(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Laid out in the bounds the dialog gives the content, which grow and shrink with it.
+        jolt_ui::size_aware(
+            cx.processor(|this, area: gpui::Size<gpui::Pixels>, window, cx| this.render_at(area.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl TagDialog {
+    fn render_at(&mut self, area: gpui::Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let layout = self.form(window, cx).layout(area);
         let border = cx.theme().color_or("Component.borderColor", 0x40434A);
         let radius = jolt_ui::current_theme::component_radius(cx.theme());
         let b = |index: usize| bounds(&layout, index);
@@ -260,7 +259,7 @@ impl Render for TagDialog {
             .relative()
             .size_full()
             .children(label(ROOT_LABEL, b(0), cx))
-            .children(place(b(1), self.root.clone()))
+            .children(place_combo(b(1), &self.root, cx))
             .children(label(BRANCH_LABEL, b(2), cx))
             .children(label(self.current_branch.clone(), b(3), cx))
             .children(label(NAME_LABEL, b(4), cx))

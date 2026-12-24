@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/LivePreviewController.java (MATCHES_LIMIT)
 // - platform/lang-impl/src/com/intellij/find/impl/livePreview/SearchResults.java (findInRange)
-// - platform/lang-impl/src/com/intellij/find/FindModel.java (the options)
+// - platform/indexing-api/src/com/intellij/find/FindModel.kt (the options)
 // - platform/lang-impl/src/com/intellij/find/impl/FindManagerBase.java (getStringToReplace)
 // - platform/lang-impl/src/com/intellij/find/impl/CommentsAndLiteralsSearcher.java
 // - platform/lang-impl/src/com/intellij/find/impl/FindExceptCommentsOrLiteralsData.java

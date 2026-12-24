@@ -79,8 +79,6 @@ const COUNTER_ICON: f32 = 12.;
 /// The icons' size, and `SimpleColoredComponent.getMinHeight`.
 const ICON_SIZE: i32 = 16;
 const MIN_TEXT_HEIGHT: i32 = 16;
-/// `WizardPopup.STEP_X_PADDING`: a next step overlaps its parent by this much.
-const STEP_X_PADDING: f32 = 2.;
 /// `GitBranchesCollection.MAX_RECENT_CHECKOUT_BRANCHES`.
 const MAX_RECENT_CHECKOUT_BRANCHES: usize = 5;
 /// `GitBranchesTreeUtil.FILTER_DEBOUNCE_MS`.
@@ -954,7 +952,7 @@ impl BranchesPopup {
         let list_size = list.read(cx).size_for_window(window, cx);
         let Some(row_top) = self.tree.read(cx).selected_row_top() else { return };
         let bounds = window.bounds();
-        let origin = point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + row_top);
+        let origin = jolt_ui::list_popup::step_position(bounds, row_top, list_size, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
             titlebar: None,
@@ -1042,7 +1040,7 @@ impl BranchesPopup {
         let style = ListStyle { nested: true, ..Default::default() };
         let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
         let Ok(list_size) = parent.update(cx, |_, window, cx| list.read(cx).size_for_window(window, cx)) else { return };
-        let origin = point(parent_bounds.origin.x + parent_bounds.size.width - px(STEP_X_PADDING), parent_bounds.origin.y + px(row_top));
+        let origin = jolt_ui::list_popup::step_position(parent_bounds, px(row_top), list_size, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
             titlebar: None,
@@ -1317,6 +1315,7 @@ impl BranchesPopup {
             + ((search_field::height(cx) - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.).floor()
             + jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let origin = bounds.origin + point(px(button_x + 2.), px(button_bottom));
+        let origin = jolt_ui::popup_window::fitted(origin, list_size, window, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(list_size.width), px(list_size.height))))),
             titlebar: None,

@@ -10,7 +10,7 @@
 // - platform/searchEverywhere/frontend/src/tabs/text/SeTextTabEmptyResultInfoProvider.kt
 // - platform/searchEverywhere/frontend/src/tabs/text/SeTextFilterEditor.kt
 // - platform/searchEverywhere/frontend/src/SeFrontendService.kt (the popup's position)
-// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/ExtendedInfoComponent.kt
+// - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/footer/ExtendedInfoImpl.kt
 // - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/ScopeChooserAction.java
 // - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/HintHelper.kt
 // - platform/lang-impl/src/com/intellij/ide/actions/searcheverywhere/PreviewAction.kt

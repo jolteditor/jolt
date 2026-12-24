@@ -1897,7 +1897,8 @@ impl FindFiles {
                     self.perform_table_action(action, cx);
                 }
             }
-            _ => {}
+            // Another action of the same key, such as Enter's `NextTemplateVariable`, leaves it to the next one.
+            _ => cx.propagate(),
         }
     }
 

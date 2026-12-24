@@ -10,7 +10,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/hints/presentation/RoundWithBackgroundPresentation.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/hints/presentation/TextInlayPresentation.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/InlayModelImpl.java
-// - platform/platform-api/src/com/intellij/util/ui/ColorIcon.java
+// - platform/util/ui/src/com/intellij/util/ui/ColorIcon.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/CaretImpl.java (`moveCaretRelatively`, `onInlayAdded`, `onInlayRemoved`)
 
 //! Hints between the characters of the text, such as types that aren't written. They are no part of the text: a line

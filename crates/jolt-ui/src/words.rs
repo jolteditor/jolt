@@ -1,5 +1,5 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/editor-ui-api/src/com/intellij/openapi/editor/actions/EditorActionUtil.java.
+// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/openapi/editor/actions/EditorActionUtil.java.
 
 //! Words in text, two ways:
 //! - the editor's (`EditorActionUtil.moveCaretToNextWord` and `moveCaretToPreviousWord`): runs of

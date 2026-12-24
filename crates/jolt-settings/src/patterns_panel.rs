@@ -106,15 +106,18 @@ impl PatternsPanel {
             let mut list = JbList::new(
                 0,
                 row_height,
-                move |row, selected, _, _, cx| {
+                move |row, _, cx| {
                     let height = row_height.max(f32::from(jolt_ui::current_theme::list::row_height(cx.theme())));
-                    let Some(cell) = cell(&rows.borrow(), row, selected, height, cx) else { return jolt_ui::tree::paint_nothing() };
+                    let Some(cell) = cell(&rows.borrow(), row.row, row.is_selected, height, cx) else {
+                        return jolt_ui::tree::paint_nothing();
+                    };
                     jolt_ui::tree::paint_once(cell.into_any_element())
                 },
                 cx,
             )
             .without_top_border();
             list.set_cell_width(move |row, window, cx| {
+                let row = row.row;
                 cell(&widths.borrow(), row, false, row_height, cx).map_or(0., |cell| cell.preferred_width(window, cx))
             });
             list
@@ -341,7 +344,7 @@ impl Render for PatternsPanel {
         // A disabled list disables the buttons.
         let enabled = self.editing.is_none();
         let selected = enabled && self.list.read(cx).selected().is_some();
-        let toolbar = ToolbarDecorator::new("patterns", div())
+        let toolbar = ToolbarDecorator::buttons_only("patterns")
             .open_bottom()
             .button(DecoratorButton::Add, enabled, cx.listener(|this, _, window, cx| this.add(window, cx)))
             .button(DecoratorButton::Remove, selected, cx.listener(|this, _, _, cx| this.remove(cx)))

@@ -268,6 +268,40 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Fallback-font measuring off macOS.
   - The File Cache Conflict and Move confirmations aren't ports (their texts and options differ).
 
+#### Dialog windows
+
+- **Works** (`DialogWrapper`):
+  - Dialogs are resized and their content stretches with them. Each has a least size, which follows what it shows, its error
+    line included. The close button cancels.
+  - Most remember their place, and their size once changed: Commit's Rollback, the Git dialogs, Settings, Paste from History,
+    Edit Template Variables.
+  - Merge, Pull and Rebase fit their height again when an option is added or taken away.
+  - Popups that would leave the screen are moved or made smaller (`popup_window::fitted`).
+- **Checked** against the reference: least sizes of ten Git dialogs; each option of Merge, Pull and Rebase added and removed; the
+  remembered places of five; enlarged and least sizes.
+- **Not checked:** the least sizes of Checkout, New and Rename Branch, Delete, Rename and the date filter; the remembered places
+  of Unstash, Edit Template Variables and settings pages opened alone; a second display.
+
+#### Editable tables
+
+`editable_table.rs` in `jolt-ui`; used by File Nesting and Edit Template Variables.
+
+- **Works:**
+  - A press, F2 or typing edits a cell; Enter, Tab, the arrows and a press elsewhere keep the text, Escape gives the old one back.
+  - Enter in the table itself presses the dialog's button. Where the table or tree has an Edit button (Git Remotes, Postfix
+    Completion), it edits the selected row.
+  - Cells with a list of values and with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
+    cell; a table that is turned off.
+- **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
+  before and after it is corrected; Git Remotes. The same pixels.
+- **Differs:**
+  - In File Nesting IntelliJ leaves OK grey after an error for good; Jolt enables it once the error is gone.
+  - After Reset to Default with no rows left, IntelliJ's Remove button stays enabled.
+  - The focused check box cell has the border of the other cells; IntelliJ on macOS shows one from Java's own look.
+  - Space ticks the focused check box; in the reference it did nothing.
+- **Missing:** dragging rows in tables with Up and Down buttons; scrolling while dragging past a table's edge; File Nesting's
+  default rules, which IntelliJ's plugins supply.
+
 #### Text fields
 
 - **Works:**
@@ -372,8 +406,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     keeps the row's place.
 - **Missing:**
   - Lists other than `JbList` (the Unstash dialog's list has it).
-  - The file nesting table: its cells are always text fields (IntelliJ shows labels until a cell
-    is edited), and an editing cell shows no hint.
   - Search Everywhere, Find in Files results.
   - Trees without row widths.
   - Column selection toggling (a menu-shortcut click in another column selects two).
@@ -612,7 +644,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Soft wraps](#soft-wraps) | Wrapping long lines | Partial |
 | [Indent guides, whitespace and sticky lines](#indent-guides-whitespace-and-sticky-lines) | Editor decorations | Partial |
 | [Line operations](#line-operations) | Move, duplicate, join, split, sort and change case | Partial |
-| [Clipboard history](#clipboard-history) | Paste from earlier copies | Partial |
+| [Clipboard history](#clipboard-history) | Paste from earlier copies | Ported (file editors only) |
 | [Extend Selection](#extend-selection) | Grow and shrink the selection | Works |
 | [Editor tabs and splits](#editor-tabs-and-splits) | Tabs, preview tabs, pinning, splits, detached windows | Partial |
 | [Encodings and line separators](#encodings-and-line-separators) | Detecting and preserving encodings and separators | Partial |
@@ -1283,7 +1315,17 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Clipboard history
 
-- **Missing:** type-to-filter; the preview is plain text, not an editor.
+`content_chooser.rs` in `jolt-workbench`, a port of `ContentChooser`.
+
+- **Works:** Paste from History (⇧⌘V): the earlier copies with a preview of the selected one in an editor.
+  - Typing filters them. 1 to 9 and 0 paste one, Enter or a double click the selected ones, several joined by line breaks.
+  - Delete or Backspace forgets one. A pasted one becomes the newest copy. Paste as Plain Text.
+  - The divider, the dialog's place and its size are remembered.
+- **Checked** against the reference: 40 states in dark, light and compact, from 371×137 to 700×640: filtering, all keys, clicks and
+  drags in the list, deleting, the wheel, the divider, the preview with the focus. The same pixels but for the letters' smoothing.
+- **Differs:** Paste as Plain Text with nothing selected does nothing; IntelliJ replaces the selection with an empty text.
+- **Missing:** pasting from it into text fields and the commit message.
+- **Not checked:** Paste as Plain Text with its button; dragging the sideways scroll bar.
 
 #### Extend Selection
 
@@ -2830,7 +2872,7 @@ Apache 2.0.
   - OK sets the filter and remembers it.
 - **Checked at 2x:** unchecked, checked and expanded, disabled files, unfocused selection, reopened,
   Space over 13 rows, all 105 rows to the limit, a double click, resized to 600×500.
-- **Missing:** module names and icons (no modules); remembering the dialog's size.
+- **Missing:** module names and icons (no modules).
 
 **Branches panel**
 

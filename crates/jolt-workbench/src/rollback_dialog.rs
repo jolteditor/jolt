@@ -16,7 +16,7 @@ use gpui::{
     div, px, size,
 };
 use jolt_git::{Change, FileStatus, Repository};
-use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{IPAD_LEFT, TEXT_BORDER, fragments};
 use jolt_ui::icons::general;
@@ -38,6 +38,8 @@ const BOTTOM_GAP: f32 = 2.;
 /// (`AsyncChangesTree.getPreferredScrollableViewportSize`).
 const SCROLL_BORDER: f32 = 1.;
 const VIEWPORT: (f32, f32) = (350., 400.);
+/// The browser's `minimumSize`, both ways.
+const BROWSER_MINIMUM: f32 = 100.;
 const DELETE_ADDED: &str = "Delete local copies of added files";
 
 pub(crate) struct RollbackDialog {
@@ -71,7 +73,7 @@ impl RollbackDialog {
         let changes = repository.status().map(|status| status.changes).unwrap_or_default();
         let module = project_root.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
         let name = project_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let nodes = stage_tree::commit_changes(&changes, &module, &name, Default::default());
+        let nodes = stage_tree::local_changes(&changes, &module, &name);
         let included: HashSet<PathBuf> =
             changes.iter().filter(|change| include.contains(&change.path)).map(|change| change.path.clone()).collect();
         let view = cx.weak_entity();
@@ -124,14 +126,17 @@ impl RollbackDialog {
         self.tree.focus_handle(cx)
     }
 
-    /// The center panel's preferred size, as the dialog packs it: while the browser's toolbar is
-    /// still empty (`ActionToolbarImpl` fills it after the dialog shows), one pixel tall.
-    pub fn preferred_size() -> Size<f32> {
-        let browser = 1. + VIEWPORT.1 + 2. * SCROLL_BORDER;
-        size(
-            BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER,
-            browser + LEGEND_GAP + LEGEND_HEIGHT + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP,
-        )
+    /// The center panel's preferred size, as the dialog packs it: before the browser's toolbar has its actions and
+    /// the tree its changes, without which the legend is hidden (`CommitLegendComponent.update`).
+    pub fn preferred_size(cx: &App) -> Size<f32> {
+        let browser = action_toolbar::loading_height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER;
+        size(BROWSER_X + VIEWPORT.0 + 2. * SCROLL_BORDER, browser + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP)
+    }
+
+    /// The center panel's least size, with its legend shown.
+    pub fn minimum_size(window: &Window, cx: &App) -> Size<f32> {
+        let rest = LEGEND_GAP + LEGEND_HEIGHT + CHECKBOX_GAP + checkbox::HEIGHT + BOTTOM_GAP;
+        size((BROWSER_X + BROWSER_MINIMUM).max(CheckBox::width(DELETE_ADDED, window, cx)), BROWSER_MINIMUM + rest)
     }
 
     pub fn has_included(&self) -> bool {

@@ -110,9 +110,15 @@ impl Editor {
         }
     }
 
+    /// Whether `BackgroundHighlighter` has anything to do. A viewer's text has no `PsiFile`, and its dialog is modal, for whose
+    /// end the highlights of selected text wait.
+    pub(super) fn highlights_at_caret(&self) -> bool {
+        self.embedded.is_none() && !self.one_line && self.kind != EditorKind::Viewer
+    }
+
     /// Looks for the occurrences again once the caret, the selection or the text has changed.
     pub(super) fn watch_occurrences(&mut self, cx: &mut Context<Self>) {
-        if self.embedded.is_some() || self.one_line {
+        if !self.highlights_at_caret() {
             return;
         }
         let (start, end) = self.selected_chars();

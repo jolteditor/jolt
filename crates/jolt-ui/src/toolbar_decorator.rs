@@ -7,9 +7,12 @@
 //! (`ToolbarDecorator.createPanel` with the toolbar at the top): the panel's line border, the
 //! toolbar's line under it, and the component in a scroll pane below.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Render,
+    RenderOnce, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::ActiveTheme;
@@ -76,15 +79,16 @@ fn presses(button: DecoratorButton, stroke: &gpui::Keystroke, cx: &App) -> bool 
         |key: &'static str| gpui::Keystroke::parse(key).is_ok_and(|other| other.key == stroke.key && other.modifiers == stroke.modifiers);
     match button {
         DecoratorButton::Add => crate::popup_menu::ActionKeystrokes::matches("NewElement", stroke, cx),
-        DecoratorButton::Remove => is(if mac { "cmd-backspace" } else { "alt-delete" }),
+        // And `registerDeleteHook`'s keys.
+        DecoratorButton::Remove => is(if mac { "cmd-backspace" } else { "alt-delete" }) || is("delete") || is("backspace"),
         DecoratorButton::Edit => is("enter"),
         DecoratorButton::Up => is("alt-up"),
         DecoratorButton::Down => is("alt-down"),
     }
 }
 
-type Handler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static>;
+type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type BoundsHandler = Rc<dyn Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static>;
 
 /// An action after the buttons (`addExtraAction`).
 struct Extra {
@@ -97,7 +101,8 @@ struct Extra {
 #[derive(IntoElement)]
 pub struct ToolbarDecorator {
     id: SharedString,
-    content: AnyElement,
+    /// The component and what tells whether it has the focus.
+    content: Option<(AnyElement, FocusHandle)>,
     buttons: Vec<(DecoratorButton, bool, Handler)>,
     /// The Add button's popup, and whether its icon tells of it.
     add_popup: Option<(BoundsHandler, bool)>,
@@ -107,15 +112,14 @@ pub struct ToolbarDecorator {
 
 impl ToolbarDecorator {
     /// `createDecorator(component)`.
-    pub fn new(id: impl Into<SharedString>, content: impl IntoElement) -> Self {
-        Self {
-            id: id.into(),
-            content: content.into_any_element(),
-            buttons: Vec::new(),
-            add_popup: None,
-            extras: Vec::new(),
-            bottom_border: true,
-        }
+    pub fn new<T: Render + Focusable>(id: impl Into<SharedString>, component: &Entity<T>, cx: &App) -> Self {
+        let content = (component.clone().into_any_element(), component.focus_handle(cx));
+        Self { content: Some(content), ..Self::buttons_only(id) }
+    }
+
+    /// The buttons for a component that is elsewhere (see [`Self::actions_panel`]).
+    pub fn buttons_only(id: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), content: None, buttons: Vec::new(), add_popup: None, extras: Vec::new(), bottom_border: true }
     }
 
     /// A button, `enabled` as its updater says, running `handler`
@@ -126,19 +130,19 @@ impl ToolbarDecorator {
         enabled: bool,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.buttons.push((button, enabled, std::rc::Rc::new(handler)));
+        self.buttons.push((button, enabled, Rc::new(handler)));
         self
     }
 
     /// The Add button showing a popup (`LayeredIcon.ADD_WITH_DROPDOWN`), given the button's bounds, under which it goes.
     pub fn add_popup(mut self, handler: impl Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
-        self.add_popup = Some((std::rc::Rc::new(handler), true));
+        self.add_popup = Some((Rc::new(handler), true));
         self.button(DecoratorButton::Add, true, |_, _, _| {})
     }
 
     /// The Add button with its own icon, showing a popup all the same.
     pub fn add_menu(mut self, handler: impl Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
-        self.add_popup = Some((std::rc::Rc::new(handler), false));
+        self.add_popup = Some((Rc::new(handler), false));
         self.button(DecoratorButton::Add, true, |_, _, _| {})
     }
 
@@ -158,7 +162,7 @@ impl ToolbarDecorator {
         enabled: bool,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.extras.push(Extra { icon: icon.into(), text: text.into(), enabled, handler: std::rc::Rc::new(handler) });
+        self.extras.push(Extra { icon: icon.into(), text: text.into(), enabled, handler: Rc::new(handler) });
         self
     }
 
@@ -183,14 +187,18 @@ impl ToolbarDecorator {
     }
 }
 
-impl RenderOnce for ToolbarDecorator {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+/// Runs the handler of the button that a key pressed in the component presses. Returns whether there is one.
+pub type ButtonKeys = Rc<dyn Fn(&gpui::Keystroke, &mut Window, &mut App) -> bool>;
+
+impl ToolbarDecorator {
+    /// `getActionsPanel`: the toolbar and its line alone, for a component that isn't in the panel with it, and the keys.
+    pub fn actions_panel(self, cx: &App) -> (AnyElement, ButtonKeys) {
         let border = cx.theme().color_or("Borders.color", 0x2B2D30);
         let mut buttons = self.buttons;
         buttons.sort_by_key(|(button, ..)| *button as u8);
         // `CommonActionsPanel`: the toolbar's border cleared, so its buttons start at its edges.
         let mut toolbar = ActionToolbar::new(self.id.clone()).insets_x(0., 0.).height(action_toolbar::BUTTON_HEIGHT);
-        let add_bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let add_bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
         let mut keys: Vec<(DecoratorButton, Handler)> = Vec::new();
         let count = buttons.len();
         for (index, (button, enabled, handler)) in buttons.into_iter().enumerate() {
@@ -206,7 +214,7 @@ impl RenderOnce for ToolbarDecorator {
                 let bounds = add_bounds.clone();
                 keys.push((
                     button,
-                    std::rc::Rc::new({
+                    Rc::new({
                         let popup = popup.clone();
                         move |_, window, cx| popup(&bounds.get(), window, cx)
                     }),
@@ -235,34 +243,73 @@ impl RenderOnce for ToolbarDecorator {
             },
             |_, _, _, _| {},
         );
+        let panel = div()
+            .flex_none()
+            .h(px(action_toolbar::BUTTON_HEIGHT + TOOLBAR_LINE))
+            .border_b(px(TOOLBAR_LINE))
+            .border_color(border)
+            .relative()
+            .child(record.absolute().size_full())
+            .child(toolbar);
+        let press = move |stroke: &gpui::Keystroke, window: &mut Window, cx: &mut App| {
+            let Some((_, press)) = keys.iter().find(|(button, _)| presses(*button, stroke, cx)).cloned() else { return false };
+            press(&ClickEvent::default(), window, cx);
+            true
+        };
+        (panel.into_any_element(), Rc::new(press))
+    }
+}
+
+/// The Edit button's Enter, which the component or its dialog would otherwise take first
+/// (`registerCustomShortcutSet` on the component: actions go before a component's own keys).
+struct EditKey {
+    pressed: Rc<RefCell<Option<(FocusHandle, ButtonKeys)>>>,
+    _keys: Subscription,
+}
+
+impl EditKey {
+    fn new(cx: &mut App) -> Self {
+        let pressed: Rc<RefCell<Option<(FocusHandle, ButtonKeys)>>> = Rc::default();
+        let current = pressed.clone();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if !presses(DecoratorButton::Edit, &event.keystroke, cx) {
+                return;
+            }
+            let press = current.borrow().as_ref().filter(|(focus, _)| focus.is_focused(window)).map(|(_, press)| press.clone());
+            if press.is_some_and(|press| press(&event.keystroke, window, cx)) {
+                cx.stop_propagation();
+            }
+        });
+        Self { pressed, _keys: keys }
+    }
+}
+
+impl RenderOnce for ToolbarDecorator {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let border = cx.theme().color_or("Borders.color", 0x2B2D30);
+        let bottom_border = self.bottom_border;
+        let edit = window.use_keyed_state(self.id.clone(), cx, |_, cx| EditKey::new(cx));
+        let (content, focus) = self.content.take().unzip();
+        let (toolbar, press) = self.actions_panel(cx);
+        edit.read(cx).pressed.replace(focus.map(|focus| (focus, press.clone())));
         div()
             .size_full()
             .flex()
             .flex_col()
             .border(px(BORDER))
-            .when(!self.bottom_border, |panel| panel.border_b_0())
+            .when(!bottom_border, |panel| panel.border_b_0())
             .border_color(border)
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(action_toolbar::BUTTON_HEIGHT + TOOLBAR_LINE))
-                    .border_b(px(TOOLBAR_LINE))
-                    .border_color(border)
-                    .relative()
-                    .child(record.absolute().size_full())
-                    .child(toolbar),
-            )
+            .child(toolbar)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .on_key_down(move |event, window, cx| {
-                        if let Some((_, press)) = keys.iter().find(|(button, _)| presses(*button, &event.keystroke, cx)) {
-                            press(&ClickEvent::default(), window, cx);
+                        if press(&event.keystroke, window, cx) {
                             cx.stop_propagation();
                         }
                     })
-                    .child(self.content),
+                    .children(content),
             )
     }
 }

@@ -31,7 +31,7 @@ pub(super) struct OwnDecorations {
 impl Editor {
     pub fn decorations(&self, cx: &App) -> Decorations {
         let (own, settings) = (&self.own_decorations, EditorSettings::get(cx));
-        let is_template = self.kind == EditorKind::Template;
+        let is_template = matches!(self.kind, EditorKind::Template | EditorKind::Viewer);
         let is_example = self.kind == EditorKind::Example;
         Decorations {
             whitespaces: own.whitespaces.unwrap_or(settings.whitespaces || is_example),

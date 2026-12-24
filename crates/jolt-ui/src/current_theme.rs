@@ -710,6 +710,20 @@ pub mod table {
         t.color_chain(&["TableHeader.foreground", "Label.foreground"], 0xDFE1E5)
     }
 
+    /// `DarculaTableSelectedCellHighlightBorder`'s line, which the themes name for `Table.focusCellHighlightBorder`.
+    pub fn focused_cell_border(t: &Theme) -> Hsla {
+        gpui::rgb(if t.is_dark() { 0x79C0FF } else { 0x000000 }).into()
+    }
+
+    /// `JBTable`'s and its header's `disabledForeground`, `JBColor.gray` where unset.
+    pub fn disabled_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["Table.disabledForeground", "*.disabledForeground"], 0x808080)
+    }
+
+    pub fn header_disabled_foreground(t: &Theme) -> Hsla {
+        t.color_chain(&["TableHeader.disabledForeground", "*.disabledForeground"], 0x808080)
+    }
+
     /// `TableHeader.bottomSeparatorColor` and `separatorColor` (`ColorUtil.shift` of the
     /// background where unset).
     pub fn header_bottom_separator(t: &Theme) -> Hsla {

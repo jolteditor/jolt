@@ -164,20 +164,12 @@ impl InputDialogOptions {
             }
         };
         let options = DialogOptions {
-            title,
-            content: content.into(),
-            content_size: gpui::size(width, height),
             content_min_size: Some(gpui::size(message_width, height)),
             buttons: vec![DialogButton::new("Cancel"), DialogButton::default(ok).enabled_when(enabled)],
-            help: false,
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
             focus: Some(field.focus_handle(cx)),
             error: Some(Rc::new(move |_| shown_error.borrow().clone())),
             before_close: Some(Rc::new(before_close)),
+            ..DialogOptions::new(title, content, gpui::size(width, height))
         };
         let close = move |result, cx: &mut App| {
             if result == DialogResult::Button(1) {

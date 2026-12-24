@@ -5,8 +5,8 @@
 // - platform/diff-impl/src/com/intellij/diff/impl/DiffRequestProcessor.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffViewerBase.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (getStatusText)
-// - platform/diff-impl/src/com/intellij/diff/tools/util/DiffHeaderToolbarUtil.kt
-// - platform/diff-impl/src/com/intellij/diff/tools/util/DiffToolbarIslandPanelUI.kt
+// - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarUtil.kt
+// - platform/diff-impl/src/com/intellij/diff/impl/ui/DiffHeaderToolbarPanel.kt
 
 //! A comparison's panel (`DiffRequestProcessor`): the header with its toolbars and status, and
 //! the side-by-side viewer under it.

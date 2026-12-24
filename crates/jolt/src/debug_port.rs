@@ -463,6 +463,17 @@ impl State {
                         jolt_ui::clipboard::write_copied(text.unwrap_or_default(), copied, None, cx);
                     }
                 }
+                // cliphistory [FILE]: a clipboard of this instance only as well, after FILE's texts, which NUL characters
+                // separate, were copied, the last first; without FILE, what was copied, as JSON.
+                "cliphistory" => {
+                    let Some(file) = args.first() else {
+                        let entries = jolt_ui::clipboard::entries(cx);
+                        let texts: Vec<_> = entries.iter().map(|entry| entry.text.as_ref()).collect();
+                        return serde_json::to_string(&texts).map_err(|error| error.to_string());
+                    };
+                    let texts = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+                    jolt_ui::clipboard::keep_private_history(texts.split('\0').map(str::to_owned), cx);
+                }
                 // richcopy html|rtf: the rich text of the last copy to the private clipboard, as a JSON string.
                 "richcopy" => {
                     let rich = jolt_ui::clipboard::private_rich(cx).ok_or("no rich text")?;
@@ -920,7 +931,7 @@ mod fake_key {
         }
     }
 
-    /// `class=… level=… hidesOnDeactivate=… title=…` of the window.
+    /// `class=… level=… hidesOnDeactivate=… minSize=… title=…` of the window.
     pub(super) fn describe_window(native: usize) -> String {
         let window = native as *mut AnyObject;
         // SAFETY: a window `native_window` found a moment ago, on the AppKit main thread.
@@ -935,15 +946,18 @@ mod fake_key {
             let opaque: Bool = msg_send![window, isOpaque];
             let responder: *mut AnyObject = msg_send![window, firstResponder];
             let responder = responder.as_ref().map(|responder| responder.class().name().to_string_lossy().into_owned()).unwrap_or_default();
+            let least: objc2_foundation::NSSize = msg_send![window, contentMinSize];
             let title: *mut objc2_foundation::NSString = msg_send![window, title];
             let title = title.as_ref().map(|title| title.to_string()).unwrap_or_default();
             format!(
-                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={} responder={responder} title='{title}'",
+                "class={class} level={level} hidesOnDeactivate={} key={} main={} styleMask={style:#x} hasShadow={} opaque={} minSize={}x{} responder={responder} title='{title}'",
                 hides.as_bool(),
                 key.as_bool(),
                 main.as_bool(),
                 shadow.as_bool(),
-                opaque.as_bool()
+                opaque.as_bool(),
+                least.width,
+                least.height
             )
         }
     }

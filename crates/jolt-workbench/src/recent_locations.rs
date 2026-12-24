@@ -3,8 +3,6 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/RecentLocationsAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/RecentLocationsDataModel.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/RecentLocationsRenderer.java
-// - platform/platform-api/src/com/intellij/ui/speedSearch/ListWithFilter.java
-// - platform/platform-api/src/com/intellij/ui/speedSearch/NameFilteringListModel.java
 
 //! Recent Locations: the places the caret was at, or only those edited, each with the lines around it.
 
@@ -24,15 +22,13 @@ use gpui::{
 use jolt_editor::{Document, Editor, Excerpt, Opened, SnippetLook};
 use jolt_lsp::FileSymbol;
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::colored_text::{ColoredCell, Fragment};
-use jolt_ui::field_extensions::Extension;
-use jolt_ui::form::BorderedField;
+use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
+use jolt_ui::list_filter::{self, ListFilter};
 use jolt_ui::list_selection::{self, KeyMove, ListSelection, Viewport};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts};
 use jolt_ui::popup_window::{self, PopupCornerType};
 use jolt_ui::scrollbar::{self, Scrollbar};
-use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
-use jolt_ui::text_field::TextField;
+use jolt_ui::speed_search::{SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use jolt_ui::text_metrics::FontMetrics;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActiveTheme as _, Theme};
@@ -87,6 +83,14 @@ struct Item {
     document: Arc<Document>,
 }
 
+impl Item {
+    /// What typing looks for.
+    fn searched(&self) -> String {
+        let breadcrumbs = self.breadcrumbs.as_deref().unwrap_or(&self.name);
+        format!("{breadcrumbs} {} {}", self.name, self.text)
+    }
+}
+
 /// The lines around `line` to show, without the blank ones at the ends (`getTrimmedRange`).
 fn lines_around(document: &Document, line: usize) -> RangeInclusive<usize> {
     let count = document.line_count();
@@ -110,14 +114,6 @@ fn breadcrumbs(symbols: &[FileSymbol], offset: usize) -> Vec<&str> {
     found
 }
 
-/// The row to select for `pattern`, as `NameFilteringListModel.getClosestMatchIndex` says: the one
-/// whose text it is, or else the first that starts with it.
-fn closest_match<'a>(texts: impl Iterator<Item = &'a str> + Clone, pattern: &str) -> Option<usize> {
-    let pattern = pattern.to_uppercase();
-    let texts = texts.map(str::to_uppercase);
-    texts.clone().position(|text| text == pattern).or_else(|| texts.clone().position(|text| text.starts_with(&pattern)))
-}
-
 fn message(key: &str, cx: &App) -> SharedString {
     ActionTexts::message("messages.IdeBundle", key, &[], cx).unwrap_or_default()
 }
@@ -128,8 +124,6 @@ pub(crate) struct RecentLocations {
     servers: WeakEntity<LanguageServers>,
     only_edited: bool,
     items: Vec<Item>,
-    /// The items that match the text typed, by their index.
-    shown: Vec<usize>,
     /// The items there were when the header was last told (`titleUpdater`).
     count: usize,
     selection: ListSelection,
@@ -137,9 +131,7 @@ pub(crate) struct RecentLocations {
     scrollbar: Entity<Scrollbar>,
     /// Whether a press on a row goes on, which selects the rows it is dragged over.
     pressed: bool,
-    search: SpeedSearch,
-    pattern: Option<String>,
-    field: Entity<TextField>,
+    filter: ListFilter,
     origin: Rc<Cell<gpui::Point<Pixels>>>,
     focus: FocusHandle,
     frame: AnyWindowHandle,
@@ -183,7 +175,7 @@ pub(crate) fn show(
             let own = window.window_handle();
             this.window = Some(own);
             this.load(window, cx);
-            let field = this.field.focus_handle(cx);
+            let field = this.filter.field().focus_handle(cx);
             // The field can't have the focus (`setFocusable(false)`).
             cx.on_focus(&field, window, |this, window, cx| window.focus(&this.focus, cx)).detach();
             popup_window::close_on_focus_lost(owned, window, cx, |_, _| false, |this, cx| this.close(cx));
@@ -229,15 +221,12 @@ impl RecentLocations {
             servers,
             only_edited,
             items: Vec::new(),
-            shown: Vec::new(),
             count: 0,
             selection: ListSelection::new(),
             scroll,
             scrollbar,
             pressed: false,
-            search: SpeedSearch::new(Comparator::LIST_FILTER),
-            pattern: None,
-            field: cx.new(TextField::new),
+            filter: ListFilter::new(0, cx),
             origin: Rc::default(),
             focus: cx.focus_handle(),
             frame,
@@ -289,7 +278,7 @@ impl RecentLocations {
         }
         self.items = items;
         self.count = self.items.len();
-        self.shown = (0..self.count).collect();
+        self.filter.reset(self.count);
         self.selection = if self.count > 0 { ListSelection::single(0) } else { ListSelection::new() };
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.finding.clear();
@@ -371,32 +360,15 @@ impl RecentLocations {
         }
     }
 
-    /// `getSpeedSearchText`.
-    fn item_text(&self, index: usize) -> String {
-        let item = &self.items[index];
-        let breadcrumbs = item.breadcrumbs.as_deref().unwrap_or(&item.name);
-        format!("{breadcrumbs} {} {}", item.name, item.text)
-    }
-
     /// `onSpeedSearchPatternChanged`, once the text typed has changed.
     fn follow_search(&mut self, cx: &mut Context<Self>) {
-        let text = self.search.text().filter(|text| !text.is_empty()).map(str::to_owned);
-        if text == self.pattern {
-            return;
-        }
-        self.pattern = text;
-        let pattern = self.pattern.clone().unwrap_or_default();
-        self.field.update(cx, |field, cx| field.set_text(&pattern, cx));
-        let before = self.selection.min().and_then(|row| self.shown.get(row)).copied();
-        let matcher = self.pattern.as_ref().map(|pattern| self.search.matcher(pattern));
-        let texts: Vec<_> = (0..self.items.len()).map(|index| self.item_text(index)).collect();
-        self.shown = (0..self.items.len()).filter(|&index| matcher.as_ref().is_none_or(|matcher| matcher.matches(&texts[index]))).collect();
-        let closest =
-            self.pattern.as_ref().and_then(|pattern| closest_match(self.shown.iter().map(|&index| texts[index].as_str()), pattern));
-        let kept = before.and_then(|before| self.shown.iter().position(|&index| index == before));
-        self.selection = ListSelection::new();
-        if !self.shown.is_empty() {
-            self.select(closest.or(kept).unwrap_or(0), cx);
+        let before = self.selection.min().and_then(|row| self.filter.shown().get(row)).copied();
+        let found = self.filter.follow(self.items.len(), |index| self.items[index].searched(), before, cx);
+        if let Some(found) = found {
+            self.selection = ListSelection::new();
+            if let Some(row) = found {
+                self.select(row, cx);
+            }
         }
     }
 
@@ -433,12 +405,12 @@ impl RecentLocations {
 
     fn row_height(&self, row: usize, cx: &App) -> f32 {
         let separator = if row == 0 { 0. } else { SEPARATOR };
-        let lines = self.items[self.shown[row]].lines.len() as f32 * Excerpt::line_height(cx);
+        let lines = self.items[self.filter.shown()[row]].lines.len() as f32 * Excerpt::line_height(cx);
         separator + Self::north_height(cx) + lines + EDITOR_INSETS.1
     }
 
     fn viewport(&self, cx: &App) -> Viewport {
-        let ends = (0..self.shown.len()).scan(0., |end, row| {
+        let ends = (0..self.filter.shown().len()).scan(0., |end, row| {
             *end += self.row_height(row, cx);
             Some(*end)
         });
@@ -446,8 +418,10 @@ impl RecentLocations {
             offset: -f32::from(self.scroll.offset().y),
             height: f32::from(self.scroll.bounds().size.height),
             row_height: 1.,
-            rows: self.shown.len(),
+            rows: self.filter.shown().len(),
+            is_list: true,
             inset: LIST_INSET,
+            bar_room: 0.,
             ends: Some(ends.collect()),
         }
     }
@@ -464,7 +438,7 @@ impl RecentLocations {
         let plain = !stroke.modifiers.modified();
         match stroke.key.as_str() {
             // The first Escape takes what was typed away.
-            "escape" if plain && self.search.is_active() => self.hide_search(cx),
+            "escape" if plain && self.filter.search.is_active() => self.hide_search(cx),
             "escape" if plain => self.close(cx),
             "enter" if plain => self.go(cx),
             // Even while something is typed.
@@ -479,7 +453,7 @@ impl RecentLocations {
     }
 
     fn selected_places(&self) -> Vec<Place> {
-        self.selection.rows().filter_map(|row| self.shown.get(row)).map(|&index| self.items[index].place.clone()).collect()
+        self.selection.rows().filter_map(|row| self.filter.shown().get(row)).map(|&index| self.items[index].place.clone()).collect()
     }
 
     /// `navigateToSelected`: to each selected place, the first one last.
@@ -499,8 +473,11 @@ impl RecentLocations {
         self.load(window, cx);
         // Before the list is drawn again, for `hide_search` changes it.
         self.follow_search(cx);
-        if !self.shown.is_empty() {
-            self.select(if first < self.shown.len() { first } else { first.saturating_sub(1).min(self.shown.len() - 1) }, cx);
+        if !self.filter.shown().is_empty() {
+            self.select(
+                if first < self.filter.shown().len() { first } else { first.saturating_sub(1).min(self.filter.shown().len() - 1) },
+                cx,
+            );
         }
     }
 
@@ -558,27 +535,12 @@ impl RecentLocations {
             .into_any_element()
     }
 
-    /// `ListWithFilter.mySearchField`, while something is typed.
-    fn render_field(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.pattern.as_ref()?;
-        let theme = cx.theme();
-        let this = cx.weak_entity();
-        // `noHits`: `LightColors.RED`.
-        let no_hits = || theme.color_or("SearchField.errorBackground", 0x743A3A);
-        let field = BorderedField::new(self.field.clone(), f32::from(window.viewport_size().width))
-            .background(if self.shown.is_empty() { no_hits() } else { theme.color_or("TextField.background", 0x1E1F22) })
-            .with_extension(Extension::search(false))
-            .with_extension(Extension::clear(true, move |_, cx| _ = this.update(cx, |this, cx| this.hide_search(cx))));
-        let background = theme.color_chain(&["Panel.background"], 0x2B2D30);
-        Some(div().flex_none().w_full().bg(background).child(field).into_any_element())
-    }
-
     fn render_row(&self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let item = &self.items[self.shown[row]];
+        let item = &self.items[self.filter.shown()[row]];
         let selected = self.selection.contains(row);
         let separator = if row == 0 { 0. } else { SEPARATOR };
         let north = Self::north_height(cx);
-        let matcher = self.pattern.as_ref().and_then(|_| self.search.shown_matcher());
+        let matcher = self.filter.matcher();
         let theme = cx.theme();
         let background = if selected {
             // `HintUtil.RECENT_LOCATIONS_SELECTION_KEY`.
@@ -594,7 +556,7 @@ impl RecentLocations {
 
         let mut title = ColoredCell::new(north)
             .insets(TITLE_INSETS.0, TITLE_INSETS.1)
-            .font_size(Self::title_font_size(cx))
+            .font(CellFont::label(Self::title_font_size(cx), cx))
             .icon_gap(TITLE_ICON_GAP)
             .icon(item.icon)
             .append(Fragment::bold(item.name.clone(), foreground));
@@ -668,11 +630,10 @@ impl RecentLocations {
     }
 
     fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<_> = (0..self.shown.len()).map(|row| self.render_row(row, window, cx)).collect();
-        // `ListWithFilter` puts UIBundle's `message.noMatchesFound` in place of the list's own empty text.
-        let empty = self.shown.is_empty().then(|| {
+        let rows: Vec<_> = (0..self.filter.shown().len()).map(|row| self.render_row(row, window, cx)).collect();
+        let empty = self.filter.shown().is_empty().then(|| {
             let bounds = self.scroll.bounds().size.map(f32::from);
-            jolt_ui::status_text::status_text("No matches found".into(), bounds, true, window, cx)
+            jolt_ui::status_text::status_text(list_filter::NO_MATCHES.into(), bounds, true, window, cx)
         });
         let content = div()
             .id("recent-locations-list")
@@ -680,7 +641,7 @@ impl RecentLocations {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .when(!self.shown.is_empty(), |content| content.py(px(LIST_INSET)))
+            .when(!self.filter.shown().is_empty(), |content| content.py(px(LIST_INSET)))
             .children(rows)
             .children(empty);
         scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full().into_any_element()
@@ -689,7 +650,7 @@ impl RecentLocations {
 
 impl SpeedSearchHost for RecentLocations {
     fn speed_search(&mut self) -> &mut SpeedSearch {
-        &mut self.search
+        &mut self.filter.search
     }
 
     fn can_search(&self) -> bool {
@@ -697,11 +658,11 @@ impl SpeedSearchHost for RecentLocations {
     }
 
     fn element_count(&self) -> usize {
-        self.shown.len()
+        self.filter.shown().len()
     }
 
     fn element_text(&self, index: usize, _: &App) -> Option<String> {
-        self.shown.get(index).map(|&index| self.item_text(index))
+        self.filter.shown().get(index).map(|&index| self.items[index].searched())
     }
 
     fn selected_element(&self) -> Option<usize> {
@@ -732,7 +693,9 @@ impl Render for RecentLocations {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_search(cx);
         let header = self.render_header(cx);
-        let field = self.render_field(window, cx);
+        let this = cx.weak_entity();
+        let clear = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.hide_search(cx)));
+        let field = self.filter.render_field(f32::from(window.viewport_size().width), clear, cx);
         let list = self.render_list(window, cx);
         let (this, focus, origin) = (cx.entity(), self.focus.clone(), self.origin.clone());
         let input = canvas(
@@ -779,14 +742,6 @@ mod tests {
         assert_eq!(lines("a\n\nc\nd\n\nf\ng", 3), 2..=5);
         assert_eq!(lines("\n\n\n\n", 1), 0..=0);
         assert_eq!(lines("", 7), 0..=0);
-    }
-
-    #[test]
-    fn typing_selects_the_closest_match() {
-        let texts = ["a main.rs", "Main.rs x", "main", "main.rs"];
-        assert_eq!(closest_match(texts.into_iter(), "main"), Some(2));
-        assert_eq!(closest_match(texts.into_iter(), "main.r"), Some(1));
-        assert_eq!(closest_match(texts.into_iter(), "x"), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/usageView-impl/src/com/intellij/usageView/impl/UsageViewContentManagerImpl.java
+// - platform/lang-impl/src/com/intellij/usageView/impl/UsageViewContentManagerImpl.java
 // - platform/usageView-impl/src/com/intellij/usages/impl/UsageViewManagerImpl.java
 // - platform/lang-impl/src/com/intellij/find/findInProject/FindInProjectManager.java
 

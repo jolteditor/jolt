@@ -85,6 +85,7 @@ impl MultilinePopup {
         // wants little, so the ad and the least size decide.
         let width = jolt_ui::list_popup::ad_width(&ad, MIN_WIDTH, parent, cx).max(MIN_WIDTH).ceil();
         let height = MIN_HEIGHT;
+        let origin = jolt_ui::popup_window::fitted(origin, gpui::size(width, height), parent, cx);
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(width), px(height))))),
             titlebar: None,

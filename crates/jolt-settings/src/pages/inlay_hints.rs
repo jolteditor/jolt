@@ -39,8 +39,6 @@ const LSP: &str = "messages.LspBundle";
 /// The splitter's proportion key and its default.
 const PROPORTION_KEY: &str = "inlay.settings.proportion.key";
 const PROPORTION: f32 = 0.45;
-/// `Splitter`'s divider.
-const DIVIDER: f32 = 7.;
 /// The right panel's `insets 0 10 0 0, gapy 20`.
 const PANEL_LEFT: f32 = 10.;
 const PANEL_GAP: f32 = 20.;
@@ -223,14 +221,15 @@ impl Render for InlayHintsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let proportion = AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32);
         let selected = self.tree.read(cx).tree().read(cx).selected().copied();
-        let (first, divider) = jolt_ui::splitter::layout_with_divider(self.width, proportion, 0., 0., DIVIDER);
+        let (first, divider) =
+            jolt_ui::splitter::layout_with_divider(self.width, proportion, 0., 0., jolt_ui::splitter::PLAIN_DIVIDER_WIDTH);
         let details = selected.map(|node| self.render_details(node, self.width - first - divider, window, cx));
         let border = cx.theme().color_or("Borders.color", 0x26282C);
         // `DarculaScrollPaneBorder`.
         let outline = jolt_ui::java2d::RectOutline::new(window.scale_factor());
         let tree = div().relative().size_full().p(px(1.)).child(self.tree.clone()).children(outline.elements(border));
         Splitter::new("inlay-hints-splitter", false, proportion, tree, div().size_full().children(details))
-            .divider(DIVIDER, div())
+            .plain_divider()
             .on_moved(|proportion, _| AppProperties::set(PROPORTION_KEY, json!(proportion)))
     }
 }

@@ -3,7 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/DarculaNewUIUtil.kt
 // - platform/platform-api/src/com/intellij/ui/components/ActionLink.kt (DefaultLinkButtonUI)
-// - platform/platform-api/src/com/intellij/ui/dsl/builder/components/DslLabel.kt (comments)
+// - platform/platform-impl/src/com/intellij/ui/dsl/builder/components/DslLabel.kt (comments)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/TextFieldWithPopupHandlerUI.java (extensions)
 
 //! The small parts of settings forms: a bordered text field (`DarculaTextFieldUI`), the context

@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/LineStatusTrackerManager.kt
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LocalLineStatusTrackerImpl.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusTracker.kt
 
 //! The editors' VCS markers (`LineStatusTrackerManager`): each open file's text against its
 //! content in `HEAD`, recomputed off the UI thread as the document changes.

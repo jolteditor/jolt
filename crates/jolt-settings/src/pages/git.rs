@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/config/GitVcsPanel.kt
 // - plugins/git4idea/backend/src/config/GitVcsApplicationSettings.java
-// - plugins/git4idea/backend/src/config/GitVcsProjectSettings.java
+// - plugins/git4idea/shared/src/git4idea/config/GitVcsOptions.kt
 // - plugins/git4idea/backend/src/config/GitExecutableSelectorPanel.kt
 // - platform/vcs-impl/src/com/intellij/util/ui/VcsExecutablePathSelector.java
 // - plugins/git4idea/backend/src/config/gpg/GpgSignConfigurableRow.kt

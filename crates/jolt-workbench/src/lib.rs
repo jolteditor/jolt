@@ -16,6 +16,7 @@ mod code_lens;
 mod command_actions;
 mod commit_details;
 mod commit_view;
+mod content_chooser;
 mod contents;
 mod context_menus;
 mod date_filter_dialog;

@@ -5,7 +5,7 @@
 // - plugins/git4idea/backend/src/branch/GitMergeOperation.java (notifySuccess)
 // - plugins/git4idea/backend/src/branch/GitDeleteBranchOperation.java
 // - plugins/git4idea/backend/src/branch/GitRenameBranchOperation.java
-// - plugins/git4idea/backend/src/branch/GitRemoteBranchCheckoutUtil.kt
+// - plugins/git4idea/backend/src/ui/branch/GitRemoteBranchCheckoutUtil.kt
 // - plugins/git4idea/backend/src/rebase/GitRebaseProcess.java (notifySuccess)
 
 //! The branch operations the Branches popup runs (`GitBrancher`): checking a branch out (a remote

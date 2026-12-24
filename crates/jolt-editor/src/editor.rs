@@ -462,6 +462,8 @@ pub enum EditorKind {
     Template,
     /// Code that shows what something in the settings does (`ActionUsagePanel.createEditor`).
     Example,
+    /// A text to look at, with nothing beside it (`ContentChooser.createIdeaEditor`): no gutter or indent guides.
+    Viewer,
 }
 
 impl EditorKind {
@@ -469,7 +471,7 @@ impl EditorKind {
     /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
     /// scroll bar is a plain one with no marks and no inspection widget above it.
     fn error_stripe_visible(self) -> bool {
-        !matches!(self, EditorKind::Preview | EditorKind::Definition | EditorKind::Template | EditorKind::Example)
+        !matches!(self, EditorKind::Preview | EditorKind::Definition | EditorKind::Template | EditorKind::Example | EditorKind::Viewer)
     }
 
     /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
@@ -1058,7 +1060,7 @@ impl Editor {
             return excerpt.gutter(cx);
         }
         let annotations = self.annotation.as_ref().map(|(annotation, widths)| annotation.area(widths)).unwrap_or_default();
-        if self.kind == EditorKind::Template {
+        if matches!(self.kind, EditorKind::Template | EditorKind::Viewer) {
             return GutterLayout::none();
         }
         let file_editor = self.kind == EditorKind::MainEditor;
@@ -1106,6 +1108,14 @@ impl Editor {
         self.mirrored = left;
         self.update_stripe_marks(cx);
         cx.notify();
+    }
+
+    /// A viewer of a text that is no file's.
+    pub fn text_viewer(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::new(Arc::new(Document::from_text(text)), window, cx);
+        editor.set_kind(EditorKind::Viewer, cx);
+        editor.set_viewer(true, cx);
+        editor
     }
 
     /// Whether the user can't change the text (`EditorFactory.createViewer`).
@@ -3864,8 +3874,10 @@ impl Editor {
         if self.excerpt.is_some() {
             (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
         }
-        if self.kind == EditorKind::Template {
-            (colors.caret_row, colors.separator) = (None, None);
+        match self.kind {
+            EditorKind::Template => (colors.caret_row, colors.separator) = (None, None),
+            EditorKind::Viewer => colors.separator = None,
+            _ => {}
         }
         let outlined = self.template_outlines().into_iter();
         let templates = outlined

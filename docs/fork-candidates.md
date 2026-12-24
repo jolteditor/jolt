@@ -1571,3 +1571,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   It can end up 30 px wide.
 - **Jolt:** it keeps its width (`DockedAreas::remove` in `crates/jolt-workbench/src/workbench/docked_areas.rs`).
 - **Fork:** it could take the width the layout has for it. Both keep the present one when another tool window hides.
+
+### Merge and Pull can be made smaller than what they show
+
+- **IntelliJ:** both dialogs set their window's least size to 200×60 (`GitMergeDialog`, `GitPullDialog`: `window.minimumSize`), so
+  they can be shrunk until their fields and buttons are cut off. The other Git dialogs stop at their content's least size.
+- **Jolt:** the same (`DialogOptions::window_min_size` in `merge_dialog.rs` and `pull_dialog.rs`).
+- **Fork:** the content's least size for them as well.

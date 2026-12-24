@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/application/options/editor/EditorOptionsPanel.kt (EditorOptionsPanel)
-// - platform/platform-impl/src/com/intellij/openapi/editor/actions/EditorCaretStopPolicyItem.kt (the lists' items)
+// - platform/lang-impl/src/com/intellij/application/options/editor/EditorCaretStopPolicyItem.kt (the lists' items)
 
 //! Editor | General: the mouse, soft wraps, scrolling and what saving does.
 

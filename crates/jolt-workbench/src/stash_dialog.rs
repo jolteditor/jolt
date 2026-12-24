@@ -78,8 +78,8 @@ impl StashDialog {
     }
 
     /// The rows, the message's label and editor filling `width`, the panel's width without its
-    /// outside gaps (0 to measure the others).
-    fn rows(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Vec<Row> {
+    /// outside gaps (0 to measure the others), and the editor `message_height` tall.
+    fn rows(&self, width: f32, message_height: f32, window: &Window, cx: &mut Context<Self>) -> Vec<Row> {
         let combo_width = self.root.read(cx).preferred_width(window, cx);
         self.root.update(cx, |combo, _| combo.set_width(combo_width));
         let this = cx.weak_entity();
@@ -115,7 +115,7 @@ impl StashDialog {
             .border_color(cx.theme().color_or("Borders.color", 0x26282C))
             .bg(jolt_ui::current_theme::editor::background(cx.theme()))
             .child(self.message.clone());
-        let mut message_cell = Cell::new(message, width, MESSAGE_HEIGHT, Padding::default(), None);
+        let mut message_cell = Cell::new(message, width, message_height, Padding::default(), None);
         // `CommitMessage` is a panel: the DSL gives it no component gaps.
         message_cell.is_panel = true;
         vec![
@@ -134,20 +134,31 @@ impl StashDialog {
 
     /// The width the rows other than the message's make the panel.
     fn visual_width(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
-        layout(self.rows(0., window, cx), None, window, cx).1
+        layout(self.rows(0., MESSAGE_HEIGHT, window, cx), None, window, cx).1
     }
 
     pub fn preferred_size(&self, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
         let width = self.visual_width(window, cx);
-        let (_, width, height) = layout_dialog(self.rows(width, window, cx), window, cx);
+        let (_, width, height) = layout_dialog(self.rows(width, MESSAGE_HEIGHT, window, cx), window, cx);
         size(width, height)
     }
 }
 
 impl Render for StashDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = self.visual_width(window, cx);
-        let (form, _, _) = layout_dialog(self.rows(width, window, cx), window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Laid out in the bounds the dialog gives the content, which grow and shrink with it.
+        jolt_ui::size_aware(
+            cx.processor(|this, area: gpui::Size<gpui::Pixels>, window, cx| this.render_at(area.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl StashDialog {
+    fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        // The message's row is the resizable one, and its cell fills it.
+        let preferred = self.preferred_size(window, cx);
+        let width = self.visual_width(window, cx) + area.width - preferred.width;
+        let (form, _, _) = layout_dialog(self.rows(width, MESSAGE_HEIGHT + area.height - preferred.height, window, cx), window, cx);
         div().size_full().child(form)
     }
 }

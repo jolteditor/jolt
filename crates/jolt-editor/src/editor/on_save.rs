@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/TrailingSpacesStripper.java
-// - platform/platform-impl/src/com/intellij/openapi/editor/impl/TrailingSpacesOptionsProvider.java
+// - platform/platform-api/src/com/intellij/openapi/fileEditor/TrailingSpacesOptionsProvider.java
 // - platform/core-impl/src/com/intellij/openapi/editor/impl/StripTrailingSpacesUtil.java
 // - platform/core-impl/src/com/intellij/openapi/editor/impl/LineSet.java (the flags of modified lines)
 

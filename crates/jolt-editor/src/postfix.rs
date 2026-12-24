@@ -5,7 +5,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/settings/PostfixTemplatesSettings.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/settings/PostfixTemplateStorage.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/completion/PostfixTemplateLookupActionProvider.java
-// - java/java-impl/src/com/intellij/codeInsight/template/postfix/templates/JavaPostfixTemplatesUtils.java
+// - java/java-impl/src/com/intellij/codeInsight/template/postfix/util/JavaPostfixTemplatesUtils.java
 
 //! Postfix templates: a key after an expression that puts code around it, as `value.if` does. Those of Java and Python are
 //! IntelliJ's; the others are Jolt's own.

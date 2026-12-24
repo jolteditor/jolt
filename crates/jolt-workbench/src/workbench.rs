@@ -1328,23 +1328,14 @@ impl Workbench {
         let content_size = content.read(cx).preferred_size(cx);
         let focus = content.read(cx).focus(cx);
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Git Remotes".into(),
-            content: content.into(),
-            content_size,
             // The decorator around the table's scroll pane, at their minimum.
             content_min_size: Some(jolt_ui::toolbar_decorator::ToolbarDecorator::minimum_size(
                 jolt_ui::table::Table::scroll_pane_minimum_size(),
             )),
             buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
-            help: false,
             focus: Some(focus),
-            error: None,
-            before_close: None,
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.remote.GitConfigureRemotesDialog", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new("Git Remotes", content, content_size)
         };
         jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
     }
@@ -1354,25 +1345,18 @@ impl Workbench {
     fn reset_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let content = cx.new(|cx| crate::reset_dialog::ResetDialog::new(&repository, cx));
-        let content_size = content.read(cx).preferred_size(window, cx);
+        let form = content.read(cx).form(window, cx);
+        let content_size = form.preferred_size();
         let focus = content.read(cx).focus(cx);
         let result = content.clone();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Reset Head".into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
+            content_min_size: Some(form.minimum_size()),
             // `validateFields` sets its error and enables Reset again at once: Reset stays enabled.
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Reset")],
             help: true,
             focus: Some(focus),
-            error: None,
-            before_close: None,
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.ui.GitResetDialog", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new("Reset Head", content, content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -1410,19 +1394,12 @@ impl Workbench {
     fn tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let content = cx.new(|cx| crate::tag_dialog::TagDialog::new(&repository, window, cx));
-        let content_size = content.read(cx).preferred_size(window, cx);
+        let form = content.read(cx).form(window, cx);
+        let content_size = form.preferred_size();
         let focus = content.read(cx).focus(cx);
         let (error, enabled, result) = (content.downgrade(), content.downgrade(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Tag".into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
+            content_min_size: Some(form.minimum_size()),
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Create Tag")
@@ -1432,7 +1409,8 @@ impl Workbench {
             focus: Some(focus),
             // `setErrorText`.
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|dialog| dialog.read(cx).status(cx).0))),
-            before_close: None,
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.ui.GitTagDialog", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new("Tag", content, content_size)
         };
         let handle = window.window_handle();
         jolt_ui::dialog::DialogWrapper::open(
@@ -1475,20 +1453,9 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let result = content.clone();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Checkout".into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
-            help: false,
             focus: Some(focus),
-            error: None,
-            before_close: None,
+            ..jolt_ui::dialog::DialogOptions::new("Checkout", content, content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -1523,27 +1490,17 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: format!("Rename Branch {branch}").into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Rename").enabled_when(move |cx| {
                     valid.upgrade().is_some_and(|dialog| dialog.read(cx).validation(cx).is_none_or(|validation| validation.warning))
                 }),
             ],
-            help: false,
             focus: Some(focus),
-            error: None,
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || apply.update(cx, |dialog, cx| dialog.apply(cx))
             })),
+            ..jolt_ui::dialog::DialogOptions::new(format!("Rename Branch {branch}"), content, content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -1584,15 +1541,6 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title,
-            content: content.into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 // `DialogWrapper.updateErrorInfo`: Create waits for an error to be fixed.
@@ -1600,12 +1548,11 @@ impl Workbench {
                     valid.upgrade().is_some_and(|dialog| dialog.read(cx).validation(cx).is_none_or(|validation| validation.warning))
                 }),
             ],
-            help: false,
             focus: Some(focus),
-            error: None,
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || apply.update(cx, |dialog, cx| dialog.apply(cx))
             })),
+            ..jolt_ui::dialog::DialogOptions::new(title, content, content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -1790,20 +1737,11 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let result = content.clone();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Stash".into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Create Stash")],
             help: true,
             focus: Some(focus),
-            error: None,
-            before_close: None,
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.stash.ui.GitStashDialog", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new("Stash", content, content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -1887,19 +1825,13 @@ impl Workbench {
             .option("Force Push", move |cx| force_allowed.read(cx).can_force_push());
         let options = jolt_ui::dialog::DialogOptions {
             content_border: false,
+            content_min_size: Some(crate::push_dialog::PushDialog::minimum_size()),
             south_additional: Some(south_additional),
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: format!("Push Commits to {name}").into(),
-            content: content.clone().into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), push],
             help: true,
             focus: Some(focus),
-            error: None,
-            before_close: None,
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "Vcs.Push.Dialog.v2", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new(format!("Push Commits to {name}"), content.clone(), content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -1935,22 +1867,19 @@ impl Workbench {
         let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
         let checked = std::rc::Rc::new(std::cell::Cell::new(false));
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
             // `UpdateOptionsDialog.getDoNotShowMessage`.
             do_not_ask: Some(jolt_ui::dialog::DoNotAsk { text: "Don't show again".into(), checked: checked.clone() }),
             // `GitUpdateOptionsDialog.createLeftSideActions`, for a single repository.
             left_buttons: vec![jolt_ui::dialog::DialogButton::new("Reset to the Remote Branch")],
-            pack: None,
-            title: "Update Project".into(),
-            content: content.clone().into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
-            focus: None,
-            error: None,
-            before_close: None,
+            place: Some(jolt_settings::window_state::dialog_place(
+                &self.root,
+                "com.intellij.openapi.vcs.update.UpdateOrStatusOptionsDialogupdate-v2",
+                window,
+                cx,
+            )),
+            ..jolt_ui::dialog::DialogOptions::new("Update Project", content.clone(), content_size)
         };
         let root = self.root.clone();
         jolt_ui::dialog::DialogWrapper::open(
@@ -1980,35 +1909,33 @@ impl Workbench {
         let current = repository.current_branch();
         let content = cx.new(|cx| crate::pull_dialog::PullDialog::new(&repository, self.root.clone(), window, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
-        content.update(cx, |dialog, cx| dialog.fill(content_size.width, window, cx));
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::pull_dialog::PullDialog::link_width(window, cx),
                 render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
             }),
-            do_not_ask: None,
-            left_buttons: Vec::new(),
+            window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
-                gpui::size(content_size.width, packed.read(cx).preferred_height(cx))
+                let dialog = packed.read(cx);
+                dialog.options.packed(gpui::size(content_size.width, dialog.preferred_height(cx)), true)
             }))),
-            // `GitPullDialog.updateTitle`: the local branch it pulls to.
-            title: current.map_or_else(|| "Pull".into(), |branch| format!("Pull to {branch}").into()),
-            content: content.clone().into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Pull").enabled_when(move |cx| valid.read(cx).ok_enabled(cx)),
             ],
             help: true,
             focus: Some(focus),
-            error: None,
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
             })),
+            // `GitPullDialog.updateTitle`: the local branch it pulls to.
+            ..jolt_ui::dialog::DialogOptions::new(
+                current.map_or_else(|| "Pull".to_owned(), |branch| format!("Pull to {branch}")),
+                content.clone(),
+                content_size,
+            )
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -2031,35 +1958,33 @@ impl Workbench {
         let current = repository.current_branch();
         let content = cx.new(|cx| crate::merge_dialog::MergeDialog::new(&repository, self.root.clone(), window, cx));
         let content_size = content.read(cx).preferred_size(cx);
-        content.update(cx, |dialog, cx| dialog.fill(content_size.width, cx));
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::merge_dialog::MergeDialog::link_width(window, cx),
                 render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
             }),
-            do_not_ask: None,
-            left_buttons: Vec::new(),
+            window_min_size: Some(crate::git_options::DIALOG_MIN_SIZE),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
-                gpui::size(content_size.width, packed.read(cx).preferred_height(cx))
+                let dialog = packed.read(cx);
+                dialog.options.packed(gpui::size(content_size.width, dialog.preferred_height(cx)), true)
             }))),
-            // `updateDialogTitle`.
-            title: current.map_or_else(|| "Merge Changes".into(), |branch| format!("Merge into {branch}").into()),
-            content: content.clone().into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::default("Merge").enabled_when(move |cx| valid.read(cx).ok_enabled(cx)),
             ],
             help: true,
             focus: Some(focus),
-            error: None,
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
             })),
+            // `updateDialogTitle`.
+            ..jolt_ui::dialog::DialogOptions::new(
+                current.map_or_else(|| "Merge Changes".to_owned(), |branch| format!("Merge into {branch}")),
+                content.clone(),
+                content_size,
+            )
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -2084,18 +2009,14 @@ impl Workbench {
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, enabled) = (content.clone(), content.clone(), content.clone(), content.downgrade());
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
                 width: crate::rebase_dialog::RebaseDialog::link_width(window, cx),
                 render: std::rc::Rc::new(move |window, cx| link.update(cx, |dialog, cx| dialog.render_link(window, cx))),
             }),
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| packed.read(cx).preferred_size(cx)))),
-            title: "Rebase".into(),
-            content: content.clone().into(),
-            content_size,
-            content_min_size: None,
+            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
+                let dialog = packed.read(cx);
+                dialog.options.packed(dialog.preferred_size(cx), false)
+            }))),
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 // `updateOkActionEnabled`.
@@ -2104,10 +2025,10 @@ impl Workbench {
             ],
             help: true,
             focus: Some(focus),
-            error: None,
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || accept.update(cx, |dialog, cx| dialog.try_accept(cx))
             })),
+            ..jolt_ui::dialog::DialogOptions::new("Rebase", content.clone(), content_size)
         };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
@@ -3067,20 +2988,9 @@ impl Workbench {
         let content = cx.new(|_| content);
         let workbench = cx.weak_entity();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Delete".into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("OK")],
             help: true,
-            focus: None,
-            error: None,
-            before_close: None,
+            ..jolt_ui::dialog::DialogOptions::new("Delete", content, content_size)
         };
         jolt_ui::dialog::DialogWrapper::open(
             options,
@@ -3112,15 +3022,6 @@ impl Workbench {
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Rename".into(),
-            content: content.into(),
-            content_size,
-            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Cancel"),
                 jolt_ui::dialog::DialogButton::new("Preview").enabled_when(|_| false).unported(),
@@ -3144,6 +3045,7 @@ impl Workbench {
                 })
                 .unwrap_or(true)
             })),
+            ..jolt_ui::dialog::DialogOptions::new("Rename", content, content_size)
         };
         jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);
     }
@@ -3265,24 +3167,15 @@ impl Workbench {
         let result_content = content.clone();
         let workbench = cx.weak_entity();
         let options = jolt_ui::dialog::DialogOptions {
-            content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            title: "Rollback Changes".into(),
-            content: content.into(),
-            content_size: crate::rollback_dialog::RollbackDialog::preferred_size(),
-            content_min_size: None,
             buttons: vec![
                 jolt_ui::dialog::DialogButton::new("Close"),
                 jolt_ui::dialog::DialogButton::default("Rollback")
                     .enabled_when(move |cx| enabled.upgrade().is_some_and(|content| content.read(cx).has_included())),
             ],
-            help: false,
             focus: Some(focus),
-            error: None,
-            before_close: None,
+            content_min_size: Some(crate::rollback_dialog::RollbackDialog::minimum_size(window, cx)),
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "RollbackChangesDialog", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new("Rollback Changes", content, crate::rollback_dialog::RollbackDialog::preferred_size(cx))
         };
         jolt_ui::dialog::DialogWrapper::open(
             options,
@@ -3387,8 +3280,7 @@ impl Workbench {
         })
         .detach();
         let focus = content.read(cx).focus(cx);
-        let size = content.read(cx).preferred_size(window, cx);
-        let min_size = content.read(cx).minimum_size(window, cx);
+        let form = content.read(cx).form(window, cx);
         let text = content.downgrade();
         let enabled = content.downgrade();
         let error = content.downgrade();
@@ -3398,15 +3290,7 @@ impl Workbench {
         let options = jolt_ui::dialog::DialogOptions {
             // `DialogWrapper`'s default content pane border, which `GitUnstashDialog` keeps.
             content_border: true,
-            south_additional: None,
-            do_not_ask: None,
-            left_buttons: Vec::new(),
-            pack: None,
-            // GitBundle `unstash.title`.
-            title: "Unstash Changes".into(),
-            content: content.into(),
-            content_size: size,
-            content_min_size: Some(min_size),
+            content_min_size: Some(form.minimum_size()),
             buttons: vec![
                 // `CommonBundle.getCloseButtonText`.
                 jolt_ui::dialog::DialogButton::new("Close"),
@@ -3418,7 +3302,9 @@ impl Workbench {
             help: true,
             focus: Some(focus),
             error: Some(std::rc::Rc::new(move |cx| error.upgrade().and_then(|content| content.read(cx).error(cx)))),
-            before_close: None,
+            // GitBundle `unstash.title`.
+            place: Some(jolt_settings::window_state::dialog_place(&self.root, "git4idea.ui.GitUnstashDialog", window, cx)),
+            ..jolt_ui::dialog::DialogOptions::new("Unstash Changes", content, form.preferred_size())
         };
         jolt_ui::dialog::DialogWrapper::open(
             options,

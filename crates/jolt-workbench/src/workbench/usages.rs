@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/usageView/impl/UsageViewContentManagerImpl.java
 // - platform/usageView-impl/src/com/intellij/usages/impl/SearchForUsagesRunnable.java
-// - platform/usageView-impl/src/com/intellij/usages/impl/UsageLimitUtil.java
+// - platform/usageView/src/com/intellij/usages/UsageLimitUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/ToolWindowManagerNotifications.kt
 
 //! The Find tool window in the frame: its options, and what its views ask of the frame.

@@ -1548,7 +1548,10 @@ impl ListPopup {
                 ListEntry::Header(text) => Some(header_width(text, window, cx)),
                 ListEntry::Item(item) => {
                     let text = match (&item.column, column_x) {
-                        (Some(column), Some(column_x)) => column_x + width_of(column, &font),
+                        // `SimpleColoredComponent.computePreferredSize` rounds its width up.
+                        (Some(column), Some(column_x)) => {
+                            column_x + crate::text_metrics::java_text_width(column, &font, size, window).ceil()
+                        }
                         _ if self.style.combo_box || self.style.cells.is_some() => {
                             let font = if item.bold { bold(&font) } else { font.clone() };
                             crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil() + indent_width(item, window, cx)
@@ -2384,6 +2387,8 @@ impl PopupWindow {
         let next: std::rc::Rc<std::cell::RefCell<Option<Self>>> = std::rc::Rc::default();
         let (chosen, opened, own) = (finish.clone(), next.clone(), handle.clone());
         cx.subscribe(&popup, move |popup, event: &ListPopupEvent, cx| match event {
+            // Its owner listens for what is chosen.
+            ListPopupEvent::Chosen(_) if popup.read(cx).style.keep_open => {}
             ListPopupEvent::Chosen(id) => chosen(Some(id.clone()), cx),
             ListPopupEvent::Dismissed => chosen(None, cx),
             ListPopupEvent::More(entries) => {
@@ -2502,6 +2507,15 @@ fn step_origin(mut step: gpui::Bounds<Pixels>, parent: gpui::Bounds<Pixels>, scr
     step.origin
 }
 
+/// Where a popup `size` large goes as the next step of a row `row_top` down its parent at `parent`.
+pub fn step_position(parent: gpui::Bounds<Pixels>, row_top: Pixels, size: gpui::Size<f32>, cx: &App) -> Point<Pixels> {
+    // The screen that the parent's center is on; a new window doesn't know its own.
+    let displays = cx.displays();
+    let screen = displays.iter().find(|display| display.bounds().contains(&parent.center())).map(|display| display.visible_bounds());
+    let at = gpui::point(parent.origin.x + parent.size.width - px(STEP_X_PADDING), parent.origin.y + row_top);
+    screen.map_or(at, |screen| step_origin(gpui::Bounds::new(at, size.map(px)), parent, screen))
+}
+
 /// Where a popup goes as the next step of the selected row, and its size.
 fn step_place(
     parent: &gpui::Entity<ListPopup>,
@@ -2511,11 +2525,7 @@ fn step_place(
 ) -> Option<(Point<Pixels>, gpui::Size<f32>)> {
     let row_top = parent.read(cx).selected_step_y(cx)?;
     let (bounds, size) = handle.update(cx, |_, window, cx| (window.bounds(), popup.read(cx).size_for_window(window, cx))).ok()?;
-    // The screen that the parent's center is on; a new window doesn't know its own.
-    let displays = cx.displays();
-    let screen = displays.iter().find(|display| display.bounds().contains(&bounds.center())).map(|display| display.visible_bounds());
-    let at = gpui::point(bounds.origin.x + bounds.size.width - px(STEP_X_PADDING), bounds.origin.y + px(row_top));
-    let origin = screen.map_or(at, |screen| step_origin(gpui::Bounds::new(at, size.map(px)), bounds, screen));
+    let origin = step_position(bounds, px(row_top), size, cx);
     popup.update(cx, |popup, _| popup.style.nested = true);
     Some((origin, size))
 }

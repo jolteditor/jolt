@@ -849,8 +849,8 @@ pub fn for_handle_horizontal(handle: &ScrollHandle, cx: &mut App) -> Entity<Scro
 
 /// A pane scrolled both ways (`JBScrollPane`, both bars as needed): `content`, scrolled by
 /// `handle` and filling a relatively positioned parent, with `vertical` at its right edge and
-/// `horizontal` at its bottom. An opaque bar takes its room from the viewport, and while both
-/// bars show they leave the corner between them empty (`JBScrollPane.Layout`).
+/// `horizontal` at its bottom. An opaque bar takes its room from the viewport; the horizontal one
+/// ends where the vertical one starts (`JBScrollPane.Layout`).
 pub fn scroll_pane(
     id: impl Into<gpui::ElementId>,
     content: impl IntoElement,
@@ -864,7 +864,7 @@ pub fn scroll_pane(
         let range = range.get();
         range.content > range.viewport
     };
-    let (vertical_shows, horizontal_shows) = (shows(&vertical_range), shows(&horizontal_range));
+    let vertical_shows = shows(&vertical_range);
     let right = if vertical.read(cx).takes_space(cx) { THICKNESS } else { px(0.) };
     let bottom = if horizontal.read(cx).takes_space(cx) { THICKNESS } else { px(0.) };
     let handle = handle.clone();
@@ -893,15 +893,7 @@ pub fn scroll_pane(
             .right(right)
             .bottom(bottom),
         )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .w(THICKNESS)
-                .bottom(if horizontal_shows { THICKNESS } else { px(0.) })
-                .child(vertical.clone()),
-        )
+        .child(div().absolute().top_0().right_0().w(THICKNESS).bottom(bottom).child(vertical.clone()))
         .child(
             div()
                 .absolute()

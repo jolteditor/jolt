@@ -326,20 +326,13 @@ pub(crate) fn show(
     let (ok, pack, read) = (content.clone(), content.clone(), content.clone());
     let content_size = size(content.read(cx).preferred_width(parent, cx), content.read(cx).height(cx));
     let options = DialogOptions {
-        title: message("keyboard.shortcut.dialog.title", cx),
-        content_size,
         content_min_size: Some(size(MIN_WIDTH, content_size.height)),
         buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK").enabled_when(move |cx| ok.read(cx).shortcut.is_some())],
         help: true,
         content_border: false,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
         pack: Some(Follow::Minimum(Rc::new(move |cx| size(MIN_WIDTH, pack.read(cx).height(cx))))),
         focus: Some(content.read(cx).first.focus_handle(cx)),
-        error: None,
-        before_close: None,
-        content: content.into(),
+        ..DialogOptions::new(message("keyboard.shortcut.dialog.title", cx), content, content_size)
     };
     let closed = move |result: DialogResult, cx: &mut App| {
         let content = read.read(cx);

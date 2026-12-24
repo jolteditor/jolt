@@ -1,7 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/featureStatistics/FeatureUsageTrackerImpl.java
-// - platform/platform-impl/src/com/intellij/featureStatistics/FeatureDescriptor.java
+// - platform/platform-api/src/com/intellij/featureStatistics/FeatureDescriptor.java
 // - platform/platform-api/resources/PlatformProductivityFeatures.xml
 
 //! How often the user uses what tips tell about, to stop telling about what they know.

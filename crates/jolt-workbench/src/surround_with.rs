@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Task, Window};
 use jolt_editor::live_templates::{LiveTemplate, LiveTemplates};
-use jolt_editor::{ContextAction, Editor};
+use jolt_editor::{ContextAction, Editor, EditorEvent};
 use jolt_ui::list_popup::{InlineButton, ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ActionTexts;
 
@@ -59,10 +59,10 @@ fn add_template(
     entries.push(ListEntry::Item(item));
     actions.push(template_action(editor, template.clone()));
     for action in 0..2 {
-        let template = template.clone();
-        let run = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let (editor, template) = (editor.clone(), template.clone());
+        let run = Rc::new(move |_: &mut Window, cx: &mut App| {
             if action == 0 {
-                jolt_settings::edit_live_template(&template, window, cx);
+                editor.update(cx, |_, cx| cx.emit(EditorEvent::EditLiveTemplate(Rc::new(template.clone()))));
             } else {
                 LiveTemplates::turn_off(&template, cx);
             }

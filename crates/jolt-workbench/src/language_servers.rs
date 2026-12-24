@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/LspClientManagerImpl.kt
 // - platform/lsp-impl/src/impl/LspClientAutoRestart.kt
-// - platform/lsp-impl/src/impl/LspOpenedFilesService.kt
+// - platform/lsp-impl/src/impl/documentSync/LspOpenedFilesService.kt
 // - platform/lsp-impl/src/impl/LspServerNotificationsHandlerImpl.kt
 // - platform/lsp-impl/src/impl/documentSync/LspDocumentSyncManager.kt
 // - platform/lsp-impl/src/impl/lsWidget/LspWidgetItemsProvider.kt

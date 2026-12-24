@@ -5,13 +5,13 @@
 // - platform/projectView/shared/src/actions/ConfigureFilesNestingAction.kt
 
 use super::*;
-use gpui::{ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px, size};
+use gpui::{ParentElement, SharedString, Styled, div, px, size};
 use jolt_ui::{
     checkbox::CheckBox,
     dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper},
+    editable_table::{CellKind, EditableModel, EditableTable, GRID},
     form_layout::{self, Cell, Row},
-    table::{CELL_INSET, Table, TableColumn, TableEvent},
-    text_field::TextField,
+    table::TableColumn,
     toolbar_decorator::{DecoratorButton, ToolbarDecorator},
 };
 use std::{
@@ -22,104 +22,99 @@ use std::{
 
 const ENABLE: &str = "Show files with the same names as nested";
 const PARENT_WIDTH: f32 = 125.; // FileNestingInProjectViewDialog.createTable
-type Fields = [Entity<TextField>; 2];
 
-fn parse(rows: impl Iterator<Item = (String, String)>) -> Result<presentation::Rules, SharedString> {
-    let mut result = BTreeSet::new();
-    for (index, (parent, children)) in rows.enumerate() {
-        let row = index + 1;
-        let parent = parent.trim();
-        if parent.is_empty() {
-            return Err(format!("Parent file suffix must not be empty (see row {row})").into());
-        }
-        let mut items = children.split(';').map(str::trim).filter(|s| !s.is_empty()).peekable();
-        if items.peek().is_none() {
-            return Err(format!("Child file suffix must not be empty (see row {row})").into());
-        }
-        for child in items {
-            if parent == child {
-                return Err(format!("Parent and child file suffixes must not be equal ('{parent}', see row {row})").into());
-            }
-            result.insert((parent.to_string(), child.to_string()));
-        }
+/// `CombinedNestingRule`: a parent's suffix, and its children's with semicolons between.
+#[derive(Default)]
+struct NestingRules(Vec<[String; 2]>);
+
+impl EditableModel for NestingRules {
+    fn row_count(&self) -> usize {
+        self.0.len()
     }
-    Ok(result.into_iter().collect())
+
+    fn kind(&self, _: usize) -> CellKind {
+        CellKind::Text
+    }
+
+    fn text(&self, row: usize, column: usize) -> String {
+        self.0[row][column].clone()
+    }
+
+    fn set_text(&mut self, row: usize, column: usize, text: String) {
+        self.0[row][column] = if column == 0 { text.trim().to_owned() } else { text };
+    }
+
+    fn add_row(&mut self) {
+        self.0.push(Default::default());
+    }
+
+    fn remove_row(&mut self, row: usize) {
+        self.0.remove(row);
+    }
+}
+
+/// `doValidate`.
+fn problem(rows: &[[String; 2]]) -> Option<String> {
+    rows.iter().enumerate().find_map(|(index, [parent, children])| {
+        let row = index + 1;
+        if parent.is_empty() {
+            Some(format!("Parent file suffix must not be empty (see row {row})"))
+        } else if children.is_empty() {
+            Some(format!("Child file suffix must not be empty (see row {row})"))
+        } else {
+            let is_same = children.split(';').any(|child| child.trim() == parent);
+            is_same.then(|| format!("Parent and child file suffixes must not be equal ('{parent}', see row {row})"))
+        }
+    })
+}
+
+/// `apply`.
+fn rules(rows: &[[String; 2]]) -> presentation::Rules {
+    let children = |[parent, children]: &[String; 2]| {
+        let suffixes = children.split(';').map(str::trim).filter(|suffix| !suffix.is_empty());
+        suffixes.map(|child| (parent.clone(), child.to_owned())).collect::<Vec<_>>()
+    };
+    rows.iter().flat_map(children).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 struct NestingDialog {
     enabled: bool,
-    rows: Rc<RefCell<Vec<Fields>>>,
-    table: Entity<Table>,
+    rows: Rc<RefCell<NestingRules>>,
+    table: Entity<EditableTable>,
+    /// OK has been pressed, from when on what is wrong shows as it changes (`startTrackingValidation`).
+    is_validated: bool,
 }
 
 impl NestingDialog {
     fn new(enabled: bool, cx: &mut Context<Self>) -> Self {
-        let rows = Rc::new(RefCell::new(Vec::<Fields>::new()));
-        let fields = rows.clone();
-        let table = cx.new(|cx| {
-            let mut table = Table::new(
-                vec![TableColumn::new("Parent File Suffix", PARENT_WIDTH), TableColumn::new("Child File Suffix", 0.)],
-                // Every cell is its editor, a text field (IntelliJ's show `DefaultTableCellRenderer`'s
-                // label until edited), so no cell shows the expanded item hint, as an editing cell
-                // doesn't (`TableExpandableItemsHandler.getCellRendererAndBounds`).
-                move |row, col, _, window, cx| {
-                    let input = fields.borrow()[row][col].clone();
-                    let background = input.read(cx).is_focused(window).then(|| jolt_ui::current_theme::table::background(cx.theme()));
-                    std::rc::Rc::new(move |_, _| {
-                        div()
-                            .size_full()
-                            .px(px(CELL_INSET))
-                            .when_some(background, |d, background| d.bg(background))
-                            .child(input.clone())
-                            .into_any_element()
-                    })
-                },
-                cx,
-            );
-            table.fixed_first_column(PARENT_WIDTH);
-            table.editable();
-            table
-        });
-        cx.subscribe(&table, |_, _, _: &TableEvent, cx| cx.notify()).detach();
-        let result = Self { enabled, rows, table };
         let mut combined = BTreeMap::<String, Vec<String>>::new();
         if let Some(settings) = cx.try_global::<jolt_settings::TreePresentation>() {
             for (parent, child) in &settings.rules {
                 combined.entry(parent.clone()).or_default().push(child.clone());
             }
         }
-        for (parent, children) in combined {
-            result.push([parent, children.join("; ")], cx);
-        }
-        result.sync(None, cx);
-        result
-    }
-
-    fn push(&self, pair: [String; 2], cx: &mut Context<Self>) {
-        let fields = pair.map(|value| {
-            let field = cx.new(|cx| {
-                let mut field = TextField::new(cx);
-                field.set_text(&value, cx);
-                field.set_enabled(self.enabled, cx);
-                field
-            });
-            cx.subscribe(&field, |_, _, _, cx| cx.notify()).detach();
-            field
+        let rows = combined.into_iter().map(|(parent, children)| [parent, children.join("; ")]).collect();
+        let rows = Rc::new(RefCell::new(NestingRules(rows)));
+        let model = rows.clone();
+        let table = cx.new(|cx| {
+            let columns = vec![TableColumn::new("Parent File Suffix", PARENT_WIDTH), TableColumn::new("Child File Suffix", 0.)];
+            // `new JTextField().getPreferredSize().height + table.getRowMargin()`.
+            let mut table = EditableTable::new(columns, model, jolt_ui::form::field_height(cx) + GRID, cx);
+            table.table().update(cx, |table, _| table.fixed_first_column(PARENT_WIDTH));
+            table.set_enabled(enabled, cx);
+            table
         });
-        self.rows.borrow_mut().push(fields);
+        cx.observe(&table, |_, _, cx| cx.notify()).detach();
+        Self { enabled, rows, table, is_validated: false }
     }
 
-    fn sync(&self, selection: Option<usize>, cx: &mut Context<Self>) {
-        let len = self.rows.borrow().len();
-        self.table.update(cx, |table, cx| {
-            table.set_row_count(len, cx);
-            table.select(selection.map(|i| i.min(len.saturating_sub(1))), cx);
-        });
-        cx.notify();
+    fn problem(&self) -> Option<SharedString> {
+        if self.enabled { problem(&self.rows.borrow().0).map(SharedString::from) } else { None }
     }
 
-    fn values(&self, cx: &App) -> Result<presentation::Rules, SharedString> {
-        parse(self.rows.borrow().iter().map(|[p, c]| (p.read(cx).text().into(), c.read(cx).text().into())))
+    /// The problem that shows, and keeps OK disabled (`updateErrorInfo`).
+    fn error(&self) -> Option<SharedString> {
+        self.problem().filter(|_| self.is_validated)
     }
 
     fn heading(&self, check: CheckBox, window: &Window, cx: &App) -> (gpui::AnyElement, f32, f32) {
@@ -141,36 +136,19 @@ impl Render for NestingDialog {
             toggle
                 .update(cx, |this, cx| {
                     this.enabled = enabled;
-                    for field in this.rows.borrow().iter().flatten() {
-                        field.update(cx, |f, cx| f.set_enabled(enabled, cx));
-                    }
+                    this.table.update(cx, |table, cx| table.set_enabled(enabled, cx));
                     cx.notify()
                 })
                 .ok();
         });
         let (heading, _, height) = self.heading(check, window, cx);
-        let selected = self.table.read(cx).selected();
-        let panel = ToolbarDecorator::new("nesting-rules", self.table.clone())
-            .button(
-                DecoratorButton::Add,
-                self.enabled,
-                cx.listener(|this, _, window, cx| {
-                    let row = this.rows.borrow().len();
-                    this.push(Default::default(), cx);
-                    this.sync(Some(row), cx);
-                    TextField::focus(&this.rows.borrow()[row][0], window, cx);
-                }),
-            )
-            .button(
-                DecoratorButton::Remove,
-                self.enabled && selected.is_some(),
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(index) = selected {
-                        this.rows.borrow_mut().remove(index);
-                        this.sync(Some(index), cx);
-                    }
-                }),
-            );
+        let selected = self.table.read(cx).table().read(cx).selected();
+        let (add, remove) = (self.table.clone(), self.table.clone());
+        let panel = ToolbarDecorator::new("nesting-rules", &self.table, cx)
+            .button(DecoratorButton::Add, self.enabled, move |_, window, cx| add.update(cx, |table, cx| table.add(window, cx)))
+            .button(DecoratorButton::Remove, self.enabled && selected.is_some(), move |_, window, cx| {
+                remove.update(cx, |table, cx| table.remove_selected(window, cx));
+            });
         div()
             .size_full()
             .flex()
@@ -185,38 +163,43 @@ impl ProjectView {
         let content = cx.new(|cx| NestingDialog::new(!self.model.disable_nesting, cx));
         let dialog = content.read(cx);
         let (_, width, height) = dialog.heading(CheckBox::new("nesting", ENABLE, dialog.enabled), window, cx);
-        let table = ToolbarDecorator::preferred_size(dialog.table.read(cx).preferred_size(cx));
+        let table = ToolbarDecorator::preferred_size(dialog.table.read(cx).table().read(cx).preferred_size(cx));
         let reset = content.clone();
-        let error = content.clone();
+        let (error, valid) = (content.clone(), content.clone());
         let view = cx.weak_entity();
         let options = DialogOptions {
-            title: "File Nesting".into(),
-            content: content.clone().into(),
-            content_size: size(width.max(table.width), height + table.height + form_layout::COMPONENT_GAP),
-            content_min_size: None,
-            content_border: true,
             help: true,
-            do_not_ask: None,
-            south_additional: None,
-            pack: None,
             focus: Some(dialog.table.focus_handle(cx)),
             left_buttons: vec![DialogButton::new("Reset to Default")],
-            buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
-            error: Some(Rc::new(move |cx| {
-                let d = error.read(cx);
-                if d.enabled { d.values(cx).err() } else { None }
-            })),
+            buttons: vec![
+                DialogButton::new("Cancel"),
+                DialogButton::default("OK").enabled_when(move |cx| valid.read(cx).error().is_none()),
+            ],
+            error: Some(Rc::new(move |cx| error.read(cx).error())),
             before_close: Some(Rc::new(move |result, _, cx| {
                 if result == DialogResult::Left(0) {
                     // ProjectViewFileNestingService loads defaults from extension providers.
                     reset.update(cx, |this, cx| {
-                        this.rows.borrow_mut().clear();
-                        this.sync(None, cx)
+                        this.rows.borrow_mut().0.clear();
+                        this.table.update(cx, |table, cx| table.rows_changed(cx));
                     });
                     return false;
                 }
-                result != DialogResult::Button(1) || !reset.read(cx).enabled || reset.read(cx).values(cx).is_ok()
+                if result != DialogResult::Button(1) {
+                    return true;
+                }
+                reset.update(cx, |this, cx| {
+                    this.table.update(cx, |table, cx| table.stop(true, cx));
+                    this.is_validated = true;
+                    cx.notify();
+                    this.problem().is_none()
+                })
             })),
+            ..DialogOptions::new(
+                "File Nesting",
+                content.clone(),
+                size(width.max(table.width), height + table.height + form_layout::COMPONENT_GAP),
+            )
         };
         DialogWrapper::open(
             options,
@@ -226,11 +209,11 @@ impl ProjectView {
                     return;
                 }
                 let enabled = content.read(cx).enabled;
-                let rules = content.read(cx).values(cx);
+                let rules = rules(&content.read(cx).rows.borrow().0);
                 view.update(cx, |this, cx| {
                     this.model.disable_nesting = !enabled;
                     this.save_presentation();
-                    if enabled && let Ok(rules) = rules {
+                    if enabled {
                         let mut settings = cx.try_global::<jolt_settings::TreePresentation>().cloned().unwrap_or_default();
                         settings.rules = rules;
                         cx.set_global(settings);
@@ -251,13 +234,13 @@ impl ProjectView {
 mod tests {
     use super::*;
     #[test]
-    fn parse_rules() {
-        assert_eq!(
-            parse([(" .js ".into(), ".min.js; .map; .map".into())].into_iter()).unwrap(),
-            vec![(".js".into(), ".map".into()), (".js".into(), ".min.js".into())]
-        );
-        for (p, c) in [("", ".js"), (".js", "; "), (".js", ".map;.js")] {
-            assert!(parse([(p.into(), c.into())].into_iter()).is_err());
+    fn rules_of_rows() {
+        let rows =
+            |rows: &[(&str, &str)]| rows.iter().map(|(parent, children)| [parent.to_string(), children.to_string()]).collect::<Vec<_>>();
+        assert_eq!(rules(&rows(&[(".js", ".min.js; .map; .map")])), vec![(".js".into(), ".map".into()), (".js".into(), ".min.js".into())]);
+        assert!(problem(&rows(&[(".js", ".map;.min.js")])).is_none());
+        for row in [("", ".js"), (".js", ""), (".js", ".map; .js")] {
+            assert!(problem(&rows(&[row])).is_some());
         }
     }
 }

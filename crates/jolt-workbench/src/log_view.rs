@@ -1,11 +1,11 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/MainFrame.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/MainFrame.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogGraphTable.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/GraphCommitCellRenderer.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/paint/SimpleGraphCellPainter.kt
 // - platform/vcs-log/impl/shared/src/com/intellij/vcs/log/paint/PaintParameters.java
-// - platform/util/src/com/intellij/util/text/DateFormatUtil.java (formatPrettyDateTime)
+// - platform/platform-api/src/com/intellij/util/text/DateFormatUtil.java (formatPrettyDateTime)
 // - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesTreeModel.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/LabelPainter.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/render/LabelIcon.java
@@ -1536,7 +1536,9 @@ impl GitLogView {
             height: f32::from(handle.bounds().size.height),
             row_height: row_height(cx),
             rows: self.commits.len(),
+            is_list: false,
             inset: 0.,
+            bar_room: 0.,
             ends: None,
         }
     }

@@ -5,7 +5,7 @@
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusMarkerPopupService.kt
 // - platform/diff-impl/src/com/intellij/openapi/vcs/ex/LineStatusTrackerMarkerRenderer.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/LineStatusTracker.kt (createToolbarActions)
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/RollbackLineStatusAction.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/PartialLocalLineStatusTracker.kt (MyLineStatusMarkerRenderer)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/ex/commit/CommitChunkComponent.kt
 // - platform/vcs-impl/src/com/intellij/vcs/commit/CommitInputBorder.kt

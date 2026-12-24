@@ -5,7 +5,7 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ChangeEditorFontSizeAction.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/ResetFontSizeActionBase.java
 // - platform/platform-impl/src/com/intellij/openapi/editor/ex/util/EditorUtil.java (isChangeFontSize)
-// - platform/editor-ui-api/src/com/intellij/openapi/editor/colors/EditorFontsConstants.java
+// - platform/editor-ui-ex/src/com/intellij/application/options/EditorFontsConstants.java
 
 //! The font size of one editor, or of all: by actions and with the wheel.
 

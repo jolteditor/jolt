@@ -4,7 +4,7 @@
 // - platform/lang-impl/src/com/intellij/find/actions/ShowUsagesHeader.kt
 // - platform/lang-impl/src/com/intellij/find/actions/ShowUsagesTable.java
 // - platform/lang-impl/src/com/intellij/find/actions/ShowUsagesTableCellRenderer.java
-// - platform/lang-impl/src/com/intellij/find/actions/ShowUsagesSettings.java
+// - platform/usageView/src/com/intellij/usages/ShowUsagesSettings.kt
 // - platform/lang-impl/src/com/intellij/ide/util/scopeChooser/ScopeChooserGroup.kt
 
 //! The Show Usages popup: the usages of the name at the caret, listed over the editor.

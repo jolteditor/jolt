@@ -879,6 +879,8 @@ impl Render for TextField {
         let (top_inset, bottom_inset) = self.insets;
         let ranges = self.bars.as_ref().map(|bars| [bars[0].read(cx).range(), bars[1].read(cx).range()]);
         let (multiline, scroll_y, reveal) = (self.multiline, self.scroll_y, std::mem::take(&mut self.reveal));
+        // The press that opened a cell's editor lands on its text as it is before any scrolling.
+        let awaits_press = self.pressed.is_some();
         let align_right = self.align_right;
         let empty_text = self.empty_text;
         let fixed_baseline = self.baseline;
@@ -1000,7 +1002,7 @@ impl Render for TextField {
                             let caret_x = if text.is_empty() { px(0.) } else { caret_shaped.x_for_index(caret_byte - caret_start) };
                             let room = bounds.size.width - px(1.);
                             let mut scroll_x = scroll_x.min((widest + px(1.) - bounds.size.width).max(px(0.)));
-                            if multiline && !reveal {
+                            if awaits_press || multiline && !reveal {
                                 scroll_x = scroll_x.max(px(0.));
                             } else if caret_x - scroll_x > room {
                                 scroll_x = caret_x - room;

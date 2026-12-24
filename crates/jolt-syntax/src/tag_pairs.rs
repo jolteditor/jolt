@@ -3,7 +3,7 @@
 // - xml/xml-common/src/com/intellij/xml/impl/XmlBraceMatcher.java
 // - xml/impl/src/com/intellij/codeInsight/daemon/impl/tagTreeHighlighting/XmlTagTreeHighlightingPass.java
 // - xml/xml-analysis-impl/src/com/intellij/codeInsight/daemon/impl/tagTreeHighlighting/XmlTagTreeHighlightingUtil.java
-// - platform/lang-impl/src/com/intellij/xml/breadcrumbs/PsiFileBreadcrumbsCollector.java
+// - platform/platform-impl/src/com/intellij/xml/breadcrumbs/PsiFileBreadcrumbsCollector.java
 
 //! What belongs together at a place in a text with tags: the brackets of an element, and the tags to highlight.
 

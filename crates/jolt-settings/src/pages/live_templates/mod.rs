@@ -14,6 +14,7 @@ mod variables;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -51,7 +52,6 @@ const APPLICATION: &str = "messages.ApplicationBundle";
 const NORTH_HEIGHT: f32 = 40.;
 /// `new Splitter(true, 0.9f)` and its divider.
 const PROPORTION: f32 = 0.9;
-const DIVIDER: f32 = 7.;
 /// The border over the details (`createEmptyBorder(10, 0, 0, 0)`).
 const DETAILS_TOP: f32 = 10.;
 /// The boxes in the options of the template that the details are made for before there is one (`MOCK_TEMPLATE`).
@@ -630,21 +630,16 @@ impl LiveTemplatesPage {
         let changed = chosen.clone();
         let tree =
             contexts::tree(&chosen.borrow(), move |id, enabled, _: &mut App| contexts::set(&mut changed.borrow_mut(), id, enabled), cx);
+        let preferred = contexts::preferred_size(&tree, window, cx);
         let options = DialogOptions {
-            title: message(BUNDLE, "dialog.title.change.context.type.for.selected.templates", cx),
-            content_size: contexts::preferred_size(&tree, window, cx),
             content_min_size: Some(size(0., 0.)),
             focus: Some(tree.read(cx).tree().focus_handle(cx)),
-            content: cx.new(|_| contexts::ContextsPanel(tree)).into(),
-            content_border: true,
-            help: false,
-            do_not_ask: None,
-            south_additional: None,
-            pack: None,
-            left_buttons: Vec::new(),
             buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
-            error: None,
-            before_close: None,
+            ..DialogOptions::new(
+                message(BUNDLE, "dialog.title.change.context.type.for.selected.templates", cx),
+                cx.new(|_| contexts::ContextsPanel(tree)),
+                preferred,
+            )
         };
         let this = cx.weak_entity();
         let on_close = move |result, cx: &mut App| {
@@ -705,7 +700,7 @@ impl LiveTemplatesPage {
         let selection = self.selection(cx);
         let is_template = matches!(selection.as_slice(), [Node::Template(_)]);
         let this = cx.weak_entity();
-        ToolbarDecorator::new("live-templates", self.tree.clone())
+        ToolbarDecorator::new("live-templates", &self.tree, cx)
             .add_popup(move |bounds, window, cx| {
                 let position = bounds.bottom_left();
                 this.update(cx, |this, cx| this.show_add_popup(position, window, cx)).ok();
@@ -776,7 +771,7 @@ impl Render for LiveTemplatesPage {
         let north = self.render_default_key(window, cx);
         let tree = self.render_tree(cx);
         let splitter = Splitter::new("live-templates-splitter", true, PROPORTION, tree, details)
-            .divider(DIVIDER, div())
+            .plain_divider()
             .minimum_sizes(least, self.details_minimum(cx));
         div()
             .size_full()
@@ -801,20 +796,20 @@ impl LiveTemplatesPage {
         let ((width, least_width), form_height) = form.update(cx, |form, cx| (form.widths(window, cx), form.minimum_height(cx)));
         let table = ToolbarDecorator::preferred_size(self.tree.read(cx).pane_size(window, cx));
         let least_table = ToolbarDecorator::minimum_size(Table::scroll_pane_minimum_size());
-        let rest = NORTH_HEIGHT + DIVIDER + DETAILS_TOP + form_height;
+        let rest = NORTH_HEIGHT + jolt_ui::splitter::PLAIN_DIVIDER_WIDTH + DETAILS_TOP + form_height;
         (size(width.max(table.width), rest + table.height), size(least_width.max(least_table.width), rest + least_table.height))
     }
 }
 
 /// "Edit live template settings": the page in a dialog of its own (`ShowSettingsUtil.editConfigurable`), with the
 /// template selected.
-pub fn edit_live_template(template: &LiveTemplate, window: &mut Window, cx: &mut App) {
+pub fn edit_live_template(root: &Path, template: &LiveTemplate, window: &mut Window, cx: &mut App) {
     let page = cx.new(LiveTemplatesPage::new);
     page.update(cx, |page, cx| page.edit(&template.group, &template.key, cx));
     let (preferred, least) = page.update(cx, |page, cx| page.sizes(window, cx));
     cx.subscribe(&page, |_, _: &EditShortcut, cx| crate::open_action(SHORTCUT_ACTION, cx)).detach();
     let title = message(IDE, "action.Anonymous.text.live.templates", cx);
-    crate::single_page::open(title, page, preferred, least, window, cx);
+    crate::single_page::open(root, title, page, preferred, least, window, cx);
 }
 
 impl SinglePage for LiveTemplatesPage {

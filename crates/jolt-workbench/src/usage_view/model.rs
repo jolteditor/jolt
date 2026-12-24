@@ -11,7 +11,6 @@
 // - platform/usageView-impl/src/com/intellij/usages/impl/rules/DirectoryGroupingRule.java
 // - platform/usageView-impl/src/com/intellij/usages/impl/rules/DirectoryStructureGroupingRule.java
 // - platform/usageView-impl/src/com/intellij/usages/impl/rules/FileGroupingRule.java
-// - platform/usageView-impl/src/com/intellij/usages/impl/rules/MergeDuplicateLinesUsageRule.java
 
 //! The usages found and the tree they are shown in: grouped by the rules that are on, in order,
 //! those on a line merged.

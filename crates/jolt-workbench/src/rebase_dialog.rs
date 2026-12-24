@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/rebase/GitRebaseDialog.kt
 // - plugins/git4idea/backend/src/rebase/GitRebaseOption.kt
-// - plugins/git4idea/backend/src/rebase/GitRebaseSettings.kt
+// - plugins/git4idea/backend/src/config/GitRebaseSettings.java
 // - plugins/git4idea/backend/src/branch/GitRebaseParams.kt (asCommandLineArguments)
 
 //! The Rebase dialog (`GitRebaseDialog`) for the project's one repository: "git rebase" and the
@@ -138,7 +138,7 @@ pub(crate) struct RebaseDialog {
     upstream: Entity<ComboBox>,
     onto: Entity<ComboBox>,
     branch: Entity<ComboBox>,
-    options: Options<RebaseOption>,
+    pub options: Options<RebaseOption>,
     local_branches: Vec<String>,
     /// Whether `--onto` showed at the last render, to move the base between the fields as it
     /// toggles (`moveNewBaseValue`).
@@ -372,10 +372,9 @@ impl RebaseDialog {
         self.upstream.update(cx, |combo, _| combo.set_flat(Flat { right: !switch, ..MIDDLE_FIELD }));
     }
 
-    /// A field at `x`, `width` wide or filling the row to the panel's right edge (`AlignX.FILL`).
-    fn field_cell(&self, field: &Entity<ComboBox>, index: usize, x: f32, top: f32, width: Option<f32>, cx: &mut App) -> AnyElement {
-        let width = width.unwrap_or(self.preferred_size(cx).width - x);
-        field.update(cx, |combo, _| combo.set_width(width));
+    /// A field at `x`, `width` wide.
+    fn field_cell(&self, field: &Entity<ComboBox>, index: usize, x: f32, top: f32, width: f32, cx: &mut App) -> AnyElement {
+        field.update(cx, |combo, _| combo.lay_out(width));
         let origin = self.origins[index].clone();
         div()
             .absolute()
@@ -395,7 +394,16 @@ fn set_text(field: &Entity<ComboBox>, text: &str, cx: &mut App) {
 }
 
 impl Render for RebaseDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Laid out in the bounds the dialog gives the content, which grow and shrink with it.
+        jolt_ui::size_aware(
+            cx.processor(|this, area: gpui::Size<gpui::Pixels>, window, cx| this.render_at(area.map(f32::from), window, cx)),
+        )
+    }
+}
+
+impl RebaseDialog {
+    fn render_at(&mut self, area: Size<f32>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         self.update_fields(cx);
         let error = self.ok_triggered.then(|| self.validation(true, cx)).flatten();
         let (onto, switch) = (self.show_onto(), self.switch_branch());
@@ -431,31 +439,22 @@ impl Render for RebaseDialog {
                     command_label("--onto", CMD_WIDTH, ONTO_WIDTH, cx)
                         .child(div().absolute().left(px(help_x)).top(px(help_y)).child(icon("expui/general/questionMark.svg"))),
                 )
-                .child(self.field_cell(&self.onto, 1, CMD_WIDTH + ONTO_WIDTH, 0., None, cx));
+                .child(self.field_cell(&self.onto, 1, CMD_WIDTH + ONTO_WIDTH, 0., area.width - CMD_WIDTH - ONTO_WIDTH, cx));
+            // The two fields share what the row has to spare (`ColumnsSizeCalculator.calculateResizedWidths`).
+            let upstream = if switch { SHORT_FIELD + ((area.width - 2. * SHORT_FIELD) / 2.).trunc() } else { area.width };
             let bottom = row_height(cx) + ROW_GAP - FIELD_INSET;
+            root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, upstream, cx));
             if switch {
-                root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, Some(SHORT_FIELD), cx)).child(self.field_cell(
-                    &self.branch,
-                    2,
-                    SHORT_FIELD,
-                    bottom,
-                    None,
-                    cx,
-                ));
-            } else {
-                root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, None, cx));
+                root = root.child(self.field_cell(&self.branch, 2, upstream, bottom, area.width - upstream, cx));
             }
-        } else if switch {
-            root = root.child(self.field_cell(&self.upstream, 0, CMD_WIDTH, 0., Some(SHORT_FIELD), cx)).child(self.field_cell(
-                &self.branch,
-                2,
-                CMD_WIDTH + SHORT_FIELD,
-                0.,
-                None,
-                cx,
-            ));
         } else {
-            root = root.child(self.field_cell(&self.upstream, 0, CMD_WIDTH, 0., None, cx));
+            // Only the upstream field's column is resizable, not the branch's.
+            let branch = if switch { SHORT_FIELD } else { 0. };
+            let upstream = area.width - CMD_WIDTH - branch;
+            root = root.child(self.field_cell(&self.upstream, 0, CMD_WIDTH, 0., upstream, cx));
+            if switch {
+                root = root.child(self.field_cell(&self.branch, 2, CMD_WIDTH + upstream, 0., branch, cx));
+            }
         }
         root.children(tags)
     }

@@ -5,7 +5,7 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotationPresentation.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/FillerColumn.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/ShortNameType.kt
-// - platform/util/ui/src/com/intellij/ui/ColorGenerator.java
+// - platform/analysis-impl/src/com/intellij/codeHighlighting/ColorGenerator.java
 // - plugins/git4idea/backend/src/annotate/GitFileAnnotation.java
 
 //! "Annotate with Git Blame" (`AnnotateToggleAction` with Git's `GitFileAnnotation`): the gutter

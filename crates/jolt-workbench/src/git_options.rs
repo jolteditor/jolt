@@ -6,7 +6,7 @@
 // - plugins/git4idea/backend/src/merge/dialog/GitOptionsPopupBuilder.kt
 // - plugins/git4idea/backend/src/merge/dialog/OptionListCellRenderer.kt
 // - plugins/git4idea/backend/src/merge/GitMergeDialog.kt (createSouthPanelWithOptionsDropDown)
-// - platform/platform-api/src/com/intellij/ui/components/TagButton.java
+// - platform/platform-api/src/com/intellij/execution/ui/TagButton.java
 
 //! The parts Git's command dialogs share (`git4idea.merge.dialog`): the command's label at the
 //! start of their field, the "Modify options" link and the popup it opens, and the chosen
@@ -16,11 +16,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, WindowHandle, canvas, div, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, canvas, div, px,
 };
 use jolt_ui::combo_box::Flat;
-use jolt_ui::list_popup::{ColoredRenderer, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle};
+use jolt_ui::list_popup::{ColoredRenderer, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
@@ -71,16 +71,21 @@ pub(crate) trait GitOption: Copy + PartialEq + 'static {
     }
 }
 
+/// The least size of the Merge and Pull dialogs (`window.minimumSize`).
+pub const DIALOG_MIN_SIZE: gpui::Size<f32> = gpui::Size { width: 200., height: 60. };
+
 /// The chosen options, and the popup choosing them while it shows.
 pub(crate) struct Options<T> {
     pub chosen: Vec<T>,
-    popup: Option<WindowHandle<ListPopup>>,
+    /// How often one was chosen or taken away, each time packing the dialog.
+    pub changes: usize,
+    popup: Option<(Entity<ListPopup>, PopupWindow)>,
     link_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl<T: GitOption> Options<T> {
     pub fn new(chosen: Vec<T>) -> Self {
-        Self { chosen, popup: None, link_bounds: Rc::default() }
+        Self { chosen, changes: 0, popup: None, link_bounds: Rc::default() }
     }
 
     /// The flags as the settings keep them.
@@ -112,9 +117,9 @@ impl<T: GitOption> Options<T> {
         } else {
             return;
         }
-        if let Some(popup) = self.popup {
-            let entries = self.entries();
-            popup.update(cx, |popup, _, cx| popup.set_entries(entries, cx)).ok();
+        self.changes += 1;
+        if let Some((popup, _)) = &self.popup {
+            popup.update(cx, |popup, cx| popup.set_entries(self.entries(), cx));
         }
     }
 
@@ -163,72 +168,31 @@ impl<T: GitOption> Options<T> {
         };
         let entries = options.entries();
         let popup = cx.new(|cx| ListPopup::new(Some(title.into()), entries, cx).with_style(style));
-        let popup_size = popup.read(cx).size_for_window(window, cx);
-        let origin = window.bounds().origin + gpui::point(bounds.origin.x, bounds.origin.y + bounds.size.height + px(LINK_POPUP_GAP));
-        let window_options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, size(px(popup_size.width), px(popup_size.height))))),
-            titlebar: None,
-            focus: true,
-            kind: gpui::WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: gpui::WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        cx.subscribe(&popup, move |view, _, event: &ListPopupEvent, cx| match event {
-            ListPopupEvent::Chosen(flag) => {
-                if let Some(&option) = T::ALL.iter().find(|option| option.flag() == flag.as_ref()) {
-                    state(view).toggle(option, cx);
-                    cx.notify();
-                }
-            }
-            ListPopupEvent::More(_) => {}
-            ListPopupEvent::Dismissed => {
-                state(view).close_popup(cx);
+        cx.subscribe(&popup, move |view, _, event: &ListPopupEvent, cx| {
+            if let ListPopupEvent::Chosen(flag) = event
+                && let Some(&option) = T::ALL.iter().find(|option| option.flag() == flag.as_ref())
+            {
+                state(view).toggle(option, cx);
                 cx.notify();
             }
         })
         .detach();
+        let origin = window.bounds().origin + gpui::point(bounds.origin.x, bounds.origin.y + bounds.size.height + px(LINK_POPUP_GAP));
         let owner = cx.weak_entity();
-        let root = popup.clone();
-        let task = cx.open_window(window_options, move |window, cx| {
-            // A heavyweight popup (`AbstractPopup.show`), showing the default border.
-            let border = jolt_ui::popup_window::default_border(cx);
-            jolt_ui::popup_window::configure(window, jolt_ui::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
-            root.update(cx, |_, cx| {
-                cx.observe_window_activation(window, move |_, window, cx| {
-                    if !window.is_window_active() {
-                        owner
-                            .update(cx, |view, cx| {
-                                state(view).close_popup(cx);
-                                cx.notify();
-                            })
-                            .ok();
-                    }
-                })
-                .detach();
-            });
-            let focus = {
-                use gpui::Focusable as _;
-                root.focus_handle(cx)
+        let on_close = move |_, cx: &mut App| {
+            let closed = |view: &mut V, cx: &mut Context<V>| {
+                state(view).popup = None;
+                cx.notify();
             };
-            window.focus(&focus, cx);
-            root
-        });
-        let owner = cx.weak_entity();
-        cx.spawn(async move |_, cx| {
-            let Ok(handle) = task.await else { return };
-            owner.update(cx, |view, _| state(view).popup = Some(handle)).ok();
-        })
-        .detach();
+            owner.update(cx, closed).ok();
+        };
+        let shown = PopupWindow::open_popup(popup.clone(), origin, window, on_close, cx);
+        state(view).popup = Some((popup, shown));
     }
 
     pub fn close_popup(&mut self, cx: &mut App) {
-        if let Some(popup) = self.popup.take() {
-            cx.defer(move |cx| {
-                popup.update(cx, |_, window, _| window.remove_window()).ok();
-            });
+        if let Some(window) = self.popup.take().and_then(|(_, shown)| shown.window()) {
+            cx.defer(move |cx| drop(window.update(cx, |_, window, _| window.remove_window())));
         }
     }
 
@@ -363,6 +327,13 @@ impl<T: GitOption> Options<T> {
             x += width + GAP;
         }
         tags.into_any_element()
+    }
+
+    /// The dialog packed around its content of `size` after each change (`optionChosen`). A panel of tags
+    /// `width("100%")` keeps the dialog's width.
+    pub fn packed(&self, size: gpui::Size<f32>, fills_width: bool) -> jolt_ui::dialog::Packed {
+        let tags = self.chosen.iter().any(|option| option.tagged());
+        jolt_ui::dialog::Packed { times: self.changes, size, keeps_width: fills_width && tags }
     }
 
     /// The tags' row's room under the field, while options are chosen.

@@ -3,7 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxUI.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaComboBoxRenderer.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
-// - platform/platform-impl/src/com/intellij/ui/popup/list/LcrRowImpl.kt (the popup's rows)
+// - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (the popup's rows)
 // - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxWithWidePopup.java (what is measured)
 // - platform/platform-api/src/com/intellij/ui/list/LeftRightRenderer.kt
 // - plugins/git4idea/backend/src/merge/dialog/FlatComboBoxUI.kt (the flat style)
@@ -251,6 +251,8 @@ pub struct ComboBox {
     styles: Vec<ItemStyle>,
     selected: usize,
     width: f32,
+    /// The width a layout gave it, which leaves its preferred one alone (`setBounds`).
+    laid_out_width: Option<f32>,
     enabled: bool,
     open: bool,
     hovered: Option<usize>,
@@ -315,6 +317,7 @@ impl ComboBox {
             styles: Vec::new(),
             selected,
             width: 0.,
+            laid_out_width: None,
             enabled: true,
             open: false,
             hovered: None,
@@ -557,6 +560,10 @@ impl ComboBox {
 
     pub fn set_width(&mut self, width: f32) {
         self.width = width;
+    }
+
+    pub fn lay_out(&mut self, width: f32) {
+        self.laid_out_width = Some(width);
     }
 
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -856,7 +863,7 @@ struct Colors {
 
 impl Render for ComboBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = self.preferred_width(window, cx);
+        let width = self.laid_out_width.unwrap_or_else(|| self.preferred_width(window, cx));
         let flat = self.flat;
         // `ComboBoxCellEditor` takes the border away.
         let insets = if self.is_cell_editor { 0. } else { INSETS };

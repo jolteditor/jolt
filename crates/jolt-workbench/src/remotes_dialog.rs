@@ -328,7 +328,7 @@ impl Render for RemotesDialog {
         let selected = self.table.read(cx).selected().is_some();
         let (add, remove, edit) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         div().size_full().child(
-            ToolbarDecorator::new("remotes", self.table.clone())
+            ToolbarDecorator::new("remotes", &self.table, cx)
                 .button(DecoratorButton::Add, true, move |_, window, cx| {
                     add.update(cx, |dialog, cx| dialog.add_remote(window, cx)).ok();
                 })
@@ -358,26 +358,16 @@ fn define_remote(
     let focus = content.read(cx).focus(cx);
     let (apply, loading, result) = (content.clone(), content.downgrade(), content.clone());
     let options = DialogOptions {
-        content_border: true,
-        south_additional: None,
-        do_not_ask: None,
-        left_buttons: Vec::new(),
-        pack: None,
-        title: "Define Remote".into(),
-        content: content.into(),
-        content_size,
-        content_min_size: None,
         // `setLoading`: OK waits for the URL check.
         buttons: vec![
             DialogButton::new("Cancel"),
             DialogButton::default("OK").enabled_when(move |cx| loading.upgrade().is_some_and(|dialog| dialog.read(cx).ok_enabled(cx))),
         ],
-        help: false,
         focus: Some(focus),
-        error: None,
         before_close: Some(Rc::new(move |closed, window, cx| {
             closed != DialogResult::Button(1) || apply.update(cx, |dialog, cx| dialog.apply(window, cx))
         })),
+        ..DialogOptions::new("Define Remote", content, content_size)
     };
     let handle = window.window_handle();
     DialogWrapper::open(

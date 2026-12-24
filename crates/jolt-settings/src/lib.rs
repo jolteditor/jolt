@@ -33,9 +33,7 @@ pub mod window_state;
 
 use std::path::PathBuf;
 
-use gpui::{
-    App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
-};
+use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, size};
 
 pub use dialog::SettingsDialog;
 pub use pages::{
@@ -145,6 +143,11 @@ pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
     open_dialog(project, "", cx)
 }
 fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, cx: &mut App) {
+    // The window that asks is still handling its action, and can't tell its place until it is done.
+    cx.defer(move |cx| open_dialog_now(project, filter, cx));
+}
+
+fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static str, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
@@ -157,11 +160,29 @@ fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, c
     cx.set_global(ProjectRoot(project.map(|(_, root)| root)));
     cx.set_global(DialogTitle(title.clone()));
     let content = size(dialog::WIDTH, dialog::HEIGHT);
-    let center = cx.active_window().and_then(|window| window.update(cx, |_, window, _| window.bounds().center()).ok());
+    // `NonModalWindowWrapper.loadWindowState`: where it was the last time, or over the frame.
+    let root = cx.global::<ProjectRoot>().0.clone();
+    // The application may be in the background: then the frontmost window.
+    let front = cx.active_window().or_else(|| cx.window_stack()?.into_iter().next());
+    let over = front.and_then(|window| {
+        window
+            .update(cx, |_, window, cx| {
+                let place = root.map(|root| window_state::dialog_place(&root, dialog::DIMENSION_KEY, window, cx));
+                (window.bounds().center(), window.display(cx).map(|display| display.id()), place)
+            })
+            .ok()
+    });
+    let (center, mut display, place) = over.map_or((None, None, None), |(center, display, place)| (Some(center), display, place));
     let mut bounds = match center {
         Some(center) => Bounds::centered_at(center, content),
         None => Bounds::centered(None, content, cx),
     };
+    if let Some((last_display, last)) = place.as_ref().and_then(|place| place.last) {
+        (bounds, display) = (Bounds::new(last.origin, last.size.max(&content)), Some(last_display));
+        if let Some(display) = cx.find_display(last_display) {
+            jolt_ui::help_tooltip::fit_to_screen(&mut bounds, display.visible_bounds());
+        }
+    }
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     let options = WindowOptions {
@@ -173,7 +194,8 @@ fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, c
             traffic_light_position: None,
         }),
         // `SettingsDialog`: the root pane's minimum size.
-        window_min_size: Some(size(px(900.), px(700.))),
+        window_min_size: Some(content),
+        display_id: display,
         // The window floats (the pin is on): `SettingsNonModalDialog`'s float mode is a `JDialog`
         // owned by the IDE frame, which has no minimize button.
         is_minimizable: false,
@@ -184,7 +206,9 @@ fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, c
     let task = cx.open_window(options, move |window, cx| {
         jolt_ui::dialog::show_native_title(window);
         jolt_ui::owned_window::decorate_window_header(window, cx);
-        let dialog = cx.new(|cx| SettingsDialog::new(window, cx));
+        let dialog = cx.new(|cx| SettingsDialog::new(place, cx));
+        let closing = dialog.downgrade();
+        window.on_window_should_close(cx, move |window, cx| closing.update(cx, |dialog, cx| dialog.close(window, cx)).is_err());
         modal.hold_for(&dialog, cx);
         dialog
     });

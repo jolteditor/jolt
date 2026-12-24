@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/util/WindowStateServiceImpl.java
 // - platform/platform-api/src/com/intellij/openapi/util/DimensionService.java
-// - platform/platform-api/src/com/intellij/ui/ScreenUtil.java
+// - platform/util/ui/src/com/intellij/ui/ScreenUtil.java
 
 //! Where a window of a project was last and how large (`DimensionService` over
 //! `WindowStateService`): by the screens there were and the one the project's frame was on, else
@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, point, px, size};
+use jolt_ui::dialog::DialogPlace;
 use serde_json::{Value, json};
 
 use crate::storage::{AppProperties, ProjectProperties};
@@ -65,9 +66,14 @@ pub fn store(root: &Path, key: &str, window: &Window, frame: &Window, cx: &App) 
 /// Remembers `bounds` on `display` as those of the window `key`, as [`store`] does. A window whose
 /// own size isn't to be kept (`putSize` with none) has an empty one, and comes back with that.
 pub fn store_bounds(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, frame: &Window, cx: &App) {
-    let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
     let Some(own) = display_of(frame, cx) else { return };
-    let (screen, own) = (Screen::new(display), Screen::new(own.as_ref()));
+    store_between(root, key, bounds, display, own.as_ref(), cx);
+}
+
+/// [`store_bounds`] for a frame on the display `own`.
+fn store_between(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, own: &dyn PlatformDisplay, cx: &App) {
+    let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
+    let (screen, own) = (Screen::new(display), Screen::new(own));
     let state = json!({
         "bounds": save_area(bounds.map(f32::from)),
         "display": screen.id,
@@ -86,6 +92,25 @@ pub fn store_bounds(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dy
     let keys = [absolute_key(key, &screens, &own), key.to_owned()];
     ProjectProperties::set(root, KEY, put(ProjectProperties::get(root, KEY).unwrap_or_default(), &keys));
     AppProperties::set(KEY, put(AppProperties::get(KEY).unwrap_or_default(), &[screen_key(key, &own)]));
+}
+
+/// The place of the dialog `key` of the project at `root`, opened over `parent` (`DialogWrapper.getDimensionServiceKey`).
+pub fn dialog_place(root: &Path, key: &str, parent: &Window, cx: &App) -> DialogPlace {
+    let (root, key, own) = (root.to_owned(), key.to_owned(), display_of(parent, cx));
+    DialogPlace {
+        last: restore(&root, &key, parent, cx),
+        keep: Rc::new(move |bounds, window, cx| {
+            if let (Some(display), Some(own)) = (display_of(window, cx), &own) {
+                store_between(&root, &key, bounds, display.as_ref(), own.as_ref(), cx);
+            }
+        }),
+    }
+}
+
+/// [`dialog_place`] for a dialog of the Settings window, whose project it is.
+pub(crate) fn project_place(key: &str, parent: &Window, cx: &App) -> Option<DialogPlace> {
+    let root = cx.try_global::<crate::ProjectRoot>()?.0.as_ref()?;
+    Some(dialog_place(root, key, parent, cx))
 }
 
 /// The displays; the primary one alone while they sleep, when macOS has none active.

@@ -33,6 +33,8 @@ pub(crate) enum Kind {
     Staged,
     Unstaged,
     Untracked,
+    /// The default change list (`LocalChangeList.getDefaultName`), not one of `NodeKind`.
+    Changes,
 }
 
 impl Kind {
@@ -43,6 +45,7 @@ impl Kind {
             Kind::Staged => "Staged",
             Kind::Unstaged => "Unstaged",
             Kind::Untracked => "Untracked",
+            Kind::Changes => "Changes",
         }
     }
 
@@ -53,6 +56,7 @@ impl Kind {
             Kind::Unstaged => record.unstaged_status().is_some(),
             Kind::Conflicted => record.is_conflicted(),
             Kind::Untracked => record.is_untracked(),
+            Kind::Changes => false,
         }
     }
 
@@ -63,7 +67,7 @@ impl Kind {
             Kind::Staged => record.staged_status(),
             Kind::Unstaged => record.unstaged_status(),
             Kind::Conflicted => Some(FileStatus::Conflict),
-            Kind::Untracked => None,
+            Kind::Untracked | Kind::Changes => None,
         }
     }
 
@@ -214,16 +218,25 @@ pub(crate) fn build(records: &[StatusRecord], module: &Path, name: &str) -> Vec<
 /// module and directory, with no kind node above them. Their ids take `Kind::Staged`, which only
 /// keeps them apart from other trees' ids.
 pub(crate) fn commit_changes(changes: &[jolt_git::Change], module: &Path, name: &str, grouping: Grouping) -> Vec<Node> {
-    let entries = changes
-        .iter()
-        .map(|change| FileEntry {
-            kind: Kind::Staged,
-            path: change.path.clone(),
-            status: Some(change.status),
-            orig_path: change.old_path.clone(),
-        })
-        .collect();
-    group(Kind::Staged, entries, module, name, grouping)
+    group(Kind::Staged, change_entries(Kind::Staged, changes), module, name, grouping)
+}
+
+/// The local changes as `LocalChangesBrowser` shows them (`TreeModelBuilder.setChangeLists`): under their change list,
+/// the default one.
+pub(crate) fn local_changes(changes: &[jolt_git::Change], module: &Path, name: &str) -> Vec<Node> {
+    let kind = Kind::Changes;
+    let children = group(kind, change_entries(kind, changes), module, name, Grouping::default());
+    vec![Node { id: NodeId::Kind(kind), text: kind.text().into(), file: None, files: changes.len(), children, location: None }]
+}
+
+fn change_entries(kind: Kind, changes: &[jolt_git::Change]) -> Vec<FileEntry> {
+    let entry = |change: &jolt_git::Change| FileEntry {
+        kind,
+        path: change.path.clone(),
+        status: Some(change.status),
+        orig_path: change.old_path.clone(),
+    };
+    changes.iter().map(entry).collect()
 }
 
 /// A node as `ChangesBrowserNodeRenderer` draws it: a kind in bold with its count, the module
@@ -476,7 +489,7 @@ impl Operation {
         match first.kind {
             Kind::Unstaged | Kind::Untracked => Some(Operation::Add),
             Kind::Staged => Some(Operation::Reset),
-            Kind::Conflicted => None,
+            Kind::Conflicted | Kind::Changes => None,
         }
     }
 

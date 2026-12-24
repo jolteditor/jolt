@@ -805,17 +805,19 @@ impl EditorArea {
                     EditorEvent::OpenSettings(page) => this.open_settings(page, cx),
                     EditorEvent::ChooseExpression(_) => crate::target_chooser::on_event(&editor, event, cx),
                     EditorEvent::EditLiveTemplate(template) => {
-                        let (area, template) = (cx.weak_entity(), template.clone());
+                        let (area, root, template) = (cx.weak_entity(), this.root.clone(), template.clone());
                         cx.defer(move |cx| {
                             let Some(area) = area.upgrade() else { return };
-                            cx.with_window(area.entity_id(), |window, cx| jolt_settings::edit_live_template(&template, window, cx));
+                            cx.with_window(area.entity_id(), |window, cx| jolt_settings::edit_live_template(&root, &template, window, cx));
                         });
                     }
                     EditorEvent::EditPostfixTemplate(group, form) => {
-                        let (area, group, form) = (cx.weak_entity(), *group, form.clone());
+                        let (area, root, group, form) = (cx.weak_entity(), this.root.clone(), *group, form.clone());
                         cx.defer(move |cx| {
                             let Some(area) = area.upgrade() else { return };
-                            cx.with_window(area.entity_id(), |window, cx| jolt_settings::edit_postfix_template(group, &form, window, cx));
+                            cx.with_window(area.entity_id(), |window, cx| {
+                                jolt_settings::edit_postfix_template(&root, group, &form, window, cx)
+                            });
                         });
                     }
                     EditorEvent::FindAll(text, options) => {
@@ -1308,7 +1310,7 @@ impl EditorArea {
                 self.go_to_change_marker(&action.id, window, cx)
             }
             "GotoLine" => self.perform_goto_line(window, cx),
-            "PasteMultiple" => jolt_ui::clipboard::choose(window, cx),
+            "PasteMultiple" => crate::content_chooser::paste_from_history(&self.root, window, cx),
             "CompareClipboardWithSelection" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
                 let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::new(&tab.name, &tab.path, editor, window, cx));

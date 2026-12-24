@@ -18,6 +18,7 @@ use gpui::{
     Subscription, WeakEntity, Window, actions, canvas, div, point, px,
 };
 use jolt_ui::button::{Button, HelpButton};
+use jolt_ui::dialog::DialogPlace;
 use jolt_ui::dialog::{FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
@@ -35,6 +36,8 @@ pub const TITLE: &str = "Settings";
 /// `SettingsNonModalDialog`'s initial size: the whole window, the title bar included.
 pub const WIDTH: Pixels = px(900.);
 pub const HEIGHT: Pixels = px(700.);
+/// `SettingsNonModalDialog.DIMENSION_KEY`.
+pub(crate) const DIMENSION_KEY: &str = "SettingsEditor";
 
 /// `SettingsTreeView`: rows sized by their renderer, a 21 pixel label inside an `empty(2, 10)`
 /// border; each level 16 pixels in from a 3 pixel margin; the node icon (the chevron, or an
@@ -101,6 +104,8 @@ pub(crate) struct Row {
 }
 
 pub struct SettingsDialog {
+    /// What keeps the window's place.
+    place: Option<DialogPlace>,
     tree: Vec<SettingsNode>,
     /// The tree (`SettingsTreeView.MyTree`), and its expansion from before a filter expanded
     /// everything.
@@ -148,7 +153,7 @@ impl SettingsDialog {
         window.focus(&self.tree_view.focus_handle(cx), cx);
     }
 
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(place: Option<DialogPlace>, cx: &mut Context<Self>) -> Self {
         let tree = registry::build_tree(&registry::bundles());
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
@@ -175,6 +180,7 @@ impl SettingsDialog {
         let page_horizontal_scrollbar = scrollbar::for_handle_horizontal(&page_scroll, cx);
         let search_index = crate::pages::search_index(cx);
         let mut dialog = Self {
+            place,
             search_index,
             spotlight_scrolls: Rc::new(std::cell::Cell::new(true)),
             spotlight_filter: String::new(),
@@ -485,13 +491,21 @@ impl SettingsDialog {
             self.search.update(cx, |field, cx| field.set_text("", cx));
             return;
         }
+        self.close(window, cx);
+    }
+
+    /// `NonModalWindowWrapper.saveWindowState`, then closes the window.
+    pub(crate) fn close(&self, window: &mut Window, cx: &App) {
+        if let Some(place) = &self.place {
+            (place.keep)(window.bounds(), window, cx);
+        }
         window.remove_window();
     }
 
     /// OK: applies the changes and closes.
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.apply(cx) {
-            window.remove_window();
+            self.close(window, cx);
         }
     }
 
@@ -1124,7 +1138,7 @@ impl SettingsDialog {
             .px(px(12.))
             .child(div().pt(px(3.)).child(jolt_ui::unported::wrap(HelpButton::new("help"), true)))
             .child(div().flex_1())
-            .child(Button::new("cancel", "Cancel").on_click(|_, window, _| window.remove_window()))
+            .child(Button::new("cancel", "Cancel").on_click(cx.listener(|this, _, window, cx| this.close(window, cx))))
             .child(div().w(px(6.)))
             .child(Button::new("apply", "Apply").enabled(self.is_modified(cx)).on_click(cx.listener(|this, _, _, cx| _ = this.apply(cx))))
             .child(div().w(px(6.)))

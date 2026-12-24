@@ -21,7 +21,7 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, field_height, text_at};
-use jolt_ui::jb_list::{JbList, ListSelectionChanged, selection_foreground};
+use jolt_ui::jb_list::{JbList, ListRow, ListSelectionChanged, selection_foreground};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::status_text::NOTHING_TO_SHOW;
@@ -123,14 +123,15 @@ impl BodyForm {
         let row_height = ColoredCell::preferred_height(cx);
         let list = cx.new(|cx| {
             let (rows, widths) = (types.clone(), types.clone());
-            let renderer = move |row: usize, selected: bool, focused: bool, _: &mut Window, cx: &mut App| {
+            let renderer = move |row: &ListRow, _: &mut Window, cx: &mut App| {
                 let height = row_height.max(f32::from(jolt_ui::current_theme::list::row_height(cx.theme())));
-                let cell = type_cell(&rows.borrow(), row, selected.then_some(focused), height, cx);
+                let cell = type_cell(&rows.borrow(), row.row, row.is_selected.then_some(row.is_focused), height, cx);
                 cell.map_or_else(jolt_ui::tree::paint_nothing, |cell| jolt_ui::tree::paint_once(cell.into_any_element()))
             };
             let list = JbList::new(count, row_height, renderer, cx);
             let mut list = list.without_border().with_panel_rows().with_visible_rows(VISIBLE_TYPES).empty_text(NOTHING_TO_SHOW);
             list.set_cell_width(move |row, window, cx| {
+                let row = row.row;
                 type_cell(&widths.borrow(), row, None, row_height, cx).map_or(0., |cell| cell.preferred_width(window, cx))
             });
             list
@@ -296,7 +297,7 @@ impl TemplateForm {
     fn render_types(&self, body: &BodyForm, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_selected = body.list.read(cx).selected().is_some();
         let this = cx.weak_entity();
-        ToolbarDecorator::new("postfix-types", body.list.clone())
+        ToolbarDecorator::new("postfix-types", &body.list, cx)
             .add_menu(move |bounds, window, cx| {
                 let position = bounds.bottom_left();
                 this.update(cx, |this, cx| this.show_types(position, window, cx)).ok();
@@ -374,19 +375,10 @@ pub(super) fn show(
     let (preferred, least) = form.update(cx, |form, cx| form.sizes(window, cx));
     let checked = form.clone();
     let options = DialogOptions {
-        title: title.into(),
-        content: form.clone().into(),
-        content_size: preferred,
         content_min_size: Some(least),
-        content_border: true,
         help,
-        do_not_ask: None,
-        south_additional: None,
-        pack: None,
         focus: Some(form.read(cx).key.focus_handle(cx)),
-        left_buttons: Vec::new(),
         buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
-        error: None,
         before_close: Some(Rc::new(move |result, _, cx| {
             result != DialogResult::Button(1)
                 || checked.update(cx, |form, cx| {
@@ -395,6 +387,7 @@ pub(super) fn show(
                     form.is_valid(cx)
                 })
         })),
+        ..DialogOptions::new(title, form.clone(), preferred)
     };
     let on_close = move |result, cx: &mut App| {
         if result == DialogResult::Button(1) {

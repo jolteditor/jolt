@@ -74,6 +74,11 @@ impl Fragment {
         }
     }
 
+    /// The text as `Graphics.drawString` shows it: a tab takes no room.
+    fn shown(&self) -> SharedString {
+        if self.text.contains('\t') { self.text.replace('\t', "").into() } else { self.text.clone() }
+    }
+
     /// SimpleTextAttributes.STYLE_SMALLER and UIUtil.getFontSize(SMALL).
     pub fn smaller(mut self) -> Self {
         self.smaller = true;
@@ -119,41 +124,68 @@ impl Fragment {
     }
 }
 
+/// A component's font (`setFont`).
+#[derive(Clone)]
+pub struct CellFont {
+    font: gpui::Font,
+    size: gpui::Pixels,
+}
+
+impl CellFont {
+    /// The label font, `size` large.
+    pub fn label(size: gpui::Pixels, cx: &App) -> Self {
+        Self { font: crate::fonts::ui_font(&cx.theme().ui_font_family), size }
+    }
+
+    /// The editor's font (`EditorColorsScheme.getFont`).
+    pub fn editor(cx: &App) -> Self {
+        Self { font: cx.theme().editor_font(), size: cx.theme().editor_font_size }
+    }
+
+    pub fn metrics(&self, weight: FontWeight, cx: &App) -> FontMetrics {
+        FontMetrics::new(&self.font.family, self.size, weight, cx)
+    }
+
+    /// `FontMetrics.charWidth`.
+    pub fn char_width(&self, c: char, window: &Window) -> f32 {
+        f32::from(crate::text_metrics::java_string_width(c.encode_utf8(&mut [0; 4]), &self.font, self.size, window))
+    }
+}
+
 /// Fragments side by side from the left of a relative element: each where the one before ends,
 /// by its `TextLayout` width (`SimpleColoredComponent.doPaintText`). Empty fragments take
 /// no room.
 pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx: &App) -> gpui::Div {
-    fragments_sized(texts, cx.theme().ui_font_size, window, cx)
+    fragments_in(texts, &CellFont::label(cx.theme().ui_font_size, cx), window, cx)
 }
 
-/// `fragments` in a component whose font is `font_size` large.
-fn fragments_sized(texts: impl IntoIterator<Item = Fragment>, font_size: gpui::Pixels, window: &Window, cx: &App) -> gpui::Div {
-    let theme = cx.theme();
-    let base = crate::fonts::ui_font(&theme.ui_font_family);
+/// `fragments` in a component with a font of its own.
+fn fragments_in(texts: impl IntoIterator<Item = Fragment>, cell_font: &CellFont, window: &Window, cx: &App) -> gpui::Div {
+    let (family, font_size, base) = (&cell_font.font.family, cell_font.size, &cell_font.font);
     let mut x = 0.;
-    let mut row = div().relative().h_full().text_size(font_size);
+    let mut row = div().relative().h_full().font(base.clone()).text_size(font_size);
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
-        let font = fragment.font(&base);
+        let font = fragment.font(base);
         let size = fragment.size(font_size);
-        let width = crate::text_metrics::java_text_width(&fragment.text, &font, size, window);
+        let width = crate::text_metrics::java_text_width(&fragment.shown(), &font, size, window);
         // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
         // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
         let underline = fragment.underline.then(|| {
-            let metrics = FontMetrics::new(&theme.ui_font_family, font_size, fragment.weight, cx);
+            let metrics = FontMetrics::new(family, font_size, fragment.weight, cx);
             let (offset, thickness) =
-                FontMetrics::underline(&theme.ui_font_family, font_size, fragment.weight, metrics.descent as f32, window.scale_factor());
+                FontMetrics::underline(family, font_size, fragment.weight, metrics.descent as f32, window.scale_factor());
             let baseline = metrics.exact_ascent();
             div().absolute().left(px(x)).top(px(baseline + offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter2D.STRIKE_THROUGH`, not over a search match.
         let strikeout = (fragment.strikeout && !fragment.search_match).then(|| {
-            let metrics = FontMetrics::new(&theme.ui_font_family, font_size, fragment.weight, cx);
-            let (offset, thickness) = metrics.strikeout(&theme.ui_font_family, font_size, window.scale_factor());
+            let metrics = FontMetrics::new(family, font_size, fragment.weight, cx);
+            let (offset, thickness) = metrics.strikeout(family, font_size, window.scale_factor());
             div().absolute().left(px(x)).top(px(metrics.exact_ascent() - offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline.
         let wave = fragment.wave.map(|color| {
-            let family = theme.ui_font_family.clone();
+            let family = family.clone();
             let font = FontMetrics::new(&family, font_size, fragment.weight, cx);
             let baseline = font.exact_ascent() + 1.;
             let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
@@ -179,8 +211,8 @@ fn fragments_sized(texts: impl IntoIterator<Item = Fragment>, font_size: gpui::P
                 div()
                     .absolute()
                     .when(fragment.smaller, |d| {
-                        let base = FontMetrics::new(&theme.ui_font_family, font_size, fragment.weight, cx);
-                        let small = FontMetrics::new(&theme.ui_font_family, size, fragment.weight, cx);
+                        let base = FontMetrics::new(family, font_size, fragment.weight, cx);
+                        let small = FontMetrics::new(family, size, fragment.weight, cx);
                         d.text_size(size).line_height(small.line_height()).top(px(base.exact_ascent() - small.exact_ascent()))
                     })
                     .when(!fragment.smaller, |d| d.top_0())
@@ -189,7 +221,7 @@ fn fragments_sized(texts: impl IntoIterator<Item = Fragment>, font_size: gpui::P
                     .font_weight(fragment.weight)
                     .when(fragment.italic, |d| d.italic())
                     .text_color(fragment.color)
-                    .child(fragment.text),
+                    .child(fragment.shown()),
             )
             .children(underline)
             .children(strikeout)
@@ -201,17 +233,15 @@ fn fragments_sized(texts: impl IntoIterator<Item = Fragment>, font_size: gpui::P
 
 /// The width the fragments take.
 pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
-    fragments_width_sized(texts, cx.theme().ui_font_size, window, cx)
+    fragments_width_in(texts, &CellFont::label(cx.theme().ui_font_size, cx), window)
 }
 
-fn fragments_width_sized(texts: &[Fragment], font_size: gpui::Pixels, window: &Window, cx: &App) -> f32 {
-    let theme = cx.theme();
-    let base = crate::fonts::ui_font(&theme.ui_font_family);
+fn fragments_width_in(texts: &[Fragment], cell_font: &CellFont, window: &Window) -> f32 {
     texts
         .iter()
         .map(|fragment| {
-            let font = fragment.font(&base);
-            crate::text_metrics::java_text_width(&fragment.text, &font, fragment.size(font_size), window)
+            let font = fragment.font(&cell_font.font);
+            crate::text_metrics::java_text_width(&fragment.shown(), &font, fragment.size(cell_font.size), window)
         })
         .sum()
 }
@@ -238,8 +268,8 @@ pub struct ColoredCell {
     border: f32,
     /// The component's border above and below, which only a search match's highlight covers.
     insets: (f32, f32),
-    /// `setFont`: the font's size, when not the label font's.
-    font_size: Option<gpui::Pixels>,
+    /// `setFont`: the font, when not the label's.
+    font: Option<CellFont>,
 }
 
 impl ColoredCell {
@@ -255,7 +285,7 @@ impl ColoredCell {
             icon_gap: ICON_TEXT_GAP,
             border: 0.,
             insets: (0., 0.),
-            font_size: None,
+            font: None,
         }
     }
 
@@ -265,14 +295,14 @@ impl ColoredCell {
         self
     }
 
-    /// `setFont`: the label font in another size.
-    pub fn font_size(mut self, size: gpui::Pixels) -> Self {
-        self.font_size = Some(size);
+    /// `setFont`.
+    pub fn font(mut self, font: CellFont) -> Self {
+        self.font = Some(font);
         self
     }
 
-    fn size(&self, cx: &App) -> gpui::Pixels {
-        self.font_size.unwrap_or(cx.theme().ui_font_size)
+    fn cell_font(&self, cx: &App) -> CellFont {
+        self.font.clone().unwrap_or_else(|| CellFont::label(cx.theme().ui_font_size, cx))
     }
 
     /// `setIpad`: the room at the left and the right.
@@ -391,15 +421,19 @@ impl ColoredCell {
     /// icon: the ipad's top and bottom, and the text inside its border, at least as tall as an
     /// icon (`getMinHeight`).
     pub fn preferred_height(cx: &App) -> f32 {
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        Self::preferred_height_in(&CellFont::label(cx.theme().ui_font_size, cx), cx)
+    }
+
+    /// The preferred height of a cell with a font of its own.
+    pub fn preferred_height_in(font: &CellFont, cx: &App) -> f32 {
+        let metrics = font.metrics(FontWeight::NORMAL, cx);
         2. * IPAD_TOP + (metrics.height as f32).max(ICON_SIZE) + 2. * TEXT_BORDER
     }
 
     /// The cell's preferred width (`SimpleColoredComponent.computePreferredSize`): the ipad, the
     /// icon and its gap, the text inside its border, and the ipad again.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        (self.text_left() + fragments_width_sized(&self.fragments, self.size(cx), window, cx) + TEXT_BORDER + self.ipad.1 + self.border)
+        (self.text_left() + fragments_width_in(&self.fragments, &self.cell_font(cx), window) + TEXT_BORDER + self.ipad.1 + self.border)
             .ceil()
     }
 }
@@ -407,8 +441,8 @@ impl ColoredCell {
 impl RenderOnce for ColoredCell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let font_size = self.size(cx);
-        let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
+        let font = self.cell_font(cx);
+        let metrics = font.metrics(FontWeight::NORMAL, cx);
         let (top, inner) = (self.insets.0, self.height - self.insets.0 - self.insets.1);
         let baseline = top as i32 + metrics.colored_component_baseline(inner as i32);
         let text_x = self.text_left();
@@ -423,7 +457,7 @@ impl RenderOnce for ColoredCell {
         let mut highlights = Vec::new();
         let mut x = text_x;
         for fragment in &self.fragments {
-            let width = fragments_width_sized(std::slice::from_ref(fragment), font_size, window, cx);
+            let width = fragments_width_in(std::slice::from_ref(fragment), &font, window);
             if fragment.search_match {
                 highlights.extend(search_match(x, x + width, self.height as i32, window.scale_factor(), cx));
             }
@@ -459,9 +493,9 @@ impl RenderOnce for ColoredCell {
                     .chain(self.icon_layer.map(icon))
                     .map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)),
             )
-            .child(place(fragments_sized(first_pass, font_size, window, cx)))
+            .child(place(fragments_in(first_pass, &font, window, cx)))
             .children(highlights)
-            .children(second_pass.map(|second| place(fragments_sized(second, font_size, window, cx))))
+            .children(second_pass.map(|second| place(fragments_in(second, &font, window, cx))))
     }
 }
 

@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/AppearanceConfigurable.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/AppearanceOptionsTopHitProvider.kt
-// - platform/platform-impl/src/com/intellij/ide/ui/UISettingsState.kt (the defaults)
+// - platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt (the defaults)
 
 //! Appearance & Behavior | Appearance (`AppearanceConfigurable`): the theme, the editor color
 //! scheme, the UI font, and the UI options, tree, tool window, presentation and antialiasing
