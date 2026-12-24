@@ -100,7 +100,7 @@ const SUBMENU_OFFSET: (f32, f32) = (0., -4.);
 const SUBMENU_OFFSET: (f32, f32) = (-4., -3.);
 
 /// An entry of a menu.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MenuEntry {
     Item(MenuItem),
     Separator,
@@ -108,7 +108,7 @@ pub enum MenuEntry {
 
 /// An item: the action it runs, its text and shortcut, and its icon, or the entries of its
 /// submenu.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
     pub id: SharedString,
     pub text: SharedString,
@@ -239,9 +239,9 @@ pub struct ActionKeystrokes(pub std::rc::Rc<dyn Fn(&str) -> Vec<String>>);
 impl gpui::Global for ActionKeystrokes {}
 
 impl ActionKeystrokes {
-    /// Whether `keystroke` is one of the action `id`'s shortcuts.
-    pub fn matches(id: &str, keystroke: &gpui::Keystroke, cx: &App) -> bool {
-        let Some(strokes) = cx.try_global::<Self>() else { return false };
+    /// The one-stroke shortcuts of the action `id`.
+    pub fn of(id: &str, cx: &App) -> Vec<gpui::Keystroke> {
+        let Some(strokes) = cx.try_global::<Self>() else { return Vec::new() };
         let os = if cfg!(target_os = "macos") {
             gpui::OperatingSystem::Mac
         } else if cfg!(target_os = "windows") {
@@ -249,10 +249,12 @@ impl ActionKeystrokes {
         } else {
             gpui::OperatingSystem::Linux
         };
-        (strokes.0)(id).iter().any(|text| {
-            gpui::Keystroke::parse_with_os(text, os)
-                .is_ok_and(|stroke| stroke.modifiers == keystroke.modifiers && stroke.key == keystroke.key)
-        })
+        (strokes.0)(id).iter().filter_map(|text| gpui::Keystroke::parse_with_os(text, os).ok()).collect()
+    }
+
+    /// Whether `keystroke` is one of the action `id`'s shortcuts.
+    pub fn matches(id: &str, keystroke: &gpui::Keystroke, cx: &App) -> bool {
+        Self::of(id, cx).iter().any(|stroke| stroke.modifiers == keystroke.modifiers && stroke.key == keystroke.key)
     }
 }
 

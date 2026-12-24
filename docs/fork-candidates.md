@@ -1537,3 +1537,10 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   between can't be reached with the wheel. Spinners of numbers with a fraction don't take the wheel at all.
 - **Jolt:** `Spinner` in `crates/jolt-ui/src/spinner.rs` does the same.
 - **Fork:** one step for each notch, in both.
+
+### A double click on a tool window's divider does nothing
+
+- **IntelliJ:** `ThreeComponentsSplitter.Divider` has code that gives both sides the same room on a double click, but the
+  splitter's mouse listener (`MyMouseAdapter`) passes on presses, releases and moves only, so it never runs.
+- **Jolt:** the same: `divider` in `crates/jolt-workbench/src/workbench.rs` can only be dragged.
+- **Fork:** a double click could put back the tool window's usual size.

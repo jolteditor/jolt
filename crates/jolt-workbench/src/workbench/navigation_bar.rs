@@ -18,7 +18,7 @@ fn options(cx: &App) -> AppearanceOptions {
 }
 
 /// Whether an option of the bar's (`NavbarLocationGroup`) is on; none for another action.
-pub fn nav_bar_option(id: &str, cx: &App) -> Option<bool> {
+pub(super) fn nav_bar_option(id: &str, cx: &App) -> Option<bool> {
     let options = options(cx);
     let at = |location| Some(options.navigation_bar && options.navigation_bar_location == location);
     match id {
@@ -31,7 +31,7 @@ pub fn nav_bar_option(id: &str, cx: &App) -> Option<bool> {
 }
 
 /// Performs an option of the bar's (`NavBarLocationAction.setSelected` and the others); false for another action.
-pub fn choose_nav_bar_option(id: &str, cx: &mut App) -> bool {
+pub(super) fn choose_nav_bar_option(id: &str, cx: &mut App) -> bool {
     let mut options = options(cx);
     match id {
         "NavBarLocationTop" | "NavBarLocationBottom" => {
@@ -102,6 +102,11 @@ impl Workbench {
     /// The bar in the status bar, if it goes there.
     pub(super) fn bottom_nav_bar(&self, cx: &App) -> Option<Entity<NavBar>> {
         (place(cx) == Some(Place::Bottom)).then(|| self.nav_bar.clone())
+    }
+
+    /// The height the bar takes under the main toolbar.
+    pub(super) fn top_nav_bar_height(&self, cx: &App) -> Pixels {
+        if place(cx) == Some(Place::Top) { px(NavBar::height(Place::Top, cx)) } else { px(0.) }
     }
 
     /// The bar under the main toolbar, if it goes there (`IdeRootPaneNorthExtension`).

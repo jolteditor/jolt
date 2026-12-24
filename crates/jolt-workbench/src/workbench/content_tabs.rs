@@ -146,10 +146,25 @@ pub(super) fn entries<M: ContentManager>(manager: &M, index: usize, cx: &App) ->
     ]
 }
 
+/// Runs an action of the tabs' menu on the selected tab; false without one.
+pub(super) fn perform_on_selected<M: ContentManager>(manager: &Entity<M>, action: &str, cx: &mut App) -> bool {
+    let contents = manager.read(cx).contents();
+    if contents.tabs.is_empty() {
+        return false;
+    }
+    perform(manager, contents.selected, action, cx);
+    true
+}
+
 /// Runs a choice of the tabs' menu if it was shown for `manager`'s tool window; false for another one.
 pub(super) fn chosen<M: ContentManager>(manager: &Entity<M>, id: &str, shown: bool, cx: &mut App) -> bool {
     let Some((index, action)) = id.strip_prefix(PREFIX).filter(|_| shown).and_then(|rest| rest.split_once(':')) else { return false };
     let Ok(index) = index.parse::<usize>() else { return false };
+    perform(manager, index, action, cx);
+    true
+}
+
+fn perform<M: ContentManager>(manager: &Entity<M>, index: usize, action: &str, cx: &mut App) {
     manager.update(cx, |manager, cx| match action {
         "close" => manager.close(index, cx),
         "close-all" => manager.close_all(cx),
@@ -157,5 +172,4 @@ pub(super) fn chosen<M: ContentManager>(manager: &Entity<M>, id: &str, shown: bo
         "pin" => manager.toggle_pinned(index, cx),
         step => manager.select_beside(step == "next", cx),
     });
-    true
 }

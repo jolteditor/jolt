@@ -82,16 +82,25 @@ impl EditorArea {
             TabContent::Notice(_) | TabContent::Diff(_) => Default::default(),
         };
         let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
-        let mut widgets = vec![
-            Widget::Position(position.into()),
-            Widget::Endings(fmt.endings.label()),
-            Widget::Encoding(fmt.encoding.label()),
-            Widget::Indent(indent),
-        ];
+        let mut widgets =
+            vec![Widget::Position(position.into()), Widget::Endings(fmt.endings.label()), Widget::Encoding(fmt.encoding.label())];
+        if matches!(content, TabContent::Editor(editor) if editor.read(cx).column_mode()) {
+            widgets.push(Widget::ColumnMode);
+        }
+        widgets.push(Widget::Indent(indent));
         if let Some(stamp) = tab.stamp {
             widgets.push(Widget::ReadOnly(stamp.readonly));
         }
         widgets
+    }
+
+    /// Whether the selected tab's text editor selects columns; none without a text editor
+    /// (`StatusBarUtil.getCurrentTextEditor`).
+    pub(crate) fn column_mode(&self, cx: &App) -> Option<bool> {
+        match &self.tabs.get(self.active?)?.content {
+            TabContent::Editor(editor) => Some(editor.read(cx).column_mode()),
+            TabContent::Notice(_) | TabContent::Diff(_) => None,
+        }
     }
 
     pub(crate) fn toggle_read_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {

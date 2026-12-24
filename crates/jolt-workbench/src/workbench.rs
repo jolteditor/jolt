@@ -63,9 +63,14 @@ use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
 mod content_tabs;
 mod docking;
+mod frame_options;
 mod hierarchy;
 mod navigation_bar;
-pub use navigation_bar::{choose_nav_bar_option, nav_bar_option};
+use navigation_bar::{choose_nav_bar_option, nav_bar_option};
+mod window_actions;
+mod window_layout;
+pub(crate) use frame_options::{COLUMN_MODE, WIDGETS_GROUP, is_widget_on, status_bar_height, widgets_menu};
+pub use frame_options::{choose_frame_option, frame_option};
 mod problems;
 mod stripe_drag;
 mod transfers;
@@ -105,6 +110,17 @@ pub struct Workbench {
     header_menu_tool: Option<&'static str>,
     /// A tool window dragged by its stripe button or header (`ToolWindowDragHelper`).
     stripe_drag: Option<stripe_drag::StripeDrag>,
+    /// The modifier that shows the hidden tool window bars, and the modifiers now down.
+    stripe_keys: frame_options::StripeKeys,
+    modifiers: gpui::Modifiers,
+    /// The tool windows by when they were active, the last one last (`ActiveStack`).
+    active_stack: Vec<&'static str>,
+    /// The layout from before Hide All Tool Windows (`layoutToRestoreLater`).
+    layout_to_restore: Option<window_layout::WindowLayout>,
+    /// The maximized tool window and its size before (`ToolWindowPaneState.maximizedProportion`).
+    maximized: Option<(&'static str, Pixels)>,
+    /// Where the status bar's widgets are.
+    widget_bounds: status_bar::WidgetBounds,
     /// The tab whose title the frame's shows, and the title as last set
     /// (`ProjectFrameHelper.updateTitle`).
     frame_title: Option<(Option<PathBuf>, String)>,
@@ -600,6 +616,12 @@ impl Workbench {
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             header_menu_tool: None,
             stripe_drag: None,
+            stripe_keys: Default::default(),
+            modifiers: Default::default(),
+            active_stack: Vec::new(),
+            layout_to_restore: None,
+            maximized: None,
+            widget_bounds: Default::default(),
             frame_title: None,
             island_bounds: Default::default(),
             stripe_press: None,
@@ -2155,27 +2177,8 @@ impl Workbench {
         use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, MenuEntry, MenuIcon, MenuItem};
         let current = self.tool_windows.iter().find(|tw| tw.id == tool)?;
         let anchor = current.anchor;
-        // `ToolWindowMoveAction`: each place with its icon, the current one disabled.
-        let moves = [
-            ("Left Top", Anchor::Left, false, jolt_ui::icons::actions::MOVE_TO_LEFT_TOP),
-            ("Left Bottom", Anchor::Left, true, jolt_ui::icons::actions::MOVE_TO_LEFT_BOTTOM),
-            ("Bottom Left", Anchor::Bottom, false, jolt_ui::icons::actions::MOVE_TO_BOTTOM_LEFT),
-            ("Bottom Right", Anchor::Bottom, true, jolt_ui::icons::actions::MOVE_TO_BOTTOM_RIGHT),
-            ("Right Bottom", Anchor::Right, true, jolt_ui::icons::actions::MOVE_TO_RIGHT_BOTTOM),
-            ("Right Top", Anchor::Right, false, jolt_ui::icons::actions::MOVE_TO_RIGHT_TOP),
-        ];
         let mut dock = MenuItem::new("ToolWindowMove", "Move to");
-        dock.submenu = Some(
-            moves
-                .iter()
-                .map(|&(label, side, split, path)| {
-                    let mut item = MenuItem::new(label, label);
-                    item.icon = MenuIcon::Path(path.into());
-                    item.set_enabled(!(side == anchor && split == current.split));
-                    MenuEntry::Item(item)
-                })
-                .collect(),
-        );
+        dock.submenu = Some(window_actions::places(current));
         // `ToolWindowStripeButtonPopup`: Hide, Move to, Show Tool Window Names.
         if kind == ToolMenu::Stripe {
             return Some(vec![
@@ -2248,28 +2251,9 @@ impl Workbench {
             _ => Vec::new(),
         };
         items.extend(additional);
-        // `TW.ViewModeGroup` (`ToolWindowViewModeAction.ViewMode`), ActionsBundle `action.*Mode.text`:
-        // Dock Pinned and Float work; the others are unported.
+        // `TW.ViewModeGroup`.
         let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
-        let floating = self.tool_windows.iter().any(|tw| tw.id == tool && tw.floating);
-        mode.submenu = Some(
-            [
-                ("DockPinnedMode", "Dock Pinned", !floating, true),
-                ("DockUnpinnedMode", "Dock Unpinned", false, false),
-                ("UndockMode", "Undock", false, false),
-                ("FloatMode", "Float", floating, true),
-                ("WindowMode", "Window", false, false),
-            ]
-            .into_iter()
-            .map(|(id, label, checked, ported)| {
-                let mut item = MenuItem::new(id, label);
-                item.icon = if checked { MenuIcon::Checked } else { MenuIcon::Unchecked };
-                item.enabled = ported;
-                item.unported = !ported;
-                MenuEntry::Item(item)
-            })
-            .collect(),
-        );
+        mode.submenu = Some(window_actions::view_modes(current));
         // `GearActionGroup`: Speed Search after the tool window's own actions (ActionsBundle
         // `action.SpeedSearch.text`), unported here.
         // The Project view's options already hold it, working.
@@ -2316,11 +2300,14 @@ impl Workbench {
             MenuEntry::Item(item)
         })
         .collect();
+        // `MaximizeToolWindowAction.update`.
+        let maximized = self.is_maximized(tool);
+        let key = if maximized { "action.ResizeToolWindowMaximize.text.alternative" } else { "action.ResizeToolWindowMaximize.text" };
+        let text = ActionTexts::message("messages.ActionsBundle", key, &[], cx).unwrap_or_default();
         stretches.push(MenuEntry::Item(MenuItem {
-            enabled: false,
-            unported: true,
+            icon: if maximized { MenuIcon::Checked } else { MenuIcon::None },
             shortcut: ActionShortcuts::text("MaximizeToolWindow", cx),
-            ..MenuItem::new("MaximizeToolWindow", "Maximize Tool Window")
+            ..MenuItem::new("MaximizeToolWindow", text)
         }));
         resize.submenu = Some(stretches);
         items.push(MenuEntry::Item(resize));
@@ -2428,11 +2415,13 @@ impl Workbench {
             if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == tool) {
                 tw.on_stripe = false
             }
+        } else if id == "MaximizeToolWindow" {
+            self.toggle_maximized(tool, window, cx)
         } else if id.starts_with("ResizeToolWindow") {
             // WindowAction.getPreferredDelta uses a JLabel("W"). hScrollChars and vScrollChars both default to five.
             let theme = cx.theme();
             let delta = if anchor == Anchor::Bottom {
-                jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).line_height()
+                px(jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx).height as f32)
             } else {
                 jolt_ui::text_metrics::java_string_width("W", &jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window)
             };
@@ -2865,8 +2854,9 @@ impl Workbench {
             // `ActivateToolWindowAction`: the tool window hidden while active, else shown and
             // activated, its button put on its stripe.
             id if id.starts_with("Activate") && id.ends_with("ToolWindow") => {
-                let name = &id["Activate".len()..id.len() - "ToolWindow".len()];
-                let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id.replace(' ', "") == name) else { return false };
+                let available = self.tool_windows.iter().position(|tw| window_actions::activate_action(tw.id) == id);
+                let Some(index) = available.filter(|index| self.has_window(&self.tool_windows[*index], cx)) else { return false };
+                let tw = &mut self.tool_windows[index];
                 tw.on_stripe = true;
                 let id = tw.id;
                 self.stripe_button_clicked(id, window, cx);
@@ -2878,7 +2868,7 @@ impl Workbench {
             }
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
-            _ => return false,
+            id => return self.perform_window_action(id, window, cx),
         }
         true
     }
@@ -3976,22 +3966,16 @@ impl Workbench {
         use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
         const MIN_POPUP_WIDTH: f32 = 300.;
         let Some(button) = self.stripe_bounds.borrow().get(MORE_TOOL_WINDOWS).copied() else { return };
-        // `ActivateToolWindowAction.Manager.getActionIdForToolWindow`: spaces left out.
-        let action_id = |id: &str| format!("Activate{}ToolWindow", id.replace(' ', ""));
         let mut windows: Vec<(&'static str, SharedString, &'static str, Option<SharedString>)> = self
             .tool_windows
             .iter()
-            .filter(|tw| !tw.on_stripe && self.available(tw))
-            // These aren't available before they have a tab.
-            .filter(|tw| tw.id != layout::FIND || !self.usage_views.read(cx).contents().tabs.is_empty())
-            .filter(|tw| tw.id != layout::HIERARCHY || !self.hierarchy_views.read(cx).contents().tabs.is_empty())
-            .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, jolt_ui::popup_menu::ActionShortcuts::text(&action_id(tw.id), cx)))
+            .filter(|tw| !tw.on_stripe && self.has_window(tw, cx))
+            .map(|tw| (tw.id, tw.title.clone(), tw.small_icon, ActionShortcuts::text(&window_actions::activate_action(tw.id), cx)))
             .collect();
         // `comparingMnemonic`: the ⌘ digit's, then the id ignoring case.
-        let mnemonic = |shortcut: &Option<SharedString>| {
-            shortcut.as_ref().and_then(|text| text.strip_prefix('\u{2318}')).and_then(|digit| digit.parse::<u32>().ok()).unwrap_or(u32::MAX)
-        };
-        windows.sort_by(|a, b| mnemonic(&a.3).cmp(&mnemonic(&b.3)).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        windows.sort_by_cached_key(|(id, ..)| {
+            (window_actions::tool_window_digit(&window_actions::activate_action(id), cx), id.to_lowercase())
+        });
         let entries = windows
             .into_iter()
             .map(|(id, title, icon, shortcut)| ListEntry::Item(ListItem { icon: Some(icon.into()), shortcut, ..ListItem::new(id, title) }))
@@ -4235,6 +4219,19 @@ impl Workbench {
                                 jolt_ui::on_press_with_bounds(
                                     d.h_full().child(icon(general::CHEVRON_DOWN)),
                                     cx.listener(|this, bounds, window, cx| this.project_panes(*bounds, window, cx)),
+                                )
+                                .child(
+                                    gpui::canvas(
+                                        {
+                                            let record = self.island_bounds.clone();
+                                            move |bounds, _, _| _ = record.borrow_mut().insert(window_actions::PROJECT_VIEWS, bounds)
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
                                 )
                             }),
                     )
@@ -4490,12 +4487,12 @@ impl Workbench {
     fn fitted_sizes(&self, window: &Window, cx: &Context<Self>) -> (Pixels, Pixels, Pixels) {
         let theme = cx.theme();
         let viewport = window.viewport_size();
-        let stripe = tool_window::stripe::button_size(theme).width + px(1.);
+        let (left_side, right_side) = self.side_widths(cx);
         let left = if self.visible(Anchor::Left).is_empty() { px(0.) } else { self.left_width };
         let right = if self.visible(Anchor::Right).is_empty() { px(0.) } else { self.right_width };
         let bottom = if self.visible(Anchor::Bottom).is_empty() { px(0.) } else { self.bottom_height };
-        let width = viewport.width - stripe * 2.;
-        let height = viewport.height - main_toolbar_theme::height(theme) - status_bar_theme::height(theme);
+        let width = viewport.width - left_side - right_side;
+        let height = viewport.height - main_toolbar_theme::height(theme) - self.top_nav_bar_height(cx) - status_bar_height(cx);
         let (left, right) = fit_splitter(left, right, width);
         let (_, bottom) = fit_splitter(px(0.), bottom, height);
         (left, right, bottom)
@@ -4508,7 +4505,10 @@ impl Workbench {
         match anchor {
             Anchor::Left => left,
             Anchor::Right => right,
-            Anchor::Bottom => window.viewport_size().width - (tool_window::stripe::button_size(cx.theme()).width + px(1.)) * 2.,
+            Anchor::Bottom => {
+                let (left, right) = self.side_widths(cx);
+                window.viewport_size().width - left - right
+            }
         }
     }
 
@@ -4546,43 +4546,50 @@ impl Workbench {
         Some(column.children(islands))
     }
 
-    /// Resizes the docked area whose divider is dragged, keeping room for the editor.
+    /// Resizes the docked area whose divider is dragged (`ThreeComponentsSplitter.Divider`): it ends
+    /// at the mouse.
     fn drag_divider(&mut self, event: &DragMoveEvent<DraggedDivider>, window: &mut Window, cx: &mut Context<Self>) {
         let anchor = event.drag(cx).0;
-        let theme = cx.theme();
         let position = event.event.position;
         let viewport = window.viewport_size();
-        let stripe = tool_window::stripe::button_size(theme).width;
+        let (left, right) = self.side_widths(cx);
         let size = match anchor {
-            Anchor::Left => position.x - stripe,
-            Anchor::Right => viewport.width - stripe - position.x,
-            Anchor::Bottom => viewport.height - status_bar_theme::height(theme) - position.y,
+            Anchor::Left => position.x - left,
+            Anchor::Right => viewport.width - right - position.x,
+            Anchor::Bottom => viewport.height - status_bar_height(cx) - position.y,
         };
         self.resize_docked(anchor, size, window, cx)
     }
 
-    fn resize_docked(&mut self, anchor: Anchor, size: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let theme = cx.theme();
+    /// The room the docked areas share with the editors, across and down.
+    fn splitter_sizes(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
         let viewport = window.viewport_size();
-        let stripe = tool_window::stripe::button_size(theme).width;
-        let min = px(120.);
+        let (left, right) = self.side_widths(cx);
+        let toolbar = main_toolbar_theme::height(cx.theme()) + self.top_nav_bar_height(cx);
+        (viewport.width - left - right, viewport.height - toolbar - status_bar_height(cx))
+    }
+
+    /// `ToolWindowPane.stretch` and `Divider.clamp`: the size `anchor`'s area takes, leaving
+    /// itself, the area across from it and the editors their least.
+    fn resize_docked(&mut self, anchor: Anchor, size: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let (width, height) = self.splitter_sizes(window, cx);
+        let (left, right, _) = self.fitted_sizes(window, cx);
+        let max = match anchor {
+            Anchor::Left => width - right,
+            Anchor::Right => width - left,
+            Anchor::Bottom => height,
+        } - SPLITTER_MIN_SIZE;
+        self.set_docked_size(anchor, size.min(max), cx)
+    }
+
+    fn set_docked_size(&mut self, anchor: Anchor, size: Pixels, cx: &mut Context<Self>) {
+        // `ThreeComponentsSplitter.firstSize`.
+        let size = size.max(SPLITTER_MIN_SIZE);
         match anchor {
-            Anchor::Left => {
-                let max = viewport.width - stripe * 2. - self.right_width - px(200.);
-                self.left_width = size.min(max).max(min);
-            }
-            Anchor::Right => {
-                let max = viewport.width - stripe * 2. - self.left_width - px(200.);
-                self.right_width = size.min(max).max(min);
-            }
-            Anchor::Bottom => {
-                let max = viewport.height - status_bar_theme::height(theme) - px(200.);
-                self.bottom_height = size.min(max).max(min);
-            }
+            Anchor::Left => self.left_width = size,
+            Anchor::Right => self.right_width = size,
+            Anchor::Bottom => self.bottom_height = size,
         }
-        self.left_weight = self.left_width / viewport.width;
-        self.right_weight = self.right_width / viewport.width;
-        self.bottom_weight = self.bottom_height / viewport.height;
         cx.notify();
     }
 
@@ -4599,21 +4606,32 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    let entries = status_bar_menu(cx);
+                    let editor = this.editors.read(cx).column_mode(cx);
+                    let hovered =
+                        this.widget_bounds.borrow().iter().find(|(_, bounds)| bounds.contains(&event.position)).map(|(id, _)| *id);
+                    let entries = frame_options::status_bar_menu(editor, hovered, cx);
                     jolt_ui::popup_menu::ContextMenu::show(
                         this,
                         |this| &mut this.context_menu,
                         entries,
                         event.position,
                         |_, id, _, cx| {
-                            choose_nav_bar_option(&id, cx);
+                            choose_frame_option(&id, cx);
                         },
                         window,
                         cx,
                     );
                 }),
             )
-            .child(status_bar::render(self.bottom_nav_bar(cx), widgets, &self.editors, Some(self.progress_panel.clone()), window, cx))
+            .child(status_bar::render(
+                self.bottom_nav_bar(cx),
+                widgets,
+                &self.editors,
+                Some(self.progress_panel.clone()),
+                &self.widget_bounds,
+                window,
+                cx,
+            ))
     }
 }
 
@@ -4710,49 +4728,6 @@ fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> 
     ]
 }
 
-/// `StatusBarWidgetsActionGroup` (`ViewStatusBarWidgetsGroup`) at the status bar: Status Text,
-/// the navigation bar's place (`NavbarLocationGroup`, the New UI's), then a toggle for each
-/// configurable widget in the order their factories register (`StatusBarWidgetsManager`), checked
-/// while it shows. A dev build's Dev Build Info isn't a release's. The widgets' don't work yet.
-fn status_bar_menu(cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
-    use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
-    let toggle = |id: &str, text: &str, checked: bool| {
-        MenuEntry::Item(MenuItem {
-            enabled: false,
-            unported: true,
-            icon: if checked { MenuIcon::Checked } else { MenuIcon::Unchecked },
-            ..MenuItem::new(id, text)
-        })
-    };
-    let option = |id: &str, text: &str| {
-        let icon = if nav_bar_option(id, cx).unwrap_or(false) { MenuIcon::Checked } else { MenuIcon::Unchecked };
-        MenuEntry::Item(MenuItem { icon, ..MenuItem::new(id, text) })
-    };
-    let mut navigation_bar = MenuItem::new("NavbarLocationGroup", "Navigation Bar");
-    navigation_bar.submenu = Some(vec![
-        option("NavBarLocationTop", "Top"),
-        option("NavBarLocationBottom", "In Status Bar"),
-        option("NavBarLocationHide", "Don't Show"),
-        MenuEntry::Separator,
-        option("ShowMembersInNavigationBar", "Show Members"),
-    ]);
-    vec![
-        toggle("StatusTextModeAction", "Status Text", false),
-        MenuEntry::Item(navigation_bar),
-        MenuEntry::Separator,
-        toggle("StatusBarWidgets.Toggle.VfsRefresh", "File System Sync", false),
-        toggle("StatusBarWidgets.Toggle.Position", "Line:Column Number", true),
-        toggle("StatusBarWidgets.Toggle.LanguageServiceStatusBarWidget", "Language Services", true),
-        toggle("StatusBarWidgets.Toggle.LineSeparator", "Line Separator", true),
-        toggle("StatusBarWidgets.Toggle.Encoding", "File Encoding", true),
-        toggle("StatusBarWidgets.Toggle.PowerSaveMode", "Power Save Mode", false),
-        toggle("StatusBarWidgets.Toggle.CodeStyleStatusBarWidget", "Indentation", true),
-        toggle("StatusBarWidgets.Toggle.git", "Git Branch", false),
-        toggle("StatusBarWidgets.Toggle.ReadOnlyAttribute", "Read-Only Attribute", true),
-        toggle("StatusBarWidgets.Toggle.Memory", "Memory Indicator", false),
-    ]
-}
-
 /// The divider being dragged, by the docked area it resizes.
 #[derive(Clone, Copy)]
 struct DraggedDivider(Anchor);
@@ -4768,15 +4743,17 @@ impl Render for DividerDrag {
 
 /// The handle between a docked area and the editor: it lies over the gap between the two islands
 /// (`ManyIslandDivider`), so it takes no space of its own.
-fn divider(anchor: Anchor, gap: Pixels) -> impl IntoElement {
+fn divider(anchor: Anchor) -> impl IntoElement {
     let handle = div()
         .id(SharedString::from(format!("divider-{anchor:?}")))
         .absolute()
         .on_drag(DraggedDivider(anchor), |_, _, _, cx| cx.new(|_| DividerDrag));
+    // `ide.splitter.mouseZone`: `Divider.isInside` takes both of its ends.
+    let zone = px(6.);
     if anchor == Anchor::Bottom {
-        div().h(px(0.)).w_full().flex_none().relative().child(handle.left_0().top(-gap).h(gap * 2.).w_full().cursor_row_resize())
+        div().h(px(0.)).w_full().flex_none().relative().child(handle.left_0().top(-zone / 2.).h(zone + px(1.)).w_full().cursor_row_resize())
     } else {
-        div().w(px(0.)).h_full().flex_none().relative().child(handle.top_0().left(-gap).w(gap * 2.).h_full().cursor_col_resize())
+        div().w(px(0.)).h_full().flex_none().relative().child(handle.top_0().left(-zone / 2.).w(zone + px(1.)).h_full().cursor_col_resize())
     }
 }
 
@@ -4820,6 +4797,7 @@ impl Render for Workbench {
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
         self.update_structure_target(window, cx);
         self.update_nav_bar(window, cx);
+        self.update_window_state(window, cx);
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
@@ -4843,7 +4821,7 @@ impl Render for Workbench {
             self.stripe_drag = None;
         }
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
-        let status_bar = self.render_status_bar(window, cx);
+        let status_bar = frame_options::options(cx).status_bar.then(|| self.render_status_bar(window, cx));
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4876,9 +4854,14 @@ impl Render for Workbench {
                     .size_full(),
             );
         let gap = islands::margin(cx.theme());
-        let left_divider = left.is_some().then(|| divider(Anchor::Left, gap));
-        let right_divider = right.is_some().then(|| divider(Anchor::Right, gap));
-        let bottom_divider = bottom.is_some().then(|| divider(Anchor::Bottom, gap));
+        let left_divider = left.is_some().then(|| divider(Anchor::Left));
+        let right_divider = right.is_some().then(|| divider(Anchor::Right));
+        let bottom_divider = bottom.is_some().then(|| divider(Anchor::Bottom));
+        // The islands keep their gap from an edge without a bar.
+        let (left_side, right_side) = self.side_widths(cx);
+        let left_stripe = self.shows_stripe(Anchor::Left, cx).then(|| self.render_stripe(Anchor::Left, window, cx));
+        let right_stripe = self.shows_stripe(Anchor::Right, cx).then(|| self.render_stripe(Anchor::Right, window, cx));
+        let bottom_gap = if status_bar.is_some() { px(0.) } else { status_bar_height(cx) };
 
         div()
             .id("workbench")
@@ -4920,8 +4903,15 @@ impl Render for Workbench {
                 if this.double_shift.modifiers_changed(event.modifiers) {
                     this.show_search_everywhere("AllTab", window, cx);
                 }
+                this.stripe_keys_changed(event.modifiers, this.stripe_press.is_some(), cx);
             }))
-            .capture_key_down(cx.listener(|this, _: &gpui::KeyDownEvent, _, _| this.double_shift.key_pressed()))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                this.double_shift.key_pressed();
+                // `dispatchKeyEvent`: a key without modifiers.
+                if !event.keystroke.modifiers.modified() && this.stripe_keys.reset() {
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
@@ -5044,7 +5034,10 @@ impl Render for Workbench {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_stripe(Anchor::Left, window, cx))
+                    .pb(bottom_gap)
+                    .when(left_stripe.is_none(), |row| row.pl(left_side))
+                    .when(right_stripe.is_none(), |row| row.pr(right_side))
+                    .children(left_stripe)
                     .child(
                         div()
                             .relative()
@@ -5068,9 +5061,9 @@ impl Render for Workbench {
                             // The balloons, at the bottom right of the tool window pane.
                             .child(self.notifications.clone()),
                     )
-                    .child(self.render_stripe(Anchor::Right, window, cx)),
+                    .children(right_stripe),
             )
-            .child(status_bar)
+            .children(status_bar)
             .children(self.render_stripe_drag_overlay(cx))
             .children(self.context_menu.render(window))
             .children(blocker)
@@ -5643,60 +5636,29 @@ impl Workbench {
         }
         let b = self.frame_bounds;
         let bounds = [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
-        let windows: Vec<_> = self
-            .tool_windows
-            .iter()
-            .map(|t| {
-                let floating_bounds =
-                    t.floating_bounds.map(|b| [f32::from(b.origin.x), b.origin.y.into(), b.size.width.into(), b.size.height.into()]);
-                serde_json::json!([t.id, format!("{:?}", t.anchor), t.split, t.visible, t.on_stripe, t.floating, floating_bounds])
-            })
-            .collect();
-        jolt_settings::ProjectProperties::set(
-            &self.root,
-            "layout",
-            serde_json::json!({"frame":bounds,"weights":[self.left_weight,self.right_weight,self.bottom_weight],"windows":windows}),
-        );
+        let mut layout = self.window_layout().to_json();
+        layout["frame"] = serde_json::json!(bounds);
+        // `ToolWindowManagerState.LAYOUT_TO_RESTORE`.
+        if let Some(restore) = &self.layout_to_restore {
+            layout["restore"] = restore.to_json();
+        }
+        jolt_settings::ProjectProperties::set(&self.root, "layout", layout);
     }
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |ed, cx| ed.restore(window, cx));
         let Some(data) = jolt_settings::ProjectProperties::get(&self.root, "layout") else { return };
-        if let Ok([l, r, b]) = serde_json::from_value::<[f32; 3]>(data["weights"].clone())
-            && [l, r, b].iter().all(|v| (0.0..=1.0).contains(v))
-        {
-            self.left_weight = l;
-            self.right_weight = r;
-            self.bottom_weight = b;
-            let size = window.viewport_size();
-            self.left_width = size.width * l;
-            self.right_width = size.width * r;
-            self.bottom_height = size.height * b;
-        }
-        if let Some(rows) = data["windows"].as_array() {
-            for row in rows {
-                if let Some(t) = self.tool_windows.iter_mut().find(|t| row[0] == t.id) {
-                    t.anchor = match row[1].as_str() {
-                        Some("Bottom") => Anchor::Bottom,
-                        Some("Right") => Anchor::Right,
-                        _ => Anchor::Left,
-                    };
-                    t.split = row[2] == true;
-                    t.visible = row[3] == true;
-                    t.on_stripe = row[4] == true;
-                    t.floating = row[5] == true;
-                    t.floating_bounds = serde_json::from_value::<[f32; 4]>(row[6].clone())
-                        .ok()
-                        .map(|[x, y, w, h]| gpui::Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h))));
-                }
-            }
-            // These aren't available before they have a tab, whether they were shown or not.
-            for tool in self.tool_windows.iter_mut().filter(|t| matches!(t.id, layout::FIND | layout::HIERARCHY)) {
-                tool.visible = false;
-                tool.on_stripe = false;
-            }
-            // `WindowInfo.order`: the stripes' order as saved, those it doesn't list after.
-            let position = |id: &str| rows.iter().position(|row| row[0] == id).unwrap_or(usize::MAX);
-            self.tool_windows.sort_by_key(|t| position(t.id));
+        let layout = window_layout::WindowLayout::from_json(&data, self.window_layout());
+        self.layout_to_restore = data.get("restore").map(|restore| window_layout::WindowLayout::from_json(restore, self.window_layout()));
+        [self.left_weight, self.right_weight, self.bottom_weight] = layout.weights;
+        let size = window.viewport_size();
+        self.left_width = size.width * self.left_weight;
+        self.right_width = size.width * self.right_weight;
+        self.bottom_height = size.height * self.bottom_weight;
+        self.tool_windows = layout.windows;
+        // These aren't available before they have a tab, whether they were shown or not.
+        for tool in self.tool_windows.iter_mut().filter(|t| matches!(t.id, layout::FIND | layout::HIERARCHY)) {
+            tool.visible = false;
+            tool.on_stripe = false;
         }
         // Saved before floating was kept per tool window: the floating ones, then shown.
         if let Some(floats) = data["floating"].as_array() {

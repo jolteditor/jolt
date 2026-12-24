@@ -164,7 +164,8 @@ impl State {
                             gpui::OwnedMenuItem::Separator => out.push_str(&format!("{indent}---\n")),
                             gpui::OwnedMenuItem::SystemMenu(menu) => out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name)),
                             gpui::OwnedMenuItem::Submenu(menu) => {
-                                out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name));
+                                let flags = if menu.disabled { "\t(disabled)" } else { "" };
+                                out.push_str(&format!("{indent}{} >{flags}\t#{}\n", menu.name, menu.name));
                                 list(&menu.items, depth + 1, out);
                             }
                             gpui::OwnedMenuItem::Action { name, action, checked, disabled, .. } => {

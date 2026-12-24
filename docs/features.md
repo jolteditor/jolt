@@ -123,11 +123,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Partial |
 | Tree indent guides and smaller indents | Tree appearance options | Ported |
 | Widescreen tool window layout | Side tool windows span the full height | Todo (option in Settings, not applied) |
-| Tool window names and stripes | Names under stripe icons, hiding stripes | Todo (options in Settings, not applied) |
+| Tool window names | Names under stripe icons | Todo (option in Settings, not applied) |
 | Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo (options in Settings, not applied) |
 | Different tool window background | Separate background for tool windows | Todo (option in Settings, not applied) |
 | Zoom IDE | Scaling the whole UI | Todo |
-| Switcher | Ctrl+Tab popup of files and tool windows | Todo |
+| Switcher | Ctrl+Tab popup of files and tool windows | Partial (under [Navigation](#recent-files-and-locations)) |
 | Zen, distraction-free and presentation modes | Alternative frame layouts | Todo |
 | Welcome screen | Project list before a project is open | Todo |
 
@@ -188,7 +188,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu: no Recent Projects, Tool Windows or Status Bar Widgets groups, and no File > New.
+  - Main menu: no Recent Projects group and no File > New.
   - Main menu shows actions IntelliJ hides there (Switcher fallbacks, Copy
     Paths, Copy as Plain or Rich Text without an editor) and keeps texts `update` would change
     (Enter Presentation Mode, Zoom IDE's scale).
@@ -439,12 +439,19 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     work.
   - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS),
     remembered bounds, kept floating when hidden.
+  - Hide All (⇧⌘F12), which brings them back when chosen again, also after a restart; Hide Side, Bottom and Active (⇧Esc);
+    Jump to Last (F12); Close Active Tab (⌃⇧F4); Maximize (⇧⌘') and Stretch (⌃⌥ and an arrow).
+  - View | Appearance | Tool Window Bars hides the bars. ⌘ pressed twice and held shows them for as long.
+  - The areas keep their share of the frame when it is resized, and their dividers stop 30 px from the other side.
   - Dragging stripe buttons and headers (`ToolWindowDragHelper`): image follows the pointer, slots
     open, docking area highlight with "Move to …", drop moves it (kept across restarts), away from
     stripes it floats.
-- **Checked:** dragging mid-drag and after the drop, pixel for pixel.
+- **Checked:** dragging mid-drag and after the drop, pixel for pixel. The panels' edges after hiding, restoring, stretching and
+  maximizing, at the dividers' limits, and without the bars or the status bar.
+- **Not checked:** the held ⌘ against the reference; maximizing a floating window; Windows and Linux.
 - **Missing:**
-  - Marked: Dock Unpinned, Undock, Window, Speed Search, Maximize, Show Tool Window Names, Help,
+  - Window | Layouts; the lists of tabs other than the Project view's (Show List of Tabs).
+  - Marked: Dock Unpinned, Undock, Window, Speed Search, Show Tool Window Names, Help,
     Show on Double-Click, Configure Local Changes.
   - Header gap for window buttons is IntelliJ's fallback 78 (the reference's runtime reports 84), so
     the title sits 6 px left.
@@ -493,19 +500,24 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Background tasks (`InfoAndProgressPanel`): the first one's text and bar, how many more there
     are, its cancel button, a tooltip; a spinner where there is no room.
   - The indents widget: what new lines get and why, and its popup ([EditorConfig](#editorconfig-and-indents)).
+  - "Column" while the editor selects columns.
+  - View | Appearance | Status Bar hides it, and Status Bar Widgets each widget, as the right-click menu does. That one also
+    hides the widget under the mouse.
   - The Processes popup (a click on the task, or Show Processes): every task with its bar, details
     and cancel button. It moves, resizes and keeps its place. Escape, the title's button or the
     last task's end close it; Tab and Space reach the cancel buttons.
 - **Missing:**
-  - Of the right-click menu, only the navigation bar's options work.
+  - The widgets File System Sync, Power Save Mode, Git Branch and Memory Indicator, and Status Text. Dragging a widget to
+    another place.
   - Only language servers and their installation show as background tasks; Git's, search's and
     others don't yet.
   - Auto Show of the Processes popup, pausing tasks, the indexing banner in the popup, progress in
     the Dock icon, the pressed look of widgets, reaching widgets by Tab.
 - **Checked:** the task and the popup against the reference, dark and light: one and several
   tasks, hovered, stopping, finished, long text, 1400 to 520 wide, the popup's edges on screen.
-- **Not checked:** the popup's title while focused, the hover of the widgets for encoding, line
-  separator and indent (the reference doesn't react to made-up mouse events there), dragging and
+  The hovered widgets, their places as one goes away, and "Column", dark.
+- **Not checked:** "Hide" for the widget under the mouse: the reference's menu leaves it out for made-up mouse events, though its
+  source adds it; the popup's title while focused, dragging and
   resizing the popup with a real mouse, a popup that scrolls, Windows and Linux.
 
 #### Notifications
@@ -2479,7 +2491,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
-  - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;
+  - Appearance: 15 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching

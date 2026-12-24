@@ -40,6 +40,8 @@ const IMPLEMENTED: &[&str] = &[
     "NavBarLocationBottom",
     "NavBarLocationHide",
     "ShowMembersInNavigationBar",
+    "ViewToolButtons",
+    "ViewStatusBar",
     "ToggleBookmark",
     "ShowBookmarks",
     "GotoNextBookmark",
@@ -401,7 +403,7 @@ fn editor_option<'a>(id: &str, settings: &'a mut jolt_editor::EditorSettings) ->
 
 /// `ToggleAction.isSelected`, for a toggle the app runs itself.
 fn is_on(id: &str, cx: &App) -> bool {
-    if let Some(on) = jolt_workbench::nav_bar_option(id, cx) {
+    if let Some(on) = jolt_workbench::frame_option(id, cx) {
         return on;
     }
     if id == "ToggleInlayHintsGloballyAction" {
@@ -446,7 +448,7 @@ fn perform(id: &str, cx: &mut App) {
             set_menus(cx);
             cx.refresh_windows();
         }
-        _ if jolt_workbench::choose_nav_bar_option(id, cx) => {}
+        _ if jolt_workbench::choose_frame_option(id, cx) => {}
         // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after
         // an editor's in a text field.
         _ => {
@@ -483,23 +485,20 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
         match entry {
             MenuEntry::Separator => items.push(MenuItem::separator()),
             MenuEntry::Action { id, text } => {
-                if APP_MENU_ACTIONS.contains(&id.as_str()) || text.is_empty() {
+                if APP_MENU_ACTIONS.contains(&id.as_str()) {
                     continue;
                 }
                 let action = PerformAction { id: id.clone().into() };
                 // The workbench's actions present themselves for the active project.
-                // The menu bar is native, so an unported item says so in its text rather than with
-                // the unported mark (`jolt_ui::unported`).
-                let label = |text: String, unported: bool| {
-                    if unported && jolt_ui::unported::enabled() { format!("{text} (unported)") } else { text }
-                };
                 match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
-                    Some(presentation) if !presentation.visible => {}
+                    Some(presentation) if !presentation.visible || presentation.text.is_empty() => {}
                     Some(presentation) => items.push(
                         MenuItem::action(label(presentation.text, presentation.unported), action)
                             .checked(presentation.checked)
                             .disabled(!presentation.enabled),
                     ),
+                    // An action that names itself when it shows, not ported.
+                    None if text.is_empty() => {}
                     None => {
                         let implemented = IMPLEMENTED.contains(&id.as_str());
                         items.push(
@@ -508,20 +507,26 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
                     }
                 }
             }
-            // A group that computes its children when it shows has none here yet.
-            MenuEntry::Submenu { children, .. } if children.is_empty() => {}
-            MenuEntry::Submenu { id, text, children } => {
-                let mut submenu = menu_items(children, theme_id, cx);
-                // A submenu whose items all hide goes too (`Utils.expandActionGroup`).
-                if !submenu.iter().any(|item| !matches!(item, MenuItem::Separator)) {
-                    continue;
+            MenuEntry::Submenu { id, text, children } if children.is_empty() => {
+                // A group that computes its children when it shows; one that isn't ported is left out.
+                if let Some(entries) = jolt_workbench::main_menu::group_entries(id, cx) {
+                    let text = if text.is_empty() { jolt_workbench::main_menu::group_text(id, cx) } else { text.clone() };
+                    let disabled = entries.is_empty();
+                    items.push(MenuItem::submenu(Menu::new(text).items(computed_items(&entries)).disabled(disabled)));
                 }
+            }
+            MenuEntry::Submenu { id, text, children } => {
+                let computed = jolt_workbench::main_menu::group_entries(id, cx);
+                let mut submenu = computed.map_or_else(|| menu_items(children, theme_id, cx), |entries| computed_items(&entries));
+                // A submenu whose items all hide shows disabled (`Utils.expandActionGroup`,
+                // `Presentation.isDisableGroupIfEmpty`).
+                let empty = submenu.is_empty();
                 // Until the theme chooser popup is ported, Appearance gets a plain theme list.
                 if id == "ViewAppearanceGroup" {
                     submenu.insert(0, theme_menu(theme_id));
                     submenu.insert(1, MenuItem::separator());
                 }
-                items.push(MenuItem::submenu(Menu::new(text.clone()).items(submenu)));
+                items.push(MenuItem::submenu(Menu::new(text.clone()).items(submenu).disabled(empty)));
             }
         }
     }
@@ -534,6 +539,31 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
         items.pop();
     }
     items
+}
+
+/// An item's text. The menu bar is native, so an unported item says so in its text rather than with
+/// the unported mark (`jolt_ui::unported`).
+fn label(text: String, unported: bool) -> String {
+    if unported && jolt_ui::unported::enabled() { format!("{text} (unported)") } else { text }
+}
+
+/// The items of a group that computed its entries.
+fn computed_items(entries: &[jolt_ui::popup_menu::MenuEntry]) -> Vec<MenuItem> {
+    use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon};
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::Separator => MenuItem::separator(),
+            Entry::Item(item) => match &item.submenu {
+                Some(entries) => {
+                    MenuItem::submenu(Menu::new(item.text.clone()).items(computed_items(entries)).disabled(entries.is_empty()))
+                }
+                None => MenuItem::action(label(item.text.to_string(), item.unported), PerformAction { id: item.id.clone() })
+                    .checked(item.icon == MenuIcon::Checked)
+                    .disabled(!item.enabled),
+            },
+        })
+        .collect()
 }
 
 fn theme_menu(theme_id: &str) -> MenuItem {

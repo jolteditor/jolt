@@ -39,7 +39,27 @@ pub(crate) enum Widget {
     Indent(crate::editor_area::indents::IndentState),
     ReadOnly(bool),
     LanguageServices(crate::language_service_widget::StatusIcon),
+    /// The editor selects columns (`ColumnSelectionModePanel`).
+    ColumnMode,
 }
+
+impl Widget {
+    /// The id of its factory (`StatusBarWidgetFactory.getId`), which its toggle has.
+    fn factory(&self) -> &'static str {
+        match self {
+            Self::Position(_) => "Position",
+            Self::Endings(_) => "LineSeparator",
+            Self::Encoding(_) => "Encoding",
+            Self::Indent(_) => "CodeStyleStatusBarWidget",
+            Self::ReadOnly(_) => "ReadOnlyAttribute",
+            Self::LanguageServices(_) => "LanguageServiceStatusBarWidget",
+            Self::ColumnMode => crate::workbench::COLUMN_MODE,
+        }
+    }
+}
+
+/// Where a status bar's widgets are, by their factories.
+pub(crate) type WidgetBounds = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>;
 
 /// `IdeStatusBarImpl.getPreferredSize`: the top border, then the larger of the icon height and
 /// `TextPanel.computeTextHeight()` with the widget insets.
@@ -77,16 +97,29 @@ pub(crate) fn render(
     widgets: Vec<Widget>,
     editors: &gpui::Entity<crate::editor_area::EditorArea>,
     progress: Option<gpui::Entity<crate::progress_panel::ProgressPanel>>,
+    bounds: &WidgetBounds,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let (font_size, metrics) = font(cx);
     let top_border = cx.theme().int("StatusBar.topBorderWidth", 1);
     let content_height = content_height(&metrics);
-    let widgets: Vec<_> = widgets
+    bounds.borrow_mut().clear();
+    let shown: Vec<_> = widgets.into_iter().filter(|widget| crate::workbench::is_widget_on(widget.factory(), cx)).collect();
+    let widgets: Vec<_> = shown
         .into_iter()
         .enumerate()
-        .map(|(index, text)| widget(index, text, content_height, &metrics, editors.clone(), window, cx).into_any_element())
+        .map(|(index, shown)| {
+            let (factory, record) = (shown.factory(), bounds.clone());
+            let content = widget(index, shown, content_height, &metrics, editors.clone(), window, cx);
+            div().relative().flex_none().child(content).child(
+                gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(factory, bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        })
         .collect();
     let theme = cx.theme();
     div()
@@ -132,6 +165,12 @@ fn widget(
                 editors.update(cx, |area, cx| area.perform_goto_line(window, cx));
             });
             (item, text_at_baseline(text, metrics.string_y(height), metrics).into_any_element())
+        }
+        Widget::ColumnMode => {
+            let help = jolt_ui::help_tooltip::HelpTooltip::new(ui_message("status.bar.column.status.tooltip.text", cx));
+            let text = ui_message("status.bar.column.status.text", cx);
+            let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
+            (help.install_on(div().id(id), id, window, cx), label.into_any_element())
         }
         Widget::LanguageServices(status) => return status.render(id, height, metrics, window, cx),
         Widget::ReadOnly(locked) => {

@@ -5,6 +5,10 @@
 // - platform/platform-impl/src/com/intellij/openapi/editor/actions/AbstractPermuteLinesHandler.java
 // - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsPlainTextAction.java
 // - platform/lang-impl/src/com/intellij/openapi/editor/richcopy/CopyAsRichTextAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/HideAllToolWindowsAction.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/ShowContentAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/ToggleFullScreenAction.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/MaximizeToolWindowAction.java
 
 //! The main menu's presentation of the workbench's actions (`AnAction.update` with the main
 //! menu's data context): what the active project's repository allows, read when a project window
@@ -14,7 +18,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Global};
-use jolt_ui::popup_menu::{MenuIcon, MenuItem};
+use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use crate::context_menus::FileContext;
 
@@ -25,6 +29,7 @@ struct MainMenuContext {
     root: Option<PathBuf>,
     context: Option<Rc<FileContext>>,
     places: PlacesState,
+    window: WindowState,
     /// What Search Everywhere's actions see, for the window it is shown over.
     search: SearchContext,
 }
@@ -59,7 +64,142 @@ impl PlacesState {
     }
 }
 
+/// What the actions on tool windows and the frame see in the active window.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct WindowState {
+    pub hide_active: bool,
+    pub hide_side: bool,
+    pub hide_bottom: bool,
+    pub hide_all: HideAll,
+    pub jump_to_last: bool,
+    pub full_screen: bool,
+    /// The tool window with the focus.
+    pub active: Option<ActiveToolWindow>,
+    /// View | Tool Windows.
+    pub tool_windows: Vec<MenuEntry>,
+}
+
+/// What `HideAllToolWindowsAction` does.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum HideAll {
+    #[default]
+    Nothing,
+    Hide,
+    /// Shows those it hid.
+    Restore,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ActiveToolWindow {
+    /// `ToolWindowManager.isMaximized`.
+    pub maximized: bool,
+    pub floating: bool,
+    /// It is docked at the bottom, where it stretches up and down.
+    pub bottom: bool,
+    /// Its tabs, or its views in a drop-down list.
+    pub contents: usize,
+    pub views: bool,
+    /// Its tabs can be closed and pinned: whether the selected one is pinned.
+    pub pinned: Option<bool>,
+    pub view_modes: Vec<MenuEntry>,
+    pub places: Vec<MenuEntry>,
+}
+
+impl WindowState {
+    fn present(&self, id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
+        let active = self.active.as_ref();
+        let message = |bundle: &str, key: &str| -> String {
+            let text = ActionTexts::message(bundle, key, &[], cx).unwrap_or_default();
+            jolt_actions::strip_mnemonic(&text)
+        };
+        let item = |enabled: bool| MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false };
+        let shown = |visible: bool| MenuPresentation { visible, ..item(visible) };
+        Some(match id {
+            "HideActiveWindow" => item(self.hide_active),
+            "HideSideWindows" => item(self.hide_side),
+            "HideBottomWindows" => item(self.hide_bottom),
+            "HideAllWindows" => match self.hide_all {
+                HideAll::Nothing => item(false),
+                HideAll::Hide => MenuPresentation { text: message("messages.IdeBundle", "action.hide.all.windows"), ..item(true) },
+                HideAll::Restore => MenuPresentation { text: message("messages.IdeBundle", "action.restore.windows"), ..item(true) },
+            },
+            "JumpToLastWindow" => item(self.jump_to_last),
+            "MaximizeToolWindow" => {
+                let maximized = active.is_some_and(|tool| tool.maximized);
+                let key =
+                    if maximized { "action.ResizeToolWindowMaximize.text.alternative" } else { "action.ResizeToolWindowMaximize.text" };
+                MenuPresentation { checked: maximized, text: message("messages.ActionsBundle", key), ..item(active.is_some()) }
+            }
+            // They hide without a tool window to resize, not for one docked at another side.
+            "ResizeToolWindowLeft" | "ResizeToolWindowRight" | "ResizeToolWindowUp" | "ResizeToolWindowDown" => {
+                let docked = active.filter(|tool| !tool.floating);
+                let vertical = matches!(id, "ResizeToolWindowUp" | "ResizeToolWindowDown");
+                MenuPresentation { visible: docked.is_some(), ..item(docked.is_some_and(|tool| tool.bottom == vertical)) }
+            }
+            "CloseActiveTab" => item(active.is_some()),
+            "TW.CloseAllTabs" => MenuPresentation { visible: active.is_some(), ..item(active.is_some_and(|tool| tool.pinned.is_some())) },
+            "TW.CloseOtherTabs" => {
+                let others = active.is_some_and(|tool| tool.pinned.is_some() && tool.contents > 1);
+                MenuPresentation { visible: active.is_some(), ..item(others) }
+            }
+            "ShowContent" => {
+                let key = if active.is_some_and(|tool| tool.views) { "action.ShowContent.views.text" } else { "action.ShowContent.text" };
+                let several = active.is_some_and(|tool| tool.contents > 1);
+                // Only the Project tool window's list of views is ported.
+                let unported = !active.is_some_and(|tool| tool.views);
+                MenuPresentation { text: message("messages.ActionsBundle", key), enabled: several && !unported, unported, ..shown(several) }
+            }
+            "PinToolwindowTab" => {
+                let pinned = active.and_then(|tool| tool.pinned);
+                let key = if pinned == Some(true) { "action.unpin.tab" } else { "action.pin.tab" };
+                MenuPresentation { text: message("messages.IdeBundle", key), ..shown(pinned.is_some()) }
+            }
+            "DockToolWindow" => shown(active.is_some_and(|tool| tool.floating)),
+            // `ide.allow.split.and.reorder.in.tool.window` is off: they aren't shown.
+            "TW.SplitRight"
+            | "TW.SplitAndMoveRight"
+            | "TW.SplitDown"
+            | "TW.SplitAndMoveDown"
+            | "TW.Unsplit"
+            | "TW.MoveToNextSplitter"
+            | "TW.MoveToPreviousSplitter" => shown(false),
+            "ToggleFullScreen" => {
+                let key = if self.full_screen { "action.ToggleFullScreen.text.exit" } else { "action.ToggleFullScreen.text.enter" };
+                MenuPresentation { text: message("messages.ActionsBundle", key), ..item(true) }
+            }
+            // Not ported, and not shown without a second display either.
+            "MoveWindowBuiltinDisplayAction" if cx.displays().len() < 2 => shown(false),
+            // `MacWindowActionBase` and `MacEmojiAndSymbolsInputAction`.
+            "MinimizeCurrentWindow" | "ZoomCurrentWindow" | "EmojiAndSymbols" => shown(cfg!(target_os = "macos")),
+            _ => return None,
+        })
+    }
+}
+
 impl Global for MainMenuContext {}
+
+/// The text of a group that names itself in its code.
+pub fn group_text(id: &str, cx: &App) -> String {
+    let key = match id {
+        "TW.MoveToGroup" => "tool.window.move.to.action.group.name",
+        _ => return String::new(),
+    };
+    ActionTexts::message("messages.UIBundle", key, &[], cx).unwrap_or_default().to_string()
+}
+
+/// The entries of a group that computes them when it shows (`ActionGroup.getChildren`); none for one that
+/// isn't known. Without entries it shows disabled.
+pub fn group_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
+    let state = cx.try_global::<MainMenuContext>()?;
+    let active = state.window.active.as_ref();
+    match id {
+        "ToolWindowsGroup" => Some(state.window.tool_windows.clone()),
+        "TW.ViewModeGroup" => Some(active.map(|tool| tool.view_modes.clone()).unwrap_or_default()),
+        "TW.MoveToGroup" => Some(active.map(|tool| tool.places.clone()).unwrap_or_default()),
+        crate::workbench::WIDGETS_GROUP => Some(crate::workbench::widgets_menu(cx)),
+        _ => None,
+    }
+}
 
 /// How the app rebuilds its menu bar once the context changes.
 pub struct RefreshMenus(pub Rc<dyn Fn(&mut App)>);
@@ -79,7 +219,7 @@ pub struct MenuPresentation {
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
 pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
     let state = cx.try_global::<MainMenuContext>()?;
-    present_action(id, text, state.editor, state)
+    present_action(id, text, state.editor, state, cx)
 }
 
 /// The same for Search Everywhere's list of actions, in the window it is shown over.
@@ -97,7 +237,7 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
     if id.starts_with("EditorToggleShow") {
         return Some(MenuPresentation { checked: false, visible: false, enabled: false, text: text.to_owned(), unported: false });
     }
-    present_action(id, text, state.search.editor, state)
+    present_action(id, text, state.search.editor, state, cx)
 }
 
 /// The options of the classic UI and its toolbars, hidden in the New UI (`ExperimentalUI.isNewUI`,
@@ -111,12 +251,21 @@ const CLASSIC_UI: [&str; 6] = [
     "ViewMembersInNavigationBar",
 ];
 
-fn present_action(id: &str, text: &str, editor: Option<jolt_editor::EditMenuState>, state: &MainMenuContext) -> Option<MenuPresentation> {
+fn present_action(
+    id: &str,
+    text: &str,
+    editor: Option<jolt_editor::EditMenuState>,
+    state: &MainMenuContext,
+    cx: &App,
+) -> Option<MenuPresentation> {
     if CLASSIC_UI.contains(&id) {
         return Some(MenuPresentation { checked: false, visible: false, enabled: false, text: text.to_owned(), unported: false });
     }
     if let Some(enabled) = state.places.enabled(id) {
         return Some(MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false });
+    }
+    if let Some(item) = state.window.present(id, text, cx) {
+        return Some(item);
     }
     if let Some(editor) = editor
         && let Some(item) = present_edit_menu(id, text, editor)
@@ -266,6 +415,14 @@ pub(crate) fn set_places(places: PlacesState, cx: &mut App) {
     let state = cx.default_global::<MainMenuContext>();
     if state.places != places {
         state.places = places;
+        rebuild(cx);
+    }
+}
+
+pub(crate) fn set_window(window: WindowState, cx: &mut App) {
+    let state = cx.default_global::<MainMenuContext>();
+    if state.window != window {
+        state.window = window;
         rebuild(cx);
     }
 }
