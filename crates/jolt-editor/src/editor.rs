@@ -396,8 +396,9 @@ pub enum EditorEvent {
     /// The editor content's popup, separate from the gutter (EditorImpl.invokePopupIfNeeded).
     ContentPopup { position: Point<Pixels> },
     /// A click on a VCS marker (`LineStatusMarkerRendererWithPopupController.doAction`): the
-    /// range, and where its popup shows in window coordinates, as wide as the text area there.
-    LineStatusPopup { range: crate::line_status::LineStatusRange, anchor: Point<Pixels> },
+    /// range, and where its popup shows in window coordinates, as wide as the text area there; or
+    /// after the caret has gone to the range.
+    LineStatusPopup { range: crate::line_status::LineStatusRange, anchor: Option<Point<Pixels>> },
     /// A mouse button went down in the editor (`EditorMouseListener.mousePressed`), before
     /// anything it does.
     MousePressed,
@@ -974,23 +975,15 @@ impl Editor {
         self.line_status.as_ref().map(|ranges| ranges.to_vec()).unwrap_or_default()
     }
 
-    /// A marker's rows in window coordinates (`LineStatusMarkerDrawUtil.paintRect` and
-    /// `paintTriangle`): its lines' rows less a pixel each end, or 2 * 5 - 2 around a deletion.
-    fn line_status_rows(&self, range: &crate::line_status::LineStatusRange, cx: &App) -> (Pixels, Pixels) {
-        let (bounds, _) = self.painted.get();
-        let line_height = self.metrics(cx).line_height_px();
+    /// The blocks of changes at a height in the window (`LineStatusMarkerDrawUtil.getSelectedRanges`).
+    fn line_status_at(&self, y: Pixels, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
+        let Some(ranges) = self.line_status.as_ref().filter(|_| self.embedded.is_none()) else { return Vec::new() };
+        let line_height = f32::from(self.metrics(cx).line_height_px());
+        let y = f32::from(y - self.painted.get().0.origin.y + self.scroll.y);
+        let row = |y: f32| (y / line_height).floor().max(0.) as usize;
         let projection = self.projection(cx);
-        let visual = |p: Position| projection.as_ref().map_or(p.line, |view| view.visual(p).line);
-        let line_top = |row: usize| bounds.origin.y + line_height * row as f32 - self.scroll.y;
-        if range.line1 == range.line2 {
-            let half = crate::line_status::DELETED_MARKER_HALF_HEIGHT;
-            let y = line_top(visual(Position { line: range.line1, column: 0 })).max(line_top(0) + px(half));
-            (y - px(half) + px(1.), y + px(half) - px(1.))
-        } else {
-            let last = range.line2 - 1;
-            let end = visual(Position { line: last, column: self.document.line_len(last.min(self.document.line_count() - 1)) });
-            (line_top(visual(Position { line: range.line1, column: 0 })) + px(1.), line_top(end) + line_height - px(1.))
-        }
+        let blocks = marker_blocks(ranges, &self.document, projection.as_deref(), (row(y - line_height), row(y + line_height - 1.)));
+        blocks.into_iter().filter(|block| block.is_under(y, line_height)).flat_map(|block| block.ranges).collect()
     }
 
     /// Where a change's popup shows (`LineStatusMarkerPopupService.showPopupAt` with no mouse):
@@ -1004,20 +997,15 @@ impl Editor {
         point(bounds.origin.x + px(self.gutter(cx).width) - px(3.), y)
     }
 
-    /// The marker under a window point in the gutter's marker area
-    /// (`LineStatusMarkerDrawUtil.isInsideMarkerArea`), if any.
-    fn line_status_at(&self, position: Point<Pixels>, cx: &App) -> Option<crate::line_status::LineStatusRange> {
-        let ranges = self.line_status.as_ref().filter(|_| self.embedded.is_none())?;
-        let (bounds, _) = self.painted.get();
+    /// The changes whose marker is under a window point in the gutter's marker area
+    /// (`LineStatusMarkerDrawUtil.isInsideMarkerArea`).
+    fn line_status_under(&self, position: Point<Pixels>, cx: &App) -> Vec<crate::line_status::LineStatusRange> {
         let gutter = self.gutter(cx);
-        let x = position.x - bounds.origin.x;
+        let x = position.x - self.painted.get().0.origin.x;
         if self.mirrored || x < px(gutter.extra_right_free_painters_x()) || x >= px(gutter.width) {
-            return None;
+            return Vec::new();
         }
-        ranges.iter().copied().find(|range| {
-            let (top, bottom) = self.line_status_rows(range, cx);
-            position.y >= top - px(1.) && position.y <= bottom + px(1.)
-        })
+        self.line_status_at(position.y, cx)
     }
 
     /// Whether the gutter shows text annotations (`isAnnotationsShown`).
@@ -1520,26 +1508,17 @@ impl Editor {
         self.painted.get().0
     }
 
+    /// Where the text shows, beside the gutter (the content component's visible rectangle).
+    pub fn text_bounds(&self, cx: &App) -> Bounds<Pixels> {
+        let bounds = self.painted_bounds();
+        let gutter = px(self.gutter(cx).width);
+        Bounds::new(bounds.origin + point(gutter, px(0.)), gpui::size(bounds.size.width - gutter, bounds.size.height))
+    }
+
     /// `DiffDrawUtil.lineToY` less the scroll: a document line's top (or bottom) from the top of
     /// the editor's view.
     pub fn line_y(&self, line: usize, start: bool, cx: &App) -> Pixels {
-        let line_height = self.metrics(cx).line_height_px();
-        let projection = self.projection(cx);
-        let count = self.document.line_count();
-        let visual = |line: usize, end: bool| {
-            let column = if end { usize::MAX } else { 0 };
-            projection.as_ref().map_or(line, |p| p.visual(Position { line, column }).line)
-        };
-        // Past the last line: the last line's top and a line's height for each line past it,
-        // and one more for its bottom.
-        let top = if line >= count {
-            line_height * (visual(count - 1, true) + line - count + usize::from(!start)) as f32
-        } else if start {
-            line_height * visual(line, false) as f32
-        } else {
-            line_height * (visual(line, true) + 1) as f32
-        };
-        top - self.scroll.y
+        self.metrics(cx).line_height_px() * line_row(&self.document, self.projection(cx).as_deref(), line, start) as f32 - self.scroll.y
     }
 
     /// The height of a line (`getLineHeight`).
@@ -2696,17 +2675,16 @@ impl Editor {
     fn mouse_pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(EditorEvent::MousePressed);
         window.focus(&self.focus_handle, cx);
-        // A click on a VCS marker shows its popup under the clicked line
-        // (`LineStatusMarkerPopupService.showPopupAt` with the mouse position).
-        if event.click_count == 1
-            && let Some(range) = self.line_status_at(event.position, cx)
-        {
+        // A click on a VCS marker (`LineStatusMarkerRendererWithPopup.doAction`) shows its popup under the clicked line
+        // (`LineStatusMarkerPopupService.showPopupAt` with the mouse position), or goes to the first of several changes.
+        let changes = if event.click_count == 1 { self.line_status_under(event.position, cx) } else { Vec::new() };
+        if let Some(&range) = changes.first() {
             let (bounds, _) = self.painted.get();
             let line_height = self.metrics(cx).line_height_px();
             let row = ((event.position.y - bounds.origin.y + self.scroll.y) / line_height).floor() + 1.;
             let y = bounds.origin.y + line_height * row - self.scroll.y;
             let x = bounds.origin.x + px(self.gutter(cx).width) - px(3.);
-            cx.emit(EditorEvent::LineStatusPopup { range, anchor: point(x, y) });
+            cx.emit(EditorEvent::LineStatusPopup { range, anchor: (changes.len() == 1).then(|| point(x, y)) });
             return;
         }
         if self.press_hint(event, window, cx) || self.press_lens(event, cx) || self.is_press_on_lenses(event.position, cx) {
@@ -3093,6 +3071,9 @@ impl Editor {
         self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), beside);
         let inserted_lines = text.matches('\n').count();
         self.changed_lines.changed(first_line, last_line, inserted_lines);
+        if let Some(ranges) = &mut self.line_status {
+            *ranges = Rc::new(crate::line_status::follow_edit(ranges, first_line, last_line, inserted_lines));
+        }
         let change = crate::DocumentChange {
             start: edit_start,
             end: edit_end,
@@ -3937,7 +3918,10 @@ impl Editor {
     fn update_stripe_marks(&mut self, cx: &mut Context<Self>) {
         let scroll = self.scroll.y;
         let shown = self.kind.error_stripe_visible();
-        let line_start = |line| self.char_index(Position { line, column: 0 });
+        // `DiffUtil.getLinesRange`: lines deleted at the end of the text have their place after its last one.
+        let line_start = |line| {
+            if line < self.document.line_count() { self.char_index(Position { line, column: 0 }) } else { self.document.len_chars() }
+        };
         let highlighted = |range, (first, last), color, thin, layer, problem| {
             let top = f32::from(self.line_y(first, true, cx) + scroll);
             let bottom = if last == first { top } else { f32::from(self.line_y(last, true, cx) + scroll) };
@@ -4197,6 +4181,8 @@ impl Render for Editor {
                                 .bottom_0()
                                 .left(px(gutter.extra_right_free_painters_x()))
                                 .w(px(gutter.extra_right_free_painters_width()))
+                                // `EditorGutterComponentImpl.getGutterCursor`: a click does something here.
+                                .when(self.marker_hover_y.is_some_and(|y| !self.line_status_at(y, cx).is_empty()), |d| d.cursor_pointer())
                                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                                     if this.marker_hover_y != Some(event.position.y) {
                                         this.marker_hover_y = Some(event.position.y);
@@ -4276,6 +4262,49 @@ impl Render for Editor {
             .children(self.stripe_hover.menu.render(window))
             .children(self.render_lens_menu(window))
     }
+}
+
+/// `DiffDrawUtil.lineToY`: the row at whose top a line of `source` starts, or ends. Past the last line, it is the last line's
+/// with a row for each line past it.
+fn line_row(source: &Document, projection: Option<&projection::Projection>, line: usize, start: bool) -> usize {
+    let count = source.line_count();
+    let row = |line: usize, column: usize| projection.map_or(line, |p| p.visual(Position { line, column }).line);
+    if line >= count {
+        row(count - 1, usize::MAX) + line - count + usize::from(!start)
+    } else if start {
+        row(line, 0)
+    } else {
+        row(line, usize::MAX) + 1
+    }
+}
+
+/// `EditorUtil.logicalLineToYRange`: the rows that a line of `source` shows in, and those it alone does.
+fn line_rows(source: &Document, projection: Option<&projection::Projection>, line: usize) -> crate::line_status::LineRows {
+    let count = source.line_count();
+    if line >= count {
+        let row = line_row(source, projection, count - 1, false) + line - count;
+        return crate::line_status::LineRows { all: row..row + 1, own: Some(row..row + 1) };
+    }
+    let all = line_row(source, projection, line, true)..line_row(source, projection, line, false);
+    // Whether the line break before `line` is folded.
+    let joined = |line: usize| line > 0 && line < count && projection.is_some_and(|p| p.is_folded(source.char_index(line, 0) - 1));
+    let own = all.start + usize::from(joined(line))..all.end - usize::from(joined(line + 1));
+    crate::line_status::LineRows { own: (own.start < own.end).then_some(own), all }
+}
+
+/// The blocks of changes shown in the rows `shown`, first and last.
+fn marker_blocks(
+    ranges: &[crate::line_status::LineStatusRange],
+    source: &Document,
+    projection: Option<&projection::Projection>,
+    shown: (usize, usize),
+) -> Vec<crate::line_status::ChangesBlock> {
+    // `EditorUtil.yToLogicalLineRange`.
+    let line = |row: usize, column: usize| match projection {
+        Some(p) => p.logical(Position { line: row.min(p.doc.line_count() - 1), column }).line,
+        None => row,
+    };
+    crate::line_status::visible_blocks(ranges, (line(shown.0, 0), line(shown.1, usize::MAX)), |line| line_rows(source, projection, line))
 }
 
 /// The ranges after `change`, without those it leaves nothing of.
@@ -4515,68 +4544,34 @@ impl Frame {
             let scale = self.metrics.scale;
             let width = (theme.int("Gutter.VcsChanges.width", crate::line_status::MARKER_WIDTH) as f32 * scale).round();
             let x = self.gutter_x(bounds, gutter.extra_right_free_painters_x() + crate::line_status::MARKER_OFFSET, width);
-            let visual_line = |line: usize| self.projection.as_ref().map_or(line, |p| p.visual(Position { line, column: 0 }).line);
-            // `LineStatusMarkerDrawUtil.groupBlocks`: the block under the pointer's height in the
-            // free painters area is painted wider by `getHoveredMarkerExtraWidth` to the left. A
-            // block is a run of touching ranges (`VisibleRangeMerger`); a deletion's place counts
-            // a third of a line either side (`getTriangleAimGap`, `isBlockUnderY`).
-            let hovered: std::collections::HashSet<usize> = self
-                .marker_hover_y
-                .map(|y| {
-                    let gap = (f32::from(line_height) as i32 / 3) as f32;
-                    let span = |range: &crate::line_status::LineStatusRange| {
-                        let top = line_top(visual_line(range.line1));
-                        if range.line1 == range.line2 {
-                            (top - px(gap), top + px(gap))
-                        } else {
-                            let last = range.line2 - 1;
-                            let end = self
-                                .projection
-                                .as_ref()
-                                .map_or(last, |p| p.visual(Position { line: last, column: p.source.line_len(last) }).line);
-                            (top, line_top(end) + line_height)
-                        }
+            let half = (crate::line_status::DELETED_MARKER_HALF_HEIGHT * scale).round();
+            let blocks = marker_blocks(ranges, &self.source, self.projection.as_deref(), (first, last.saturating_sub(1)));
+            // `LineStatusMarkerDrawUtil.groupBlocks`: those under the pointer's height in the free painters area are painted
+            // last, and wider by `getHoveredMarkerExtraWidth` to the left.
+            let is_hovered = |block: &crate::line_status::ChangesBlock| {
+                self.marker_hover_y.is_some_and(|y| block.is_under(f32::from(y - line_top(0)), f32::from(line_height)))
+            };
+            let (hovered, others): (Vec<_>, Vec<_>) = blocks.iter().partition(|block| is_hovered(block));
+            let blocks = others
+                .into_iter()
+                .map(|block| (block, 0.))
+                .chain(hovered.into_iter().map(|block| (block, crate::line_status::HOVERED_MARKER_EXTRA_WIDTH)));
+            for (block, extra) in blocks {
+                // `paintChangedLines`: `paintRect` for each change, then `paintTriangle` for the deletions.
+                let (deletions, changes): (Vec<_>, Vec<_>) = block.changes.iter().partition(|change| change.rows.is_empty());
+                for change in changes.into_iter().chain(deletions) {
+                    let Some(color) = theme.scheme_color(change.kind.color_key()) else { continue };
+                    let top = line_top(change.rows.start);
+                    let (top, bottom) = if change.rows.is_empty() {
+                        let y = top.max(line_top(0) + px(half));
+                        (y - px(half) + px(1.), y + px(half) - px(1.))
+                    } else {
+                        (top + px(1.), line_top(change.rows.end) - px(1.))
                     };
-                    let mut blocks: Vec<Vec<usize>> = Vec::new();
-                    for (i, range) in ranges.iter().enumerate() {
-                        match blocks.last_mut() {
-                            Some(block) if ranges[*block.last().unwrap()].line2 == range.line1 => block.push(i),
-                            _ => blocks.push(vec![i]),
-                        }
-                    }
-                    blocks
-                        .into_iter()
-                        .find(|block| {
-                            let (start, _) = span(&ranges[block[0]]);
-                            let (_, end) = span(&ranges[*block.last().unwrap()]);
-                            start <= y && y < end
-                        })
-                        .unwrap_or_default()
-                        .into_iter()
-                        .collect()
-                })
-                .unwrap_or_default();
-            for (index, range) in ranges.iter().enumerate() {
-                let Some(color) = theme.scheme_color(range.color_key()) else { continue };
-                let (top, bottom) = if range.line1 == range.line2 {
-                    let half = (crate::line_status::DELETED_MARKER_HALF_HEIGHT * scale).round();
-                    let y = line_top(visual_line(range.line1)).max(line_top(0) + px(half));
-                    (y - px(half) + px(1.), y + px(half) - px(1.))
-                } else {
-                    let last = range.line2 - 1;
-                    let end =
-                        self.projection.as_ref().map_or(last, |p| p.visual(Position { line: last, column: p.source.line_len(last) }).line);
-                    (line_top(visual_line(range.line1)) + px(1.), line_top(end) + line_height - px(1.))
-                };
-                if bottom <= top || bottom < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
-                    continue;
+                    let marker_width = width + extra;
+                    let marker = Bounds::new(point(x - px(extra), top), size(px(marker_width), bottom - top));
+                    window.paint_quad(fill(marker, color).corner_radii(px(marker_width / 2.)));
                 }
-                let extra = if hovered.contains(&index) { crate::line_status::HOVERED_MARKER_EXTRA_WIDTH } else { 0. };
-                let marker_width = width + extra;
-                window.paint_quad(
-                    fill(Bounds::new(point(x - px(extra), top), size(px(marker_width), bottom - top)), color)
-                        .corner_radii(px(marker_width / 2.)),
-                );
             }
         }
 
@@ -5006,16 +5001,9 @@ impl Frame {
             return;
         }
         let line_height = self.line_height;
-        let line_count = self.projection.as_ref().map_or(self.document.line_count(), |p| p.source.line_count());
-        let line_top = |visual: usize| bounds.origin.y + line_height * visual as f32 - self.scroll.y;
-        // `lineToY`: a line's top or bottom, past the last line a line's height further each.
-        let line_y = |line: usize, start: bool| -> Pixels {
-            if line >= line_count {
-                let last_visual = self.visual_line(line_count - 1, true);
-                return line_top(last_visual) + line_height * (line - line_count + usize::from(!start) + 1) as f32;
-            }
-            let visual = self.visual_line(line, !start);
-            if start { line_top(visual) } else { line_top(visual) + line_height }
+        let line_y = |line: usize, start: bool| {
+            let row = line_row(&self.source, self.projection.as_deref(), line, start);
+            bounds.origin.y + line_height * row as f32 - self.scroll.y
         };
         let visible = |top: Pixels, bottom: Pixels| bottom >= bounds.origin.y && top <= bounds.origin.y + bounds.size.height;
         let gutter_rect = |x1: f32, x2: f32, top: Pixels, height: Pixels| {
@@ -5116,12 +5104,6 @@ impl Frame {
                 }
             }
         }
-    }
-
-    /// A document line's visual line: where its start (or its end) shows.
-    fn visual_line(&self, line: usize, end: bool) -> usize {
-        let column = if end { usize::MAX } else { 0 };
-        self.projection.as_ref().map_or(line, |p| p.visual(Position { line, column }).line)
     }
 
     fn rows(

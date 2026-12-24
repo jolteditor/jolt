@@ -827,8 +827,10 @@ impl EditorArea {
                         let owner = cx.weak_entity();
                         cx.defer(move |cx| {
                             cx.with_window(editor.entity_id(), |window, cx| {
-                                let _ = owner
-                                    .update(cx, |this, cx| this.show_line_status_popup(&editor, &path, range, Some(anchor), window, cx));
+                                let _ = owner.update(cx, |this, cx| match anchor {
+                                    Some(_) => this.show_line_status_popup(&editor, &path, range, anchor, window, cx),
+                                    None => this.scroll_and_show_change(&editor, &path, range, window, cx),
+                                });
                             });
                         });
                     }
@@ -1052,7 +1054,7 @@ impl EditorArea {
         }
     }
 
-    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active {
             Some(active) => self.activate(active, window, cx),
             None => window.focus(&self.focus_handle, cx),

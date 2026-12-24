@@ -2304,7 +2304,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 - **Works:**
   - Added, modified and deleted lines marked against `HEAD` as the document changes (New UI
-    markers); a marker widens by 3 px while hovered.
+    markers); a marker widens by 3 px while hovered, with a hand as pointer.
+  - Markers follow each edit until the text is compared again. Lines deleted at the end of a file are marked under its
+    last line.
+  - Changes that touch are one block; a folded row with changes in it is marked as modified. A click on several
+    changes goes to the first.
   - The popup on click: previous/next change, Rollback Lines, Show Diff, Copy, the old lines, and
     without the staging area the changelists group and "Commit this change".
   - "Commit this change" commits the range alone, with Amend and ⌘⏎; keeps its message between
@@ -2315,11 +2319,14 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     both texts, and a menu with Copy and Highlight Words.
   - Next, Previous and Show Current Change open the popup under the caret's line.
 - **Checked:** the popup and its tooltips, pixel for pixel; changed words, light and dark; a deletion, light; the menu's
-  size and entries. Not checked: a popup wider or taller than the window.
+  size and entries; the markers' places and widths, plain, folded and hovered (light). Not checked: a popup wider or
+  taller than the window; markers in wrapped lines against the reference.
 - **Missing:**
   - The changelists group does nothing (no changelists); the message isn't kept across restarts;
     the balloon's Edit Commit Message link.
   - Show Diff opens the file's diff at its first change, not this one.
+  - The color for changes in white space only (an option, off by default), and the outline of changes left out of the
+    commit.
   - Separate staged and unstaged markers.
   - The Commit view's own commits don't show the commit balloon.
 

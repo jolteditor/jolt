@@ -404,6 +404,11 @@ impl Projection {
         let indent = self.wraps.0.get(sign).filter(|(_, shown)| shown.start < start).map_or(0, |(_, shown)| shown.end - start);
         (self.logical(p), p.column < indent)
     }
+    /// `FoldingModel.isOffsetCollapsed`.
+    pub fn is_folded(&self, offset: usize) -> bool {
+        let next = self.folds.0.partition_point(|(fold, _)| fold.start <= offset);
+        next > 0 && offset < self.folds.0[next - 1].0.end
+    }
     pub fn logical(&self, p: Position) -> Position {
         let i = self.doc.char_index(p.line, p.column);
         let (line, column) = self.source.position_of(self.folds.backward(self.wraps.backward(i)));
