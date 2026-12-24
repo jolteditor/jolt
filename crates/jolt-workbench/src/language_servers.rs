@@ -1152,6 +1152,7 @@ impl CompletionProvider for MadeUpSuggestions {
                 is_snippet: snippet.is_some(),
                 is_word: false,
                 template: None,
+                postfix: None,
                 details: Rc::new(|_| None),
                 text,
             }
@@ -1192,6 +1193,7 @@ fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestio
         is_snippet: suggestion.is_snippet,
         is_word: false,
         template: None,
+        postfix: None,
         details: Rc::new(move |cx| {
             let asked = client.suggestion_details(&path, &suggestion)?;
             let client = client.clone();

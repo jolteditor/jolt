@@ -37,6 +37,9 @@ which a plugin in `plugins/` names.
 Live templates: IntelliJ's own in Java, Python, shell and HTML; Jolt's own in Rust, Go, JavaScript, TypeScript, C, C++ and C#;
 the other languages have none yet, but templates can be written for them ([Live templates](#live-templates)).
 
+Postfix templates: IntelliJ's own in Java and Python; Jolt's own in Rust, Go, JavaScript, TypeScript, C, C++ and C#
+([Postfix templates](#postfix-templates)).
+
 - **Rust:**
   - While typing: the errors rust-analyzer finds itself, such as syntax errors.
   - Only after a save: what `cargo check` finds, such as borrow checker errors and most warnings. It
@@ -514,6 +517,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Scratch files](#scratch-files) | Files outside the project | Partial |
 | Large file viewer | Read-only paged viewer above 20 MB | Todo (documents are already marked) |
 | [Live templates](#live-templates) | Expandable code snippets | Partial |
+| [Postfix templates](#postfix-templates) | Code put around the expression before a dot | Partial |
 | [Editor context menu](#editor-context-menu) | Right-click menu in the editor | Partial |
 | [Gutter menu](#gutter-menu) | Right-click menu in the gutter | Partial |
 | [Editor settings](#editor-settings) | Editor, appearance and font pages | Partial |
@@ -702,8 +706,34 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The page: the image of the row that is dragged; Save as Live Template….
   - Emmet's abbreviations (`ul>li*3`); only its single elements expand.
   - Macros that ask the types of a project: `subtypes`, `expectedType` and others give nothing.
-  - Postfix templates (`expr.if`), scripts inside HTML, JSX's own contexts.
+  - Scripts inside HTML, JSX's own contexts.
 - **Not checked:** the lists in dark, other than by eye; the page's window edges on screen; Windows' and Linux's keys.
+
+#### Postfix templates
+
+- **Works:** `value.if` and Tab put `if (value) { }` there: a key after an expression puts code around it.
+  - Typing the dot lists those that fit, under "Commands" at the end of the suggestions; Enter, Tab or a double click
+    expands one. `!` negates.
+  - Which fit comes from the expression's type as far as the file itself tells it, and from whether it is a statement of its own.
+  - Several expressions end there (`a + b.par`): a list asks which, narrowest first, and shows each in the text.
+  - Those that add variables suggest names and types, and Tab goes through them as in a live template. Java and Python get
+    the imports they need.
+  - IntelliJ's own for Java (43) and Python (30). Own ones for Rust, Go, JavaScript and TypeScript, C, C++ and C#, as
+    `intellij-community` has none for those.
+  - Rust and Go: the list has the server's own instead when it knows any; Tab expands Jolt's as well.
+- **Checked** against the reference: 133 Java samples (110 the same, the others are below or need the JDK, which its project
+  lacks); which are offered for each type; the list with its header in dark and light and the list of expressions: the same pixels. The
+  other languages by eye.
+- **Differs:**
+  - `try` keeps the semicolon that IntelliJ loses.
+  - A key right before a semicolon expands too (`n.fori;`), and so does one after a name that isn't declared in the file.
+  - An `if` on one line isn't spread over several, as reformatting only indents.
+  - `for (;;) s.null` writes the `if`; IntelliJ writes a comparison that doesn't compile.
+- **Missing:**
+  - The settings page, with turning single ones off and writing own ones.
+  - `field` in Java. PHP, where a dot joins strings; Ruby and shell.
+  - IntelliJ's other entries under "Commands": rename, reformat, quick fixes and so on after a dot.
+- **Not checked:** the lists' window edges on screen.
 
 #### Completing statements
 
@@ -1715,6 +1745,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.
   - Icons for colors.
+  - Commands after a dot, other than [postfix templates](#postfix-templates).
 - **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:

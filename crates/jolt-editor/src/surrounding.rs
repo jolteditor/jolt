@@ -253,6 +253,17 @@ fn around_expression(language: &str) -> &'static [Around] {
 const REGIONS: [(&str, &str, &str); 2] =
     [("<editor-fold...> Comments", "<editor-fold desc=\"?\">", "</editor-fold>"), ("region...endregion Comments", "region ?", "endregion")];
 
+/// Code with a `catch` whose exception isn't called as something that is there (`suggestUniqueVariableName`).
+pub(crate) fn with_free_name(text: &str, doc: &Document, at: usize) -> String {
+    let catches = "catch (Exception e)";
+    let Some(syntax) = doc.syntax().filter(|_| text.contains(catches)) else { return text.to_owned() };
+    let declared = syntax.declared(doc.rope(), doc.rope().char_to_byte(at));
+    let is_free = |name: &String| declared.iter().all(|variable| variable.name != *name);
+    let names = ["e", "ex"].into_iter().map(str::to_owned).chain((1..).map(|number| format!("e{number}")));
+    let name = names.into_iter().find(is_free).unwrap_or_default();
+    text.replace(catches, &format!("catch (Exception {name})")).replace("RuntimeException(e)", &format!("RuntimeException({name})"))
+}
+
 struct Maker<'a> {
     doc: &'a Document,
     /// Where statements and values start, each going on a line of its own.
@@ -327,7 +338,8 @@ impl Maker<'_> {
             built.push("\n");
             built.push(&indent);
         }
-        let mut lines: Vec<String> = form.text.split('\n').map(str::to_owned).collect();
+        let text = with_free_name(form.text, self.doc, range.start);
+        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
         if in_braces {
             lines.iter_mut().for_each(|line| line.insert(0, '\t'));
             lines.insert(0, "{".into());

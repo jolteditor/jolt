@@ -30,6 +30,7 @@ use super::word_completion::{Words, suggestions};
 use super::*;
 use crate::feature_usage::{self, FeatureUsage};
 use crate::live_templates::{ExpandKey, LiveTemplates};
+use crate::postfix::Form;
 use crate::settings::CompletionSettings;
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
@@ -61,8 +62,17 @@ pub struct CompletionItem {
     pub is_word: bool,
     /// The live template to expand instead.
     pub template: Option<TemplateItem>,
+    /// The postfix template to expand instead (`PostfixTemplateLookupElement`).
+    pub postfix: Option<&'static Form>,
     /// Finds the rest of what is known of it.
     pub details: Rc<dyn Fn(&mut App) -> Option<gpui::Task<CompletionDetails>>>,
+}
+
+impl CompletionItem {
+    /// `LiveTemplateLookupElement`: one that expands, of either kind.
+    fn is_template(&self) -> bool {
+        self.template.is_some() || self.postfix.is_some()
+    }
 }
 
 /// What is asked for when an item is selected.
@@ -99,7 +109,7 @@ pub(super) struct Completion {
 }
 
 /// `CompletionProgressIndicator` with its `LookupImpl`.
-struct Session {
+pub(super) struct Session {
     /// The user asked for it, not typing.
     explicit: bool,
     /// `LookupFocusDegree.FOCUSED`, else `SEMI_FOCUSED`.
@@ -113,7 +123,7 @@ struct Session {
     documents: bool,
     caret: usize,
     asked_at: usize,
-    list: CompletionList,
+    pub list: CompletionList,
     arranged: Arranged,
     lookup: Option<Lookup>,
     details: HashMap<usize, (CompletionDetails, usize)>,
@@ -130,8 +140,8 @@ struct Session {
 
 /// The items to show, as indexes of the list, and the selected one's place.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Arranged {
-    items: Vec<usize>,
+pub(super) struct Arranged {
+    pub items: Vec<usize>,
     selected: usize,
 }
 
@@ -202,13 +212,15 @@ impl PrefixMatcher {
 }
 
 /// `doArrangeItems`: the items that match, in order. `typed` tells the text typed for an item, `before` is
-/// what was shown, and with `again` the selection is made anew unless the user made it.
+/// what was shown, and with `again` the selection is made anew unless the user made it. Without `explicit` words show only
+/// once a part of one is typed.
 fn arrange(
     items: &[CompletionItem],
     typed: impl Fn(&CompletionItem) -> Option<String>,
     before: &Arranged,
     touched: bool,
     again: bool,
+    explicit: bool,
     settings: &CompletionSettings,
 ) -> Arranged {
     let mut matchers: HashMap<Option<usize>, Option<PrefixMatcher>> = HashMap::new();
@@ -226,8 +238,13 @@ fn arrange(
     for (index, item) in items.iter().enumerate() {
         let matcher = matchers.entry(item.before).or_insert_with(|| typed(item).map(|typed| PrefixMatcher::new(typed, settings.case)));
         let Some(matcher) = matcher else { continue };
+        if item.is_word && !explicit && matcher.prefix.is_empty() {
+            continue;
+        }
         let name = item.match_text.as_ref();
-        if !matcher.matches(name) {
+        // `PostfixTemplatePrefixMatcher`.
+        let matches = if item.postfix.is_some() { name.starts_with(&matcher.prefix) } else { matcher.matches(name) };
+        if !matches {
             continue;
         }
         let prefix = &matcher.prefix;
@@ -259,8 +276,13 @@ fn arrange(
     found.sort_by(|a, b| {
         // `LiveTemplateWeigher`.
         let is_template = |found: &Match| items[found.index].template.is_some();
-        is_template(a)
-            .cmp(&is_template(b))
+        let is_postfix = |found: &Match| items[found.index].postfix.is_some();
+        if is_postfix(a) && is_postfix(b) {
+            return a.name.cmp(&b.name);
+        }
+        is_postfix(a)
+            .cmp(&is_postfix(b))
+            .then(is_template(a).cmp(&is_template(b)))
             .then(b.start_match.cmp(&a.start_match))
             .then_with(|| match (sort_text(a), sort_text(b)) {
                 (Some(a), Some(b)) => a.cmp(&b),
@@ -290,7 +312,8 @@ fn arrange(
         add(&mut model, *index);
     }
     let current = before.current();
-    if let Some(current) = current.filter(|_| !touched) {
+    // One of a group stays in that.
+    if let Some(current) = current.filter(|current| !touched && items.get(*current).is_some_and(|item| item.postfix.is_none())) {
         add(&mut model, current);
     }
     by_relevance.iter().for_each(|index| add(&mut model, *index));
@@ -356,7 +379,7 @@ impl Editor {
         Some((session.arranged.items.iter().map(|index| session.list.items[*index].text.clone()).collect(), session.arranged.selected))
     }
 
-    fn identifier_start(&self, offset: usize) -> usize {
+    pub(super) fn identifier_start(&self, offset: usize) -> usize {
         let position = self.position_of(offset);
         let line: Vec<char> = self.document.line_slice(position.line, 0, position.column).chars().collect();
         offset - line.iter().rev().take_while(|character| is_identifier_part(**character)).count()
@@ -427,6 +450,7 @@ impl Editor {
                 is_snippet: false,
                 is_word: false,
                 template: None,
+                postfix: None,
                 details: Rc::new(|_| None),
             }
         };
@@ -512,18 +536,26 @@ impl Editor {
                 let wanted = this.words_to_suggest(asked.is_some(), explicit);
                 let text = this.document.rope().clone();
                 let templates = this.suggested_templates(caret, explicit, cx);
+                let postfixes = this.suggested_postfixes(caret, cx);
+                let has_others = asked.is_some() && this.has_server_postfixes();
+                // There are words to add once a part of one is typed.
+                let is_incomplete = !explicit && wanted == Words::Typed && this.identifier_start(caret) == caret;
                 let words = (wanted != Words::None).then(|| cx.background_spawn(async move { suggestions(&text, caret, wanted) }));
-                (asked, words, templates)
+                (asked, words, templates, (postfixes, has_others), is_incomplete)
             });
-            let (asked, words, templates) = asked.unwrap_or_default();
+            let (asked, words, templates, (postfixes, has_others), is_incomplete) = asked.unwrap_or_default();
             let mut found = match asked {
                 Some(asked) => asked.await,
                 None => CompletionList::default(),
             };
+            // The server's own instead, unless it knows nothing here (yet).
+            let postfixes = if has_others && !found.items.is_empty() { Vec::new() } else { postfixes };
             if let Some(words) = words {
                 found.items.extend(words.await.into_iter().map(super::word_completion::item));
             }
             found.items.extend(templates);
+            found.items.extend(postfixes);
+            found.is_incomplete |= is_incomplete;
             // The session owns this task: what replaces it starts once it is done.
             this.update_in(cx, |_, window, cx| {
                 cx.defer_in(window, move |this, window, cx| this.completion_found(caret, found, window, cx));
@@ -564,7 +596,7 @@ impl Editor {
     }
 
     /// The typed text that `item` replaces, up to the caret.
-    fn typed_for(&self, session: &Session, item: &CompletionItem) -> Option<Range<usize>> {
+    pub(super) fn typed_for(&self, session: &Session, item: &CompletionItem) -> Option<Range<usize>> {
         let start = match item.before {
             Some(before) => session.asked_at.checked_sub(before)?,
             None => self.identifier_start(session.asked_at.min(session.caret)),
@@ -587,7 +619,8 @@ impl Editor {
         } else if session.lists_templates {
             arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
         } else {
-            arrange(&session.list.items, typed, &session.arranged, session.touched, again || session.lookup.is_none(), &settings)
+            let again = again || session.lookup.is_none();
+            arrange(&session.list.items, typed, &session.arranged, session.touched, again, session.explicit, &settings)
         };
         let is_new = session.lookup.is_none();
         let waiting = session.request.is_some();
@@ -613,7 +646,7 @@ impl Editor {
         }
         let whole = |index: &usize| {
             let item = &session.list.items[*index];
-            !item.is_snippet && item.template.is_none() && typed(item).is_some_and(|typed| typed == item.insert.as_ref())
+            !item.is_snippet && !item.is_template() && typed(item).is_some_and(|typed| typed == item.insert.as_ref())
         };
         if !waiting && !session.is_choice && !session.explicit && !session.touched && arranged.items.iter().all(whole) {
             return self.close_completion(cx);
@@ -621,7 +654,7 @@ impl Editor {
         // `shouldAutoComplete`.
         if let ([only], true, true, false) = (&arranged.items[..], is_new && settings.insert_single, session.explicit, waiting) {
             let item = &session.list.items[*only];
-            let starts = item.template.is_none()
+            let starts = !item.is_template()
                 && typed(item).is_some_and(|typed| PrefixMatcher::new(typed, settings.case).is_start_match(&item.match_text));
             if starts && self.identifier_end(session.caret) == session.caret {
                 let session = self.completion.session.as_mut().expect("just seen");
@@ -669,6 +702,7 @@ impl Editor {
             None => self.identifier_start(session.caret),
         };
         let contents = LookupContents {
+            header: self.header_of(session, &arranged, &settings, cx),
             items: Rc::new(rows),
             selected: arranged.selected,
             focused: session.focused,
@@ -1087,8 +1121,8 @@ impl Editor {
         let session = self.completion.session.as_ref();
         let is_choice = session.is_some_and(|session| session.is_choice);
         // `setAddCompletionChar`.
-        let is_template =
-            session.is_some_and(|session| session.arranged.current().is_some_and(|index| session.list.items[index].template.is_some()));
+        let is_template = session.and_then(|session| session.arranged.current().map(|index| &session.list.items[index]));
+        let is_template = is_template.is_some_and(CompletionItem::is_template);
         let text = text.filter(|_| !is_template);
         self.choose_completion(replace, window, cx);
         if let Some(character) = text.and_then(|text| text.chars().next()) {
@@ -1119,6 +1153,7 @@ impl Editor {
             !self.document.char_at(start.line, start.column).is_some_and(|first| first.is_ascii_digit())
         } else {
             self.completion.provider.as_ref().is_some_and(|provider| provider.suggests_after(character, cx))
+                || character == '.' && self.has_postfixes(cx)
         };
         if asks && CompletionSettings::get(cx).auto_popup {
             self.complete(false, window, cx);
@@ -1160,6 +1195,9 @@ impl Editor {
         }
         if let Some(template) = &item.template {
             return self.expand_item(template, typed, cx);
+        }
+        if let Some(form) = item.postfix {
+            return self.expand_postfix(form, typed, cx);
         }
         let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };
         let snippet =
@@ -1271,6 +1309,7 @@ mod tests {
             is_snippet: false,
             is_word: false,
             template: None,
+            postfix: None,
             details: Rc::new(|_| None),
         }
     }
@@ -1280,7 +1319,7 @@ mod tests {
     }
 
     fn arranged(items: &[CompletionItem], typed: &str) -> Arranged {
-        arrange(items, |_| Some(typed.to_owned()), &Arranged::default(), false, true, &CompletionSettings::default())
+        arrange(items, |_| Some(typed.to_owned()), &Arranged::default(), false, true, true, &CompletionSettings::default())
     }
 
     #[test]
@@ -1312,16 +1351,28 @@ mod tests {
         let items = [item("aab", "0"), item("abb", "1"), item("abc", "2")];
         let mut before = arranged(&items, "a");
         before.selected = 2;
-        let next = |touched| arrange(&items, |_| Some("ab".to_owned()), &before, touched, true, &CompletionSettings::default());
+        let next = |touched| arrange(&items, |_| Some("ab".to_owned()), &before, touched, true, true, &CompletionSettings::default());
         assert_eq!(next(true).current(), Some(2));
         assert_eq!(next(false).current(), Some(1));
+    }
+
+    #[test]
+    fn words_wait_for_a_part_of_one() {
+        let items = [CompletionItem { is_word: true, ..item("flag", "flag") }, item("if", "if")];
+        let shown = |typed: &str, explicit| {
+            let typed = |_: &CompletionItem| Some(typed.to_owned());
+            arrange(&items, typed, &Arranged::default(), false, true, explicit, &CompletionSettings::default()).items
+        };
+        assert_eq!(shown("", false), [1]);
+        assert_eq!(shown("", true).len(), 2);
+        assert_eq!(shown("f", false)[0], 0);
     }
 
     #[test]
     fn by_name() {
         let items = [item("b", "0"), item("A", "1"), item("c", "2")];
         let settings = CompletionSettings { sort_by_name: true, ..Default::default() };
-        let found = arrange(&items, |_| Some(String::new()), &Arranged::default(), false, true, &settings);
+        let found = arrange(&items, |_| Some(String::new()), &Arranged::default(), false, true, true, &settings);
         assert_eq!(texts(&items, &found), ["A", "b", "c"]);
         assert_eq!(found.selected, 1);
     }

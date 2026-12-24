@@ -1734,7 +1734,7 @@ impl Render for ListPopup {
                         div().absolute().left(px(separator_x)).top(px(separator_y)).w(px(width - 2. * separator_x)).h(px(1.)).bg(separator),
                     )
                     .into_any_element(),
-                ListEntry::Header(text) => render_header(text.clone(), index == 0, width, separator, cx),
+                ListEntry::Header(text) => render_header(text.clone(), index == 0, width, cx),
                 // `SelectablePanel` with `configListRendererFlexibleHeight`: the row's own content
                 // over the selection, inset and rounded as the list's rows are.
                 ListEntry::Item(item) if item.custom.is_some() => {
@@ -2078,13 +2078,22 @@ fn header_width(text: &str, window: &Window, cx: &App) -> f32 {
 
 /// `GroupHeaderSeparator.paintComponent`: the line (`Popup.separatorColor`), then the caption in
 /// `Popup.separatorForeground` below it, centered in its insets.
-fn render_header(text: SharedString, hide_line: bool, width: f32, line_color: gpui::Hsla, cx: &App) -> gpui::AnyElement {
+fn render_header(text: SharedString, hide_line: bool, width: f32, cx: &App) -> gpui::AnyElement {
+    let size = gpui::size(width, header_height(hide_line, cx));
+    header_in(text, hide_line, size, HEADER_LABEL_INSET_X, cx).into_any_element()
+}
+
+/// The same for a size that isn't its own; the caption is `left` from the left.
+pub(crate) fn header_in(text: SharedString, hide_line: bool, size: gpui::Size<f32>, left: f32, cx: &App) -> gpui::Div {
     let metrics = header_metrics(cx);
     let line = if hide_line { 0. } else { 2. * HEADER_LINE_INSET_Y + 1. };
-    let top = line + HEADER_LABEL_INSET_Y;
+    // `SwingUtilities.layoutCompoundLabel`, which halves in whole pixels.
+    let room = (size.height - line - 2. * HEADER_LABEL_INSET_Y) as i32;
+    let top = line + HEADER_LABEL_INSET_Y + (room / 2 - metrics.height / 2) as f32;
+    let width = size.width;
     div()
         .relative()
-        .h(px(header_height(hide_line, cx)))
+        .h(px(size.height))
         .w(px(width))
         .when(!hide_line, |header| {
             header.child(
@@ -2094,22 +2103,22 @@ fn render_header(text: SharedString, hide_line: bool, width: f32, line_color: gp
                     .top(px(HEADER_LINE_INSET_Y))
                     .w(px(width - 2. * HEADER_LINE_INSET_X))
                     .h(px(1.))
-                    .bg(line_color),
+                    .bg(cx.theme().color_or("Popup.separatorColor", 0x33353B)),
             )
         })
         .child(
             div()
                 .absolute()
-                .left(px(HEADER_LABEL_INSET_X))
+                .left(px(left))
                 .top(px(top) + metrics.top_for_baseline(metrics.ascent))
                 .line_height(metrics.line_height())
+                .font(crate::fonts::ui_font(&cx.theme().ui_font_family))
                 .text_size(header_font_size(cx))
                 .font_weight(FontWeight::BOLD)
                 .whitespace_nowrap()
                 .text_color(cx.theme().color_or("Popup.separatorForeground", 0x868A91))
                 .child(text),
         )
-        .into_any_element()
 }
 
 /// A list popup in a window of its own (`HeavyWeightWindow`), as IntelliJ shows popups that may

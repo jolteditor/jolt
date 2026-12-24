@@ -152,11 +152,13 @@ fn by_type(sort: &str) -> Vec<String> {
     let is_list = sort.trim_end().ends_with("[]");
     let short = match bare {
         "int" | "Integer" => "i",
-        "long" => "l",
-        "double" | "float" => "v",
-        "byte" | "boolean" => "b",
-        "char" => "c",
-        "short" => "i",
+        "long" | "Long" => "l",
+        "double" | "float" | "Double" | "Float" => "v",
+        "byte" | "boolean" | "Byte" | "Boolean" => "b",
+        "char" | "Character" => "c",
+        "short" | "Short" => "i",
+        "Object" => "o",
+        "String" => "s",
         _ => "",
     };
     match short {
@@ -164,7 +166,8 @@ fn by_type(sort: &str) -> Vec<String> {
             let many = |name: String| if is_list { name.trim_end_matches('s').to_owned() + "s" } else { name };
             endings(bare).into_iter().map(many).collect()
         }
-        short if is_list => vec![format!("{bare}s"), short.to_owned() + "s"],
+        "s" if !is_list => vec!["s".to_owned(), "string".to_owned()],
+        short if is_list => vec![format!("{}s", decapitalized(bare)), short.to_owned() + "s"],
         short => vec![short.to_owned()],
     }
 }
@@ -200,17 +203,82 @@ fn singular_of_last(name: &str) -> Option<String> {
     Some(name[..start].to_owned() + &singular(&last)?)
 }
 
-/// `suggestVariableName`: the names for something of a type that comes from a collection, the best first. Taken ones get a number.
-pub(super) fn suggested(sort: Option<&str>, collection: Option<&str>, taken: &[String]) -> Vec<String> {
+/// What a value is called by what gives it (`suggestVariableNameByExpressionOnly`): `getUserName()` a user name, `users[0]` a user.
+fn by_value(value: &str) -> Option<String> {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    // Calls can go over several lines.
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .", ".");
+    let value = value.trim();
+    // Without what is called with.
+    let without_last = |value: &str, open: char, close: char| {
+        let mut depth = 0;
+        let start = value.char_indices().rev().find(|(_, c)| {
+            depth += i32::from(*c == close) - i32::from(*c == open);
+            depth == 0
+        });
+        start.map(|(start, _)| value[..start].trim_end().to_owned())
+    };
+    // A text that could be a name.
+    if let Some(text) = value.strip_prefix(['"', '\'']).and_then(|text| text.strip_suffix(['"', '\''])) {
+        return (text.chars().all(is_part) && !text.starts_with(|c: char| c.is_ascii_digit())).then(|| text.to_owned());
+    }
+    if value.ends_with(']') {
+        return element_name(&without_last(value, '[', ']')?);
+    }
+    let is_call = value.ends_with(')');
+    let called = if is_call { without_last(value, '(', ')')? } else { value.to_owned() };
+    if called.starts_with("new ") || called.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let start = called.rfind(|c: char| !is_part(c)).map_or(0, |at| at + 1);
+    let name = &called[start..];
+    // Something with signs, or a macro.
+    let is_path = called.chars().filter(|c| !is_part(*c)).all(|c| "()[].,:<>?\"'&* ".contains(c)) && !called.contains(" ");
+    if name.is_empty() || !is_path {
+        return None;
+    }
+    let words = name_to_word_list(name);
+    let first = words.first()?.to_lowercase();
+    let is_prefix = matches!(first.as_str(), "get" | "is" | "find" | "create" | "as" | "to");
+    if is_prefix && words.len() == 1 {
+        return None;
+    }
+    let rest = if is_prefix { name[first.len()..].trim_start_matches('_') } else { name };
+    Some(decapitalized(rest))
+}
+
+/// `suggestVariableName` for a value: the names for it, the best first. Taken ones get a number.
+pub(crate) fn of_value(value: &str, sort: Option<&str>, taken: &[String], is_snake: bool) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for name in collection.and_then(element_name).into_iter().chain(sort.map(by_type).unwrap_or_default()) {
-        let numbered = || (1..).map(|number| format!("{name}{number}")).find(|name| !taken.contains(name));
-        let name = if taken.contains(&name) { numbered().unwrap_or_default() } else { name.clone() };
+    for name in by_value(value).into_iter().chain(sort.map(by_type).unwrap_or_default()) {
+        let name = if is_snake { words(&name).join("_").to_lowercase() } else { name };
+        let name = if taken.contains(&name) { numbered(&name, taken) } else { name };
         if is_free(&name, taken) && !names.contains(&name) {
             names.push(name);
         }
     }
     names
+}
+
+/// `suggestVariableName`: the names for something of a type that comes from a collection, the best first. Taken ones get a number.
+pub(super) fn suggested(sort: Option<&str>, collection: Option<&str>, taken: &[String]) -> Vec<String> {
+    let all: Vec<_> = collection.and_then(element_name).into_iter().chain(sort.map(by_type).unwrap_or_default()).collect();
+    let mut names: Vec<String> = Vec::new();
+    // One that is taken gets a number only if no other is left.
+    for name in all.iter().filter(|name| is_free(name, taken)) {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    if names.is_empty() {
+        let numbered = all.iter().filter(|name| taken.contains(name)).map(|name| numbered(name, taken));
+        names.extend(numbered.filter(|name| is_free(name, taken)));
+    }
+    names
+}
+
+fn numbered(name: &str, taken: &[String]) -> String {
+    (1..).map(|number| format!("{name}{number}")).find(|name| !taken.contains(name)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -242,12 +310,28 @@ mod tests {
         assert_eq!(element_name("c"), None);
     }
 
+    #[test]
+    fn names_of_values() {
+        let names = |value: &str, sort: Option<&str>| of_value(value, sort, &["s".to_owned()], false).join(" ");
+        assert_eq!(names("s.trim()", Some("String")), "trim s1 string");
+        assert_eq!(names("s\n    .trim()", None), "trim");
+        assert_eq!(names("many.get(0)", Some("Object")), "o");
+        assert_eq!(names("user.getFullName(a, f(b))", None), "fullName");
+        assert_eq!(names("users[0]", Some("User")), "user");
+        assert_eq!(names("new Foo(1)", Some("Foo<String>")), "foo");
+        assert_eq!(names("a + b", Some("int")), "i");
+        assert_eq!(names("s", Some("String")), "s1 string");
+        assert_eq!(names("12", None), "");
+        assert_eq!(of_value("HttpServer::to_user_name(x)?.fullPath()", None, &[], true), ["full_path"]);
+        assert_eq!(of_value("x.to_user_name()", None, &[], true), ["user_name"]);
+    }
+
     /// What IntelliJ suggests for elements of an array called `data`.
     #[test]
     fn names_of_elements() {
         let names = |sort: &str| suggested(Some(sort), Some("data"), &[]).join(" ");
         assert_eq!(names("UserAccount"), "datum userAccount account");
-        assert_eq!(names("String"), "datum string");
+        assert_eq!(names("String"), "datum s string");
         assert_eq!(names("int"), "datum i");
         assert_eq!(names("double"), "datum v");
         assert_eq!(names("boolean"), "datum b");

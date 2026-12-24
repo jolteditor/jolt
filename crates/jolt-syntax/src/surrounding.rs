@@ -152,15 +152,15 @@ const NAMES: [&str; 14] = [
     "function",
 ];
 
-fn text(node: Node, rope: &Rope) -> String {
+pub(crate) fn text(node: Node, rope: &Rope) -> String {
     rope.byte_slice(node.byte_range()).to_string()
 }
 
-fn field<'a>(node: Node<'a>, name: &str) -> Option<Node<'a>> {
+pub(crate) fn field<'a>(node: Node<'a>, name: &str) -> Option<Node<'a>> {
     node.child_by_field_name(name)
 }
 
-fn ancestors(node: Node) -> impl Iterator<Item = Node> {
+pub(crate) fn ancestors(node: Node) -> impl Iterator<Item = Node> {
     std::iter::successors(Some(node), |node| node.parent())
 }
 
@@ -197,6 +197,11 @@ fn listed<'a>(list: Node<'a>, language: &str) -> Option<Vec<Node<'a>>> {
     Some(found)
 }
 
+/// Whether a node is one of a list of statements.
+pub(crate) fn is_listed(node: Node, language: &str) -> bool {
+    !is_comment(node) && node.parent().and_then(|parent| listed(parent, language)).is_some_and(|list| list.contains(&node))
+}
+
 fn is_statement(node: Node, language: &str) -> bool {
     let kind = node.kind();
     if language == "python" && matches!(kind, "function_definition" | "class_definition" | "decorated_definition") {
@@ -215,10 +220,10 @@ fn is_arm(node: Node) -> bool {
         || parent.kind() == "match_arm" && field(parent, "value") == Some(node)
 }
 
-struct Finder<'a> {
-    rope: &'a Rope,
-    root: Node<'a>,
-    language: &'static str,
+pub(crate) struct Finder<'a> {
+    pub rope: &'a Rope,
+    pub root: Node<'a>,
+    pub language: &'static str,
 }
 
 impl<'a> Finder<'a> {
@@ -270,7 +275,7 @@ impl<'a> Finder<'a> {
         None
     }
 
-    fn is_name(&self, node: Node) -> bool {
+    pub fn is_name(&self, node: Node) -> bool {
         node.child_count() == 0 && (node.kind().ends_with("identifier") || node.kind() == "name")
     }
 
@@ -392,14 +397,14 @@ impl<'a> Finder<'a> {
     }
 
     /// The name in a declarator.
-    fn leaf_name(&self, node: Node<'a>) -> Option<Node<'a>> {
+    pub fn leaf_name(&self, node: Node<'a>) -> Option<Node<'a>> {
         if self.is_name(node) {
             return Some(node);
         }
         named(node).into_iter().find_map(|node| self.leaf_name(node))
     }
 
-    fn is_expression(&self, node: Node) -> bool {
+    pub fn is_expression(&self, node: Node) -> bool {
         let kind = node.kind();
         if !node.is_named() && !matches!(kind, "this" | "self" | "true" | "false" | "null" | "nil" | "none") || is_root(node) {
             return false;
@@ -419,7 +424,7 @@ impl<'a> Finder<'a> {
     }
 
     /// `findExpressionInRange`, and part of a row of operands (`getSelectedExpression`).
-    fn expression(&self, range: Range<usize>) -> Option<Expression> {
+    pub fn expression(&self, range: Range<usize>) -> Option<Expression> {
         let node = self.root.descendant_for_byte_range(range.start, range.end)?;
         let whole = ancestors(node).take_while(|node| node.byte_range() == range).filter(|node| self.is_expression(*node)).last();
         let Some(node) = whole else {
@@ -488,17 +493,17 @@ impl<'a> Finder<'a> {
     }
 
     /// The type that this file declares a name or a function with.
-    fn declared_sort(&self, node: Node<'a>) -> Sort {
+    pub fn declared_type(&self, node: Node<'a>) -> Option<String> {
         let wants_function = is_call(node);
         let name = if wants_function {
             if field(node, "object").is_some() {
-                return Sort::Unknown;
+                return None;
             }
             field(node, "name").or_else(|| field(node, "function"))
         } else {
             Some(node)
         };
-        let Some(name) = name.filter(|name| self.is_name(*name)).map(|name| text(name, self.rope)) else { return Sort::Unknown };
+        let name = name.filter(|name| self.is_name(*name)).map(|name| text(name, self.rope))?;
         // The last one before the name, or a function anywhere.
         let mut found = None;
         let mut open = vec![self.root];
@@ -521,12 +526,16 @@ impl<'a> Finder<'a> {
             }
             open.extend(named(at));
         }
-        let Some((_, declared)) = found else { return Sort::Unknown };
+        found.map(|(_, declared)| declared.trim_start_matches([':', ' ']).to_owned())
+    }
+
+    fn declared_sort(&self, node: Node<'a>) -> Sort {
+        let Some(declared) = self.declared_type(node) else { return Sort::Unknown };
         let primitive = [
             "byte", "short", "int", "long", "char", "float", "double", "usize", "isize", "u8", "u16", "u32", "u64", "i32", "i64", "f32",
             "f64", "number",
         ];
-        match declared.trim_start_matches([':', ' ']) {
+        match declared.as_str() {
             "boolean" | "Boolean" | "bool" => Sort::Boolean,
             "void" | "()" => Sort::Nothing,
             "var" | "auto" | "any" | "unknown" | "_" => Sort::Unknown,

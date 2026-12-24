@@ -21,6 +21,7 @@ pub mod live_templates;
 pub mod markup;
 pub mod metrics;
 mod pasting;
+pub mod postfix;
 mod range_marker;
 pub mod replacement;
 mod rich_copy;
@@ -53,6 +54,7 @@ pub use editor::inspection_popup::{HighlightLevel, InspectionWidget, LevelHandle
 pub use editor::navigation::{NAVIGATION, NavigationProvider, USAGES};
 pub use editor::occurrences::{Occurrence, OccurrenceProvider};
 pub use editor::parameter_info::ParameterInfoProvider;
+pub use editor::postfix::Expressions;
 pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings};
 pub use editor::semantic::SemanticProvider;
 pub use editor::snippet::plain_text;

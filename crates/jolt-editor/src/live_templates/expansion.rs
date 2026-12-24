@@ -449,7 +449,7 @@ mod tests {
                 "import java.io.File;\nimport java.util.List;\n\n",
                 "        ittok|",
                 "import java.io.File;\nimport java.util.List;\nimport java.util.StringTokenizer;\n\n",
-                "        for (StringTokenizer ‹stringTokenizer› = new StringTokenizer(); stringTokenizer.hasMoreTokens(); ) {\n            String string = stringTokenizer.nextToken();\n            \n        }\n",
+                "        for (StringTokenizer ‹stringTokenizer› = new StringTokenizer(); stringTokenizer.hasMoreTokens(); ) {\n            String s = stringTokenizer.nextToken();\n            \n        }\n",
             ),
             (
                 "",

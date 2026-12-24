@@ -792,6 +792,7 @@ impl EditorArea {
                     EditorEvent::FontSizeChanged => this.show_zoom_indicator(editor, cx),
                     EditorEvent::FontSizeOfAllChanged => jolt_settings::save(cx),
                     EditorEvent::OpenSettings(page) => this.open_settings(page, cx),
+                    EditorEvent::ChooseExpression(_) => crate::target_chooser::on_event(&editor, event, cx),
                     EditorEvent::EditLiveTemplate(template) => {
                         let (area, template) = (cx.weak_entity(), template.clone());
                         cx.defer(move |cx| {

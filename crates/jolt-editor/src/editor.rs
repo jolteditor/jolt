@@ -59,6 +59,7 @@ pub(crate) mod occurrences;
 mod on_save;
 pub(crate) mod parameter_info;
 mod paste_text;
+pub(crate) mod postfix;
 mod projection;
 pub(crate) mod renaming;
 mod scrolling;
@@ -402,6 +403,8 @@ pub enum EditorEvent {
     OpenSettings(&'static str),
     /// A live template is to be edited in its settings.
     EditLiveTemplate(std::rc::Rc<crate::live_templates::LiveTemplate>),
+    /// One of several expressions is to be chosen for a postfix template.
+    ChooseExpression(postfix::Expressions),
     /// This editor's font has another size (`PROP_FONT_SIZE`), as whole points.
     FontSizeChanged,
     /// The scheme's font has another size.

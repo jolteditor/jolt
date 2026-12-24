@@ -33,7 +33,8 @@ impl Editor {
             return if explicit { Words::Typed } else { Words::None };
         }
         if !asked {
-            return Words::All;
+            // Typing asks for these only by a part of one, not by the dot after a value.
+            return if explicit { Words::All } else { Words::Typed };
         }
         let caret = self.caret_offset();
         let before = caret.saturating_sub(1);
@@ -100,6 +101,7 @@ pub(super) fn item((word, before): (String, usize)) -> CompletionItem {
         is_snippet: false,
         is_word: true,
         template: None,
+        postfix: None,
         details: Rc::new(|_| None),
     }
 }

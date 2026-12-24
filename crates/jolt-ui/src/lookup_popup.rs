@@ -24,7 +24,7 @@ use crate::documentation_pane::{self, Documentation, DocumentationPane, OpenLink
 use crate::expandable_items::{ExpandableDetails, ExpandableItemsHandler, ExpandedItem, ItemPainter};
 use crate::help_tooltip::HelpTooltip;
 use crate::highlight_hover_popup::Highlight;
-use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
+use crate::list_popup::{self, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::popup_menu::ActionShortcuts;
 use crate::popup_window::{self, PopupHost};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
@@ -144,6 +144,8 @@ const LEAST_LIMITS: LookupLimits = LookupLimits { width: 500, rows: 5 };
 #[derive(Clone, Default, PartialEq)]
 pub struct LookupContents {
     pub items: Rc<Vec<LookupItem>>,
+    /// The title of a group of items at the end, and its first (`SeparatorLookupElement`).
+    pub header: Option<(usize, SharedString)>,
     pub selected: usize,
     /// Whether the keys that end a word choose the selected one (`LookupFocusDegree.FOCUSED`).
     pub focused: bool,
@@ -159,6 +161,26 @@ pub struct LookupContents {
     pub shows_bulb: bool,
     /// What the bottom line says besides which keys choose.
     pub tips: Rc<Vec<SharedString>>,
+}
+
+impl LookupContents {
+    /// How many rows there are, with the header.
+    fn rows(&self) -> usize {
+        self.items.len() + usize::from(self.header.is_some())
+    }
+
+    fn row_of(&self, item: usize) -> usize {
+        item + usize::from(self.header.as_ref().is_some_and(|(first, _)| item >= *first))
+    }
+
+    /// The item of a row, none for the header.
+    fn item_of(&self, row: usize) -> Option<usize> {
+        match &self.header {
+            Some((first, _)) if row == *first => None,
+            Some((first, _)) if row > *first => Some(row - 1),
+            _ => Some(row),
+        }
+    }
 }
 
 /// The line that the list is for: where the text that is being completed starts, at the line's bottom,
@@ -602,7 +624,7 @@ impl Lookup {
     pub fn select(&self, index: usize, cx: &mut App) {
         self.view.update(cx, |view, cx| {
             (view.contents.selected, view.contents.focused) = (index, true);
-            view.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            view.scroll.scroll_to_item(view.contents.row_of(index), ScrollStrategy::Nearest);
             view.update_bulb(true, cx);
             cx.notify();
         });
@@ -719,15 +741,16 @@ impl LookupView {
         self.update_bulb(is_other, cx);
         (self.dragged, self.limits) = (None, None);
         let top = if from_top {
-            let top = selected.saturating_sub(1);
+            let top = self.contents.row_of(selected).saturating_sub(1);
             self.scroll.scroll_to_item(top, ScrollStrategy::Top);
             top
         } else {
+            let selected = self.contents.row_of(selected);
             self.scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
             selected.saturating_sub(self.contents.limits.rows - 1)
         };
         self.panel_width = self.preferred_panel_width(window);
-        let end = (top + self.contents.limits.rows).min(self.contents.items.len());
+        let end = (top + self.contents.limits.rows).min(self.contents.rows());
         self.widen(top..end, window);
         cx.notify();
     }
@@ -757,7 +780,8 @@ impl LookupView {
     /// `updateLookupWidthFromVisibleItems`; whether it is wider now.
     fn widen(&mut self, shown: Range<usize>, window: &Window) -> bool {
         let start = shown.end.saturating_sub(self.contents.limits.rows).min(shown.start);
-        let widest = self.contents.items[start..shown.end].iter().map(|item| self.style.item_width(item, window)).fold(0., f32::max);
+        let items = (start..shown.end).filter_map(|row| self.contents.items.get(self.contents.item_of(row)?));
+        let widest = items.map(|item| self.style.item_width(item, window)).fold(0., f32::max);
         let wider = widest > self.text_width;
         self.text_width = self.text_width.max(widest);
         wider
@@ -777,7 +801,7 @@ impl LookupView {
     }
 
     fn visible_rows(&self) -> usize {
-        self.contents.items.len().min(self.contents.limits.rows)
+        self.contents.rows().min(self.contents.limits.rows)
     }
 
     /// `LookupBottomLayout.preferredLayoutSize`: the longest text, "Next Tip" (also when hidden), the light bulb's
@@ -796,12 +820,12 @@ impl LookupView {
     /// `LookupLayeredPane.preferredLayoutSize`.
     fn preferred_size(&self, cx: &App) -> gpui::Size<f32> {
         let style = &self.style;
-        let scrollbar = if self.contents.items.len() > self.contents.limits.rows { f32::from(scrollbar::THICKNESS) } else { 0. };
+        let scrollbar = if self.contents.rows() > self.contents.limits.rows { f32::from(scrollbar::THICKNESS) } else { 0. };
         let list = (scrollbar + self.text_width + self.text_indent()).min(self.contents.limits.width as f32);
         let width = list.max(self.panel_width);
         // `JBViewport.getPreferredScrollableViewportSize`: half a row more to show that there are others.
         let row = style.row_height(cx);
-        let half = if self.contents.items.len() > self.contents.limits.rows { (row / 2.).floor() } else { 0. };
+        let half = if self.contents.rows() > self.contents.limits.rows { (row / 2.).floor() } else { 0. };
         let rows = self.visible_rows() as f32 * row + half + style.list.top + style.list.bottom;
         size(width.ceil(), rows + self.panel_height())
     }
@@ -821,7 +845,7 @@ impl LookupView {
         let row = self.style.row_height(cx);
         let top = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
         let height = content.height - self.panel_height() - self.style.list.top - self.style.list.bottom;
-        let count = self.contents.items.len();
+        let count = self.contents.rows();
         let rows = (((top + height) / row).ceil().max(0.) as usize).min(count).saturating_sub((top / row).floor() as usize);
         if rows != count && rows != self.visible_rows() && preferred.height != content.height {
             limits.rows = LEAST_LIMITS.rows.max(rows);
@@ -888,7 +912,7 @@ impl LookupView {
         let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(ListStyle { nested: true, ..ListStyle::default() }));
         let base = self.scroll.0.borrow().base_handle.clone();
         let (view, height) = (base.bounds(), px(self.style.row_height(cx)));
-        let top = view.top() + base.offset().y + height * row as f32;
+        let top = view.top() + base.offset().y + height * self.contents.row_of(row) as f32;
         let at = match button.filter(|_| top + height <= view.top() || top >= view.bottom()) {
             Some(button) => point(button.left(), button.bottom() + px(2.)),
             None => point(view.right(), top),
@@ -1002,6 +1026,27 @@ impl LookupView {
             )
     }
 
+    /// `tryToCreateSeparator`: the title of a group, without its line at the top of the list. It can't be selected
+    /// (`NonSelectableListSelectionModel`).
+    fn render_header(&self, is_first: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let (style, height) = (&self.style, self.style.row_height(cx));
+        let Some((first, title)) = self.contents.header.clone() else { return div() };
+        let size = size(self.row_width - style.left() - style.right(), height - style.inner.top - style.inner.bottom);
+        div()
+            .h(px(height))
+            .w_full()
+            .pt(px(style.inner.top))
+            .pl(px(style.left()))
+            .child(list_popup::header_in(title, is_first, size, ICON_IPAD, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let event = if event.click_count == 2 { LookupEvent::Chosen(first) } else { LookupEvent::Selected(first) };
+                    (this.on_event.clone())(event, cx);
+                }),
+            )
+    }
+
     fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let (theme, style) = (cx.theme(), &self.style);
         let foreground = theme.color_chain(
@@ -1106,14 +1151,18 @@ impl Render for LookupView {
         let bar = self.scrollbar.clone();
         let rows = uniform_list(
             "lookup-items",
-            self.contents.items.len(),
+            self.contents.rows(),
             cx.processor(move |this, range: Range<usize>, window, cx| {
                 // The list measures its first row too.
                 if range.len() > 1 && this.widen(range.clone(), window) {
                     let on_wider = this.on_wider.clone();
                     cx.defer(move |cx| on_wider(cx));
                 }
-                range.map(|index| this.render_row(index, window, cx)).collect::<Vec<_>>()
+                let row = |row| match this.contents.item_of(row) {
+                    Some(index) => this.render_row(index, window, cx).into_any_element(),
+                    None => this.render_header(row == 0, cx).into_any_element(),
+                };
+                range.map(row).collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)

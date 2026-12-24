@@ -1425,3 +1425,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   filling in is of little use then.
 - **Jolt:** the same (`Editor::expand_each` in `crates/jolt-editor/src/editor/live_templates.rs`).
 - **Fork:** go through the variables at all carets together.
+
+### Postfix templates keep parentheses that aren't needed
+
+- **IntelliJ:** Java's templates put the expression in as it is written, so `(b).while` becomes `while ((b))` and
+  `(!b || c).else` negates into a condition in two pairs. An expression in parentheses isn't offered `arg`, `opt` and others that
+  the same one without them is (`JavaPostfixTemplatesUtils`).
+- **Jolt:** the same (`Site::templates` in `crates/jolt-editor/src/postfix.rs`).
+- **Fork:** leave out the outer pair where the template has its own, and offer the same templates for both.

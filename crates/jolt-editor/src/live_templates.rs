@@ -29,6 +29,7 @@ pub(crate) use contexts::{applicable, applicable_around};
 pub(crate) use expansion::{Current, Expanded, Fill, Rules, Spot, expand};
 pub use macros::macro_names;
 pub(crate) use macros::{Expression, Surroundings};
+pub(crate) use names::of_value;
 
 /// The bundled groups, IntelliJ's first.
 const BUNDLED: [&str; 11] = [

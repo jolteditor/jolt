@@ -81,6 +81,7 @@ mod structure_view;
 mod surround_with;
 mod switcher;
 mod tag_dialog;
+mod target_chooser;
 mod target_popup;
 mod tool_window;
 mod trusted_projects;

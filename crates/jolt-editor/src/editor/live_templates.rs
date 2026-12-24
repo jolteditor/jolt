@@ -56,6 +56,7 @@ fn item(template: &LiveTemplate, typed: usize, argument: Option<String>) -> Comp
         is_snippet: false,
         is_word: false,
         template: Some(TemplateItem { template, argument }),
+        postfix: None,
         details: Rc::new(move |_| {
             let documentation = Some(documentation.clone());
             Some(gpui::Task::ready(CompletionDetails { documentation, ..CompletionDetails::default() }))
@@ -95,7 +96,7 @@ impl Done {
     }
 }
 
-fn text_before(doc: &Document, caret: usize) -> Vec<char> {
+pub(super) fn text_before(doc: &Document, caret: usize) -> Vec<char> {
     // A key is short.
     doc.text(caret.saturating_sub(200), caret).chars().collect()
 }
@@ -152,12 +153,16 @@ impl Editor {
     }
 
     fn has_typed_template(&self, cx: &App) -> bool {
-        !self.typed_templates(ExpandKey::Tab, cx).is_empty()
+        !self.typed_templates(ExpandKey::Tab, cx).is_empty() || self.typed_postfix(ExpandKey::Tab, cx).is_some()
     }
 
     /// `hasTemplatePrefix`: whether a key expands the one template that is typed, though suggestions show.
     pub(super) fn is_template_typed(&self, key: ExpandKey, cx: &App) -> bool {
-        matches!(&self.typed_templates(key, cx)[..], [typed] if typed.argument.is_none())
+        match &self.typed_templates(key, cx)[..] {
+            [] => self.typed_postfix(key, cx).is_some(),
+            [typed] => typed.argument.is_none(),
+            _ => false,
+        }
     }
 
     /// `startTemplate`: expands what is typed, or lists the templates it can be; whether there is any.
@@ -167,7 +172,7 @@ impl Editor {
         }
         let found = self.typed_templates(key, cx);
         match &found[..] {
-            [] => return false,
+            [] => return self.expand_typed_postfix(key, cx),
             [typed] => {
                 let (template, range, argument) = (typed.template.clone(), typed.range.clone(), typed.argument.clone());
                 self.close_completion(cx);
@@ -307,12 +312,25 @@ impl Editor {
     }
 
     /// Puts a template in place of a range, and goes through its variables.
-    fn put_template(
+    pub(super) fn put_template(
         &mut self,
         template: &LiveTemplate,
         range: Range<usize>,
         argument: Option<&str>,
         surrounds: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_template_with(template, range, argument, surrounds, None, cx);
+    }
+
+    /// The same with an edit before it.
+    pub(super) fn put_template_with(
+        &mut self,
+        template: &LiveTemplate,
+        range: Range<usize>,
+        argument: Option<&str>,
+        surrounds: bool,
+        edit: Option<(Range<usize>, String)>,
         cx: &mut Context<Self>,
     ) {
         let settings = SmartKeysSettings::get(cx);
@@ -321,7 +339,7 @@ impl Editor {
         around.clipboard = jolt_ui::clipboard::read(cx).unwrap_or_default();
         let expanded = live_templates::expand(template, &self.document, range.clone(), argument, around, settings);
         let end = end_of(&expanded);
-        let edits = expanded.edits.iter();
+        let edits = expanded.edits.iter().chain(&edit);
         let mut changes: Vec<_> =
             edits.map(|(range, text)| Change { range: range.clone(), text: text.clone(), caret: None, anchor: None }).collect();
         changes.push(Change { range, text: expanded.text.clone(), caret: Some(end), anchor: None });
