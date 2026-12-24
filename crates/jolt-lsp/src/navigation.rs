@@ -19,6 +19,15 @@ use ropey::Rope;
 use crate::client::Client;
 use crate::{path_to_uri, to_offset, to_position, to_range, uri_to_path};
 
+/// clangd's own request.
+enum SwitchSourceHeader {}
+
+impl request::Request for SwitchSourceHeader {
+    type Params = TextDocumentIdentifier;
+    type Result = Option<Uri>;
+    const METHOD: &'static str = "textDocument/switchSourceHeader";
+}
+
 /// What to look for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Destination {
@@ -216,6 +225,18 @@ impl Client {
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("{destination:?}: {error}")).ok().flatten();
             found.map(|found| Links::new(found, &text)).unwrap_or_default()
+        })
+    }
+
+    /// The source file of a header, or the header of a source file, if the server knows such.
+    pub fn source_or_header(&self, path: &Path) -> Option<impl Future<Output = Option<PathBuf>> + Send + use<>> {
+        if !self.config().switches_source_and_header {
+            return None;
+        }
+        let response = self.request::<SwitchSourceHeader>(TextDocumentIdentifier::new(path_to_uri(path).ok()?));
+        Some(async move {
+            let found = response.await.inspect_err(|error| log::debug!("the source or header: {error}")).ok().flatten()?;
+            uri_to_path(&found)
         })
     }
 

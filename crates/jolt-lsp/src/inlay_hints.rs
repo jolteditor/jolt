@@ -13,7 +13,7 @@ use lsp_types::*;
 
 use crate::client::Client;
 use crate::navigation::Target;
-use crate::{Documentation, path_to_uri, to_offset, to_position, uri_to_path};
+use crate::{Documentation, DocumentationLayout, path_to_uri, to_offset, to_position, uri_to_path};
 
 /// A hint before the character at `offset`.
 #[derive(Debug, Clone)]
@@ -71,7 +71,7 @@ impl InlayHint {
             }
             (None, None) => return None,
         };
-        Some(Documentation::new(HoverContents::Markup(content)))
+        Some(Documentation::new(HoverContents::Markup(content), DocumentationLayout::SignatureFirst))
     }
 }
 

@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::client::Client;
 use crate::workspace_edit::text_edits;
-use crate::{Documentation, path_to_uri, to_position, to_range};
+use crate::{Documentation, DocumentationLayout, path_to_uri, to_position, to_range};
 
 /// The request with its answer as it comes: `lsp_types` drops the list's `itemDefaults`.
 enum CompletionRequest {}
@@ -142,27 +142,24 @@ impl Client {
         let resolves = self.completion_options().is_some_and(|options| options.resolve_provider == Some(true));
         let asked = resolves.then(|| self.request::<request::ResolveCompletionItem>(suggestion.item.clone()));
         let item = suggestion.item.clone();
-        let has_path = self.config().documentation_has_path;
+        let layout = self.config().documentation_layout;
         Some(async move {
             let resolved = match asked {
                 Some(asked) => asked.await.inspect_err(|error| log::debug!("completionItem/resolve: {error}")).unwrap_or(item),
                 None => item,
             };
-            details(resolved, &text, has_path)
+            details(resolved, &text, layout)
         })
     }
 }
 
-fn details(item: CompletionItem, text: &Rope, has_path: bool) -> SuggestionDetails {
+fn details(item: CompletionItem, text: &Rope, layout: DocumentationLayout) -> SuggestionDetails {
     let contents = match item.documentation {
         Some(lsp_types::Documentation::String(value)) => Some(MarkupContent { kind: MarkupKind::PlainText, value }),
         Some(lsp_types::Documentation::MarkupContent(contents)) => Some(contents),
         None => None,
     };
-    let mut documentation = contents.map(|contents| Documentation::new(HoverContents::Markup(contents))).unwrap_or_default();
-    if has_path {
-        documentation.split_path();
-    }
+    let documentation = contents.map(|contents| Documentation::new(HoverContents::Markup(contents), layout)).unwrap_or_default();
     let edits = item.additional_text_edits.and_then(|edits| text_edits(text, &edits)).unwrap_or_default();
     SuggestionDetails { documentation, edits, command: item.command }
 }
@@ -325,7 +322,7 @@ mod tests {
             {"range": range(0, 0), "newText": "2"},
             {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "1"},
         ]});
-        let found = details(serde_json::from_value(item).unwrap(), &text, false);
+        let found = details(serde_json::from_value(item).unwrap(), &text, DocumentationLayout::SignatureFirst);
         assert_eq!(found.documentation.description, "plain *text*");
         assert!(!found.documentation.markdown);
         assert_eq!(found.edits, [(0..0, "1".into()), (2..2, "2".into())]);

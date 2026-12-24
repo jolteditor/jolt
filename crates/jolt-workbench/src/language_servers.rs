@@ -30,7 +30,7 @@ use jolt_editor::{
     DocumentationProvider, HighlightLevel, HoverDocumentation, Occurrence, OccurrenceProvider, ParameterInfoProvider, Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
-use jolt_lsp::{Action, Client, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
+use jolt_lsp::{Action, Client, DocumentationLayout, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
 use jolt_plugins::{Command, Plugin, Project, ServerSource};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
@@ -801,10 +801,15 @@ impl LanguageServers {
             roots: vec![self.root.clone()],
             initialization_options: options.initialization,
             configuration: options.configuration,
-            documentation_has_path: server.server.documentation_has_path,
+            documentation_layout: match server.server.documentation_layout {
+                jolt_plugins::DocumentationLayout::SignatureFirst => DocumentationLayout::SignatureFirst,
+                jolt_plugins::DocumentationLayout::PathAndSignature => DocumentationLayout::PathAndSignature,
+                jolt_plugins::DocumentationLayout::SignatureLast => DocumentationLayout::SignatureLast,
+            },
             saved_text_sources: server.server.saved_text_sources.clone(),
             check_progress: server.server.check_progress.clone(),
             formats_on_typing: server.server.formats_on_typing,
+            switches_source_and_header: server.server.switches_source_and_header,
             action_kinds: server.server.action_kinds.clone(),
         };
         self.terminated.retain(|(_, terminated, _)| terminated.key() != server.key());
@@ -1348,6 +1353,7 @@ fn language_id(path: &Path) -> String {
     let id = match extension.as_str() {
         // IntelliJ sends the extension, which rust-analyzer happens to accept; the protocol says this.
         "rs" => "rust",
+        "h" | "cc" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" | "inl" | "ipp" | "tpp" | "cppm" | "ixx" => "cpp",
         "js" | "cjs" | "mjs" => "javascript",
         "jsx" => "javascriptreact",
         "ts" | "cts" | "mts" => "typescript",

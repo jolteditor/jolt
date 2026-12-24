@@ -36,10 +36,11 @@ impl Guest for Go {
             installed_as: None,
             languages: "Go".into(),
             file_patterns: vec!["*.go".into(), "go.mod".into(), "go.work".into()],
-            documentation_has_path: false,
+            documentation_layout: DocumentationLayout::SignatureFirst,
             saved_text_sources: Vec::new(),
             check_progress: None,
             formats_on_typing: false,
+            switches_source_and_header: false,
             action_kinds: Vec::new(),
         }]
     }

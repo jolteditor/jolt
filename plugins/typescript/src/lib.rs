@@ -39,10 +39,11 @@ impl Guest for TypeScript {
             installed_as: Some(format!("TypeScript {FIRST_VERSION}")),
             languages: "JavaScript and TypeScript".into(),
             file_patterns: ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].map(|extension| format!("*.{extension}")).to_vec(),
-            documentation_has_path: false,
+            documentation_layout: DocumentationLayout::SignatureFirst,
             saved_text_sources: Vec::new(),
             check_progress: None,
             formats_on_typing: false,
+            switches_source_and_header: false,
             action_kinds: Vec::new(),
         }]
     }

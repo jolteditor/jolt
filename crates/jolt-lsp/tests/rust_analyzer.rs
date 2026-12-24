@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use jolt_lsp::{Client, Event, FileChange, ServerCommand, ServerConfig, State};
+use jolt_lsp::{Client, DocumentationLayout, Event, FileChange, ServerCommand, ServerConfig, State};
 use ropey::Rope;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -30,10 +30,11 @@ fn errors_come_and_go() {
         roots: vec![root],
         initialization_options: None,
         configuration: None,
-        documentation_has_path: true,
+        documentation_layout: DocumentationLayout::PathAndSignature,
         saved_text_sources: vec!["rustc".into()],
         check_progress: Some("rust-analyzer/flycheck/".into()),
         formats_on_typing: true,
+        switches_source_and_header: false,
         action_kinds: vec![("extract_variable:".into(), "refactor.extract.variable".into())],
     };
     let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));

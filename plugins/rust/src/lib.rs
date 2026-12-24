@@ -69,13 +69,14 @@ impl Guest for Rust {
             installed_as: None,
             languages: "Rust".into(),
             file_patterns: vec!["*.rs".into()],
-            documentation_has_path: true,
+            documentation_layout: DocumentationLayout::PathAndSignature,
             // `cargo check` and `cargo clippy`.
             saved_text_sources: vec!["rustc".into(), "clippy".into()],
             check_progress: Some("rust-analyzer/flycheck/".into()),
             // The `;` after `let a = 1`, and the indent of a line that starts with `.`.
             formats_on_typing: true,
             // They are all `refactor.extract`.
+            switches_source_and_header: false,
             action_kinds: ["variable", "constant", "function"]
                 .map(|kind| (format!("extract_{kind}:"), format!("refactor.extract.{kind}")))
                 .to_vec(),

@@ -104,6 +104,7 @@ use crate::search::{MATCHES_LIMIT, Search, SearchOptions, first_from};
 use inlay_hints::Gap;
 use jolt_ui::balloon::Position as HintPosition;
 use jolt_ui::editor_hint::EditorHint;
+use jolt_ui::label_balloon::LabelBalloons;
 
 use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
@@ -264,6 +265,7 @@ pub const ACTIONS: &[&str] = &[
     "GotoDeclarationOnly",
     "GotoTypeDeclaration",
     "GotoImplementation",
+    "GotoRelated",
     "ReformatCode",
     "OptimizeImports",
     "RenameElement",
@@ -485,6 +487,7 @@ pub struct Editor {
     hint: Option<(EditorHint, usize, gpui::Subscription)>,
     /// The key pressed now has hidden a hint.
     hint_hidden: bool,
+    balloons: LabelBalloons<Self>,
     hover: hover_popup::HoverPopups,
     inspection: inspection_popup::InspectionPopup,
     /// Which problems the text shows, and who keeps that.
@@ -1318,6 +1321,7 @@ impl Editor {
             layout: Default::default(),
             column_mode: false,
             hint: None,
+            balloons: LabelBalloons::new(|this: &mut Self| &mut this.balloons),
             hint_hidden: false,
             hover: Default::default(),
             inspection: Default::default(),
@@ -4096,6 +4100,7 @@ impl Render for Editor {
         let status_shown = self.kind.error_stripe_visible();
         let status_panel = (status_shown && embedded.is_none()).then(|| self.status_panel(status_colors, gutter.width, window, cx));
         let hint = self.render_hint(cx);
+        let balloons = self.balloons.render(&cx.entity(), window, cx);
         let parameters = self.render_parameters(cx);
         self.update_light_bulb(window, cx);
         let light_bulb = self.render_light_bulb(window, cx);
@@ -4113,6 +4118,7 @@ impl Render for Editor {
             .overflow_hidden()
             .children(parameters.map(|hint| div().absolute().size_full().child(hint)))
             .children(hint.map(|hint| div().absolute().size_full().child(hint)))
+            .children(balloons)
             .children(self.replacement_balloon(cx).map(|balloon| div().absolute().size_full().child(balloon)))
             .on_scroll(cx.listener(Self::on_scroll))
             .when(!self.renderer_mode, |main| main.key_context("Editor").on_action(cx.listener(Self::perform)))

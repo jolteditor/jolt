@@ -225,7 +225,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "FindPrevWordAtCaret"
         | "EditorToggleCase" => {}
         "CompareClipboardWithSelection" | "ReplaceInPath" | "FindInPath" | "CopyReference" | "ShowIntentionActions" | "Generate" => {}
-        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => {}
+        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "GotoRelated" | "FindUsages" | "ShowUsages" => {}
         crate::file_structure_popup::ACTION => item.enabled = editor.structure,
         "CallHierarchy" => item.enabled = editor.hierarchies.0,
         "TypeHierarchy" => item.enabled = editor.hierarchies.1,

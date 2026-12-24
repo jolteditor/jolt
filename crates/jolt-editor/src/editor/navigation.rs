@@ -3,6 +3,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/navigation/CtrlMouseHandler.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/navigation/CtrlMouseData.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/navigation/actions/GotoDeclarationAction.kt
+// - platform/lang-impl/src/com/intellij/ide/actions/GotoRelatedSymbolAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/keymap/impl/IdeMouseEventDispatcher.java
 
 //! Going from a name to what it stands for: the actions, the link the text under the mouse becomes
@@ -12,11 +13,15 @@ use std::ops::Range;
 
 use gpui::{Modifiers, ModifiersChangedEvent, MouseUpEvent, Task};
 use jolt_ui::popup_menu::ActionClicks;
+use jolt_ui::tool_window_balloon::MessageType;
 
 use super::*;
 
 /// The actions that lead somewhere from a place in the text.
-pub const NAVIGATION: [&str; 4] = ["GotoDeclaration", "GotoDeclarationOnly", "GotoTypeDeclaration", "GotoImplementation"];
+pub const NAVIGATION: [&str; 5] = ["GotoDeclaration", "GotoDeclarationOnly", "GotoTypeDeclaration", "GotoImplementation", "GotoRelated"];
+
+/// `GotoRelatedSymbolAction`: how long its balloon shows.
+const BALLOON_TIME: Duration = Duration::from_secs(3);
 
 /// The actions that look for the usages of a name.
 pub const USAGES: [&str; 2] = ["FindUsages", "ShowUsages"];
@@ -181,7 +186,7 @@ impl Editor {
                 // It may open another file in this editor's place.
                 window.defer(cx, move |window, cx| provider.go(action, offset, editor, window, cx));
             }
-            None => self.nowhere_to_go(action, cx),
+            None => self.nowhere_to_go(action, window, cx),
         }
     }
 
@@ -192,7 +197,7 @@ impl Editor {
     }
 
     /// What an action that leads nowhere says: `notifyNowhereToGo`, `GotoImplementationHandler.getNotFoundMessage`.
-    pub fn nowhere_to_go(&mut self, action: &str, cx: &mut Context<Self>) {
+    pub fn nowhere_to_go(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             "GotoDeclaration" | "GotoDeclarationOnly" => self.information_hint("Cannot find declaration to go to", cx),
             // FindBundle `find.no.usages.at.cursor.error`.
@@ -201,6 +206,11 @@ impl Editor {
                 cx,
             ),
             "GotoImplementation" => self.error_hint("No implementations found", cx),
+            "GotoRelated" => {
+                // In IntelliJ also a line above the middle of a view that doesn't show the caret.
+                let at = point(self.popup_position(cx).x, self.popup_line_top(cx));
+                self.balloons.show_message(MessageType::Error, "No related symbols", at, HintPosition::Above, BALLOON_TIME, window, cx);
+            }
             _ => {}
         }
     }

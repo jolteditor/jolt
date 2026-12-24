@@ -21,6 +21,7 @@ use gpui::{
 };
 use jolt_editor::live_templates::ExpandKey;
 use jolt_editor::postfix::{Body, Form, GROUPS, OwnTemplate, PostfixSettings, new_id};
+use jolt_ui::balloon::Position;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, changed_color, foreground, own_color};
 use jolt_ui::colored_text::Fragment;
@@ -31,6 +32,7 @@ use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::{ActionKeystrokes, ContextMenu};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::table::Table;
+use jolt_ui::tool_window_balloon::MessageType;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::{CellState, TreeEvent};
 
@@ -348,7 +350,7 @@ impl PostfixTemplatesPage {
         let Some(row) = self.tree.read(cx).row_bounds(&Node::Template(id), window, cx) else { return };
         let at = point(row.left() + px((f32::from(row.size.width) / 2.).floor()), row.bottom());
         let text = message(BUNDLE, "message.postfix.template.cannot.be.duplicated", cx);
-        self.balloons.show_message(text, at, BALLOON_TIME, window, cx);
+        self.balloons.show_message(MessageType::Info, text, at, Position::Below, BALLOON_TIME, window, cx);
     }
 
     fn remove(&mut self, cx: &mut Context<Self>) {

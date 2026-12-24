@@ -51,6 +51,16 @@ world language-plugin {
   use types.{command, download};
   import host;
 
+  // Where a server's documentation has the symbol's signature, which Jolt shows first.
+  enum documentation-layout {
+    // In a code block at the start, if any.
+    signature-first,
+    // After the symbol's path, if it has one, both as code blocks.
+    path-and-signature,
+    // In a code block at the end, after lines that repeat what it says.
+    signature-last,
+  }
+
   record server {
     id: string,
     name: string,
@@ -60,9 +70,7 @@ world language-plugin {
     languages: string,
     // Such as `*.rs`.
     file-patterns: list<string>,
-    // Whether its documentation starts with the symbol's path, if it has one, and its signature, as
-    // code blocks of their own.
-    documentation-has-path: bool,
+    documentation-layout: documentation-layout,
     // The `source`s of its diagnostics that come from checking the files on the disk, so that their
     // places are of the text last saved.
     saved-text-sources: list<string>,
@@ -70,6 +78,9 @@ world language-plugin {
     check-progress: option<string>,
     // Whether to ask it to put right what surrounds a character just typed, if it offers to.
     formats-on-typing: bool,
+    // Whether it knows the source file of a header and the header of a source file, as clangd does
+    // (`textDocument/switchSourceHeader`).
+    switches-source-and-header: bool,
     // The kinds of its code actions that it only gives a wider kind, such as `refactor.extract.variable`,
     // each after what the `id` in the action's `data` starts with.
     action-kinds: list<tuple<string, string>>,

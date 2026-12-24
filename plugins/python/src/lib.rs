@@ -51,10 +51,11 @@ impl Guest for Python {
             installed_as: None,
             languages: "Python".into(),
             file_patterns: vec!["*.py".into(), "*.pyi".into()],
-            documentation_has_path: false,
+            documentation_layout: DocumentationLayout::SignatureFirst,
             saved_text_sources: Vec::new(),
             check_progress: None,
             formats_on_typing: false,
+            switches_source_and_header: false,
             action_kinds: Vec::new(),
         };
         SERVERS.map(server).to_vec()

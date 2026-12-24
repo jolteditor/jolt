@@ -31,7 +31,8 @@ which a plugin in `plugins/` names.
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | JavaScript, TypeScript, JSX, TSX | Yes | TypeScript itself, version 7 or newer | Yes, while typing | Partial: missing imports and the members of an interface, all its server has | Yes | Yes, importing what it inserts | Yes, with organizing imports and reformatting a selection. Its server can't extract, inline or tell the hierarchy of types | Types, enum values and the names of parameters that get a literal | References and implementations | Yes |
-| C, C++, C#, Java, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| C, C++ | Yes | clangd | Yes, while typing | Yes | Yes | Yes, adding the `#include` of what it inserts | Yes, with the hierarchy of types, switching between header and source, and reformatting a selection; clangd can't organize includes | Types, parameter names and positions in lists | clangd has none | Yes |
+| C#, Java, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
 | HTML, XML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
 | Kotlin, Swift, SQL, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
 
@@ -62,6 +63,12 @@ there is a server ([Commands after a dot](#commands-after-a-dot)).
   with npm. A project on an older TypeScript is checked by the one on the `PATH`. Not supported yet: the servers
   around older versions (`typescript-language-server`, `vtsls`), a `node_modules` that is only in a subfolder,
   ESLint, Biome and Prettier, Vue and Svelte.
+- **C and C++:** clangd, from the `PATH` (also as `clangd-19` and the like) or Apple's command line tools. Elsewhere Jolt
+  offers its download page. clangd needs to know how the project is built: a `compile_commands.json` in the project's folder
+  or its `build` folder, which CMake writes with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, or a `compile_flags.txt`. Without
+  one, it doesn't find a project's own headers in other folders, and Jolt doesn't say so. Without a `.clang-format`,
+  Reformat Code uses LLVM's style, which indents by 2. Headers (`.h`) are colored as C++. Not supported yet:
+  Objective-C, CUDA.
 
 More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
 [Completion](#completion), [Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
@@ -1473,6 +1480,14 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Not checked:** the lists' focused colors against the reference (it can't take the focus in the
   background); their shadows on screen; dragging the implementations list; Windows and Linux.
 
+#### Go to Related Symbol
+
+- **Works:** ⌃⌘↑, the Navigate menu and the editor's menu: between a C or C++ source file and its header, as clangd knows
+  them. Nothing related: IntelliJ's red balloon at the caret, for 3 seconds.
+- **Missing:** other things that belong together, such as a class and its tests, and so the list to choose from; the action
+  for a file selected in the Project view.
+- **Checked:** both ways, Back, C and C++. The balloon against the reference, dark: box, pointer and place.
+
 #### Find Usages
 
 - **Works**, with a language server that answers:
@@ -2176,7 +2191,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   everything. A long message wraps at 500 px, not 950 (see `docs/fork-candidates.md`).
   Documentation's code has tree-sitter's colors, so a long signature can be a few pixels wider.
   rust-analyzer's documentation has the symbol's path on a small gray line above its signature, where
-  IntelliJ would show both in boxes.
+  IntelliJ would show both in boxes. clangd's is put in that order too: what the symbol is in, its signature, then the text,
+  without the lines that repeat the signature. Doxygen's commands look as TypeScript's server writes its own.
 - **Differs:**
   - No "Fetching..." when the server is slow: documentation on its own shows once it is there, and a
     message shows without it after 0.3 s.
@@ -2473,7 +2489,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 ## Language server client
 
 `jolt-lsp`, ported from `platform/lsp-impl`, and `language_servers.rs` in `jolt-workbench`, which
-runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty, Ruff and TypeScript.
+runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty, Ruff, TypeScript and clangd.
 
 - **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
   follow edits, requests with cancellation, progress, messages for the user. In the app:
@@ -2514,7 +2530,8 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - A crashed server's error output opens as a temporary file, not as one only in memory.
   - After a change Jolt asks about the other open files again, if the server says that they depend on each other. IntelliJ
     asks only about the changed one, so errors that a change causes elsewhere show only once that file is edited.
-- **Checked:** TypeScript 7.1.2, on a small project: errors, also those that a change causes in another open file, fixes, completion
+- **Checked:** clangd 21 (Apple's), on small CMake, C++ and C projects: errors, fixes, completion with includes, parameters,
+  documentation, declarations, implementations, callers, subtypes, renaming, reformatting, hints and colors. TypeScript 7.1.2, on a small project: errors, also those that a change causes in another open file, fixes, completion
   with imports, parameters, documentation, declarations (also into libraries), implementations, usages, callers, renaming
   across files, organizing imports, reformatting, hints, lenses, colors and the offer to install it. gopls 0.25.0, and ty 1.5.0 with Ruff 0.17.8, on small projects: errors, fixes, completion with imports, parameters, documentation,
   usages, symbols, colors, renaming and reformatting. rust-analyzer 1.100.1, on a small project and on Jolt itself

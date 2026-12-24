@@ -10,12 +10,13 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Entity, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _,
+    AnyElement, App, Context, Entity, Hsla, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString, Styled as _,
     Subscription, Window, canvas, div, px,
 };
 
 use crate::balloon::{self, BalloonStyle, Placement, Position};
 use crate::text_metrics::java_string_width;
+use crate::tool_window_balloon::MessageType;
 use crate::{ActiveTheme as _, FontMetrics, Theme};
 
 /// `BalloonPopupBuilderImpl.myAnimationCycle`, and `BalloonImpl.runAnimation`'s frames.
@@ -23,18 +24,16 @@ const ANIMATION_CYCLE: Duration = Duration::from_millis(500);
 const FRAMES: u32 = 8;
 /// `BalloonImpl.ARC`'s default (`ToolTip.arc`).
 const ARC: i32 = 4;
-/// A message's border (`JBUI.Borders.empty(2, 4)`), and its icon (`AllIcons.General.BalloonInformation`) with the gap after it
-/// (`JLabel.getIconTextGap` by 1.5).
+/// A message's border (`JBUI.Borders.empty(2, 4)`), and its icon with the gap after it (`JLabel.getIconTextGap` by 1.5).
 const MESSAGE_BORDER: (f32, f32) = (4., 2.);
-const ICON: &str = "expui/status/info.svg";
 const ICON_SIZE: f32 = 16.;
 const ICON_GAP: f32 = 6.;
 
 struct Shown {
     id: usize,
     text: SharedString,
-    /// Whether it is a message with an icon, not a label alone.
-    is_message: bool,
+    /// What kind of message it is, which has an icon, or none for a label alone.
+    message: Option<MessageType>,
     style: BalloonStyle,
     placement: Placement,
     opacity: f32,
@@ -69,20 +68,21 @@ impl<V: 'static> LabelBalloons<V> {
         }
     }
 
-    /// A message for `fadeout` (`createHtmlTextBalloonBuilder` with `MessageType.INFO`).
+    /// A message for `fadeout` (`createHtmlTextBalloonBuilder` with a `MessageType`), at that side of `point`.
+    #[expect(clippy::too_many_arguments, reason = "what the builder is told")]
     pub fn show_message(
         &mut self,
+        kind: MessageType,
         text: impl Into<SharedString>,
         point: Point<Pixels>,
+        position: Position,
         fadeout: Duration,
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let style = Self::error_style(cx.theme());
-        // `NotificationInfo.backgroundColor`.
-        let fill =
-            cx.theme().color_or("Notification.ToolWindow.informativeBackground", if cx.theme().is_dark() { 0x33412E } else { 0xBAEEBA });
-        self.show_as(true, text.into(), point, BalloonStyle { fill, ..style }, fadeout, window, cx);
+        let (fill, border, _) = message_colors(kind, cx.theme());
+        let style = BalloonStyle { fill, border, ..Self::error_style(cx.theme()) };
+        self.show_as(Some(kind), text.into(), point, position, style, fadeout, window, cx);
     }
 
     /// `Balloon.show(point, Position.below)`: `text` below `point` (in the window), for `fadeout`
@@ -96,15 +96,16 @@ impl<V: 'static> LabelBalloons<V> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        self.show_as(false, text.into(), point, style, fadeout, window, cx);
+        self.show_as(None, text.into(), point, Position::Below, style, fadeout, window, cx);
     }
 
     #[expect(clippy::too_many_arguments, reason = "what the two kinds of balloon differ in")]
     fn show_as(
         &mut self,
-        is_message: bool,
+        message: Option<MessageType>,
         text: SharedString,
         point: Point<Pixels>,
+        position: Position,
         style: BalloonStyle,
         fadeout: Duration,
         window: &mut Window,
@@ -114,7 +115,7 @@ impl<V: 'static> LabelBalloons<V> {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let content = (f32::from(java_string_width(&text, &font, theme.ui_font_size, window)).ceil(), metrics.height as f32);
-        let content = if is_message {
+        let content = if message.is_some() {
             let (left, top) = MESSAGE_BORDER;
             (left + ICON_SIZE + ICON_GAP + content.0 + left, top + content.1.max(ICON_SIZE) + top)
         } else {
@@ -122,10 +123,10 @@ impl<V: 'static> LabelBalloons<V> {
         };
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
-        let placement = balloon::place(&style, content, (f32::from(point.x), f32::from(point.y)), Position::Below, pane);
+        let placement = balloon::place(&style, content, (f32::from(point.x), f32::from(point.y)), position, pane);
         let id = self.next;
         self.next += 1;
-        self.shown.push(Shown { id, text, is_message, style, placement, opacity: 0., hiding: false });
+        self.shown.push(Shown { id, text, message, style, placement, opacity: 0., hiding: false });
         let (this, owner, handle) = (self.this, cx.weak_entity(), window.window_handle());
         self.keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
             if window.window_handle() == handle {
@@ -191,13 +192,19 @@ impl<V: 'static> LabelBalloons<V> {
     pub fn render(&self, owner: &Entity<V>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let color = theme.color_or("Label.foreground", 0xDFE1E5);
-        // `NotificationInfo.foregroundColor`.
-        let message_color = theme.color_chain(&["Notification.ToolWindow.informativeForeground", "ToolTip.foreground"], 0xDFE1E5);
+        let colors: Vec<_> = self
+            .shown
+            .iter()
+            .map(|shown| match shown.message {
+                Some(kind) => message_colors(kind, theme).2,
+                None => theme.color_or("Label.foreground", 0xDFE1E5),
+            })
+            .collect();
         let this = self.this;
         self.shown
             .iter()
-            .map(|shown| {
+            .zip(colors)
+            .map(|(shown, color)| {
                 let (id, owner, bounds) = (shown.id, owner.clone(), shown.placement.component_bounds(&shown.style));
                 // `setHideOnClickOutside`.
                 let watch = canvas(
@@ -221,12 +228,18 @@ impl<V: 'static> LabelBalloons<V> {
                             .mt(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
                             .line_height(metrics.line_height())
                             .whitespace_nowrap()
-                            .text_color(if shown.is_message { message_color } else { color })
+                            .text_color(color)
                             .child(shown.text.clone()),
                     )
                     .child(watch);
-                let text = if shown.is_message {
-                    let icon = div().absolute().left(px(MESSAGE_BORDER.0)).top(px(MESSAGE_BORDER.1)).child(crate::icon(ICON));
+                let text = if let Some(kind) = shown.message {
+                    // `MessageType.getDefaultIcon`.
+                    let icon = match kind {
+                        MessageType::Info => "expui/status/info.svg",
+                        MessageType::Warning => "expui/status/warning.svg",
+                        MessageType::Error => "expui/status/error.svg",
+                    };
+                    let icon = div().absolute().left(px(MESSAGE_BORDER.0)).top(px(MESSAGE_BORDER.1)).child(crate::icon(icon));
                     let text = text.pl(px(MESSAGE_BORDER.0 + ICON_SIZE + ICON_GAP)).pt(px(MESSAGE_BORDER.1));
                     div().relative().child(icon).child(text).into_any_element()
                 } else {
@@ -236,4 +249,17 @@ impl<V: 'static> LabelBalloons<V> {
             })
             .collect()
     }
+}
+
+/// The fill, the border and the text of a message (`NotificationInfo`).
+fn message_colors(kind: MessageType, theme: &Theme) -> (Hsla, Hsla, Hsla) {
+    if kind != MessageType::Info {
+        return crate::tool_window_balloon::colors(kind, theme);
+    }
+    let dark = theme.is_dark();
+    (
+        theme.color_or("Notification.ToolWindow.informativeBackground", if dark { 0x33412E } else { 0xBAEEBA }),
+        theme.color_or("Notification.ToolWindow.informativeBorderColor", if dark { 0x85997A } else { 0xA0BF9D }),
+        theme.color_chain(&["Notification.ToolWindow.informativeForeground", "ToolTip.foreground"], 0xDFE1E5),
+    )
 }

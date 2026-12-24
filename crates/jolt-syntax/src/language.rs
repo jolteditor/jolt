@@ -83,14 +83,15 @@ pub const XML_EXTENSIONS: &[&str] = &[
 ];
 static LANGUAGES: [Language; 22] = [
     language("rust", tree_sitter_rust::LANGUAGE, &[tree_sitter_rust::HIGHLIGHTS_QUERY, ours!("rust")]).aliases(&["rs"]).extensions(&["rs"]),
-    language("c", tree_sitter_c::LANGUAGE, &[tree_sitter_c::HIGHLIGHT_QUERY, ours!("c")]).extensions(&["c", "h"]),
+    language("c", tree_sitter_c::LANGUAGE, &[tree_sitter_c::HIGHLIGHT_QUERY, ours!("c")]).extensions(&["c"]),
+    // Also for headers, which may be of either: its grammar reads C as well, apart from names such as `class`.
     language(
         "cpp",
         tree_sitter_cpp::LANGUAGE,
         &[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY, ours!("c"), ours!("cpp")],
     )
     .aliases(&["c++"])
-    .extensions(&["cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl"]),
+    .extensions(&["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm", "ixx"]),
     language("python", tree_sitter_python::LANGUAGE, &[tree_sitter_python::HIGHLIGHTS_QUERY, ours!("python")])
         .aliases(&["py", "python3"])
         .extensions(&["py", "pyi", "pyw"]),

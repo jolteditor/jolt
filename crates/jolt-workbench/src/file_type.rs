@@ -72,9 +72,9 @@ static UNKNOWN: FileType = text("UNKNOWN", file_types::ANY_TYPE, &[]).shown_as("
 
 static TYPES: [FileType; 28] = [
     text("AnalysisIgnore", file_types::IGNORED, &[]).file_names(&[".analysisignore"]),
-    text("C", file_types::TEXT, &["c", "h"]),
+    text("C", file_types::TEXT, &["c"]),
     text("C#", file_types::TEXT, &["cs"]),
-    text("C++", file_types::TEXT, &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl"]),
+    text("C++", file_types::TEXT, &["cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "h++", "inl", "ipp", "tpp", "cppm", "ixx"]),
     text("CSS", file_types::CSS, &["css"]),
     text("EditorConfig", file_types::EDITOR_CONFIG, &[]).shown_as("File containing settings for editor").file_names(&[".editorconfig"]),
     text("GitIgnore file", file_types::IGNORED, &[]).shown_as(".gitignore (GitIgnore)").file_names(&[".gitignore"]),

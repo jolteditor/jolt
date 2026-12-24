@@ -204,7 +204,7 @@ impl ToolWindowBalloon {
 
 /// `MessageType`'s colors: the fill, the border and the text. The New UI shows information in
 /// the editor tooltip's colors (`HintHint.Status.Info`).
-fn colors(kind: MessageType, theme: &Theme) -> (Hsla, Hsla, Hsla) {
+pub(crate) fn colors(kind: MessageType, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     let text = |key: &str| theme.color_chain(&[key, "ToolTip.foreground"], 0xD1D3D9);
     match kind {
         MessageType::Info => (

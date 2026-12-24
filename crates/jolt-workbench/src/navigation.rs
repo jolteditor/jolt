@@ -5,6 +5,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/navigation/actions/GotoTypeDeclarationHandler2.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/navigation/GotoImplementationHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/navigation/GotoTargetHandler.java
+// - platform/lang-impl/src/com/intellij/ide/actions/GotoRelatedSymbolAction.kt
 // - platform/lsp-impl/src/impl/features/navigation/LspDefinitionSymbol.kt
 // - platform/lsp-impl/src/impl/features/navigation/LspGotoImplementation.kt
 
@@ -65,6 +66,27 @@ impl Navigator {
         // `fallbackToShowUsagesOnSelfDefinition`.
         let declarations = action == "GotoDeclaration";
         Some(cx.background_spawn(async move { jolt_lsp::resolve(asked.await, &path, &text, offset, declarations) }))
+    }
+}
+
+impl Navigator {
+    /// `GotoRelatedSymbolAction`. The only thing related so far is a header's source file, and the other way round, so there is
+    /// nothing to choose from.
+    fn go_to_related(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+        let asked: Vec<_> = self.servers.upgrade().map_or_else(Vec::new, |servers| {
+            servers.read(cx).clients_of(&self.path).filter_map(|client| client.source_or_header(&self.path)).collect()
+        });
+        let editors = self.editors.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let found = futures::future::join_all(asked).await.into_iter().flatten().next();
+                cx.update(|window, cx| match found {
+                    Some(path) => editors.update(cx, |editors, cx| editors.open(path, window, cx)).unwrap_or_default(),
+                    None => editor.update(cx, |editor, cx| editor.nowhere_to_go("GotoRelated", window, cx)),
+                })
+                .ok();
+            })
+            .detach();
     }
 }
 
@@ -193,7 +215,7 @@ fn all_starts(symbols: &[FileSymbol], offsets: &mut Vec<usize>) {
 impl NavigationProvider for Navigator {
     fn link(&self, action: &'static str, offset: usize, cx: &mut App) -> Option<Task<Option<Range<usize>>>> {
         // `LspImplementationDeclarationSearcher` finds nothing without the action performed.
-        if action == "GotoImplementation" {
+        if matches!(action, "GotoImplementation" | "GotoRelated") {
             return None;
         }
         let finds_usages = self.servers.upgrade()?.read(cx).clients_of(&self.path).any(|client| client.finds_usages());
@@ -247,8 +269,11 @@ impl NavigationProvider for Navigator {
                     let search = UsageSearch::Language(usages);
                     self.editors.update(cx, |_, cx| cx.emit(EditorAreaEvent::ShowUsages(search))).unwrap_or_default()
                 }
-                None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, cx)),
+                None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, window, cx)),
             };
+        }
+        if action == "GotoRelated" {
+            return self.go_to_related(editor, window, cx);
         }
         let implementations = action == "GotoImplementation";
         let found: Option<Task<Option<Reference>>> = if implementations {
@@ -266,7 +291,7 @@ impl NavigationProvider for Navigator {
         } else {
             self.reference(action, offset, cx)
         };
-        let Some(found) = found else { return editor.update(cx, |editor, cx| editor.nowhere_to_go(action, cx)) };
+        let Some(found) = found else { return editor.update(cx, |editor, cx| editor.nowhere_to_go(action, window, cx)) };
         let state = |editor: &Entity<Editor>, cx: &App| {
             let editor = editor.read(cx);
             (editor.document().clone(), editor.caret_offset())
@@ -321,7 +346,7 @@ fn choose(
     if let [] | [_] = &targets[..] {
         return match targets.into_iter().next() {
             Some(target) => editors.navigate_to_target(&target, window, cx),
-            None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, cx)),
+            None => editor.update(cx, |editor, cx| editor.nowhere_to_go(action, window, cx)),
         };
     }
     let (title, rows) = match action {

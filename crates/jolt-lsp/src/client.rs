@@ -29,7 +29,7 @@ use ropey::Rope;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::documentation::Documentation;
+use crate::documentation::{Documentation, DocumentationLayout};
 use crate::documents::{Highlighting, OpenDocument};
 use crate::process::{Connection, ServerCommand, terminate};
 use crate::supposition::Supposed;
@@ -71,8 +71,7 @@ pub struct ServerConfig {
     pub initialization_options: Option<Value>,
     /// The settings that it may ask for, by their sections.
     pub configuration: Option<Value>,
-    /// See `Documentation::split_path`.
-    pub documentation_has_path: bool,
+    pub documentation_layout: DocumentationLayout,
     /// The `source`s of diagnostics that come from a check of the saved files: their places, and those
     /// of their fixes, are of the text last saved.
     pub saved_text_sources: Vec<String>,
@@ -80,6 +79,8 @@ pub struct ServerConfig {
     pub check_progress: Option<String>,
     /// See `Client::formats_after`.
     pub formats_on_typing: bool,
+    /// Whether it knows the other of a source file and its header.
+    pub switches_source_and_header: bool,
     /// The kinds of the actions that the server only gives a wider kind, each after what the `id` in the
     /// action's `data` starts with.
     pub action_kinds: Vec<(String, String)>,
@@ -395,10 +396,7 @@ impl Client {
         let path = path.to_path_buf();
         Some(async move {
             let hover = response.await.inspect_err(|error| log::debug!("hover: {error:?}")).ok()??;
-            let mut documentation = Documentation::new(hover.contents);
-            if sent_to.0.config.documentation_has_path {
-                documentation.split_path();
-            }
+            let documentation = Documentation::new(hover.contents, sent_to.0.config.documentation_layout);
             let shared = sent_to.lock();
             let text = &sent_to.document(&shared, &path)?.text;
             // Without a range, the hover is of the place asked about.
@@ -1120,10 +1118,11 @@ mod tests {
             roots: vec!["/project".into()],
             initialization_options: None,
             configuration: Some(json!({"a": {"b": 1}, "x/y": true})),
-            documentation_has_path: false,
+            documentation_layout: DocumentationLayout::SignatureFirst,
             saved_text_sources: vec!["rustc".into()],
             check_progress: Some("check/".into()),
             formats_on_typing: true,
+            switches_source_and_header: false,
             action_kinds: vec![("extract_variable:".into(), "refactor.extract.variable".into())],
         };
         let connection =
@@ -1573,10 +1572,11 @@ mod tests {
             roots: Vec::new(),
             initialization_options: None,
             configuration: None,
-            documentation_has_path: false,
+            documentation_layout: DocumentationLayout::SignatureFirst,
             saved_text_sources: Vec::new(),
             check_progress: None,
             formats_on_typing: false,
+            switches_source_and_header: false,
             action_kinds: Vec::new(),
         };
         let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));

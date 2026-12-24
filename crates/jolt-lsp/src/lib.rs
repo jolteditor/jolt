@@ -36,7 +36,7 @@ pub use code_actions::{Action, ActionsOfKind, SourceAction};
 pub use code_lens::{CodeLens, LensAction};
 pub use completion::{Suggestion, SuggestionDetails, Suggestions};
 pub use document_symbols::FileSymbol;
-pub use documentation::Documentation;
+pub use documentation::{Documentation, DocumentationLayout};
 pub use documents::Highlighting;
 pub use folding_ranges::{FoldingKind, FoldingRange};
 pub use hierarchy::{HierarchyItem, Relation};

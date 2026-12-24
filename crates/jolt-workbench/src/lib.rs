@@ -686,7 +686,10 @@ pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Re
             let delay = std::time::Duration::from_millis(delay.parse().map_err(|_| "expected milliseconds")?);
             let value = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
             let contents = HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value });
-            let documentation = language_servers::shown_documentation(jolt_lsp::Documentation::new(contents));
+            let documentation = language_servers::shown_documentation(jolt_lsp::Documentation::new(
+                contents,
+                jolt_lsp::DocumentationLayout::SignatureFirst,
+            ));
             let provider: jolt_editor::DocumentationProvider = std::rc::Rc::new(move |offset, cx| {
                 let found = jolt_editor::HoverDocumentation { range: offset..offset, documentation: documentation.clone() };
                 if delay.is_zero() {

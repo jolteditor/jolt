@@ -15,7 +15,7 @@ use wasmtime::error::Context as _;
 use wasmtime::{Engine, Store};
 
 pub use bindings::jolt::plugin::types::{Command, Download};
-pub use bindings::{Server, ServerSource};
+pub use bindings::{DocumentationLayout, Server, ServerSource};
 use host::Host;
 
 mod bindings {
@@ -129,7 +129,7 @@ mod tests {
         let [server] = rust.servers() else { panic!("{:?}", rust.servers()) };
         assert_eq!(server.id, "rust-analyzer");
         assert_eq!(server.file_patterns, ["*.rs"]);
-        assert!(server.documentation_has_path);
+        assert_eq!(server.documentation_layout, DocumentationLayout::PathAndSignature);
     }
 
     #[test]
@@ -141,6 +141,18 @@ mod tests {
         let options = go.initialization_options("gopls", &project).unwrap().unwrap();
         assert!(options.contains(r#""semanticTokens":true"#) && options.contains(r#""parameterNames":true"#), "{options}");
         assert!(matches!(go.locate("other", &project).unwrap(), ServerSource::Unavailable(_)));
+    }
+
+    #[test]
+    fn cpp_plugin() {
+        let cpp = bundled().iter().find(|plugin| plugin.name() == "cpp").unwrap();
+        let [server] = cpp.servers() else { panic!("{:?}", cpp.servers()) };
+        assert!(server.switches_source_and_header && server.file_patterns.iter().any(|pattern| pattern == "*.h"));
+        assert_eq!(server.documentation_layout, DocumentationLayout::SignatureLast);
+        let project = Project { root: "/no/such/folder".into(), find_files: Arc::new(|_| Vec::new()) };
+        if let ServerSource::Installed(command) = cpp.locate("clangd", &project).unwrap() {
+            assert!(command.args.iter().any(|arg| arg == "--header-insertion-decorators=0"));
+        }
     }
 
     /// Runs `check` with a new project that has this program.

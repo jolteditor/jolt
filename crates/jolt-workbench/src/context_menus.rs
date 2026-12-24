@@ -507,10 +507,11 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         "PasteMultiple" => item.set_enabled(true),
         "EditorPopupMenu.GoTo" | "FoldingGroup" | "RefactoringMenu" | "LocalHistory" => item.set_enabled(true),
         "ShowNavBar" => item.text = "Navigation Bar".into(), // action.ShowNavBar.ShortText
-        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "FindUsages" | "ShowUsages" => item.set_enabled(true),
+        "GotoDeclaration" | "GotoImplementation" | "GotoTypeDeclaration" | "GotoRelated" | "FindUsages" | "ShowUsages" => {
+            item.set_enabled(true)
+        }
         crate::file_structure_popup::ACTION => item.set_enabled(true),
         "GotoSuperMethod"
-        | "GotoRelated"
         | "CollapseBlock"
         | "LocalHistory.ShowHistory"
         | "LocalHistory.ShowProjectHistory"
