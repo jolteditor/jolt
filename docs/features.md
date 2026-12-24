@@ -30,7 +30,8 @@ which a plugin in `plugins/` names.
 | Rust | Yes | rust-analyzer | Partial: some only after a save | Yes | Yes | Yes | Partial: going to declarations, types and implementations; finding usages, also those at the caret; finding classes and symbols by name; the file's structure; renaming, extracting and inlining; reformatting whole files; what calls a function and what it calls. rust-analyzer can't reformat a selection, organize imports or tell the hierarchy of types | Types and parameter names | Implementations | Yes |
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
-| C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| JavaScript, TypeScript, JSX, TSX | Yes | TypeScript itself, version 7 or newer | Yes, while typing | Partial: missing imports and the members of an interface, all its server has | Yes | Yes, importing what it inserts | Yes, with organizing imports and reformatting a selection. Its server can't extract, inline or tell the hierarchy of types | Types, enum values and the names of parameters that get a literal | References and implementations | Yes |
+| C, C++, C#, Java, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
 | HTML, XML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
 | Kotlin, Swift, SQL, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
 
@@ -56,6 +57,11 @@ there is a server ([Commands after a dot](#commands-after-a-dot)).
   text. Jolt takes them from the project's `.venv`, the `PATH`, or where uv and pipx put programs, and otherwise
   offers to install them with uv, pipx or Homebrew. Not supported yet: Pyright, basedpyright and Pyrefly in ty's
   place, notebooks, and environments in other places than `.venv` (ty looks for those itself).
+- **JavaScript and TypeScript:** TypeScript 7 has a language server of its own (`tsc --lsp`), which checks unsaved text.
+  Jolt takes it from `node_modules` in the project's folder, else from the `PATH`, and otherwise offers to install it
+  with npm. A project on an older TypeScript is checked by the one on the `PATH`. Not supported yet: the servers
+  around older versions (`typescript-language-server`, `vtsls`), a `node_modules` that is only in a subfolder,
+  ESLint, Biome and Prettier, Vue and Svelte.
 
 More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
 [Completion](#completion), [Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
@@ -1867,6 +1873,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Snippets: transformations are left out, as in IntelliJ; several carets get plain text; code actions' snippets show
     the names of variables, not their values.
   - Icons for colors.
+  - The type of a suggestion in the row where a server gives it only for the selected one (TypeScript).
 - **Checked:** the same made-up suggestions in both, dark and light: size, place and pixels, plain, longer
   than eleven rows, a wide item, struck out and bold ones, the menu. With rust-analyzer: variables, fields,
   functions with parameters, imports, undo, documentation. Keys as macOS sends them; three carets. Words of a text file:
@@ -2466,7 +2473,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 ## Language server client
 
 `jolt-lsp`, ported from `platform/lsp-impl`, and `language_servers.rs` in `jolt-workbench`, which
-runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty and Ruff.
+runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty, Ruff and TypeScript.
 
 - **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
   follow edits, requests with cancellation, progress, messages for the user. In the app:
@@ -2475,6 +2482,10 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Its progress shows in the status bar and can be cancelled if the server allows it.
   - A crashed server restarts, up to three times in three minutes.
   - rust-analyzer gets every Cargo workspace in the project, not only the one in its folder.
+  - Diagnostics that a server only gives when asked (`textDocument/diagnostic`), beside those it sends: TypeScript, ty and
+    Ruff give all of theirs so, rust-analyzer those it finds itself. Jolt asks 250 ms after a change, about the changed file
+    first, then the other files that show, then the other tabs (`pulled_diagnostics.rs`, `pulling.rs`).
+  - Settings that a server asks for (`workspace/configuration`): those that its plugin has for it.
   - A missing server is offered for installation, saying the command that runs.
   - The status bar's Language Services widget (`language_service_widget.rs`): an icon for each of the
     file's servers with a dot for its state, and a popup that lists all servers with their versions,
@@ -2492,20 +2503,24 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
     first 20 are loaded.
   - A server that was installed outside Jolt is found only after the project is reopened.
   - Git doesn't use the login shell's environment yet.
-  - Pulled diagnostics (`textDocument/diagnostic`); published ones only.
+  - Diagnostics of the whole project (`workspace/diagnostic`) and of files related to the one asked about. So TypeScript's,
+    ty's and Ruff's are known only for open files.
   - Capabilities registered later (`client/registerCapability`) other than watched files. Jolt doesn't
     announce them, so servers don't rely on them.
-  - Settings a server asks for (`workspace/configuration`): always answered with none.
   - Choosing an action in a server's message (`window/showMessageRequest`): answered with none.
   - Sockets instead of standard streams, the server log view.
 - **Differs:**
   - Jolt tells the server its process ID, so that a server can exit if Jolt crashes.
   - A crashed server's error output opens as a temporary file, not as one only in memory.
-- **Checked:** gopls 0.25.0, and ty 1.5.0 with Ruff 0.17.8, on small projects: errors, fixes, completion with imports, parameters, documentation,
+  - After a change Jolt asks about the other open files again, if the server says that they depend on each other. IntelliJ
+    asks only about the changed one, so errors that a change causes elsewhere show only once that file is edited.
+- **Checked:** TypeScript 7.1.2, on a small project: errors, also those that a change causes in another open file, fixes, completion
+  with imports, parameters, documentation, declarations (also into libraries), implementations, usages, callers, renaming
+  across files, organizing imports, reformatting, hints, lenses, colors and the offer to install it. gopls 0.25.0, and ty 1.5.0 with Ruff 0.17.8, on small projects: errors, fixes, completion with imports, parameters, documentation,
   usages, symbols, colors, renaming and reformatting. rust-analyzer 1.100.1, on a small project and on Jolt itself
   (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`). In the app: starting, edits, undo,
   saves, a crash, quitting, an untrusted project, a failed installation.
-- **Not checked:** an installation that succeeds; the widget against the reference, which has no
+- **Not checked:** JSX elements in depth, projects with references or several `tsconfig.json`; an installation that succeeds; the widget against the reference, which has no
   servers; running on Windows and Linux; other servers.
 
 ## Git (`plugins/git4idea`)

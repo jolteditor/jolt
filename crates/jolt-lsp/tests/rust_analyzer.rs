@@ -29,6 +29,7 @@ fn errors_come_and_go() {
         command,
         roots: vec![root],
         initialization_options: None,
+        configuration: None,
         documentation_has_path: true,
         saved_text_sources: vec!["rustc".into()],
         check_progress: Some("rust-analyzer/flycheck/".into()),

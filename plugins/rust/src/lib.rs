@@ -66,6 +66,8 @@ impl Guest for Rust {
         vec![Server {
             id: RUST_ANALYZER.into(),
             name: RUST_ANALYZER.into(),
+            installed_as: None,
+            languages: "Rust".into(),
             file_patterns: vec!["*.rs".into()],
             documentation_has_path: true,
             // `cargo check` and `cargo clippy`.
@@ -117,6 +119,10 @@ impl Guest for Rust {
             options["linkedProjects"] = roots.into();
         }
         Some(options.to_string())
+    }
+
+    fn configuration(_server: String) -> Option<String> {
+        None
     }
 }
 

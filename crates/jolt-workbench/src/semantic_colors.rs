@@ -46,8 +46,8 @@ fn keys(kind: &str, modifiers: &[&str]) -> Option<Keys> {
         "typeParameter" => &["TYPE_PARAMETER_NAME_ATTRIBUTES", IDENTIFIER],
         "parameter" if is("mutable") => &["DEFAULT_REASSIGNED_PARAMETER", "DEFAULT_PARAMETER", IDENTIFIER],
         "parameter" => &["DEFAULT_PARAMETER", IDENTIFIER],
-        // gopls has no kind for constants.
-        "variable" if is("readonly") => &["DEFAULT_CONSTANT", IDENTIFIER],
+        // gopls has no kind for constants. In TypeScript, most variables of a function are `const`, but no constants.
+        "variable" if is("readonly") && !is("local") => &["DEFAULT_CONSTANT", IDENTIFIER],
         "variable" if is("mutable") => &["DEFAULT_REASSIGNED_LOCAL_VARIABLE", "DEFAULT_LOCAL_VARIABLE", IDENTIFIER],
         "variable" => &["DEFAULT_LOCAL_VARIABLE", IDENTIFIER],
         "const" | "constParameter" | "static" => &["DEFAULT_CONSTANT", IDENTIFIER],
@@ -82,6 +82,7 @@ mod tests {
         assert_eq!(first("keyword", &[]), None);
         assert_eq!(first("variable", &["readonly"]), Some("DEFAULT_CONSTANT"));
         assert_eq!(first("variable", &["readonly", "defaultLibrary"]), None);
+        assert_eq!(first("variable", &["declaration", "readonly", "local"]), Some("DEFAULT_LOCAL_VARIABLE"));
         assert_eq!(first("function", &["defaultLibrary"]), Some("DEFAULT_FUNCTION_CALL"));
     }
 }

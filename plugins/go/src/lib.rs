@@ -33,6 +33,8 @@ impl Guest for Go {
         vec![Server {
             id: GOPLS.into(),
             name: GOPLS.into(),
+            installed_as: None,
+            languages: "Go".into(),
             file_patterns: vec!["*.go".into(), "go.mod".into(), "go.work".into()],
             documentation_has_path: false,
             saved_text_sources: Vec::new(),
@@ -69,5 +71,9 @@ impl Guest for Go {
         // the line tells anyway.
         let hints = serde_json::json!({ "parameterNames": true, "constantValues": true, "functionTypeParameters": true });
         Some(serde_json::json!({ "semanticTokens": true, "hints": hints }).to_string())
+    }
+
+    fn configuration(_server: String) -> Option<String> {
+        None
     }
 }

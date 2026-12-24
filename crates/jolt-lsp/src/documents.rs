@@ -30,10 +30,11 @@ pub struct Highlighting<T> {
 /// How many answers about a file's text are kept: one for each letter typed after a dot, and more.
 const MOST_RECEIVED: usize = 12;
 
-/// The diagnostics that a server sent for a text.
+/// The diagnostics that a server had for a text: those it sent, and those it was asked for.
 struct Received {
     text: Rope,
     diagnostics: Vec<Highlighting<Diagnostic>>,
+    pulled: Vec<Highlighting<Diagnostic>>,
 }
 
 #[derive(Clone)]
@@ -41,6 +42,12 @@ pub(crate) struct OpenDocument {
     pub text: Rope,
     pub version: i32,
     pub diagnostics: Vec<Highlighting<Diagnostic>>,
+    /// Those that the server was asked for, which are about the current text.
+    pub pulled: Vec<Highlighting<Diagnostic>>,
+    /// The same as they came.
+    report: Vec<Diagnostic>,
+    /// What the server calls that report, to be told if it is still right (`fileToResultIds`).
+    pub result_id: Option<String>,
     /// The text last saved.
     saved: CheckedText,
     /// The text that the diagnostics of a check of the saved files are for: the one last saved, or
@@ -64,6 +71,9 @@ impl OpenDocument {
             text,
             version: 0,
             diagnostics: Vec::new(),
+            pulled: Vec::new(),
+            report: Vec::new(),
+            result_id: None,
             checked: saved.clone(),
             saved,
             maybe_answered: false,
@@ -113,7 +123,11 @@ impl OpenDocument {
                                 || found.info.related_information.iter().flatten().any(|related| related.location.range == solved.range))
                 })
         };
-        self.diagnostics.iter().filter(|found| !is_solved(found)).cloned().collect()
+        let sent = self.diagnostics.iter().filter(|found| !is_solved(found));
+        // `getPulledDiagnosticsAndQuickFixes`
+        let is_sent =
+            |pulled: &Highlighting<Diagnostic>| self.diagnostics.iter().any(|sent| sent.range == pulled.range && sent.info == pulled.info);
+        sent.chain(self.pulled.iter().filter(|pulled| !is_sent(pulled))).cloned().collect()
     }
 
     /// A diagnostic with its place in the current text.
@@ -155,6 +169,7 @@ impl OpenDocument {
         self.saved.change(&range, text.chars().count(), &self.text);
         self.checked.change(&range, text.chars().count(), &self.text);
         apply_edit(&mut self.diagnostics, &range, text.chars().count());
+        apply_edit(&mut self.pulled, &range, text.chars().count());
         let solved = self.solved.len();
         self.solved.retain(|(_, before)| before.len_bytes() != self.text.len_bytes() || *before != self.text);
         let change = TextDocumentContentChangeEvent { range: Some(positions), range_length: None, text: text.to_string() };
@@ -164,11 +179,14 @@ impl OpenDocument {
     /// Leaves out some characters, and returns the change to send. The diagnostics are those of that text if the server has sent
     /// them, else the ones that aren't about these characters.
     pub fn leave_out(&mut self, without: Range<usize>) -> TextDocumentContentChangeEvent {
-        self.diagnostics.retain(|found| found.range.end <= without.start || without.end <= found.range.start);
+        for found in [&mut self.diagnostics, &mut self.pulled] {
+            found.retain(|found| found.range.end <= without.start || without.end <= found.range.start);
+        }
         let (change, _) = self.change(without, "");
         let is_of_text = |received: &&Arc<Received>| received.text.len_bytes() == self.text.len_bytes() && received.text == self.text;
         if let Some(received) = self.received.iter().rev().find(is_of_text) {
             self.diagnostics = received.diagnostics.clone();
+            self.pulled = received.pulled.clone();
         }
         change
     }
@@ -202,11 +220,27 @@ impl OpenDocument {
             self.placed(info, is_of_saved_text)
         };
         self.diagnostics = diagnostics.into_iter().filter_map(place).collect();
-        self.received.push_back(Arc::new(Received { text: self.text.clone(), diagnostics: self.diagnostics.clone() }));
+        self.remember_received();
+        true
+    }
+
+    /// Takes the diagnostics that the server was asked for, which are of the current text; none if they are those of the last
+    /// report. IntelliJ then keeps what is left of them, without those that an edit undone since took away.
+    pub fn diagnostics_pulled(&mut self, report: Option<Vec<Diagnostic>>, result_id: Option<String>) {
+        if let Some(report) = report {
+            self.report = report;
+        }
+        self.result_id = result_id;
+        self.pulled = self.report.iter().filter_map(|info| self.placed(info.clone(), false)).collect();
+        self.remember_received();
+    }
+
+    fn remember_received(&mut self) {
+        let received = Received { text: self.text.clone(), diagnostics: self.diagnostics.clone(), pulled: self.pulled.clone() };
+        self.received.push_back(Arc::new(received));
         if self.received.len() > MOST_RECEIVED {
             self.received.pop_front();
         }
-        true
     }
 }
 

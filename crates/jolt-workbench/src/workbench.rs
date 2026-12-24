@@ -497,13 +497,15 @@ impl Workbench {
                 }
                 this.problems_view.update(cx, |view, cx| view.document_changed(path, editor, change, cx));
                 this.structure_view.update(cx, |view, cx| view.document_changed(path, cx));
-                this.language_servers.read(cx).document_changed(path, change);
+                this.language_servers.update(cx, |servers, cx| servers.document_changed(path, change, cx));
                 crate::autosave::user_activity(cx);
             }
             crate::editor_area::EditorAreaEvent::ToggleProblems(path) => this.toggle_problems(path, window, cx),
             crate::editor_area::EditorAreaEvent::WentToProblem(path, problem) => this.select_problem(path, problem, cx),
             crate::editor_area::EditorAreaEvent::Refreshed(path) => this.language_servers.read(cx).document_refreshed(path, cx),
-            crate::editor_area::EditorAreaEvent::Reloaded(path) => this.language_servers.read(cx).document_reloaded(path, cx),
+            crate::editor_area::EditorAreaEvent::Reloaded(path) => {
+                this.language_servers.update(cx, |servers, cx| servers.document_reloaded(path, cx));
+            }
             crate::editor_area::EditorAreaEvent::Saved(path) => {
                 this.language_servers.read(cx).document_saved(path);
                 if path.file_name().is_some_and(|name| name == crate::editor_config::FILE_NAME) {

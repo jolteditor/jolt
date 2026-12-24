@@ -69,6 +69,8 @@ pub struct ServerConfig {
     /// The folders it serves.
     pub roots: Vec<PathBuf>,
     pub initialization_options: Option<Value>,
+    /// The settings that it may ask for, by their sections.
+    pub configuration: Option<Value>,
     /// See `Documentation::split_path`.
     pub documentation_has_path: bool,
     /// The `source`s of diagnostics that come from a check of the saved files: their places, and those
@@ -107,6 +109,8 @@ pub enum Event {
     StateChanged(State),
     /// A file's diagnostics have changed.
     Diagnostics(PathBuf),
+    /// Those that the server was asked for may be others now in any file (`workspace/diagnostic/refresh`).
+    DiagnosticsOutdated,
     /// The progress with this token has changed, or ended.
     Progress(String, Option<Progress>),
     /// What names are may have changed in any file (`workspace/semanticTokens/refresh`).
@@ -170,7 +174,7 @@ pub(crate) struct Shared {
     process: Option<std::process::Child>,
     next_id: i64,
     pub pending: HashMap<i64, Callback>,
-    capabilities: ServerCapabilities,
+    pub capabilities: ServerCapabilities,
     /// `typeHierarchyProvider`, which `ServerCapabilities` lacks.
     type_hierarchy: bool,
     /// `serverInfo.version`.
@@ -358,7 +362,16 @@ impl Client {
             };
             (path.clone(), found)
         };
-        shared.published.iter().map(of).collect()
+        let mut found: Vec<_> = shared.published.iter().map(of).collect();
+        // Those of a file that the server was asked for go with its closing.
+        let pulled =
+            shared.documents.iter().filter(|(path, document)| !document.pulled.is_empty() && !shared.published.contains_key(*path));
+        found.extend(
+            pulled.map(|(path, document)| {
+                (path.clone(), document.unsolved().into_iter().map(|found| document.at_its_place(found)).collect())
+            }),
+        );
+        found
     }
 
     /// Asks for the documentation of what is at `offset` in an open file (`textDocument/hover`), if
@@ -482,7 +495,7 @@ impl Client {
         Self(self.0.clone(), supposed)
     }
 
-    fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, event: Event) {
         (self.0.handler)(event);
     }
 
@@ -548,7 +561,9 @@ impl Client {
             this.lock().type_hierarchy = type_hierarchy;
             drop(sender.send(result.map(|result| this.initialized(result, start.elapsed()))));
         });
-        self.lock().request(request::Initialize::METHOD, to_value(self.initialize_params()), initialized);
+        let mut params = to_value(self.initialize_params());
+        crate::pulled_diagnostics::add_capabilities(&mut params["capabilities"]);
+        self.lock().request(request::Initialize::METHOD, params, initialized);
         match receiver.recv_timeout(CONNECT_TIMEOUT) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => self.fail(&format!("The server failed to initialize: {error}")),
@@ -681,7 +696,13 @@ impl Client {
         match method {
             request::WorkspaceConfiguration::METHOD => {
                 let params: ConfigurationParams = from_value(params).ok()?;
-                Some(vec![Value::Null; params.items.len()].into())
+                let configuration = self.0.config.configuration.as_ref();
+                let settings = params.items.iter().map(|item| match (configuration, item.section.as_deref()) {
+                    (Some(configuration), Some(section)) => settings_of(configuration, section),
+                    (Some(configuration), None) => configuration.clone(),
+                    (None, _) => Value::Null,
+                });
+                Some(settings.collect())
             }
             request::WorkspaceFoldersRequest::METHOD => Some(to_value(self.workspace_folders())),
             request::WorkDoneProgressCreate::METHOD => Some(Value::Null),
@@ -704,6 +725,10 @@ impl Client {
             }
             request::SemanticTokensRefresh::METHOD => {
                 self.emit(Event::NamesChanged);
+                Some(Value::Null)
+            }
+            request::WorkspaceDiagnosticRefresh::METHOD => {
+                self.emit(Event::DiagnosticsOutdated);
                 Some(Value::Null)
             }
             request::InlayHintRefreshRequest::METHOD => {
@@ -911,6 +936,12 @@ fn message(mut message: Value, params: Value) -> Value {
     message
 }
 
+/// The settings of a section, which is a name or, with dots, a way through nested ones; null if there are none.
+fn settings_of(configuration: &Value, section: &str) -> Value {
+    let whole = configuration.get(section);
+    whole.or_else(|| section.split('.').try_fold(configuration, |settings, name| settings.get(name))).cloned().unwrap_or_default()
+}
+
 pub(crate) fn uri_of(path: &Path) -> Option<Uri> {
     path_to_uri(path).inspect_err(|error| log::warn!("{error:#}")).ok()
 }
@@ -1088,6 +1119,7 @@ mod tests {
             command,
             roots: vec!["/project".into()],
             initialization_options: None,
+            configuration: Some(json!({"a": {"b": 1}, "x/y": true})),
             documentation_has_path: false,
             saved_text_sources: vec!["rustc".into()],
             check_progress: Some("check/".into()),
@@ -1320,6 +1352,82 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_are_asked_for() {
+        use crate::Pulled;
+        let (client, mut server) = start();
+        let provider = json!({"identifier": "x", "interFileDependencies": true, "workspaceDiagnostics": false});
+        server.initialize(json!({"textDocumentSync": 2, "diagnosticProvider": provider}));
+        assert!(client.is_asked_for_diagnostics() && client.diagnostics_depend_on_other_files());
+        let path = Path::new("/project/a");
+        assert!(client.pull_diagnostics(path).is_none());
+        client.open(path, "rust", &Rope::from_str("abc def"));
+        server.read();
+        let of = |start: u32, end: u32, message: &str| json!({"range": {"start": {"line": 0, "character": start}, "end": {"line": 0, "character": end}}, "message": message});
+        let ask = |server: &mut Server, answer: Value| {
+            let asked = client.pull_diagnostics(path).unwrap();
+            let request = server.read();
+            assert_eq!(request["method"], "textDocument/diagnostic");
+            let mut answer = answer;
+            answer["id"] = request["id"].clone();
+            answer["jsonrpc"] = "2.0".into();
+            server.write(answer);
+            (block_on(asked), request["params"].clone())
+        };
+        let found =
+            |client: &Client| -> Vec<_> { client.diagnostics(path).into_iter().map(|found| (found.range, found.info.message)).collect() };
+        let document = json!({"uri": "file:///project/a"});
+
+        let full = json!({"result": {"kind": "full", "resultId": "1", "items": [of(4, 7, "m")]}});
+        let (pulled, params) = ask(&mut server, full);
+        assert_eq!((pulled, params), (Pulled::Received, json!({"textDocument": document, "identifier": "x"})));
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        assert_eq!(found(&client), [(4..7, "m".to_owned())]);
+        assert_eq!(client.published().len(), 1);
+
+        // What the server tells by itself is kept apart, and what is in both counts once.
+        let sent = json!({"uri": "file:///project/a", "diagnostics": [of(4, 7, "m"), of(0, 3, "sent")]});
+        server.write(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": sent}));
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        assert_eq!(found(&client), [(4..7, "m".to_owned()), (0..3, "sent".to_owned())]);
+        server.write(json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": "file:///project/a", "diagnostics": []}}));
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+
+        // An edit takes it away, and the next one brings the text back: the server says that nothing has changed.
+        client.change(path, 2..6, "");
+        server.read();
+        assert!(found(&client).is_empty());
+        client.change(path, 2..2, "c de");
+        server.read();
+        let (pulled, params) = ask(&mut server, json!({"result": {"kind": "unchanged", "resultId": "1"}}));
+        assert_eq!((pulled, &params["previousResultId"]), (Pulled::Received, &json!("1")));
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        assert_eq!(found(&client), [(4..7, "m".to_owned())]);
+
+        // The text changes while the server looks.
+        let asked = client.pull_diagnostics(path).unwrap();
+        let request = server.read();
+        client.change(path, 0..1, "");
+        server.read();
+        server.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": {"kind": "full", "items": []}}));
+        assert_eq!(block_on(asked), Pulled::Outdated);
+        assert_eq!(found(&client), [(3..6, "m".to_owned())]);
+        let (pulled, _) = ask(&mut server, json!({"error": {"code": -32802, "message": "later"}}));
+        assert_eq!(pulled, Pulled::Outdated);
+        let (pulled, _) = ask(&mut server, json!({"error": {"code": -32603, "message": "broken"}}));
+        assert_eq!(pulled, Pulled::Failed);
+
+        client.forget_pulled(path);
+        let (_, params) = ask(&mut server, json!({"result": {"kind": "full", "items": []}}));
+        assert_eq!(params["previousResultId"], Value::Null);
+        assert!(found(&client).is_empty() && client.published().is_empty());
+        assert_eq!(server.event(), Event::Diagnostics(path.into()));
+        server.write(json!({"jsonrpc": "2.0", "id": 7, "method": "workspace/diagnostic/refresh"}));
+        assert_eq!(server.event(), Event::DiagnosticsOutdated);
+        client.close(path);
+        assert!(client.pull_diagnostics(path).is_none());
+    }
+
+    #[test]
     fn diagnostics_follow_the_text() {
         let (client, mut server) = started(json!(2));
         let path = Path::new("/project/a");
@@ -1363,8 +1471,8 @@ mod tests {
     #[test]
     fn the_servers_requests() {
         let (client, mut server) = started(json!(2));
-        server.write(json!({"jsonrpc": "2.0", "id": "x", "method": "workspace/configuration", "params": {"items": [{}, {}]}}));
-        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": "x", "result": [null, null]}));
+        server.write(json!({"jsonrpc": "2.0", "id": "x", "method": "workspace/configuration", "params": {"items": [{"section": "a.b"}, {"section": "x/y"}, {"section": "c.d"}]}}));
+        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": "x", "result": [1, true, null]}));
         let watch = json!({"watchers": [{"globPattern": "**/*.py"}]});
         let registration = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": watch}]});
         server.write(json!({"jsonrpc": "2.0", "id": 2, "method": "client/registerCapability", "params": registration}));
@@ -1464,6 +1572,7 @@ mod tests {
             command,
             roots: Vec::new(),
             initialization_options: None,
+            configuration: None,
             documentation_has_path: false,
             saved_text_sources: Vec::new(),
             check_progress: None,

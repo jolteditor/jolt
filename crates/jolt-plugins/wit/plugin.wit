@@ -54,6 +54,10 @@ world language-plugin {
   record server {
     id: string,
     name: string,
+    // What to install for it, if that has another name, such as `TypeScript 7`.
+    installed-as: option<string>,
+    // The languages of its files, for the user to read, such as `JavaScript and TypeScript`.
+    languages: string,
     // Such as `*.rs`.
     file-patterns: list<string>,
     // Whether its documentation starts with the symbol's path, if it has one, and its signature, as
@@ -86,4 +90,7 @@ world language-plugin {
   export locate: func(server: string) -> server-source;
   // The JSON for LSP's `initializationOptions`. Called only for projects that the user trusts.
   export initialization-options: func(server: string) -> option<string>;
+  // The JSON object with the settings that the server asks for (`workspace/configuration`), by their sections.
+  // Called only for projects that the user trusts.
+  export configuration: func(server: string) -> option<string>;
 }

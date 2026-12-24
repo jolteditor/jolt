@@ -16,6 +16,8 @@
 //! A project window's language servers. One starts when a file it supports opens in a trusted
 //! project, and runs until the window closes. The plugins say which servers there are.
 
+mod pulling;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -69,6 +71,11 @@ impl Server {
         (self.plugin.name(), &self.server.id)
     }
 
+    /// What the user has to install for it.
+    fn installed_as(self) -> &'static str {
+        self.server.installed_as.as_ref().unwrap_or(&self.server.name)
+    }
+
     fn supports(self, path: &Path) -> bool {
         let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
         self.server.file_patterns.iter().any(|pattern| matches_pattern(pattern, &name))
@@ -92,6 +99,13 @@ pub(crate) fn lang_message(key: &str, args: &[&str], cx: &App) -> gpui::SharedSt
     jolt_ui::popup_menu::ActionTexts::message("messages.LangBundle", key, args, cx).unwrap_or_default()
 }
 
+/// What a plugin gives its server.
+#[derive(Default)]
+struct Options {
+    initialization: Option<serde_json::Value>,
+    configuration: Option<serde_json::Value>,
+}
+
 struct Running {
     /// Which run its events are from.
     run: usize,
@@ -99,6 +113,7 @@ struct Running {
     client: Client,
     open: HashSet<PathBuf>,
     progress: HashMap<String, ProcessId>,
+    questions: pulling::Questions,
 }
 
 /// What the servers found in some file has changed.
@@ -210,6 +225,7 @@ impl LanguageServers {
         self.shown = shown.iter().map(|(_, editor)| editor.entity_id()).collect();
         let mut missing = Vec::new();
         let mut opened = Vec::new();
+        let mut new_files = Vec::new();
         self.halted.retain(|_, files| {
             files.retain(|file| wanted.contains(file));
             !files.is_empty()
@@ -229,6 +245,7 @@ impl LanguageServers {
             if running.client.state() != State::Running {
                 continue;
             }
+            let mut new = Vec::new();
             for path in files.filter(|path| !running.open.contains(*path)).cloned().collect::<Vec<_>>() {
                 if let Some(editor) = editors.cached_editor(&path) {
                     running.client.open(&path, language_id(&path).as_str(), editor.read(cx).document().rope());
@@ -239,9 +256,11 @@ impl LanguageServers {
                         running.client.set_saved_text(&path, saved.rope().clone());
                     }
                     opened.push(editor.clone());
+                    new.push(path.clone());
                     running.open.insert(path);
                 }
             }
+            new_files.push((running.run, new));
         }
         for (path, editor) in new_editors {
             let (this, file, hovered) = (cx.weak_entity(), path.clone(), path.clone());
@@ -294,6 +313,9 @@ impl LanguageServers {
                 editor.set_code_lens_provider(Some(lenses));
                 editor.set_folding_provider(Some(folding));
             });
+        }
+        for (run, new) in new_files {
+            self.ask_about_opened(run, new, cx);
         }
         // The server is to be asked about what they show.
         for editor in opened {
@@ -739,14 +761,16 @@ impl LanguageServers {
             let project = Project { root, find_files };
             let id = &server.server.id;
             let source = server.plugin.locate(id, &project)?;
-            let options = match source {
+            let mut options = Options::default();
+            if matches!(source, ServerSource::Installed(_)) {
                 // A server without its options still does most of its work.
-                ServerSource::Installed(_) => server.plugin.initialization_options(id, &project).unwrap_or_else(|error| {
-                    log::error!("{}: no initialization options: {error:#}", server.server.name);
-                    None
-                }),
-                _ => None,
-            };
+                let parsed = |what: &str, text: anyhow::Result<Option<String>>| -> Option<serde_json::Value> {
+                    let value = text.and_then(|text| Ok(text.map(|text| serde_json::from_str(&text)).transpose()?));
+                    value.inspect_err(|error| log::error!("{}: no {what}: {error:#}", server.server.name)).ok()?
+                };
+                options.initialization = parsed("initialization options", server.plugin.initialization_options(id, &project));
+                options.configuration = parsed("configuration", server.plugin.configuration(id, &project));
+            }
             anyhow::Ok((source, options))
         });
         cx.spawn(async move |this, cx| {
@@ -770,16 +794,13 @@ impl LanguageServers {
         .detach();
     }
 
-    fn start(&mut self, server: Server, command: Command, options: Option<String>, cx: &mut Context<Self>) {
-        let name = server.server.name.clone();
-        let options = options.and_then(|options| {
-            serde_json::from_str(&options).inspect_err(|error| log::error!("{name}: invalid initialization options: {error}")).ok()
-        });
+    fn start(&mut self, server: Server, command: Command, options: Options, cx: &mut Context<Self>) {
         let config = ServerConfig {
-            name,
+            name: server.server.name.clone(),
             command: ServerCommand { program: command.program.into(), args: command.args, env: command.env, folder: self.root.clone() },
             roots: vec![self.root.clone()],
-            initialization_options: options,
+            initialization_options: options.initialization,
+            configuration: options.configuration,
             documentation_has_path: server.server.documentation_has_path,
             saved_text_sources: server.server.saved_text_sources.clone(),
             check_progress: server.server.check_progress.clone(),
@@ -790,7 +811,7 @@ impl LanguageServers {
         self.last_run += 1;
         let (run, events) = (self.last_run, self.events.clone());
         let client = Client::start(config, Box::new(move |event| drop(events.try_send((run, event)))));
-        self.running.push(Running { run, server, client, open: HashSet::new(), progress: HashMap::new() });
+        self.running.push(Running { run, server, client, open: HashSet::new(), progress: HashMap::new(), questions: Default::default() });
         cx.notify();
     }
 
@@ -815,6 +836,7 @@ impl LanguageServers {
                 self.show_diagnostics(&path, cx);
                 cx.emit(ProblemsChanged);
             }
+            Event::DiagnosticsOutdated => self.ask_again(index, cx),
             Event::ApplyEdit(request, edit) => {
                 let (this, window) = (cx.weak_entity(), self.window);
                 cx.defer(move |cx| {
@@ -927,9 +949,8 @@ impl LanguageServers {
 
     /// Asks whether to install a server that isn't there.
     fn offer(&mut self, server: Server, source: ServerSource, cx: &mut Context<Self>) {
-        let name = &server.server.name;
-        let title = format!("{name} is not installed");
-        let files = server.server.file_patterns.join(", ");
+        let title = format!("{} is not installed", server.installed_as());
+        let purpose = format!("Jolt needs it for language features in {} files.", server.server.languages);
         let (content, action) = match source {
             ServerSource::Installed(_) => return,
             ServerSource::Install(command) => {
@@ -940,12 +961,12 @@ impl LanguageServers {
                     let command = command.clone();
                     this.update(cx, |this, cx| this.install(server, command, cx)).ok();
                 });
-                (format!("Jolt needs it for language features in {files} files. To install it, Jolt runs “{line}”."), Some(install))
+                (format!("{purpose} To install it, Jolt runs “{line}”."), Some(install))
             }
             ServerSource::Download(download) => {
                 let url = download.url;
                 let open = NotificationAction::expiring("Download", move |_, cx| cx.open_url(&url));
-                (format!("Jolt needs it for language features in {files} files. Download it and put it on your PATH."), Some(open))
+                (format!("{purpose} Download it and put it on your PATH."), Some(open))
             }
             ServerSource::Unavailable(reason) => (reason, None),
         };
@@ -962,7 +983,7 @@ impl LanguageServers {
         if !self.pending.insert(key) {
             return;
         }
-        let name = server.server.name.clone();
+        let name = server.installed_as().to_owned();
         let (stop, stopped) = async_channel::bounded::<()>(1);
         let cancel: Rc<dyn Fn(&mut App)> = Rc::new(move |_| {
             let _ = stop.try_send(());
@@ -1002,14 +1023,15 @@ impl LanguageServers {
     }
 
     /// A file's text changed.
-    pub fn document_changed(&self, path: &Path, change: &jolt_editor::DocumentChange) {
+    pub fn document_changed(&mut self, path: &Path, change: &jolt_editor::DocumentChange, cx: &mut Context<Self>) {
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.change(path, change.range.clone(), &change.text);
         }
+        self.problems_may_differ(path, cx);
     }
 
     /// A file's document was replaced.
-    pub fn document_reloaded(&self, path: &Path, cx: &App) {
+    pub fn document_reloaded(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.read(cx).cached_editor(path) else { return };
         let text = editor.read(cx).text();
         let unsaved = self.editors.read(cx).unsaved_paths().iter().any(|unsaved| unsaved == path);
@@ -1020,6 +1042,7 @@ impl LanguageServers {
                 running.client.set_saved_text(path, editor.read(cx).document().rope().clone());
             }
         }
+        self.problems_may_differ(path, cx);
     }
 
     /// The document has the text that is on the disk, and the servers know its changes.
@@ -1327,7 +1350,7 @@ fn language_id(path: &Path) -> String {
         "rs" => "rust",
         "js" | "cjs" | "mjs" => "javascript",
         "jsx" => "javascriptreact",
-        "ts" => "typescript",
+        "ts" | "cts" | "mts" => "typescript",
         "tsx" => "typescriptreact",
         "fs" | "fsx" => "fsharp",
         "pcss" => "postcss",

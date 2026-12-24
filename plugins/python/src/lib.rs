@@ -48,6 +48,8 @@ impl Guest for Python {
         let server = |name: &str| Server {
             id: name.into(),
             name: name.into(),
+            installed_as: None,
+            languages: "Python".into(),
             file_patterns: vec!["*.py".into(), "*.pyi".into()],
             documentation_has_path: false,
             saved_text_sources: Vec::new(),
@@ -78,6 +80,10 @@ impl Guest for Python {
     }
 
     fn initialization_options(_server: String) -> Option<String> {
+        None
+    }
+
+    fn configuration(_server: String) -> Option<String> {
         None
     }
 }

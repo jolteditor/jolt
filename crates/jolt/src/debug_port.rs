@@ -421,6 +421,8 @@ impl State {
                 // progress [ID[|CANCELLABLE|TITLE|TEXT|DETAILS|FRACTION]]: starts or changes a made-up
                 // background task, ends it, or lists the tasks, as the reference's `progress` does.
                 "progress" => return jolt_workbench::debug_progress(window, &args.join(" "), cx),
+                // problems: what the language servers have found, by file.
+                "problems" => return jolt_workbench::debug_problems(window, cx),
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the
                 // selected editor, as the reference's `diagnose` does.
                 "diagnose" => return jolt_workbench::debug_diagnose(window, &args.join(" "), cx),
@@ -499,6 +501,10 @@ impl State {
                 }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
+                // caret TEXT: puts the selected editor's caret after the first TEXT, where a bar in it says otherwise there.
+                "caret" => {
+                    return jolt_workbench::debug_put_caret(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx);
+                }
                 // navbar: the navigation bar's items, the selected one in brackets, and what its popup lists.
                 "navbar" => return jolt_workbench::debug_nav_bar(window, cx),
                 // hierarchy: the Hierarchy tool window's tabs, and what the selected one lists.

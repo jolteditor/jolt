@@ -96,6 +96,12 @@ impl Plugin {
         self.call(Some(project), |instance, store| instance.call_initialization_options(store, server))
     }
 
+    /// The JSON object with the server's settings, by their sections (`LspClientDescriptor.getWorkspaceConfiguration`). Call it
+    /// in the background.
+    pub fn configuration(&self, server: &str, project: &Project) -> Result<Option<String>> {
+        self.call(Some(project), |instance, store| instance.call_configuration(store, server))
+    }
+
     /// Without a `project`, the plugin can't run programs or see files.
     fn call<T>(
         &self,
@@ -137,23 +143,46 @@ mod tests {
         assert!(matches!(go.locate("other", &project).unwrap(), ServerSource::Unavailable(_)));
     }
 
+    /// Runs `check` with a new project that has this program.
+    #[cfg(unix)]
+    fn with_program(path: &str, script: &str, check: impl FnOnce(&Project, &str)) {
+        use std::os::unix::fs::PermissionsExt;
+        static LAST: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("jolt-programs-{}-{}", std::process::id(), LAST.fetch_add(1, Ordering::Relaxed));
+        let root = std::env::temp_dir().join(name);
+        let program = root.join(path);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        check(&Project { root: root.clone(), find_files: Arc::new(|_| Vec::new()) }, program.to_str().unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typescript_needs_a_version_with_the_server() {
+        let typescript = bundled().iter().find(|plugin| plugin.name() == "typescript").unwrap();
+        let locate = |project: &Project| typescript.locate("typescript", project).unwrap();
+        with_program("node_modules/.bin/tsc", "echo Version 7.1.2", |project, program| {
+            let ServerSource::Installed(command) = locate(project) else { panic!("not found") };
+            assert_eq!((command.program.as_str(), command.args.join(" ").as_str()), (program, "--lsp --stdio"));
+        });
+        with_program("node_modules/.bin/tsc", "echo Version 5.9.3", |project, program| {
+            assert!(!matches!(locate(project), ServerSource::Installed(command) if command.program == program));
+            let settings = typescript.configuration("typescript", project).unwrap().unwrap();
+            assert!(settings.starts_with(r#"{"js/ts":{"#), "{settings}");
+        });
+    }
+
     #[cfg(unix)]
     #[test]
     fn python_servers_of_the_project_come_first() {
-        use std::os::unix::fs::PermissionsExt;
         let python = bundled().iter().find(|plugin| plugin.name() == "python").unwrap();
         assert_eq!(python.servers().iter().map(|server| server.id.as_str()).collect::<Vec<_>>(), ["ty", "ruff"]);
-        let root = std::env::temp_dir().join(format!("jolt-python-plugin-{}", std::process::id()));
-        let programs = root.join(".venv/bin");
-        std::fs::create_dir_all(&programs).unwrap();
-        let program = programs.join("ruff");
-        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
-        let project = Project { root: root.clone(), find_files: Arc::new(|_| Vec::new()) };
-        let found = python.locate("ruff", &project);
-        std::fs::remove_dir_all(&root).unwrap();
-        let ServerSource::Installed(command) = found.unwrap() else { panic!("not found") };
-        assert_eq!((command.program.as_str(), &command.args[..]), (program.to_str().unwrap(), &["server".to_owned()][..]));
+        with_program(".venv/bin/ruff", "exit 0", |project, program| {
+            let ServerSource::Installed(command) = python.locate("ruff", project).unwrap() else { panic!("not found") };
+            assert_eq!((command.program.as_str(), &command.args[..]), (program, &["server".to_owned()][..]));
+        });
     }
 
     /// The workspaces that the Rust plugin gives rust-analyzer for a project with these files.

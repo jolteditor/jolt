@@ -55,6 +55,8 @@ pub(crate) fn capabilities() -> SemanticTokensClientCapabilities {
             SemanticTokenModifier::MODIFICATION,
             SemanticTokenModifier::DOCUMENTATION,
             SemanticTokenModifier::DEFAULT_LIBRARY,
+            // TypeScript's, which it leaves out for those who don't know it.
+            SemanticTokenModifier::new("local"),
         ],
         formats: vec![TokenFormat::RELATIVE],
         overlapping_token_support: Some(false),

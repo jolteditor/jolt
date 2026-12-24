@@ -93,9 +93,13 @@ fn slash_path(path: &Path) -> Option<String> {
 }
 
 fn find_program(name: &str, folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
-    let file_name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    // Programs that npm installs, and npm itself, are scripts on Windows.
+    let suffixes: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
     // A relative folder would find programs in the project.
-    folders.filter(|folder| folder.is_absolute()).map(|folder| folder.join(&file_name)).find(|path| is_executable(path))
+    let mut paths = folders
+        .filter(|folder| folder.is_absolute())
+        .flat_map(|folder| suffixes.iter().map(move |suffix| folder.join(format!("{name}{suffix}"))));
+    paths.find(|path| is_executable(path))
 }
 
 #[cfg(unix)]

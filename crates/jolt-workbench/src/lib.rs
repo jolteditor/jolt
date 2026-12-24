@@ -332,6 +332,25 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
     Ok(format!("ok {}", diagnostics.len()))
 }
 
+/// For the debug port: what the language servers have found in the project of `window`, by file and server.
+pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let servers = workbench.read(cx).language_servers.read(cx);
+    let mut lines = Vec::new();
+    for client in servers.clients() {
+        for (path, found) in client.published() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            lines.extend(found.iter().map(|info| {
+                let (start, severity) = (info.range.start, info.severity.map_or("none".into(), |severity| format!("{severity:?}")));
+                let message = info.message.lines().next().unwrap_or_default();
+                format!("{name}:{}:{} {severity} [{}] {message}", start.line + 1, start.character + 1, client.config().name)
+            }));
+        }
+    }
+    lines.sort();
+    Ok(if lines.is_empty() { "none".into() } else { lines.join("\n") })
+}
+
 /// For the debug port: makes `spec`, `E:TEXT ;; W:TEXT ;; O:TEXT ...`, what can be done everywhere in
 /// the selected editor of `window`: fixes of errors and warnings, and other actions. Each says so when
 /// done. For `loading`, the answer never comes.
@@ -439,6 +458,22 @@ pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, S
         carets.sort_by_key(|caret| caret.1);
         serde_json::json!([editor.text(), carets, own]).to_string()
     }))
+}
+
+/// For the debug port: puts the caret of the selected editor at the bar in the first `text` of the file, or after it.
+pub fn debug_put_caret(window: &gpui::Window, text: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.clone();
+    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
+    editor.update(cx, |editor, cx| {
+        let (before, after) = text.split_once('|').unwrap_or((text, ""));
+        let whole = editor.text();
+        let at = whole.find(&format!("{before}{after}")).ok_or("no such text")? + before.len();
+        let offset = whole[..at].chars().count();
+        editor.move_caret_and_center(offset, cx);
+        Ok(format!("ok {offset}"))
+    })
 }
 
 /// For the debug port: puts `text` in the selected editor, types `keys` at its bar (Enter, Backspace and Tab as `\n`, `\u{8}` and

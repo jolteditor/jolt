@@ -55,6 +55,12 @@ impl EditorArea {
         self.tabs.iter().filter(|tab| matches!(tab.content, TabContent::Editor(_))).map(|tab| tab.path.clone()).collect()
     }
 
+    /// The files whose tabs are selected, in every split and window.
+    pub(crate) fn shown_paths(&self) -> Vec<PathBuf> {
+        let active = self.active_tab().map(Path::to_path_buf);
+        active.into_iter().chain(self.groups.selected.values().cloned()).collect()
+    }
+
     /// Opens the file at `path` with the caret at `offset` (`OpenFileDescriptor.navigate`); without
     /// `focus` its editor doesn't take the focus.
     pub(crate) fn navigate_to(&mut self, path: PathBuf, offset: usize, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
