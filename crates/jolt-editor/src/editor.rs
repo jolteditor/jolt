@@ -70,6 +70,7 @@ mod stripe_hover;
 mod surrounding;
 mod text_actions;
 mod unwrapping;
+mod usage_example;
 mod word_completion;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -403,6 +404,8 @@ pub enum EditorEvent {
     OpenSettings(&'static str),
     /// A live template is to be edited in its settings.
     EditLiveTemplate(std::rc::Rc<crate::live_templates::LiveTemplate>),
+    /// A postfix template of a group of languages is to be edited in its settings.
+    EditPostfixTemplate(&'static str, std::rc::Rc<crate::postfix::Form>),
     /// One of several expressions is to be chosen for a postfix template.
     ChooseExpression(postfix::Expressions),
     /// This editor's font has another size (`PROP_FONT_SIZE`), as whole points.
@@ -440,6 +443,8 @@ pub enum EditorKind {
     Definition,
     /// A live template's text (`TemplateEditorUtil.createEditor`): no gutter, caret row or indent guides.
     Template,
+    /// Code that shows what something in the settings does (`ActionUsagePanel.createEditor`).
+    Example,
 }
 
 impl EditorKind {
@@ -447,13 +452,13 @@ impl EditorKind {
     /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
     /// scroll bar is a plain one with no marks and no inspection widget above it.
     fn error_stripe_visible(self) -> bool {
-        !matches!(self, EditorKind::Preview | EditorKind::Definition | EditorKind::Template)
+        !matches!(self, EditorKind::Preview | EditorKind::Definition | EditorKind::Template | EditorKind::Example)
     }
 
     /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
     fn additional(self) -> (f32, f32) {
         match self {
-            EditorKind::Preview => (0., 0.),
+            EditorKind::Preview | EditorKind::Example => (0., 0.),
             EditorKind::Definition => (1., 1.),
             _ => (VIRTUAL_LINES, ADDITIONAL_COLUMNS),
         }
@@ -510,6 +515,7 @@ pub struct Editor {
     caret: Position,
     caret_shown: bool,
     blink_epoch: usize,
+    blinker: usage_example::Blinker,
     /// The bounds of the last paint and the widest line painted so far, for scrolling.
     painted: Rc<Cell<(Bounds<Pixels>, Pixels)>>,
     stripe: Entity<ErrorStripe>,
@@ -749,6 +755,7 @@ struct Colors {
     status_hover: Hsla,
     /// The outlines of a snippet's places: the current one's and the others'.
     templates: [Option<Hsla>; 2],
+    blinking: Option<Hsla>,
     status_pressed: Hsla,
     status_button_radius: Pixels,
 }
@@ -776,6 +783,7 @@ impl Colors {
             search_result_text: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.foreground).map(hsla),
             templates: ["LIVE_TEMPLATE_ATTRIBUTES", "LIVE_TEMPLATE_INACTIVE_SEGMENT"]
                 .map(|key| theme.scheme_attributes(key).and_then(|attributes| attributes.effect_color).map(hsla)),
+            blinking: theme.scheme_attributes("BLINKING_HIGHLIGHTS_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
             search_result_frame: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
             // `JBColor.WHITE`: the list's background in a dark theme.
             selected_match_frame: if theme.is_dark() { theme.color_or("List.background", 0x2B2D30) } else { gpui::white() },
@@ -898,6 +906,10 @@ struct Frame {
     diff: bool,
     /// The lines and columns it scrolls past the text (`EditorKind::additional`).
     additional: (f32, f32),
+    /// The column of its right margin.
+    right_margin: usize,
+    /// The places that blink, as the frame has them while they show, and their color.
+    blinking: (Vec<Span>, Option<Hsla>),
     names: Rc<Vec<jolt_syntax::Span>>,
     highlights: highlighting::Cache,
 }
@@ -1321,6 +1333,7 @@ impl Editor {
             caret: Position::default(),
             caret_shown: true,
             blink_epoch: 0,
+            blinker: usage_example::Blinker::default(),
             painted: Rc::new(Cell::new((Bounds::default(), px(0.)))),
             stripe,
             horizontal,
@@ -3767,6 +3780,10 @@ impl Editor {
             caret_visible: self.caret_shown && !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_width: self.caret_width,
             caret_row_in_gutter: self.renderer_mode,
+            blinking: {
+                let places = self.blinking().iter().map(|place| span((self.position_of(place.start), self.position_of(place.end))));
+                (places.collect(), colors.blinking)
+            },
             colors,
             font: self.font(cx).0,
             font_size: self.font(cx).1,
@@ -3799,6 +3816,7 @@ impl Editor {
             mirrored_inset: mirrored_text_inset(cx),
             diff: self.kind == EditorKind::Diff,
             additional: self.additional(cx),
+            right_margin: if self.kind == EditorKind::Example { usage_example::RIGHT_MARGIN } else { RIGHT_MARGIN },
             highlights: self.highlights.clone(),
             names: self.names(),
             diagnostics: self.painted_diagnostics(&span, cx),
@@ -4399,7 +4417,7 @@ impl Frame {
 
         // The right margin (`paintRightMargin`): `(int)(left inset + margin * space width)`.
         if let Some(color) = self.colors.right_margin.filter(|_| EditorSettings::get(cx).right_margin && !embedded) {
-            let x = text_x + px((RIGHT_MARGIN as f32 * self.metrics.space_width).floor());
+            let x = text_x + px((self.right_margin as f32 * self.metrics.space_width).floor());
             if x >= text_area.origin.x {
                 window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)), color));
             }
@@ -4725,7 +4743,8 @@ impl Frame {
             let current = self.current_match.as_ref().map(|current| (std::slice::from_ref(current), self.colors.current_match_frame, 1.));
             // `EditorLivePreviewPresentation.selectionAttributes`.
             let selected = (&self.selected_matches[..], self.colors.selected_match_frame, 1.);
-            let frames = frames.into_iter().chain([selected]).chain(current).map(|frame| (frame, 0.));
+            let blinking = self.blinking.1.map(|color| (&self.blinking.0[..], color, 0.));
+            let frames = frames.into_iter().chain([selected]).chain(current).chain(blinking).map(|frame| (frame, 0.));
             // `EffectType.SLIGHTLY_WIDER_BOX`, which `TemplateState.getSegmentHighlighter` makes of them.
             let templates = self.templates.iter().map(|(range, color)| ((&range[..], *color, 0.), 1.));
             for ((ranges, color, radius), margin) in frames.chain(templates) {

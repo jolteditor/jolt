@@ -30,7 +30,7 @@ use super::word_completion::{Words, suggestions};
 use super::*;
 use crate::feature_usage::{self, FeatureUsage};
 use crate::live_templates::{ExpandKey, LiveTemplates};
-use crate::postfix::Form;
+use crate::postfix::{Form, PostfixSettings};
 use crate::settings::CompletionSettings;
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
@@ -63,7 +63,7 @@ pub struct CompletionItem {
     /// The live template to expand instead.
     pub template: Option<TemplateItem>,
     /// The postfix template to expand instead (`PostfixTemplateLookupElement`).
-    pub postfix: Option<&'static Form>,
+    pub postfix: Option<Rc<Form>>,
     /// Finds the rest of what is known of it.
     pub details: Rc<dyn Fn(&mut App) -> Option<gpui::Task<CompletionDetails>>>,
 }
@@ -672,7 +672,11 @@ impl Editor {
                 tail: item.tail.clone(),
                 type_text: item.type_text.clone(),
                 icon: item.icon.clone(),
-                actions: item.template.iter().flat_map(|item| LiveTemplates::actions(&item.template, cx)).collect(),
+                actions: match (&item.template, &item.postfix) {
+                    (Some(item), _) => LiveTemplates::actions(&item.template, cx).into(),
+                    (_, Some(form)) => PostfixSettings::actions(form, cx).into(),
+                    _ => Vec::new(),
+                },
             }
         });
         let mut rows: Vec<LookupItem> = rows.collect();
@@ -852,12 +856,20 @@ impl Editor {
                 let session = self.completion.session.as_ref();
                 let item = session.and_then(|session| session.list.items.get(*session.arranged.items.get(row)?));
                 let template = item.and_then(|item| item.template.as_ref()).map(|item| item.template.clone());
+                let postfix = item.and_then(|item| item.postfix.clone());
                 self.close_completion(cx);
                 if let Some(template) = template {
                     if action == 0 {
                         cx.emit(EditorEvent::EditLiveTemplate(template));
                     } else {
                         LiveTemplates::turn_off(&template, cx);
+                    }
+                }
+                if let Some(form) = postfix {
+                    if action == 0 {
+                        cx.emit(EditorEvent::EditPostfixTemplate(PostfixSettings::group(&self.document), form));
+                    } else {
+                        PostfixSettings::turn_off(&self.document, &form, cx);
                     }
                 }
             }
@@ -1196,7 +1208,7 @@ impl Editor {
         if let Some(template) = &item.template {
             return self.expand_item(template, typed, cx);
         }
-        if let Some(form) = item.postfix {
+        if let Some(form) = &item.postfix {
             return self.expand_postfix(form, typed, cx);
         }
         let end = if replace { (caret + item.after.1).max(self.identifier_end(caret)) } else { caret + item.after.0 };

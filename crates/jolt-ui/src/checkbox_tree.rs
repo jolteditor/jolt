@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::checkbox::ICON_SIZE;
 use crate::colored_text::{ColoredCell, Fragment};
-use crate::tree::{Tree, TreeId, TreeLayout, TreeNode};
+use crate::tree::{Tree, TreeId, TreeLayout, TreeNode, TreeRow};
 use crate::{ActiveTheme, icon};
 
 /// The check box's width in a row (`ThreeStateCheckBox`).
@@ -120,6 +120,10 @@ impl<T: TreeId> Checks<T> {
 
 type Fragments<T> = dyn Fn(&T, &crate::tree::CellState, &App) -> Vec<Fragment>;
 
+/// `JTree`'s `visibleRowCount`, and half a row more.
+const VISIBLE_ROWS: f32 = 20.;
+const EXTRA_ROWS: f32 = 0.5;
+
 /// `CheckboxTree`. It notifies when a box changes; the selection is the [`tree`](Self::tree)'s.
 pub struct CheckboxTree<T: TreeId> {
     tree: Entity<Tree<T>>,
@@ -133,6 +137,22 @@ impl<T: TreeId> EventEmitter<NodesChanged<T>> for CheckboxTree<T> {}
 pub fn foreground(state: &crate::tree::CellState, cx: &App) -> gpui::Hsla {
     let key = if state.selected && state.focused { "Tree.selectionForeground" } else { "Tree.foreground" };
     cx.theme().color_or(key, 0xDFE1E5)
+}
+
+/// `ColoredTreeCellRenderer.append`: a fragment's own colour, which some themes leave out of a focused selection.
+pub fn own_color(color: gpui::Hsla, state: &crate::tree::CellState, cx: &App) -> gpui::Hsla {
+    let forced = state.selected && state.focused && cx.theme().bool("Component.forceFocusedSelectionForeground", false);
+    if forced { foreground(state, cx) } else { color }
+}
+
+/// `JBColor.BLUE`, of a node that was changed.
+pub fn changed_color(cx: &App) -> gpui::Hsla {
+    gpui::rgb(if cx.theme().is_dark() { 0x589DF6 } else { 0x0000FF }).into()
+}
+
+/// `JBColor.GRAY`, of what is after a node's name.
+pub fn comment_color() -> gpui::Hsla {
+    gpui::rgb(0x808080).into()
 }
 
 impl<T: TreeId> CheckboxTree<T> {
@@ -168,7 +188,12 @@ impl<T: TreeId> CheckboxTree<T> {
                     // `setupMouseListener`: the press selects the row, the click toggles its box.
                     checkbox_cell(status, cell.clone(), row_height, |checkbox| {
                         let toggle = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                            view.update(cx, |this, cx| this.toggle(&id, cx)).ok();
+                            view.update(cx, |this, cx| {
+                                if this.tree.read(cx).is_enabled() {
+                                    this.toggle(&id, cx);
+                                }
+                            })
+                            .ok();
                         };
                         checkbox.id("check-box").on_click(toggle).into_any_element()
                     })
@@ -190,24 +215,48 @@ impl<T: TreeId> CheckboxTree<T> {
     pub fn preferred_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
         let tree = self.tree.read(cx);
         let layout = tree.layout();
-        let widths = tree.rows().iter().enumerate().map(|(index, row)| {
-            let state = crate::tree::CellState {
-                index,
-                depth: row.depth,
-                leaf: row.leaf,
-                expanded: false,
-                selected: false,
-                focused: false,
-                lead: false,
-                speed_search: None,
-                hovered: false,
-                row_height: layout.row_height,
-            };
-            let cell = ColoredCell::new(layout.row_height).append_all((self.fragments)(&row.id, &state, cx));
-            layout.renderer_x(row.depth) + CHECKBOX_WIDTH + cell.preferred_width(window, cx)
-        });
+        let widths = tree.rows().iter().map(|row| layout.renderer_x(row.depth) + self.renderer_width(row, window, cx));
         let rows = layout.row_height * tree.rows().len() as f32;
         gpui::size(widths.fold(0., f32::max) + layout.inset_right, layout.inset_top + rows + layout.inset_bottom)
+    }
+
+    /// The preferred width of a row's box and text.
+    fn renderer_width(&self, row: &TreeRow<T>, window: &Window, cx: &App) -> f32 {
+        let row_height = self.tree.read(cx).layout().row_height;
+        let state = crate::tree::CellState {
+            index: 0,
+            depth: row.depth,
+            leaf: row.leaf,
+            expanded: false,
+            selected: false,
+            focused: false,
+            lead: false,
+            speed_search: None,
+            hovered: false,
+            row_height,
+        };
+        let cell = ColoredCell::new(row_height).append_all((self.fragments)(&row.id, &state, cx));
+        CHECKBOX_WIDTH + cell.preferred_width(window, cx)
+    }
+
+    /// `getPathBounds`: where a row's box and text are in the window.
+    pub fn row_bounds(&self, id: &T, window: &Window, cx: &App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let tree = self.tree.read(cx);
+        let row = tree.rows().iter().find(|row| &row.id == id)?;
+        tree.renderer_bounds(id, self.renderer_width(row, window, cx))
+    }
+
+    /// The preferred size of a scroll pane of it without a border before it is laid out
+    /// (`JBViewport.getPreferredScrollableViewportSize`).
+    pub fn pane_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
+        let layout = self.tree.read(cx).layout();
+        let rows = layout.inset_top + layout.row_height * (VISIBLE_ROWS + EXTRA_ROWS) + layout.inset_bottom;
+        gpui::size(self.preferred_size(window, cx).width + f32::from(crate::scrollbar::THICKNESS), rows)
+    }
+
+    /// `setEnabled`: a disabled tree looks the same.
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.set_enabled(enabled, cx));
     }
 
     pub fn tree(&self) -> &Entity<Tree<T>> {

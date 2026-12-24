@@ -729,15 +729,6 @@ const PREVIEW_TITLE_INSETS: [f32; 4] = [10., 20., 6., 0.];
 /// The longest folder the preview's title shows (`updatePreviewRunnable`'s `maxLength`).
 const PREVIEW_TITLE_MAX_LENGTH: usize = 120;
 
-/// `Popup.Selection.leftRightInset`, `Popup.Selection.innerInsets` (0, 8) and
-/// `Popup.Selection.arc` (`configListRendererFixedHeight`).
-fn popup_selection(cx: &App) -> (f32, f32, f32) {
-    let theme = cx.theme();
-    let inset = theme.int("Popup.Selection.leftRightInset", 8) as f32;
-    let inner = f32::from(theme.insets("Popup.Selection.innerInsets", jolt_theme::Insets::new(0, 8, 0, 8)).left);
-    (inset, inner, theme.int("Popup.Selection.arc", 8) as f32)
-}
-
 /// `UsageTableCellRenderer`'s parts for a row: the usage's text, its match marked
 /// (`STYLE_SEARCH_MATCH`), its insets stripped (`stripHorizontalInsets`); and the file and line,
 /// 4 in from the usage, the file dimmed when the row above is in the same file
@@ -795,7 +786,7 @@ fn results_table(
     cx: &mut Context<jolt_ui::table::Table>,
 ) -> jolt_ui::table::Table {
     let _ = root;
-    let (inset, inner, arc) = popup_selection(cx);
+    let (inset, inner, arc) = jolt_ui::current_theme::popup::selection(cx.theme());
     let render_rows = rows.clone();
     let mut table = jolt_ui::table::Table::new(
         vec![jolt_ui::table::TableColumn::new("Usages", 0.)],
@@ -1363,7 +1354,7 @@ impl FindFiles {
     /// `myLoadMoreRow`: the spinning icon under the last row, 4 above and below it
     /// (`FlowLayout`), in line with the rows' text.
     fn set_loading_row(&mut self, visible: bool, cx: &mut Context<Self>) {
-        let (inset, inner, _) = popup_selection(cx);
+        let (inset, inner, _) = jolt_ui::current_theme::popup::selection(cx.theme());
         let icon = self.loading_row_icon.clone();
         let footer: std::rc::Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement> = std::rc::Rc::new(move |_, _| {
             div().size_full().pl(px(inset + inner)).pt(px(LOADING_ROW_GAP)).child(icon.clone()).into_any_element()

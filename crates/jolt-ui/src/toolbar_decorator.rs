@@ -99,7 +99,8 @@ pub struct ToolbarDecorator {
     id: SharedString,
     content: AnyElement,
     buttons: Vec<(DecoratorButton, bool, Handler)>,
-    add_popup: Option<BoundsHandler>,
+    /// The Add button's popup, and whether its icon tells of it.
+    add_popup: Option<(BoundsHandler, bool)>,
     extras: Vec<Extra>,
     bottom_border: bool,
 }
@@ -131,8 +132,22 @@ impl ToolbarDecorator {
 
     /// The Add button showing a popup (`LayeredIcon.ADD_WITH_DROPDOWN`), given the button's bounds, under which it goes.
     pub fn add_popup(mut self, handler: impl Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
-        self.add_popup = Some(std::rc::Rc::new(handler));
+        self.add_popup = Some((std::rc::Rc::new(handler), true));
         self.button(DecoratorButton::Add, true, |_, _, _| {})
+    }
+
+    /// The Add button with its own icon, showing a popup all the same.
+    pub fn add_menu(mut self, handler: impl Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.add_popup = Some((std::rc::Rc::new(handler), false));
+        self.button(DecoratorButton::Add, true, |_, _, _| {})
+    }
+
+    /// `setAddActionUpdater`: whether the Add button works.
+    pub fn add_enabled(mut self, enabled: bool) -> Self {
+        for button in self.buttons.iter_mut().filter(|(button, ..)| *button == DecoratorButton::Add) {
+            button.1 = enabled;
+        }
+        self
     }
 
     /// `addExtraAction`.
@@ -183,7 +198,11 @@ impl RenderOnce for ToolbarDecorator {
                 .disabled(!enabled)
                 .help(HelpTooltip::new(button.text()).shortcut(button.shortcut(cx)));
             let popup = self.add_popup.clone().filter(|_| button == DecoratorButton::Add);
-            if let Some(popup) = popup {
+            if !enabled {
+                if popup.is_some_and(|(_, tells)| tells) {
+                    action = action.dropdown_layer();
+                }
+            } else if let Some((popup, tells)) = popup {
                 let bounds = add_bounds.clone();
                 keys.push((
                     button,
@@ -192,8 +211,9 @@ impl RenderOnce for ToolbarDecorator {
                         move |_, window, cx| popup(&bounds.get(), window, cx)
                     }),
                 ));
-                action = action.dropdown_layer().on_click_bounds(move |bounds, window, cx| popup(bounds, window, cx));
-            } else if enabled {
+                action = if tells { action.dropdown_layer() } else { action };
+                action = action.on_click_bounds(move |bounds, window, cx| popup(bounds, window, cx));
+            } else {
                 keys.push((button, handler.clone()));
                 action = action.on_click(move |event, window, cx| handler(event, window, cx));
             }

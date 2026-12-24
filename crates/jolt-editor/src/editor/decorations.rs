@@ -32,11 +32,12 @@ impl Editor {
     pub fn decorations(&self, cx: &App) -> Decorations {
         let (own, settings) = (&self.own_decorations, EditorSettings::get(cx));
         let is_template = self.kind == EditorKind::Template;
+        let is_example = self.kind == EditorKind::Example;
         Decorations {
-            whitespaces: own.whitespaces.unwrap_or(settings.whitespaces),
+            whitespaces: own.whitespaces.unwrap_or(settings.whitespaces || is_example),
             line_numbers: own.line_numbers.unwrap_or(settings.line_numbers && !is_template),
             gutter_icons: own.gutter_icons.unwrap_or(!is_template),
-            indent_guides: own.indent_guides.unwrap_or(settings.indent_guides && !is_template),
+            indent_guides: own.indent_guides.unwrap_or(settings.indent_guides && !is_template && !is_example),
         }
     }
 

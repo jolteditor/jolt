@@ -1,0 +1,525 @@
+<!-- Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+Modified by the Jolt authors: collected by scripts/postfix-templates.py from java/java-impl/resources/postfixTemplates in intellij-community. -->
+<templates>
+  <template ids="!|not">
+    <description>Negates a boolean expression.</description>
+    <before>public class Foo {
+     void m(boolean b) {
+         m(&lt;spot&gt;b&lt;/spot&gt;$key);
+     }
+ }</before>
+    <after>public class Foo {
+    void m(boolean b) {
+        m(!b);
+    }
+}  </after>
+  </template>
+  <template ids="arg">
+    <description>Wraps an object with a function call.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;call(o)&lt;/spot&gt;
+    }
+}</after>
+  </template>
+  <template ids="assert">
+    <description>Creates an assertion from a boolean expression.</description>
+    <before>public void m(boolean value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(boolean value) {
+  assert value;
+}</after>
+  </template>
+  <template ids="cast">
+    <description>Surrounds an expression with a cast.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        ((&lt;spot&gt;&lt;/spot&gt;) o)
+    }
+}</after>
+  </template>
+  <template ids="castvar">
+    <description>Creates a new variable for the expression with type casting.</description>
+    <before>void m(Object o) {
+    if (o instanceof String) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }        
+}
+</before>
+    <after>void m(Object o) {
+    if (o instanceof String) {
+        String o = (String)o;&lt;spot&gt;&lt;/spot&gt;
+    }        
+}
+</after>
+  </template>
+  <template ids="else">
+    <description>Adds a check verifying that a boolean expression is &lt;code&gt;false&lt;/code&gt;.</description>
+    <before>public class Foo {
+    void m(boolean b) {
+        &lt;spot&gt;b&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(boolean b) {
+        if (!b) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="for|iter">
+    <description>Iterates over an enumerable collection.</description>
+    <before>public class Foo {
+    void m() {
+        int[] values = {1, 2, 3};
+        &lt;spot&gt;values&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m() {
+        int[] values = {1, 2, 3};
+        for (int value : values) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="fori">
+    <description>Iterates with an index over a collection.</description>
+    <before>public class Foo {
+    void m() {
+        int foo = 100;
+        &lt;spot&gt;foo&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m() {
+        int foo = 100;
+        for (int i = 0; i &lt; foo; i++) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="forr">
+    <description>Iterates with an index in reverse order. The template can also be used on an array or a list to iterate over its elements in reverse order.</description>
+    <before>public class Foo {
+    void m() {
+        int foo = 100;
+        &lt;spot&gt;foo&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m() {
+        int foo = 100;
+        for (int i = foo; i &gt; 0; i--) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="format">
+    <description>Creates a &lt;code&gt;String.format&lt;/code&gt; call.</description>
+    <before>public void m(String value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(String value) {
+  String.format(value, &lt;spot&gt;&lt;/spot&gt;);
+}</after>
+  </template>
+  <template ids="if">
+    <description>Adds a check verifying that a boolean expression is &lt;code&gt;true&lt;/code&gt;.</description>
+    <before>public class Foo {
+    void m(boolean b) {
+        &lt;spot&gt;b&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(boolean b) {
+        if (b) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="inst|instanceof">
+    <description>Surrounds an expression with &lt;code&gt;instanceof&lt;/code&gt;.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}
+</before>
+    <after>public class Foo {
+    void m(Object o) {
+        o instanceof &lt;spot&gt;&lt;/spot&gt; ? ((&lt;spot&gt;&lt;/spot&gt;) o) : null;
+    }
+}</after>
+  </template>
+  <template ids="iop">
+    <description>Creates a &lt;code&gt;IO.println&lt;/code&gt; call.</description>
+    <before>public class Foo {
+  void m(boolean b) {
+    &lt;spot&gt;b&lt;/spot&gt;$key
+  }
+}</before>
+    <after>public class Foo {
+  void m(boolean b) {
+      IO.println(b);
+  }
+}</after>
+  </template>
+  <template ids="lambda">
+    <description>Surrounds an expression with a lambda.</description>
+    <before>public void m() {
+  &lt;spot&gt;foo()&lt;/spot&gt;.lambda
+}
+</before>
+    <after>public void m() {
+  () -&gt; foo()
+}
+</after>
+  </template>
+  <template ids="new">
+    <description>Inserts a new call for a class.</description>
+    <before>&lt;spot&gt;Foo&lt;/spot&gt;$key</before>
+    <after>new Foo(&lt;spot&gt;&lt;/spot&gt;)</after>
+  </template>
+  <template ids="nn|notnull">
+    <description>Adds a check verifying that an expression is not null.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        if (o != null){
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="null">
+    <description>Adds a check verifying that an expression is null.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        if (o == null){
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="opt">
+    <description>Creates an &lt;code&gt;Optional&lt;/code&gt; object.</description>
+    <before>public void m(int intValue, double doubleValue, long longValue, Object objValue) {
+  &lt;spot&gt;intValue&lt;/spot&gt;.opt
+  &lt;spot&gt;doubleValue&lt;/spot&gt;.opt
+  &lt;spot&gt;longValue&lt;/spot&gt;.opt
+  &lt;spot&gt;objValue&lt;/spot&gt;.opt
+}
+</before>
+    <after>public void m(int intValue, double doubleValue, long longValue, Object objValue) {
+  OptionalInt.of(intValue)
+  OptionalDouble.of(doubleValue)
+  OptionalLong.of(longValue)
+  Optional.ofNullable(objValue)
+}
+</after>
+  </template>
+  <template ids="par">
+    <description>Parenthesizes an expression.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        (o)
+    }
+}</after>
+  </template>
+  <template ids="reqnonnull">
+    <description>Wraps an object with &lt;code&gt;Objects.requireNonNull&lt;/code&gt;.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;Objects.requireNonNull(o)&lt;/spot&gt;
+    }
+}</after>
+  </template>
+  <template ids="return">
+    <description>Returns a value from the containing method.</description>
+    <before>public class Foo {
+    String m() {
+        &lt;spot&gt;"result"&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    String m() {
+        return "result";
+    }
+}</after>
+  </template>
+  <template ids="serr">
+    <description>Creates a &lt;code&gt;System.err.println&lt;/code&gt; call.</description>
+    <before>public class Foo {
+  void m(boolean b) {
+    &lt;spot&gt;b&lt;/spot&gt;$key
+  }
+}</before>
+    <after>public class Foo {
+  void m(boolean b) {
+      System.err.println(b);
+  }
+}</after>
+  </template>
+  <template ids="souf">
+    <description>Creates a &lt;code&gt;System.out.printf&lt;/code&gt; call.</description>
+    <before>public class Foo {
+  void m(boolean b) {
+    &lt;spot&gt;b&lt;/spot&gt;$key
+  }
+}</before>
+    <after>public class Foo {
+  void m(boolean b) {
+      System.out.printf("", b);
+  }
+}</after>
+  </template>
+  <template ids="sout">
+    <description>Creates a &lt;code&gt;System.out.println&lt;/code&gt; call.</description>
+    <before>public class Foo {
+  void m(boolean b) {
+    &lt;spot&gt;b&lt;/spot&gt;$key
+  }
+}</before>
+    <after>public class Foo {
+  void m(boolean b) {
+      System.out.println(b);
+  }
+}</after>
+  </template>
+  <template ids="soutv">
+    <description>Creates &lt;code&gt;System.out.println&lt;/code&gt; with a description of the printed value call.</description>
+    <before>public class Foo {
+  void m(boolean b) {
+    &lt;spot&gt;b&lt;/spot&gt;$key
+  }
+}</before>
+    <after>public class Foo {
+  void m(boolean b) {
+      System.out.println("b = " + b);
+  }
+}</after>
+  </template>
+  <template ids="stream">
+    <description>Creates an &lt;code&gt;Arrays.stream&lt;/code&gt; call.</description>
+    <before>public void m(String[] array) {
+  &lt;spot&gt;array&lt;/spot&gt;.stream
+}
+</before>
+    <after>public void m(String[] array) {
+  Arrays.stream(array)
+}
+</after>
+  </template>
+  <template ids="switch">
+    <description>Produces switch over integral/enum/string values.</description>
+    <before>public enum Foo {
+    A, B, C;
+
+    void f(Foo foo) {
+        &lt;spot&gt;foo&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public enum Foo {
+    A, B, C;
+
+    void f(Foo foo) {
+        switch (foo) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="synchronized">
+    <description>Produces a synchronization statement.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        synchronized (o) {
+
+        }
+    }
+}</after>
+  </template>
+  <template ids="throw">
+    <description>Throws an expression of the &lt;code&gt;Throwable&lt;/code&gt; type.</description>
+    <before>public class Foo {
+    void m() {
+        &lt;spot&gt;new RuntimeException("error")&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m() {
+        throw new RuntimeException("error");
+    }
+}</after>
+  </template>
+  <template ids="Arrays.asList(exp)">
+    <description>Creates a &lt;code&gt;Arrays.asList&lt;/code&gt; call, which returns an unmodifiable list</description>
+    <before>public void m(Integer[] value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(Integer[] value) {
+  Arrays.asList(value)&lt;spot&gt;&lt;/spot&gt;
+}</after>
+  </template>
+  <template ids="List.of(exp)">
+    <description>Creates a &lt;code&gt;List.of&lt;/code&gt; call, which returns an unmodifiable list</description>
+    <before>public void m(Integer[] value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(Integer[] value) {
+  List.of(value)&lt;spot&gt;&lt;/spot&gt;
+}</after>
+  </template>
+  <template ids="new ArrayList&lt;&gt;(exp)">
+    <description>Creates ArrayList with &lt;code&gt;new ArrayList&lt;&gt;()&lt;/code&gt; call</description>
+    <before>public void m(Set&lt;String&gt; value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(Set&lt;String&gt; value) {
+  new ArrayList&lt;&gt;(value)&lt;spot&gt;&lt;/spot&gt;
+}</after>
+  </template>
+  <template ids="toSet">
+    <description>Creates HashSet with &lt;code&gt;new HashSet&lt;&gt;()&lt;/code&gt; call</description>
+    <before>public void m(List&lt;String&gt; value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(List&lt;String&gt; value) {
+  new HashSet&lt;&gt;(value)&lt;spot&gt;&lt;/spot&gt;
+}</after>
+  </template>
+  <template ids="toLocalDate">
+    <description>Creates a &lt;code&gt;LocalDate&lt;/code&gt; with call &lt;code&gt;LocalDate.ofInstant&lt;/code&gt; for a &lt;code&gt;java.util.Date&lt;/code&gt; expression. It is necessary to define &lt;code&gt;ZoneId&lt;/code&gt;.</description>
+    <before>public void m(Date value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(Date value) {
+  LocalDate.ofInstant(value.toInstant(), &lt;spot&gt;&lt;/spot&gt;)
+}</after>
+  </template>
+  <template ids="toSqlDate">
+    <description>Creates a &lt;code&gt;java.sql.Date.valueOf&lt;/code&gt; call for a &lt;code&gt;java.time.LocalDate&lt;/code&gt; expression.</description>
+    <before>public void m(LocalDate value) {
+  &lt;spot&gt;value&lt;/spot&gt;$key
+}</before>
+    <after>public void m(LocalDate value) {
+  java.sql.Date(value)&lt;spot&gt;&lt;/spot&gt;
+}</after>
+  </template>
+  <template ids="try">
+    <description>Inserts a statement in a try-catch block.</description>
+    <before>public void m2() {
+  &lt;spot&gt;m()&lt;/spot&gt;.try
+}
+
+public void m() throws CheckedException { }</before>
+    <after>public void m2() {
+  try {
+    m();
+  } catch(CheckedException e) {
+    throw new RuntimeException(e);
+  }
+}
+
+public void m() throws CheckedException { }</after>
+  </template>
+  <template ids="twr">
+    <description>Inserts a statement in a try-with-resources block (Java 7 or higher is required).</description>
+    <before>public class Foo {
+    void m() {
+        &lt;spot&gt;getStream()&lt;/spot&gt;$key
+    }
+
+    AutoCloseable getStream()
+    {
+        return null;
+    }
+}</before>
+    <after>public class Foo {
+    void m() {
+        try (AutoCloseable stream = getStream()) {
+
+        } catch (Exception e) {
+        }
+    }
+
+    AutoCloseable getStream()
+    {
+        return null;
+    }
+}</after>
+  </template>
+  <template ids="var">
+    <description>Introduces a variable for an expression.</description>
+    <before>public class Foo {
+    void m(Object o) {
+        &lt;spot&gt;o instanceof String&lt;/spot&gt;$key
+    }
+}</before>
+    <after>public class Foo {
+    void m(Object o) {
+        boolean foo = o instanceof String;
+    }
+}</after>
+  </template>
+  <template ids="while">
+    <description>Iterates while the boolean statement is &lt;code&gt;true&lt;/code&gt;.</description>
+    <before>public class Foo {
+    void m(boolean x) {
+        &lt;spot&gt;x&lt;/spot&gt;$key
+        return;
+    }
+}
+</before>
+    <after>public class Foo {
+    void m(boolean x) {
+        while (x) {
+
+        }
+        return;
+    }
+}
+</after>
+  </template>
+</templates>

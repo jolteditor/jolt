@@ -721,19 +721,34 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - IntelliJ's own for Java (43) and Python (30). Own ones for Rust, Go, JavaScript and TypeScript, C, C++ and C#, as
     `intellij-community` has none for those.
   - Rust and Go: the list has the server's own instead when it knows any; Tab expands Jolt's as well.
+- **Works, Settings | Editor | General | Postfix Completion:**
+  - Turning them off, all or by language or one by one; whether they are in the list, and whether under "Commands"; the key that
+    expands them.
+  - What the selected one does, with an example before and after, the place blinking.
+  - Own ones for every language: key, the types it is for, the whole expression or any part, and the text with `$EXPR$`. Edit,
+    duplicate and remove them, by keys too.
+  - Another key for a built-in one; Remove gives the old one back. Changed and own ones are in blue.
+  - Edit postfix templates settings (the list's light bulb) opens the page in a dialog with that template.
 - **Checked** against the reference: 133 Java samples (110 the same, the others are below or need the JDK, which its project
   lacks); which are offered for each type; the list with its header in dark and light and the list of expressions: the same pixels. The
   other languages by eye.
+- **Checked, the page** against the reference: nothing, a built-in, a changed and an own one selected, one unchecked, all turned off, the
+  balloon, both popups, the dialogs for a new one and for a key, the key's error message, a larger window, its own dialog: the same
+  pixels in light but for the examples' colors; dark for the page. Saving and the keys in Jolt only.
 - **Differs:**
   - `try` keeps the semicolon that IntelliJ loses.
   - A key right before a semicolon expands too (`n.fori;`), and so does one after a name that isn't declared in the file.
   - An `if` on one line isn't spread over several, as reformatting only indents.
   - `for (;;) s.null` writes the `if`; IntelliJ writes a comparison that doesn't compile.
+  - The page: Duplicate says why it doesn't work for every built-in one, where IntelliJ's is gray for some. A built-in's old key
+    typed in again is no change. The page's own dialog opens at its full size, with the template selected.
+  - Own ones: variables other than `$EXPR$` and `$END$` are places to fill in.
 - **Missing:**
-  - The settings page, with turning single ones off and writing own ones.
+  - Own ones in Java: the least language level, static imports, and choosing a class of the project as the type (its name can be
+    typed in).
   - `field` in Java. PHP, where a dot joins strings; Ruby and shell.
   - IntelliJ's other entries under "Commands": rename, reformat, quick fixes and so on after a dot.
-- **Not checked:** the lists' window edges on screen.
+- **Not checked:** the lists', popups' and dialogs' window edges on screen; dragging the page's dividers.
 
 #### Completing statements
 

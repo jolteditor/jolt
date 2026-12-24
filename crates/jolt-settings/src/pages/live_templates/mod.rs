@@ -4,8 +4,6 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/template/impl/TemplateListPanel.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/impl/LiveTemplateTree.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/impl/TemplateExpandShortcutPanel.kt
-// - platform/platform-impl/src/com/intellij/openapi/options/newEditor/SingleSettingEditor.java
-// - platform/platform-impl/src/com/intellij/openapi/options/newEditor/ConfigurableEditor.java
 
 //! The Live Templates page: the templates in their groups, the key that expands them, and the selected one's details.
 
@@ -25,7 +23,7 @@ use gpui::{
 };
 use jolt_editor::live_templates::{ExpandKey, LiveTemplate, LiveTemplates};
 use jolt_ui::ActiveTheme;
-use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, foreground};
+use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, changed_color, comment_color, foreground, own_color};
 use jolt_ui::colored_text::Fragment;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
@@ -37,6 +35,7 @@ use jolt_ui::table::Table;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::{CellState, TreeDrop, TreeEvent};
 
+use crate::single_page::SinglePage;
 use crate::text::message;
 use form::{Changed, TemplateForm};
 use model::{ABBREVIATION, Model, Node, PATH_SEPARATOR, Problem};
@@ -124,17 +123,13 @@ fn differs_from_bundled(template: &LiveTemplate) -> bool {
 
 fn fragments(model: &Model, node: &Node, state: &CellState, cx: &App) -> Vec<Fragment> {
     let color = foreground(state, cx);
-    // `ColoredTreeCellRenderer.append`.
-    let forced = state.selected && state.focused && cx.theme().bool("Component.forceFocusedSelectionForeground", false);
     match node {
         Node::Group(id) => model.group(*id).map(|group| vec![Fragment::bold(group.own_name().to_owned(), color)]).unwrap_or_default(),
         Node::Template(id) => {
             let Some(template) = model.template(*id) else { return Vec::new() };
-            // `JBColor.BLUE`.
-            let blue = gpui::rgb(if cx.theme().is_dark() { 0x589DF6 } else { 0x0000FF }).into();
-            let key = Fragment::new(template.key.clone(), if LiveTemplates::is_changed(template) && !forced { blue } else { color });
-            // `JBColor.GRAY`.
-            let gray = if forced { color } else { gpui::rgb(0x808080).into() };
+            let color = if LiveTemplates::is_changed(template) { own_color(changed_color(cx), state, cx) } else { color };
+            let key = Fragment::new(template.key.clone(), color);
+            let gray = own_color(comment_color(), state, cx);
             let description = Some(&template.description).filter(|description| !description.is_empty());
             std::iter::once(key).chain(description.map(|text| Fragment::new(format!(" ({text})"), gray))).collect()
         }
@@ -794,11 +789,6 @@ impl Render for LiveTemplatesPage {
     }
 }
 
-/// The viewport's height before the tree is laid out (`JBViewport.getPreferredScrollableViewportSize`): `JTree`'s
-/// `visibleRowCount`, and half a row more.
-const VISIBLE_ROWS: f32 = 20.;
-const EXTRA_ROWS: f32 = 0.5;
-
 impl LiveTemplatesPage {
     /// The page's preferred and least size (`TemplateListPanel`).
     fn sizes(&self, window: &mut Window, cx: &mut Context<Self>) -> (gpui::Size<f32>, gpui::Size<f32>) {
@@ -809,10 +799,7 @@ impl LiveTemplatesPage {
         let (model, default) = (self.model.clone(), self.expands_with(cx));
         let form = cx.new(|cx| TemplateForm::new(model, id, default, window, cx));
         let ((width, least_width), form_height) = form.update(cx, |form, cx| (form.widths(window, cx), form.minimum_height(cx)));
-        let tree = self.tree.read(cx).preferred_size(window, cx).width;
-        let layout = self.tree.read(cx).tree().read(cx).layout();
-        let rows = layout.inset_top + layout.row_height * (VISIBLE_ROWS + EXTRA_ROWS) + layout.inset_bottom;
-        let table = ToolbarDecorator::preferred_size(size(tree + f32::from(jolt_ui::scrollbar::THICKNESS), rows));
+        let table = ToolbarDecorator::preferred_size(self.tree.read(cx).pane_size(window, cx));
         let least_table = ToolbarDecorator::minimum_size(Table::scroll_pane_minimum_size());
         let rest = NORTH_HEIGHT + DIVIDER + DETAILS_TOP + form_height;
         (size(width.max(table.width), rest + table.height), size(least_width.max(least_table.width), rest + least_table.height))
@@ -825,65 +812,21 @@ pub fn edit_live_template(template: &LiveTemplate, window: &mut Window, cx: &mut
     let page = cx.new(LiveTemplatesPage::new);
     page.update(cx, |page, cx| page.edit(&template.group, &template.key, cx));
     let (preferred, least) = page.update(cx, |page, cx| page.sizes(window, cx));
-    let content = cx.new(|cx| PageContent::new(page.clone(), cx));
-    let around = |page: gpui::Size<f32>| crate::dialog::page_size(page) + size(0., SOUTH_LINE);
-    let options = DialogOptions {
-        title: message(IDE, "action.Anonymous.text.live.templates", cx),
-        content: content.into(),
-        content_size: around(preferred),
-        content_min_size: Some(around(least)),
-        content_border: false,
-        help: true,
-        do_not_ask: None,
-        south_additional: None,
-        pack: None,
-        focus: None,
-        left_buttons: Vec::new(),
-        buttons: vec![DialogButton::new("Cancel"), DialogButton::default("OK")],
-        error: None,
-        before_close: Some(Rc::new(move |result, window, cx| {
-            if result != DialogResult::Button(1) || !page.read(cx).is_modified(cx) {
-                return true;
-            }
-            match page.update(cx, |page, cx| page.apply(cx)) {
-                Ok(()) => {
-                    crate::storage::save(cx);
-                    true
-                }
-                Err(message) => {
-                    crate::dialog::show_error(message, window, cx);
-                    false
-                }
-            }
-        })),
-    };
-    DialogWrapper::open(options, window, |_, _| {}, cx);
+    cx.subscribe(&page, |_, _: &EditShortcut, cx| crate::open_action(SHORTCUT_ACTION, cx)).detach();
+    let title = message(IDE, "action.Anonymous.text.live.templates", cx);
+    crate::single_page::open(title, page, preferred, least, window, cx);
 }
 
-/// The line over the buttons of a dialog in the compact style (`DialogStyle.COMPACT`).
-const SOUTH_LINE: f32 = 1.;
-
-/// The page as a dialog's content (`SingleSettingEditor`).
-struct PageContent {
-    page: Entity<LiveTemplatesPage>,
-}
-
-impl PageContent {
-    fn new(page: Entity<LiveTemplatesPage>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&page, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&page, |_, _, _: &EditShortcut, cx| crate::open_action(SHORTCUT_ACTION, cx)).detach();
-        Self { page }
+impl SinglePage for LiveTemplatesPage {
+    fn set_width(&mut self, width: f32) {
+        self.width = width;
     }
-}
 
-impl Render for PageContent {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.page.clone();
-        let page = jolt_ui::size_aware(move |area, _: &mut Window, cx: &mut App| {
-            page.update(cx, |page, _| page.set_width(f32::from(area.width)));
-            div().size_full().child(page.clone()).into_any_element()
-        });
-        let line = cx.theme().color_or("Borders.color", 0x26282C);
-        crate::dialog::page_border().size_full().border_b_1().border_color(line).child(page)
+    fn is_modified(&self, cx: &App) -> bool {
+        self.is_modified(cx)
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) -> Result<(), SharedString> {
+        self.apply(cx)
     }
 }

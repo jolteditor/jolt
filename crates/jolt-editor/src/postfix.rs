@@ -2,21 +2,35 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/templates/PostfixLiveTemplate.java
 // - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/templates/editable/EditablePostfixTemplate.java
-// - java/java-impl/src/com/intellij/codeInsight/template/postfix/templates/JavaPostfixTemplateProvider.java, and the templates beside it
-// - java/java-impl/src/com/intellij/codeInsight/template/postfix/templates/editable/JavaPostfixTemplateExpressionCondition.java
-// - python/python-code-insight/src/com/jetbrains/python/codeInsight/postfix/PyPostfixTemplateProvider.java, and the templates beside it
+// - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/settings/PostfixTemplatesSettings.java
+// - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/settings/PostfixTemplateStorage.java
+// - platform/lang-impl/src/com/intellij/codeInsight/template/postfix/completion/PostfixTemplateLookupActionProvider.java
+// - java/java-impl/src/com/intellij/codeInsight/template/postfix/templates/JavaPostfixTemplatesUtils.java
 
 //! Postfix templates: a key after an expression that puts code around it, as `value.if` does. Those of Java and Python are
 //! IntelliJ's; the others are Jolt's own.
 
+mod descriptions;
+mod own;
+mod templates;
+
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{App, Global};
 use jolt_syntax::{Candidate, Creates};
+use jolt_ui::lookup_popup::LookupAction;
+use jolt_ui::popup_menu::ActionTexts;
+
+pub use descriptions::{Description, Example, description};
+pub use own::{Body, Condition, OwnTemplate, new_id};
+use templates::Scope::{Expression, Extracted, Statement, Value, Whole};
+use templates::{Fit, LISTS, ends_with, group_of, is_array, is_number, is_primitive};
+pub use templates::{Form, GROUPS, bundled};
 
 use crate::Document;
-use crate::live_templates::{ExpandKey, LiveTemplate, TemplateVariable, of_value};
+use crate::live_templates::{ExpandKey, LiveTemplate, TemplateVariable, of_value, variable_names};
 use crate::statement_moving::PARSE_BUDGET;
 use crate::surrounding::with_free_name;
 
@@ -29,13 +43,16 @@ pub struct PostfixSettings {
     /// `isShowAsSeparateGroup`: under a header at the end of the suggestions.
     pub as_group: bool,
     pub expands_with: ExpandKey,
-    /// The templates that are off, by their language's name and their key.
+    /// The templates that are off, by their group and their ID.
     pub disabled: BTreeSet<(String, String)>,
+    /// `PostfixTemplateStorage`: the user's, and changes of those that come with Jolt.
+    pub own: Vec<OwnTemplate>,
 }
 
 impl Default for PostfixSettings {
     fn default() -> Self {
-        Self { enabled: true, in_completion: true, as_group: true, expands_with: ExpandKey::Tab, disabled: BTreeSet::new() }
+        let (disabled, own) = (BTreeSet::new(), Vec::new());
+        Self { enabled: true, in_completion: true, as_group: true, expands_with: ExpandKey::Tab, disabled, own }
     }
 }
 
@@ -46,407 +63,50 @@ impl PostfixSettings {
         cx.try_global::<Self>().cloned().unwrap_or_default()
     }
 
-    fn is_on(&self, language: &str, key: &str) -> bool {
-        self.disabled.is_empty() || !self.disabled.contains(&(language.to_owned(), key.to_owned()))
+    pub fn is_on(&self, group: &str, id: &str) -> bool {
+        self.disabled.is_empty() || !self.disabled.contains(&(group.to_owned(), id.to_owned()))
     }
-}
 
-/// What a template changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scope {
-    /// An expression that is a statement (`selectorTopmost`), with its semicolon.
-    Statement,
-    /// Any expression that ends there (`selectorAllExpressionsWithCurrentOffset`).
-    Expression,
-    /// Any, with its statement from the start if it is only a part of that.
-    Extracted,
-    /// A statement's or a whole value (`SwitchStatementPostfixTemplate.selectorTopmost`).
-    Value,
-    /// The statement, whatever it is.
-    Whole,
-}
+    /// All templates of a group, those that are off too: the user's come last.
+    pub fn forms(&self, group: &str) -> Vec<Rc<Form>> {
+        let bundled = bundled(group);
+        let own = || self.own.iter().filter(|own| own.group == group);
+        let changed = |form: &Rc<Form>| {
+            let changed = own().find(|own| own.id == form.id);
+            changed.and_then(|changed| Form::of(changed, Some(form))).map_or_else(|| form.clone(), Rc::new)
+        };
+        let added = own().filter(|own| bundled.iter().all(|form| form.id != own.id));
+        bundled.iter().map(changed).chain(added.filter_map(|own| Form::of(own, None)).map(Rc::new)).collect()
+    }
 
-/// The types that a template is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Takes {
-    /// Whatever it is, if it is anything.
-    Value,
-    Any,
-    Boolean,
-    /// What can be null.
-    Object,
-    Iterable,
-    /// Numbers, and what has numbered elements.
-    Indexed,
-    /// What a `switch` takes.
-    Switched,
-    /// These are few, so it has to be known that it is one of them.
-    Array,
-    ArrayOfObjects,
-    Collection,
-    Text,
-    Throwable,
-    Closeable,
-    /// One of these types.
-    Named(&'static str),
-    /// The name of a type, or a call of that.
-    Type,
-}
+    /// `PostfixTemplateLookupActionProvider.fillActions`: to edit it in the settings, and to turn it off.
+    pub fn actions(form: &Form, cx: &App) -> [LookupAction; 2] {
+        let action = |key: &str, of: &[&str], icon: &str| LookupAction {
+            text: ActionTexts::message("messages.CodeInsightBundle", key, of, cx).unwrap_or_default(),
+            icon: jolt_icons::action_icon(icon).unwrap_or_default().into(),
+        };
+        [
+            action("action.text.edit.postfix.templates.settings", &[], "AllIcons.Actions.Edit"),
+            action("action.text.disable.live.template", &[&form.key], "AllIcons.Actions.Cancel"),
+        ]
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fit {
-    No,
-    /// The file doesn't tell.
-    Perhaps,
-    Yes,
-}
+    /// The group whose templates a document has.
+    pub(crate) fn group(doc: &Document) -> &'static str {
+        doc.syntax().and_then(|syntax| group_of(syntax.language().name)).unwrap_or_default()
+    }
 
-/// A template. Its text is a live template's, with these variables besides its own:
-/// - `EXPR`: the expression, `TIGHT`: with parentheses if it is made of several, `BARE`: without those around it, `NOT`: its opposite
-/// - `STATEMENT`: the statement
-/// - `BOUND` and `LAST`: how many times to go, and where to start to go back
-#[derive(Debug, PartialEq, Eq)]
-pub struct Form {
-    pub key: &'static str,
-    pub example: &'static str,
-    text: &'static str,
-    scope: Scope,
-    takes: Takes,
-}
-
-const fn form(key: &'static str, example: &'static str, text: &'static str, scope: Scope, takes: Takes) -> Form {
-    Form { key, example, text, scope, takes }
-}
-
-use Scope::{Expression, Extracted, Statement, Value, Whole};
-
-const JAVA: &[Form] = &[
-    form("!", "!expr", "$NOT$$END$", Expression, Takes::Boolean),
-    form("arg", "functionCall(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("assert", "assert expr", "assert $EXPR$;$END$", Statement, Takes::Boolean),
-    form("cast", "((SomeType) expr)", "(($TYPE$) $TIGHT$)$END$", Expression, Takes::Value),
-    form("castvar", "T name = (T)expr", "$TYPE$ $NAME$ = ($TYPE$) $TIGHT$;$END$", Statement, Takes::Value),
-    form("else", "if (!expr)", "if ($NOT$) {\n    $END$\n}", Statement, Takes::Boolean),
-    form("for", "for (T item : expr)", "for ($ITEM_TYPE$ $NAME$ : $EXPR$) {\n    $END$\n}", Statement, Takes::Iterable),
-    form(
-        "fori",
-        "for (int i = 0; i < expr.length; i++)",
-        "for ($INDEX_TYPE$ $INDEX$ = 0; $INDEX$ < $BOUND$; $INDEX$++) {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form("format", "String.format(expr)", "String.format($EXPR$, $END$)", Expression, Takes::Text),
-    form(
-        "forr",
-        "for (int i = expr.length-1; i >= 0; i--)",
-        "for ($INDEX_TYPE$ $INDEX$ = $LAST$; $INDEX$ $SIGN$ 0; $INDEX$--) {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form("if", "if (expr)", "if ($BARE$) {\n    $END$\n}", Statement, Takes::Boolean),
-    form(
-        "inst",
-        "expr instanceof Type ? ((Type) expr). : null",
-        "$TIGHT$ instanceof $TYPE$ ? (($TYPE$) $TIGHT$)$END$ : null;",
-        Statement,
-        Takes::Object,
-    ),
-    form(
-        "instanceof",
-        "expr instanceof Type ? ((Type) expr). : null",
-        "$TIGHT$ instanceof $TYPE$ ? (($TYPE$) $TIGHT$)$END$ : null;",
-        Statement,
-        Takes::Object,
-    ),
-    form("iop", "IO.println(expr)", "IO.println($EXPR$);$END$", Statement, Takes::Value),
-    form("iter", "for (T item : expr)", "for ($ITEM_TYPE$ $NAME$ : $EXPR$) {\n    $END$\n}", Statement, Takes::Iterable),
-    form("lambda", "() -> expr", "() -> $EXPR$", Statement, Takes::Any),
-    form("new", "new T()", "new $EXPR$$CALLED$", Expression, Takes::Type),
-    form("nn", "if (expr != null)", "if ($EXPR$ != null) {\n    $END$\n}", Statement, Takes::Object),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Boolean),
-    form("notnull", "if (expr != null)", "if ($EXPR$ != null) {\n    $END$\n}", Statement, Takes::Object),
-    form("null", "if (expr == null)", "if ($EXPR$ == null) {\n    $END$\n}", Statement, Takes::Object),
-    form("opt", "Optional.ofNullable(expr)", "java.util.$OPTIONAL$($EXPR$)", Expression, Takes::Value),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("reqnonnull", "Objects.requireNonNull(expr)", "java.util.Objects.requireNonNull($EXPR$)", Expression, Takes::Object),
-    form("return", "return expr", "return $EXPR$;$END$", Statement, Takes::Value),
-    form("serr", "System.err.println(expr)", "System.err.println($EXPR$);$END$", Statement, Takes::Value),
-    form("souf", "System.out.printf(\"\", expr)", "System.out.printf(\"$END$\", $EXPR$);", Statement, Takes::Value),
-    form("sout", "System.out.println(expr)", "System.out.println($EXPR$);$END$", Statement, Takes::Value),
-    form("soutv", "System.out.println(expr)", "System.out.println(\"$EXPR_COPY$ = \" + $EXPR$);$END$", Statement, Takes::Value),
-    form("stream", "Arrays.stream(expr)", "java.util.Arrays.stream($EXPR$)", Expression, Takes::Array),
-    form("switch", "switch(expr)", "switch ($BARE$) {\n    $END$\n}", Value, Takes::Switched),
-    form("synchronized", "synchronized (expr)", "synchronized ($EXPR$) {\n    $END$\n}", Statement, Takes::Object),
-    form("throw", "throw expr", "throw $EXPR$;$END$", Statement, Takes::Throwable),
-    form("toList", "Arrays.asList(exp)", "java.util.Arrays.asList($EXPR$)$END$", Expression, Takes::ArrayOfObjects),
-    form("toList", "List.of(exp)", "java.util.List.of($EXPR$)$END$", Expression, Takes::ArrayOfObjects),
-    form("toList", "new ArrayList<>(exp)", "new java.util.ArrayList<>($EXPR$)$END$", Expression, Takes::Collection),
-    form(
-        "toLocalDate",
-        "LocalDate.ofInstant(exp.toInstant(), zoneId)",
-        "java.time.LocalDate.ofInstant($EXPR$.toInstant(), $END$)",
-        Expression,
-        Takes::Named("Date java.util.Date"),
-    ),
-    form("toSet", "new HashSet<>(exp)", "new java.util.HashSet<>($EXPR$)$END$", Expression, Takes::Collection),
-    form(
-        "toSqlDate",
-        "java.sql.Date.valueOf(exp)",
-        "java.sql.Date.valueOf($EXPR$)$END$",
-        Expression,
-        Takes::Named("LocalDate java.time.LocalDate"),
-    ),
-    form(
-        "try",
-        "try { exp } catch(Exception e)",
-        "try {\n    $STATEMENT$$END$\n} catch (Exception e) {\n    throw new RuntimeException(e);\n}",
-        Whole,
-        Takes::Any,
-    ),
-    form(
-        "twr",
-        "try(Type f = new Type()) catch (Exception e)",
-        "try ($OWN_TYPE$ $NAME$ = $EXPR$) {\n    $END$\n} catch (Exception e) {\n}",
-        Statement,
-        Takes::Closeable,
-    ),
-    form("var", "T name = expr", "$OWN_TYPE$ $NAME$ = $BARE$;$REST$$END$", Extracted, Takes::Value),
-    form("while", "while (expr) {}", "while ($EXPR$) {\n    $END$\n}", Statement, Takes::Boolean),
-];
-
-const PYTHON: &[Form] = &[
-    form("await", "await expr", "await $EXPR$$END$", Expression, Takes::Any),
-    form("cast", "cast(, expr)", "cast($END$, $EXPR$)", Expression, Takes::Any),
-    form("compd", "{k: v for k in expr}", "{$KEY$: $VALUE$ for $VAR$ in $EXPR$}$END$", Expression, Takes::Iterable),
-    form("compg", "(e for e in expr)", "($EACH$ for $VAR$ in $EXPR$)$END$", Expression, Takes::Iterable),
-    form("compl", "[e for e in expr]", "[$EACH$ for $VAR$ in $EXPR$]$END$", Expression, Takes::Iterable),
-    form("comps", "{e for e in expr}", "{$EACH$ for $VAR$ in $EXPR$}$END$", Expression, Takes::Iterable),
-    form("dict", "dict(expr)", "dict($EXPR$)$END$", Expression, Takes::Any),
-    form("enum", "for i, e in enumerate(expr)", "for $I$, $VAR$ in enumerate($EXPR$):\n    $END$", Statement, Takes::Iterable),
-    form("for", "for e in expr", "for $VAR$ in $EXPR$:\n    $END$", Statement, Takes::Iterable),
-    form("fore", "for i, e in enumerate(expr)", "for $I$, $VAR$ in enumerate($EXPR$):\n    $END$", Statement, Takes::Iterable),
-    form("if", "if expr", "if $BARE$:\n    $END$", Statement, Takes::Any),
-    form("ifn", "if expr is None", "if $EXPR$ is None:\n    $END$", Statement, Takes::Any),
-    form("ifnn", "if expr is not None", "if $EXPR$ is not None:\n    $END$", Statement, Takes::Any),
-    form("isinstance", "isinstance(expr, )", "isinstance($EXPR$, $END$)", Expression, Takes::Any),
-    form("iter", "for e in expr", "for $VAR$ in $EXPR$:\n    $END$", Statement, Takes::Iterable),
-    form("itere", "for i, e in enumerate(expr)", "for $I$, $VAR$ in enumerate($EXPR$):\n    $END$", Statement, Takes::Iterable),
-    form("len", "len(expr)", "len($EXPR$)$END$", Expression, Takes::Iterable),
-    form("list", "list(expr)", "list($EXPR$)$END$", Expression, Takes::Any),
-    form("main", "if __name__ == '__main__': expr", "if __name__ == '__main__':\n    $STATEMENT$$END$", Whole, Takes::Any),
-    form("not", "not expr", "$NOT$$END$", Expression, Takes::Any),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Any),
-    form("print", "print(expr)", "print($EXPR$)$END$", Statement, Takes::Any),
-    form("raise", "raise expr", "raise $EXPR$$END$", Statement, Takes::Any),
-    form("return", "return expr", "return $EXPR$$END$", Statement, Takes::Any),
-    form("set", "set(expr)", "set($EXPR$)$END$", Expression, Takes::Any),
-    form("str", "str(expr)", "str($EXPR$)$END$", Expression, Takes::Any),
-    form("tuple", "tuple(expr)", "tuple($EXPR$)$END$", Expression, Takes::Any),
-    form("while", "while expr", "while $BARE$:\n    $END$", Statement, Takes::Any),
-    form("with", "with expr as name:", "with $EXPR$ as $EMPTY$:\n    $END$", Statement, Takes::Any),
-    form("yield", "yield expr", "yield $EXPR$$END$", Statement, Takes::Any),
-];
-
-const SCRIPT: &[Form] = &[
-    form("arg", "call(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("await", "await expr", "await $TIGHT$$END$", Expression, Takes::Value),
-    form("const", "const name = expr", "const $NAME$ = $EXPR$;$REST$$END$", Extracted, Takes::Value),
-    form("else", "if (!expr)", "if ($NOT$) {\n    $END$\n}", Statement, Takes::Value),
-    form("for", "for (const item of expr)", "for (const $NAME$ of $EXPR$) {\n    $END$\n}", Statement, Takes::Iterable),
-    form(
-        "fori",
-        "for (let i = 0; i < expr.length; i++)",
-        "for (let $INDEX$ = 0; $INDEX$ < $BOUND$; $INDEX$++) {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form(
-        "forr",
-        "for (let i = expr.length - 1; i >= 0; i--)",
-        "for (let $INDEX$ = $LAST$; $INDEX$ $SIGN$ 0; $INDEX$--) {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form("if", "if (expr)", "if ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("instanceof", "expr instanceof Type", "$TIGHT$ instanceof $EMPTY$$END$", Expression, Takes::Object),
-    form("let", "let name = expr", "let $NAME$ = $EXPR$;$REST$$END$", Extracted, Takes::Value),
-    form("log", "console.log(expr)", "console.log($EXPR$);$END$", Statement, Takes::Value),
-    form("new", "new T()", "new $EXPR$$CALLED$", Expression, Takes::Type),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Value),
-    form("notnull", "if (expr != null)", "if ($EXPR$ != null) {\n    $END$\n}", Statement, Takes::Value),
-    form("null", "if (expr == null)", "if ($EXPR$ == null) {\n    $END$\n}", Statement, Takes::Value),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("return", "return expr", "return $EXPR$;$END$", Statement, Takes::Value),
-    form("switch", "switch (expr)", "switch ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("throw", "throw expr", "throw $EXPR$;$END$", Statement, Takes::Value),
-    form("try", "try { expr } catch (e)", "try {\n    $STATEMENT$\n} catch (e) {\n    $END$\n}", Whole, Takes::Any),
-    form("typeof", "typeof expr", "typeof $TIGHT$$END$", Expression, Takes::Value),
-    form("while", "while (expr)", "while ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-];
-
-const C_SHARP: &[Form] = &[
-    form("arg", "Method(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("await", "await expr", "await $TIGHT$$END$", Expression, Takes::Value),
-    form("cast", "((SomeType) expr)", "(($TYPE$) $TIGHT$)$END$", Expression, Takes::Value),
-    form("cw", "Console.WriteLine(expr)", "Console.WriteLine($EXPR$);$END$", Statement, Takes::Value),
-    form("else", "if (!expr)", "if ($NOT$) {\n    $END$\n}", Statement, Takes::Boolean),
-    form(
-        "for",
-        "for (var i = 0; i < expr.Length; i++)",
-        "for (var $INDEX$ = 0; $INDEX$ < $BOUND$; $INDEX$++) {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form("foreach", "foreach (var item in expr)", "foreach (var $NAME$ in $EXPR$) {\n    $END$\n}", Statement, Takes::Iterable),
-    form(
-        "forr",
-        "for (var i = expr.Length - 1; i >= 0; i--)",
-        "for (var $INDEX$ = $LAST$; $INDEX$ $SIGN$ 0; $INDEX$--) {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form("if", "if (expr)", "if ($BARE$) {\n    $END$\n}", Statement, Takes::Boolean),
-    form("lock", "lock (expr)", "lock ($EXPR$) {\n    $END$\n}", Statement, Takes::Object),
-    form("new", "new T()", "new $EXPR$$CALLED$", Expression, Takes::Type),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Boolean),
-    form("notnull", "if (expr != null)", "if ($EXPR$ != null) {\n    $END$\n}", Statement, Takes::Object),
-    form("null", "if (expr == null)", "if ($EXPR$ == null) {\n    $END$\n}", Statement, Takes::Object),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("return", "return expr;", "return $EXPR$;$END$", Statement, Takes::Value),
-    form("switch", "switch (expr)", "switch ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("throw", "throw expr;", "throw $EXPR$;$END$", Statement, Takes::Throwable),
-    form("try", "try { expr } catch (Exception e)", "try {\n    $STATEMENT$\n} catch (Exception e) {\n    $END$\n}", Whole, Takes::Any),
-    form("using", "using (var name = expr)", "using (var $NAME$ = $EXPR$) {\n    $END$\n}", Statement, Takes::Object),
-    form("var", "var name = expr", "var $NAME$ = $EXPR$;$REST$$END$", Extracted, Takes::Value),
-    form("while", "while (expr)", "while ($BARE$) {\n    $END$\n}", Statement, Takes::Boolean),
-];
-
-const C: &[Form] = &[
-    form("arg", "call(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("cast", "((type) expr)", "(($TYPE$) $TIGHT$)$END$", Expression, Takes::Value),
-    form("deref", "*expr", "*$TIGHT$$END$", Expression, Takes::Value),
-    form("else", "if (!expr)", "if ($NOT$) {\n    $END$\n}", Statement, Takes::Value),
-    form(
-        "fori",
-        "for (int i = 0; i < expr; i++)",
-        "for (int $INDEX$ = 0; $INDEX$ < $EXPR$; $INDEX$++) {\n    $END$\n}",
-        Statement,
-        Takes::Value,
-    ),
-    form("if", "if (expr)", "if ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Value),
-    form("notnull", "if (expr != NULL)", "if ($EXPR$ != NULL) {\n    $END$\n}", Statement, Takes::Value),
-    form("null", "if (expr == NULL)", "if ($EXPR$ == NULL) {\n    $END$\n}", Statement, Takes::Value),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("printf", "printf(\"\", expr)", "printf(\"$END$\", $EXPR$);", Statement, Takes::Value),
-    form("ref", "&expr", "&$TIGHT$$END$", Expression, Takes::Value),
-    form("return", "return expr;", "return $EXPR$;$END$", Statement, Takes::Value),
-    form("sizeof", "sizeof(expr)", "sizeof($EXPR$)$END$", Expression, Takes::Value),
-    form("switch", "switch (expr)", "switch ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("while", "while (expr)", "while ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-];
-
-const CPP: &[Form] = &[
-    form("arg", "call(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("auto", "auto name = expr", "auto $NAME$ = $EXPR$;$REST$$END$", Extracted, Takes::Value),
-    form("cast", "static_cast<type>(expr)", "static_cast<$TYPE$>($EXPR$)$END$", Expression, Takes::Value),
-    form("cout", "std::cout << expr", "std::cout << $TIGHT$ << std::endl;$END$", Statement, Takes::Value),
-    form("deref", "*expr", "*$TIGHT$$END$", Expression, Takes::Value),
-    form("else", "if (!expr)", "if ($NOT$) {\n    $END$\n}", Statement, Takes::Value),
-    form("for", "for (const auto& item : expr)", "for (const auto& $NAME$ : $EXPR$) {\n    $END$\n}", Statement, Takes::Value),
-    form(
-        "fori",
-        "for (int i = 0; i < expr; i++)",
-        "for (int $INDEX$ = 0; $INDEX$ < $EXPR$; $INDEX$++) {\n    $END$\n}",
-        Statement,
-        Takes::Value,
-    ),
-    form("if", "if (expr)", "if ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("move", "std::move(expr)", "std::move($EXPR$)$END$", Expression, Takes::Value),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Value),
-    form("notnull", "if (expr != nullptr)", "if ($EXPR$ != nullptr) {\n    $END$\n}", Statement, Takes::Value),
-    form("null", "if (expr == nullptr)", "if ($EXPR$ == nullptr) {\n    $END$\n}", Statement, Takes::Value),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("ref", "&expr", "&$TIGHT$$END$", Expression, Takes::Value),
-    form("return", "return expr;", "return $EXPR$;$END$", Statement, Takes::Value),
-    form("switch", "switch (expr)", "switch ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-    form("throw", "throw expr;", "throw $EXPR$;$END$", Statement, Takes::Value),
-    form("while", "while (expr)", "while ($BARE$) {\n    $END$\n}", Statement, Takes::Value),
-];
-
-const GO: &[Form] = &[
-    form("arg", "call(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("else", "if !expr", "if $NOT$ {\n    $END$\n}", Statement, Takes::Boolean),
-    form("err", "if expr != nil { return expr }", "if $EXPR$ != nil {\n    return $EXPR$$END$\n}", Statement, Takes::Object),
-    form("for", "for _, item := range expr", "for $BLANK$, $NAME$ := range $EXPR$ {\n    $END$\n}", Statement, Takes::Iterable),
-    form(
-        "fori",
-        "for i := 0; i < len(expr); i++",
-        "for $INDEX$ := 0; $INDEX$ < $BOUND$; $INDEX$++ {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form(
-        "forr",
-        "for i := len(expr) - 1; i >= 0; i--",
-        "for $INDEX$ := $LAST$; $INDEX$ $SIGN$ 0; $INDEX$-- {\n    $END$\n}",
-        Statement,
-        Takes::Indexed,
-    ),
-    form("if", "if expr", "if $BARE$ {\n    $END$\n}", Statement, Takes::Boolean),
-    form("len", "len(expr)", "len($EXPR$)$END$", Expression, Takes::Iterable),
-    form("nil", "if expr == nil", "if $EXPR$ == nil {\n    $END$\n}", Statement, Takes::Object),
-    form("nn", "if expr != nil", "if $EXPR$ != nil {\n    $END$\n}", Statement, Takes::Object),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Boolean),
-    form("panic", "panic(expr)", "panic($EXPR$)$END$", Statement, Takes::Value),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("print", "fmt.Println(expr)", "fmt.Println($EXPR$)$END$", Statement, Takes::Value),
-    form("return", "return expr", "return $EXPR$$END$", Statement, Takes::Value),
-    form("switch", "switch expr", "switch $BARE$ {\n$END$\n}", Statement, Takes::Value),
-    form("var", "name := expr", "$NAME$ := $EXPR$$REST$$END$", Extracted, Takes::Value),
-];
-
-const RUST: &[Form] = &[
-    form("arg", "call(expr)", "$CALL$($EXPR$$END$)", Expression, Takes::Value),
-    form("box", "Box::new(expr)", "Box::new($EXPR$)$END$", Expression, Takes::Value),
-    form("dbg", "dbg!(expr)", "dbg!($EXPR$)$END$", Expression, Takes::Value),
-    form("deref", "*expr", "*$TIGHT$$END$", Expression, Takes::Value),
-    form("else", "if !expr", "if $NOT$ {\n    $END$\n}", Statement, Takes::Boolean),
-    form("err", "Err(expr)", "Err($EXPR$)$END$", Expression, Takes::Value),
-    form("for", "for item in expr", "for $NAME$ in $EXPR$ {\n    $END$\n}", Statement, Takes::Iterable),
-    form("if", "if expr", "if $BARE$ {\n    $END$\n}", Statement, Takes::Boolean),
-    form("iflet", "if let Some(x) = expr", "if let $PATTERN$ = $EXPR$ {\n    $END$\n}", Statement, Takes::Object),
-    form("let", "let name = expr", "let $NAME$ = $EXPR$;$REST$$END$", Extracted, Takes::Value),
-    form("letm", "let mut name = expr", "let mut $NAME$ = $EXPR$;$REST$$END$", Extracted, Takes::Value),
-    form("match", "match expr", "match $BARE$ {\n    $END$\n}", Value, Takes::Value),
-    form("not", "!expr", "$NOT$$END$", Expression, Takes::Boolean),
-    form("ok", "Ok(expr)", "Ok($EXPR$)$END$", Expression, Takes::Value),
-    form("par", "(expr)", "($EXPR$)$END$", Expression, Takes::Value),
-    form("println", "println!(\"{:?}\", expr)", "println!(\"$END${:?}\", $EXPR$);", Statement, Takes::Value),
-    form("ref", "&expr", "&$TIGHT$$END$", Expression, Takes::Value),
-    form("refm", "&mut expr", "&mut $TIGHT$$END$", Expression, Takes::Value),
-    form("return", "return expr", "return $EXPR$;$END$", Statement, Takes::Value),
-    form("some", "Some(expr)", "Some($EXPR$)$END$", Expression, Takes::Value),
-    form("while", "while expr", "while $BARE$ {\n    $END$\n}", Statement, Takes::Boolean),
-];
-
-fn forms(language: &str) -> &'static [Form] {
-    match language {
-        "java" => JAVA,
-        "python" => PYTHON,
-        "javascript" | "typescript" | "tsx" => SCRIPT,
-        "c_sharp" => C_SHARP,
-        "c" => C,
-        "cpp" => CPP,
-        "go" => GO,
-        "rust" => RUST,
-        _ => &[],
+    /// `PostfixTemplatesSettings.disableTemplate`.
+    pub(crate) fn turn_off(doc: &Document, form: &Form, cx: &mut App) {
+        let mut settings = Self::get(cx);
+        settings.disabled.insert((Self::group(doc).to_owned(), form.id.to_string()));
+        cx.set_global(settings);
     }
 }
 
 /// Whether what is after a dot can be a postfix template in the language of a document.
 pub(crate) fn is_supported(doc: &Document) -> bool {
-    doc.syntax().is_some_and(|syntax| !forms(syntax.language().name).is_empty())
+    doc.syntax().is_some_and(|syntax| group_of(syntax.language().name).is_some())
 }
 
 /// The variables of the templates' own: their expressions, their defaults, and whether they always stop.
@@ -470,119 +130,10 @@ const VARIABLES: [(&str, &str, &str, bool); 17] = [
     ("SIGN", "", "", false),
 ];
 
-/// `JavaPostfixTemplatesUtils.isNumber`, with the numbers of the other languages.
-fn is_number(sort: &str) -> bool {
-    let whole = "int byte short long Integer Byte Short Long uint ulong sbyte ushort size_t number";
-    whole.split(' ').any(|other| other == sort)
-        || sort
-            .strip_prefix(['i', 'u'])
-            .or(sort.strip_prefix("int"))
-            .or(sort.strip_prefix("uint"))
-            .is_some_and(|bits| matches!(bits, "8" | "16" | "32" | "64" | "128" | "size"))
-}
-
-fn is_primitive(sort: &str) -> bool {
-    is_number(sort) && !sort.starts_with(|c: char| c.is_ascii_uppercase())
-        || matches!(sort, "boolean" | "bool" | "char" | "float" | "double" | "f32" | "f64" | "float32" | "float64")
-}
-
-fn is_boolean(sort: &str) -> bool {
-    matches!(sort, "boolean" | "bool" | "Boolean")
-}
-
-fn is_void(sort: &str) -> bool {
-    matches!(sort, "void" | "()" | "None")
-}
-
-fn is_text(sort: &str) -> bool {
-    matches!(sort, "String" | "string" | "str" | "&str" | "java.lang.String")
-}
-
-/// A type's name without its parameters, and without what is before it.
-fn bare(sort: &str) -> &str {
-    let sort = sort.trim_start_matches(['&', '*']).trim_start_matches("mut ").trim();
-    let sort = sort[..sort.find('<').unwrap_or(sort.len())].trim();
-    sort.rsplit(['.', ':']).next().unwrap_or(sort)
-}
-
-fn is_array(sort: &str) -> bool {
-    let sort = sort.trim_start_matches(['&', '*']);
-    sort.ends_with(']') && !sort.starts_with("dict") || matches!(sort, "Array" | "list")
-}
-
-fn ends_with(sort: &str, endings: &str) -> bool {
-    endings.split(' ').any(|ending| bare(sort).ends_with(ending))
-}
-
-const LISTS: &str = "List Vector Stack Vec Array Slice VecDeque list";
-const COLLECTIONS: &str =
-    "Collection List Set Queue Deque Vector Stack Vec Array Slice Map list set dict tuple Dictionary Sequence HashMap";
-const ITERABLES: &str = "Iterable Iterator Enumerable IEnumerable Path Generator Range range";
-
-impl Takes {
-    fn fit(self, sort: Option<&str>, creates: Option<Creates>, language: &str) -> Fit {
-        let is = |fits: bool| if fits { Fit::Yes } else { Fit::No };
-        if self == Self::Type {
-            return is(creates.is_some());
-        }
-        // The name of a type is no value.
-        let is_type = creates == Some(Creates::Named) && sort.is_none();
-        let Some(sort) = sort else {
-            let is_loose = matches!(self, Self::Any) || language == "python";
-            return if is_type && !is_loose { Fit::No } else { Fit::Perhaps };
-        };
-        let is_collection = |of: &str| is_array(sort) || ends_with(sort, of);
-        // A type of the project could be one of them, unlike the known ones.
-        let or_perhaps = |fits: bool| {
-            let is_known = is_primitive(sort) || is_boolean(sort) || is_void(sort) || is_text(sort) || is_array(sort) || is_number(sort);
-            if fits {
-                Fit::Yes
-            } else if is_known {
-                Fit::No
-            } else {
-                Fit::Perhaps
-            }
-        };
-        match self {
-            Self::Any => Fit::Yes,
-            Self::Value => is(!is_void(sort)),
-            Self::Boolean => is(is_boolean(sort)),
-            Self::Object => is(!is_primitive(sort) && !is_void(sort)),
-            Self::Iterable if language == "python" && is_text(sort) => Fit::Yes,
-            Self::Iterable => {
-                or_perhaps(is_collection(COLLECTIONS) || ends_with(sort, ITERABLES) || language == "go" && sort.starts_with("map["))
-            }
-            Self::Indexed => or_perhaps(is_number(sort) || is_collection(LISTS)),
-            Self::Switched => is(!is_array(sort) && !is_boolean(sort) && !is_void(sort) && !matches!(sort, "long" | "float" | "double")),
-            Self::Array => {
-                is(is_array(sort) && !["byte", "short", "char", "float", "boolean"].iter().any(|part| sort == format!("{part}[]")))
-            }
-            Self::ArrayOfObjects => is(is_array(sort) && sort.strip_suffix("[]").is_none_or(|part| !is_primitive(part))),
-            Self::Collection => is(!is_array(sort) && ends_with(sort, "Collection List Set Queue Deque Vector Stack")),
-            Self::Text => is(is_text(sort)),
-            Self::Throwable => or_perhaps(ends_with(sort, "Exception Error Throwable")),
-            Self::Closeable if ends_with(sort, "Exception Error Throwable") => Fit::No,
-            Self::Closeable => {
-                or_perhaps(ends_with(sort, "Stream Reader Writer Closeable Channel Socket Scanner Connection Statement ResultSet Lock"))
-            }
-            Self::Named(names) => is(names.split(' ').any(|name| name == sort)),
-            Self::Type => Fit::No,
-        }
-    }
-
-    /// Whether few types are this, so that it isn't suggested for one that isn't known.
-    fn is_rare(self) -> bool {
-        matches!(
-            self,
-            Self::Array | Self::ArrayOfObjects | Self::Collection | Self::Text | Self::Throwable | Self::Closeable | Self::Named(_)
-        )
-    }
-}
-
 /// A template that can be expanded at a place, with what it can change there, the narrowest first.
 #[derive(Clone, Debug)]
 pub(crate) struct Postfix {
-    pub form: &'static Form,
+    pub form: Rc<Form>,
     pub candidates: Vec<Candidate>,
     /// Whether its types are known to be right.
     pub is_certain: bool,
@@ -624,9 +175,7 @@ impl Site {
     /// What is before a key, which goes from its dot.
     pub fn new(doc: &Document, key: Range<usize>) -> Option<Self> {
         let language = doc.syntax()?.language().name;
-        if forms(language).is_empty() {
-            return None;
-        }
+        group_of(language)?;
         let (line, column) = doc.position_of(key.end);
         let text = doc.line(line);
         let after = text.chars().skip(column).collect::<String>();
@@ -670,7 +219,8 @@ impl Site {
     /// The templates that apply. `is_tried` tells that one is asked for, not only looked for.
     pub fn templates(&self, is_tried: bool, settings: &PostfixSettings) -> Vec<Postfix> {
         let language = self.language();
-        let forms = forms(language).iter().filter(|form| settings.is_on(language, form.key)).filter_map(|form| {
+        let group = group_of(language).unwrap_or_default();
+        let forms = settings.forms(group).into_iter().filter(|form| settings.is_on(group, &form.id)).filter_map(|form| {
             if form.scope == Whole {
                 let is_there = self.statement.is_some();
                 return is_there.then(|| Postfix { form, candidates: Vec::new(), is_certain: true });
@@ -683,7 +233,7 @@ impl Site {
                 _ => true,
             };
             // `collectExpressions` leaves out those in parentheses, and only some templates take the whole statement then.
-            let is_editable = !matches!(form.key, "!" | "not" | "cast" | "par" | "new" | "stream" | "var");
+            let is_editable = !matches!(&*form.id, "!" | "not" | "cast" | "par" | "new" | "stream" | "var");
             let is_left_out = |candidate: &Candidate| {
                 let is_any = matches!(form.scope, Expression | Extracted);
                 let is_kept = !is_editable && candidate.statement.is_some();
@@ -721,7 +271,7 @@ impl Site {
 
     /// An import that the code needs, as an edit of the text with the key (`AddImportHelper.addOrUpdateFromImportStatement`).
     pub fn import(&self, form: &Form) -> Option<(Range<usize>, String)> {
-        if self.language() != "python" || form.key != "cast" {
+        if self.language() != "python" || form.id != "cast" {
             return None;
         }
         let doc = &self.doc;
@@ -742,9 +292,9 @@ impl Site {
     }
 
     /// The live template that a template is for one of its candidates, and what of the text with the key it replaces.
-    pub fn expansion(&self, form: &'static Form, candidate: Option<&Candidate>) -> Option<(LiveTemplate, Range<usize>)> {
+    pub fn expansion(&self, form: &Form, candidate: Option<&Candidate>) -> Option<(LiveTemplate, Range<usize>)> {
         let language = self.language();
-        let mut template = LiveTemplate::new("", form.key, form.text, form.example);
+        let mut template = LiveTemplate::new("", &form.key, &form.text, &form.example);
         template.text = form.text.replace("    ", &self.level());
         let mut values: Vec<(&str, String)> = Vec::new();
         let mut names: Vec<String> = Vec::new();
@@ -809,13 +359,16 @@ impl Site {
                 start..whole.map_or(self.key.end, |statement| self.outer(statement.end))
             }
         };
+        if form.is_own() {
+            values.retain(|(name, _)| *name == "EXPR");
+        }
         let is_used = |name: &str| template.text.contains(&format!("${name}$"));
         let constants = values.iter().filter(|(name, _)| is_used(name)).map(|(name, value)| {
             let value = quoted(value);
             TemplateVariable { name: (*name).to_owned(), default: value.clone(), expression: value, always_stops: false }
         });
         let constants: Vec<_> = constants.collect();
-        let own = VARIABLES.iter().filter(|(name, ..)| is_used(name) && values.iter().all(|(other, _)| other != name));
+        let own = VARIABLES.iter().filter(|(name, ..)| !form.is_own() && is_used(name) && values.iter().all(|(other, _)| other != name));
         let own = own.map(|(name, expression, default, always_stops)| {
             let default = match *name {
                 "ITEM_TYPE" => "\"var\"",
@@ -831,6 +384,12 @@ impl Site {
             }
         });
         let mut own: Vec<_> = own.collect();
+        // Any other of the user's is to be filled in. IntelliJ leaves it empty.
+        let unknown = variable_names(&template.text).into_iter();
+        let unknown = unknown.filter(|name| constants.iter().chain(&own).all(|variable| variable.name != *name));
+        let unknown = unknown.map(|name| TemplateVariable { name, expression: String::new(), default: String::new(), always_stops: true });
+        let unknown: Vec<_> = unknown.collect();
+        own.extend(unknown);
         if let (Some(variable), Some(first)) = (own.iter_mut().find(|variable| variable.name == "NAME"), names.first()) {
             variable.default = quoted(first);
             let all: Vec<_> = names.iter().map(|name| quoted(name)).collect();
@@ -866,8 +425,6 @@ fn quoted(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live_templates::{self, Spot, around};
-    use crate::settings::SmartKeysSettings;
 
     fn document(name: &str, text: &str) -> (Document, usize) {
         let mut doc = Document::from_text(&text.replace('¦', ""));
@@ -883,16 +440,8 @@ mod tests {
         let (length, key) = key_before(&before)?;
         let site = Site::new(&doc, caret - length..caret)?;
         let found = site.templates(true, &PostfixSettings::default()).into_iter().find(|found| found.form.key == key)?;
-        let (template, range) = site.expansion(found.form, found.candidates.get(index))?;
-        let around = around(&doc, range.clone());
-        let expanded = live_templates::expand(&template, &doc, range.clone(), None, around, SmartKeysSettings::default());
-        let end = expanded.spots.iter().find(|(spot, _)| *spot == Spot::End).map(|(_, place)| place.start).unwrap();
-        let mut text: Vec<char> = expanded.text.chars().collect();
-        text.insert(end, '¦');
-        doc.replace(range.start, range.end, &text.into_iter().collect::<String>());
-        let mut edits = expanded.edits;
-        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-        edits.iter().for_each(|(range, text)| doc.replace(range.start, range.end, text));
+        let end = descriptions::applied(&mut doc, &site, &found.form, found.candidates.get(index))?;
+        doc.replace(end, end, "¦");
         Some(doc.text(0, doc.len_chars()))
     }
 
@@ -990,7 +539,7 @@ mod tests {
         let text = format!("class A {{\n    void f(boolean a, int n, String[] xs) {{\n        {statement}\n    }}\n}}\n");
         let (doc, caret) = document("A.java", &text);
         let site = Site::new(&doc, caret - 1..caret).unwrap();
-        site.templates(false, &PostfixSettings::default()).iter().map(|found| found.form.key).collect::<Vec<_>>().join(" ")
+        site.templates(false, &PostfixSettings::default()).iter().map(|found| found.form.key.to_string()).collect::<Vec<_>>().join(" ")
     }
 
     #[test]
@@ -1006,5 +555,50 @@ mod tests {
         assert_eq!(keys("int k = n.¦"), "arg cast opt par switch try var");
         assert_eq!(keys("f(a.¦);"), "! arg cast not opt par var");
         assert_eq!(keys("(a && n > 1).¦"), "! assert cast castvar else if iop lambda not par return serr souf sout soutv try var while");
+    }
+
+    fn with(own: OwnTemplate) -> PostfixSettings {
+        PostfixSettings { own: vec![own], ..PostfixSettings::default() }
+    }
+
+    fn own(text: &str, conditions: Vec<Condition>, topmost: bool) -> PostfixSettings {
+        let body = Body { text: text.to_owned(), conditions, topmost };
+        with(OwnTemplate { group: "java".into(), id: new_id("mine", |_| false), key: "mine".into(), body: Some(body) })
+    }
+
+    /// The keys at `¦` that settings give, or what the first of them makes of the text.
+    fn with_own(settings: &PostfixSettings, text: &str) -> Option<String> {
+        let (mut doc, caret) = document("a.java", &format!("class A {{ void f(int n, boolean b, String s) {{ {text} }} }}"));
+        let before: Vec<char> = doc.text(0, caret).chars().collect();
+        let (length, key) = key_before(&before)?;
+        let site = Site::new(&doc, caret - length..caret)?;
+        let found = site.templates(true, settings).into_iter().find(|found| found.form.key == key)?;
+        descriptions::applied(&mut doc, &site, &found.form, found.candidates.first())?;
+        let text = doc.text(0, doc.len_chars());
+        Some(text[text.find(") {").unwrap() + 4..text.len() - 4].to_owned())
+    }
+
+    #[test]
+    fn own_templates_expand() {
+        let text = |conditions, topmost| own("use($EXPR$, $MORE$)$END$", conditions, topmost);
+        assert_eq!(with_own(&text(vec![], false), "int a = n + 1.mine¦;").as_deref(), Some("int a = n + use(1, );"));
+        assert_eq!(with_own(&text(vec![Condition::Boolean], false), "g(b.mine¦);").as_deref(), Some("g(use(b, ));"));
+        assert_eq!(with_own(&text(vec![Condition::Boolean], false), "g(n.mine¦);"), None);
+        assert_eq!(
+            with_own(&text(vec![Condition::Named("java.lang.String".into())], false), "g(s.mine¦);").as_deref(),
+            Some("g(use(s, ));")
+        );
+        assert_eq!(with_own(&text(vec![], true), "g(b.mine¦);"), None);
+        assert_eq!(with_own(&own("use($EXPR$);", vec![], true), "b.mine¦").as_deref(), Some("use(b);"));
+    }
+
+    #[test]
+    fn bundled_templates_can_have_another_key_or_be_off() {
+        let mut settings = with(OwnTemplate { group: "java".into(), id: "if".into(), key: "when".into(), body: None });
+        assert_eq!(with_own(&settings, "b.if¦"), None);
+        assert!(with_own(&settings, "b.when¦").unwrap().starts_with("if (b) {"));
+        settings.disabled.insert(("java".into(), "if".into()));
+        assert_eq!(with_own(&settings, "b.when¦"), None);
+        assert_eq!(settings.forms("java").len(), bundled("java").len());
     }
 }

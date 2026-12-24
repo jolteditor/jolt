@@ -19,6 +19,18 @@ pub fn radius(arc: i32) -> Pixels {
     px(arc as f32 / 2.0)
 }
 
+pub mod popup {
+    use super::*;
+
+    /// `Popup.Selection`'s `LEFT_RIGHT_INSET`, the left one of its `innerInsets` and its `ARC`: a row's selection, as a
+    /// `SelectablePanel` has it.
+    pub fn selection(t: &Theme) -> (f32, f32, f32) {
+        let inset = t.int("Popup.Selection.leftRightInset", 8) as f32;
+        let inner = f32::from(t.insets("Popup.Selection.innerInsets", Insets::new(0, 8, 0, 8)).left);
+        (inset, inner, t.int("Popup.Selection.arc", 8) as f32)
+    }
+}
+
 pub mod window {
     use super::*;
 

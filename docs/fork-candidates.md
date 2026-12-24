@@ -1433,3 +1433,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   the same one without them is (`JavaPostfixTemplatesUtils`).
 - **Jolt:** the same (`Site::templates` in `crates/jolt-editor/src/postfix.rs`).
 - **Fork:** leave out the outer pair where the template has its own, and offer the same templates for both.
+
+### Built-in postfix templates can only get another key
+
+- **IntelliJ:** Edit on a built-in template opens a dialog with nothing but its key, and Duplicate answers "This template cannot be
+  duplicated", or is gray for those whose class doesn't know its provider (`PostfixTemplatesConfigurable`, `PostfixTemplate`'s
+  constructors). So none can be the start of an own one.
+- **Jolt:** the same, with the balloon for all of them (`crates/jolt-settings/src/pages/postfix_templates`).
+- **Fork:** let Duplicate make an own template of those that are plain text, as most are.

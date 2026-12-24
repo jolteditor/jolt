@@ -15,6 +15,8 @@ use jolt_ui::{ActiveTheme, Theme};
 use serde_json::{Map, Value, json};
 
 use jolt_editor::feature_usage::{FeatureUsage, Statistics};
+use jolt_editor::live_templates::ExpandKey;
+use jolt_editor::postfix::{Body, Condition, OwnTemplate, PostfixSettings};
 use jolt_editor::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, SmartBackspace, SmartKeysSettings,
     StripSpaces,
@@ -223,6 +225,9 @@ pub fn load(cx: &mut App) {
         };
         cx.set_global(settings);
     }
+    if let Some(saved) = options.get("postfixTemplates") {
+        cx.set_global(postfix_templates(saved));
+    }
     if let Some(Value::Object(saved)) = options.get("codeFolding") {
         let mut settings = CodeFoldingSettings::default();
         for (key, option) in code_folding(&mut settings) {
@@ -247,6 +252,51 @@ pub fn load(cx: &mut App) {
     crate::live_template_files::load(cx);
     remember_font_size_to_reset(cx);
     cx.observe_global::<Theme>(remember_font_size_to_reset).detach();
+    // A template can be turned off where it is suggested.
+    cx.observe_global::<PostfixSettings>(|cx| save(cx)).detach();
+}
+
+/// `PostfixTemplatesSettings`' and `PostfixTemplateStorage`'s states from the file.
+fn postfix_templates(saved: &Value) -> PostfixSettings {
+    let defaults = PostfixSettings::default();
+    let flag = |key: &str, default: bool| saved.get(key).and_then(Value::as_bool).unwrap_or(default);
+    let text = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(str::to_owned);
+    let list = |of: &Value, key: &str| of.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let body = |own: &Value| {
+        let conditions = list(own, "types").iter().filter_map(Value::as_str).filter_map(Condition::from_stored).collect();
+        let topmost = own.get("topmost").and_then(Value::as_bool).unwrap_or_default();
+        Some(Body { text: text(own, "text")?, conditions, topmost })
+    };
+    let template =
+        |own: &Value| Some(OwnTemplate { group: text(own, "language")?, id: text(own, "id")?, key: text(own, "key")?, body: body(own) });
+    PostfixSettings {
+        enabled: flag("enabled", defaults.enabled),
+        in_completion: flag("inCompletion", defaults.in_completion),
+        as_group: flag("asGroup", defaults.as_group),
+        expands_with: text(saved, "shortcut").map_or(defaults.expands_with, |name| ExpandKey::from_name(Some(&name))),
+        disabled: list(saved, "disabled").iter().filter_map(|of| Some((text(of, "language")?, text(of, "id")?))).collect(),
+        own: list(saved, "templates").iter().filter_map(template).collect(),
+    }
+}
+
+fn postfix_templates_json(settings: &PostfixSettings) -> Value {
+    let template = |own: &OwnTemplate| {
+        let mut saved = json!({ "language": own.group, "id": own.id, "key": own.key });
+        if let Some(body) = &own.body {
+            saved["text"] = json!(body.text);
+            saved["types"] = body.conditions.iter().map(Condition::stored).collect();
+            saved["topmost"] = json!(body.topmost);
+        }
+        saved
+    };
+    json!({
+        "enabled": settings.enabled,
+        "inCompletion": settings.in_completion,
+        "asGroup": settings.as_group,
+        "shortcut": settings.expands_with.stored(),
+        "disabled": settings.disabled.iter().map(|(language, id)| json!({ "language": language, "id": id })).collect::<Vec<_>>(),
+        "templates": settings.own.iter().map(template).collect::<Vec<_>>(),
+    })
 }
 
 /// Editor | General's options from the file.
@@ -640,6 +690,10 @@ pub fn save(cx: &App) {
             smart_keys(&mut keys).into_iter().map(|(key, option)| (key.to_owned(), json!(*option))).collect();
         saved.insert("backspace".into(), json!(backspace));
         options.insert("smartKeys".into(), Value::Object(saved));
+    }
+    let postfix = PostfixSettings::get(cx);
+    if postfix != PostfixSettings::default() {
+        options.insert("postfixTemplates".into(), postfix_templates_json(&postfix));
     }
     let mut folding = CodeFoldingSettings::get(cx);
     if folding != CodeFoldingSettings::default() {

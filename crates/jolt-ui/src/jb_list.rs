@@ -8,6 +8,7 @@
 // - platform/platform-impl/src/com/intellij/ui/ListExpandableItemsHandler.java
 // - platform/platform-api/src/com/intellij/ui/components/JBViewport.java (getPreferredScrollableViewportSize)
 // - platform/platform-api/src/com/intellij/ui/components/WideSelectionListUI.java (getItemPreferredSize)
+// - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (initItem)
 
 //! A single-selection list in a scroll pane (`JBList` in a `JBScrollPane`), its rows drawn by a
 //! renderer: Swing's `DefaultListCellRenderer` by default, a label inside a one-pixel empty border.
@@ -16,7 +17,7 @@
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, actions, div, px,
 };
 
 use crate::ActiveTheme as _;
@@ -30,7 +31,7 @@ const KEY_CONTEXT: &str = "JBList";
 pub const CELL_BORDER: f32 = 1.;
 
 /// `JList.getVisibleRowCount`'s default.
-pub const VISIBLE_ROW_COUNT: usize = 8;
+const VISIBLE_ROW_COUNT: usize = 8;
 /// `JBViewport.getPreferredScrollableViewportSize`'s rows without a visible row count, and its
 /// width for an empty list (the registry's `ide.preferred.scrollable.viewport.visible.rows` and
 /// `.fixed.width`).
@@ -61,6 +62,17 @@ type Renderer = dyn Fn(usize, bool, bool, &mut Window, &mut App) -> crate::tree:
 /// A row's renderer's preferred width.
 type CellWidth = dyn Fn(usize, &mut Window, &mut App) -> f32;
 
+/// The lines around the list (its scroll pane's border).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListBorder {
+    /// `IdeBorderFactory`'s, on all sides.
+    All,
+    BelowToolbar,
+    None,
+    /// The look and feel's own (`DarculaScrollPaneBorder`).
+    Default,
+}
+
 pub struct JbList {
     rows: usize,
     selected: Option<usize>,
@@ -75,10 +87,13 @@ pub struct JbList {
     expandable_seen: (Option<usize>, usize),
     /// `setEnabled`: a disabled list takes no mouse and no focus, and looks the same.
     enabled: bool,
-    /// Whether the scroll pane draws a line on its top side too.
-    top_border: bool,
-    /// Whether the scroll pane keeps its look and feel's border (`DarculaScrollPaneBorder`).
-    default_border: bool,
+    /// `setVisibleRowCount` in a `ToolbarDecorator`, which has room for them even if there are fewer.
+    visible_rows: Option<usize>,
+    /// What an empty list says (`StatusText`).
+    empty_text: Option<SharedString>,
+    border: ListBorder,
+    /// Whether the rows are `SelectablePanel`s, as the UI DSL's `textListCellRenderer` makes them.
+    panel_rows: bool,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
 }
@@ -111,8 +126,10 @@ impl JbList {
             expandable: Default::default(),
             expandable_seen: (None, 0),
             enabled: true,
-            top_border: true,
-            default_border: false,
+            visible_rows: None,
+            empty_text: None,
+            border: ListBorder::All,
+            panel_rows: false,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
         }
@@ -121,13 +138,44 @@ impl JbList {
     /// Leaves the scroll pane's border out on the top side (`customLine(border, 0, 1, 1, 1)`), for
     /// a list right under a toolbar's line.
     pub fn without_top_border(mut self) -> Self {
-        self.top_border = false;
+        self.border = ListBorder::BelowToolbar;
+        self
+    }
+
+    /// Without a border, for a list in a `ToolbarDecorator`, which has one.
+    pub fn without_border(mut self) -> Self {
+        self.border = ListBorder::None;
         self
     }
 
     /// Leaves the scroll pane the border it comes with, instead of `IdeBorderFactory`'s.
     pub fn with_default_border(mut self) -> Self {
-        self.default_border = true;
+        self.border = ListBorder::Default;
+        self
+    }
+
+    /// The selection as the UI DSL's renderers (`LcrRowImpl`) have it: rounded, in from the sides, and in another color
+    /// without the focus. The renderer draws a row's text, [`panel_text_x`](Self::panel_text_x) in.
+    pub fn with_panel_rows(mut self) -> Self {
+        self.panel_rows = true;
+        self
+    }
+
+    /// Where the text of such a row starts.
+    pub fn panel_text_x(cx: &App) -> f32 {
+        let (inset, inner, _) = crate::current_theme::popup::selection(cx.theme());
+        inset + inner
+    }
+
+    /// Has room for so many rows, however many there are (`FORCE_VISIBLE_ROW_COUNT_KEY`).
+    pub fn with_visible_rows(mut self, rows: usize) -> Self {
+        self.visible_rows = Some(rows);
+        self
+    }
+
+    /// Says something while it is empty.
+    pub fn empty_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty_text = Some(text.into());
         self
     }
 
@@ -173,7 +221,8 @@ impl JbList {
         let focused = crate::popup_window::contains_focus(&self.focus_handle, window, cx);
         let selected = self.selected == Some(row);
         let theme = cx.theme();
-        let background = if selected { list_selection_background(theme) } else { theme.color_or("List.background", 0x2B2D30) };
+        let background =
+            if selected && !self.panel_rows { list_selection_background(theme) } else { theme.color_or("List.background", 0x2B2D30) };
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
             visible_right: bounds.right(),
@@ -249,10 +298,11 @@ impl JbList {
         let (dx, dy) = (f32::from(insets.left + insets.right), f32::from(insets.top + insets.bottom));
         if self.rows == 0 {
             let row = f32::from(crate::current_theme::list::row_height(theme));
-            return (EMPTY_WIDTH + dx, dy + row * EMPTY_VISIBLE_ROWS as f32 + (row / 2.).floor());
+            let visible = self.visible_rows.unwrap_or(EMPTY_VISIBLE_ROWS);
+            return (EMPTY_WIDTH + dx, dy + row * visible as f32 + (row / 2.).floor());
         }
         let row = self.row_height(cx);
-        let visible = self.rows.min(VISIBLE_ROW_COUNT);
+        let visible = self.visible_rows.unwrap_or(self.rows.min(VISIBLE_ROW_COUNT));
         let extra = if self.rows > visible { (row / 2.).floor() } else { 0. };
         (widest + dx, dy + row * visible as f32 + extra)
     }
@@ -289,7 +339,7 @@ impl JbList {
     }
 
     /// The first and last rows shown (`getFirstVisibleIndex`, `getLastVisibleIndex`).
-    fn visible_rows(&self, cx: &App) -> (usize, usize) {
+    fn shown_rows(&self, cx: &App) -> (usize, usize) {
         let height = self.row_height(cx);
         let inset = f32::from(crate::current_theme::list::insets(cx.theme()).top);
         let top = -f32::from(self.scroll.offset().y) - inset;
@@ -299,7 +349,7 @@ impl JbList {
 
     /// `BasicListUI.Actions.getNextPageIndex` up: the first row shown, or a page above it.
     fn scroll_up(&mut self, _: &ScrollUp, _: &mut Window, cx: &mut Context<Self>) {
-        let (first, last) = self.visible_rows(cx);
+        let (first, last) = self.shown_rows(cx);
         let row = match self.selected {
             Some(lead) if lead <= first => lead.saturating_sub(last.saturating_sub(first)),
             _ => first,
@@ -309,7 +359,7 @@ impl JbList {
 
     /// `getNextPageIndex` down: the last row shown, or a page below it.
     fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
-        let (first, last) = self.visible_rows(cx);
+        let (first, last) = self.shown_rows(cx);
         let row = match self.selected {
             Some(lead) if lead >= last => lead + last.saturating_sub(first),
             _ => last,
@@ -370,7 +420,12 @@ impl Render for JbList {
                     .relative()
                     // The viewport cuts a row off at the list's edge.
                     .overflow_hidden()
-                    .when(selected, |d| d.bg(list_selection_background(theme)))
+                    .when(selected && !self.panel_rows, |d| d.bg(list_selection_background(theme)))
+                    .when(selected && self.panel_rows, |row| {
+                        let (inset, _, arc) = crate::current_theme::popup::selection(theme);
+                        let selection = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset)).rounded(px(arc / 2.));
+                        row.child(selection.bg(selection_background(theme, focused)))
+                    })
                     // `handleMouseEvent`: the row under the mouse is the hint's key; a key press
                     // leaves it.
                     .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
@@ -406,14 +461,20 @@ impl Render for JbList {
                     .into_any_element()
             })
             .collect();
+        let status = self.empty_text.clone().filter(|_| self.rows == 0).map(|text| {
+            let status = move |area: gpui::Size<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+                crate::status_text::status_text(text.clone(), area.map(f32::from), true, window, cx)
+            };
+            div().absolute().top_0().left_0().size_full().child(crate::size_aware(status))
+        });
         // `List.border`'s insets around the rows, inside the viewport.
         let content = div()
             .id("jb-list-viewport")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .pt(insets.top)
-            .pb(insets.bottom)
+            // The insets of an empty list would be something to scroll.
+            .when(self.rows > 0, |viewport| viewport.pt(insets.top).pb(insets.bottom))
             .pl(insets.left)
             .pr(insets.right)
             .children(rows);
@@ -430,15 +491,21 @@ impl Render for JbList {
                     .on_action(cx.listener(Self::scroll_down))
             })
             .size_full()
-            .map(|list| match self.default_border {
-                true => list.relative().p(px(1.)),
-                false => list.border_1().when(!self.top_border, |list| list.border_t_0()).border_color(border),
+            .map(|list| match self.border {
+                ListBorder::All => list.border_1().border_color(border),
+                ListBorder::BelowToolbar => list.border_1().border_t_0().border_color(border),
+                ListBorder::None => list.relative(),
+                ListBorder::Default => list.relative().p(px(1.)),
             })
             .bg(background)
             .child(scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx).size_full())
+            .children(status)
             // `JBColor.border()` in a `drawRect` with the default stroke.
             .children(
-                self.default_border.then(|| crate::java2d::RectOutline::new(window.scale_factor()).elements(border)).into_iter().flatten(),
+                (self.border == ListBorder::Default)
+                    .then(|| crate::java2d::RectOutline::new(window.scale_factor()).elements(border))
+                    .into_iter()
+                    .flatten(),
             )
     }
 }

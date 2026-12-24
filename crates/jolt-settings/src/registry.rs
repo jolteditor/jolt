@@ -121,6 +121,13 @@ const PAGES: &[PageDecl] = &[
     page("editor.preferences.folding", "preferences.editor", 0, APPLICATION, "group.code.folding"),
     page("editor.preferences.tabs", "preferences.editor", 0, APPLICATION, "configurable.editor.tabs.display.name"),
     page("editor.preferences.gutterIcons", "preferences.editor", 0, IDE, "configurable.GutterIconsConfigurable.display.name"),
+    page(
+        "reference.settingsdialog.IDE.editor.postfix.templates",
+        "preferences.editor",
+        0,
+        IDE,
+        "configurable.Postfix.Completion.display.name",
+    ),
     page("editor.preferences.smartKeys", "preferences.editor", 0, APPLICATION, "group.smart.keys"),
     page("editor.stickyLines", "preferences.editor", 0, APPLICATION, "configurable.sticky.lines"),
     page("preferences.editor.code.editing", "editor", 189, APPLICATION, "title.code.editing"),
@@ -345,7 +352,17 @@ mod tests {
         let general = editor.find("preferences.editor").unwrap();
         assert_eq!(
             names(&general.children),
-            ["Appearance", "Breadcrumbs", "Code Completion", "Code Folding", "Editor Tabs", "Gutter Icons", "Smart Keys", "Sticky Lines"]
+            [
+                "Appearance",
+                "Breadcrumbs",
+                "Code Completion",
+                "Code Folding",
+                "Editor Tabs",
+                "Gutter Icons",
+                "Postfix Completion",
+                "Smart Keys",
+                "Sticky Lines"
+            ]
         );
         let vcs = tree.iter().find(|node| node.id == "project.propVCSSupport.Mappings").unwrap();
         assert_eq!(

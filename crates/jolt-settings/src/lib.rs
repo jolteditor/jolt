@@ -20,6 +20,7 @@ mod schemes_panel;
 mod search;
 mod shortcut_filtering_panel;
 mod shortcut_text_field;
+mod single_page;
 mod spotlight;
 mod storage;
 pub mod system_shortcuts;
@@ -35,7 +36,10 @@ use gpui::{
 };
 
 pub use dialog::SettingsDialog;
-pub use pages::{GeneralOptions, GitOptions, LIVE_TEMPLATES, edit_live_template, set_shows_intention_preview, shows_intention_preview};
+pub use pages::{
+    GeneralOptions, GitOptions, LIVE_TEMPLATES, edit_live_template, edit_postfix_template, set_shows_intention_preview,
+    shows_intention_preview,
+};
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,
 };

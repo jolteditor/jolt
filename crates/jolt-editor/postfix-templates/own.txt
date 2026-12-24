@@ -1,0 +1,39 @@
+arg: Wraps an expression with a function call.
+auto const let: Introduces a variable for an expression.
+await: Waits for a value that comes later.
+box: Puts a value on the heap.
+cast: Surrounds an expression with a cast.
+cout cw log printf println print: Prints the value of an expression.
+dbg: Prints an expression with its value, and passes the value on.
+deref: Goes from a reference or pointer to the value.
+else: Adds a check verifying that a boolean expression is <code>false</code>.
+err: Handles or makes an error.
+for foreach: Iterates over the elements of a collection.
+fori: Iterates with an index.
+forr: Iterates with an index in reverse order.
+if: Adds a check verifying that a boolean expression is <code>true</code>.
+iflet: Adds a check verifying that a value matches a pattern.
+instanceof: Checks the class of a value.
+len: Gets the number of elements.
+letm: Introduces a variable that can be changed for an expression.
+lock: Lets only one thread at a time run the code inside.
+match switch: Selects one of several branches by the value of an expression.
+move: Lets the value be moved instead of copied.
+new: Creates an object of a class.
+nil null: Adds a check verifying that a value is null.
+nn notnull: Adds a check verifying that a value isn't null.
+not: Negates a boolean expression.
+ok: Makes a successful result of a value.
+panic: Stops the program with a value.
+par: Surrounds an expression with parentheses.
+ref: Takes a reference to a value.
+refm: Takes a reference to a value that can be changed through it.
+return: Returns the value of an expression.
+sizeof: Gets the size of a value in memory.
+some: Makes an optional value of a value.
+throw: Throws an exception.
+try: Handles the exceptions that an expression can throw.
+typeof: Gets the type of a value as text.
+using: Closes a resource after the code that uses it.
+var: Introduces a variable for an expression.
+while: Repeats code as long as a boolean expression is <code>true</code>.

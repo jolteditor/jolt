@@ -28,7 +28,7 @@ const GROUP: &str = "Commands";
 /// Expressions of which one is to be chosen for a template.
 #[derive(Clone)]
 pub struct Expressions {
-    form: &'static Form,
+    form: Rc<Form>,
     site: Rc<Site>,
     candidates: Vec<Candidate>,
 }
@@ -39,20 +39,24 @@ impl Expressions {
     }
 }
 
-fn item(form: &'static Form, typed: usize) -> CompletionItem {
-    let documentation = Documentation { definition: Some(form.example.to_owned()), description: String::new(), ..Documentation::default() };
+fn item(form: Rc<Form>, typed: usize) -> CompletionItem {
+    let documentation = Documentation {
+        definition: Some(form.example.to_string()).filter(|example| !example.is_empty()),
+        description: String::new(),
+        ..Documentation::default()
+    };
     CompletionItem {
-        text: form.key.into(),
+        text: form.key.to_string().into(),
         tail: "".into(),
-        type_text: form.example.into(),
+        type_text: form.example.to_string().into(),
         icon: Some(jolt_ui::icons::nodes::TEMPLATE.into()),
         bold: false,
         strikeout: false,
-        match_text: form.key.into(),
+        match_text: form.key.to_string().into(),
         sort_text: None,
         before: Some(typed),
         after: (0, 0),
-        insert: form.key.into(),
+        insert: form.key.to_string().into(),
         is_snippet: false,
         is_word: false,
         template: None,
@@ -84,7 +88,7 @@ impl Editor {
     }
 
     /// The template that a key expands at the caret.
-    pub(super) fn typed_postfix(&self, key: ExpandKey, cx: &App) -> Option<(&'static Form, Range<usize>)> {
+    pub(super) fn typed_postfix(&self, key: ExpandKey, cx: &App) -> Option<(Rc<Form>, Range<usize>)> {
         let settings = PostfixSettings::get(cx);
         if settings.expands_with != key {
             return None;
@@ -94,13 +98,13 @@ impl Editor {
         // Several can have one key: those that surely fit come first.
         let same: Vec<_> = found.into_iter().filter(|found| found.form.key == typed).collect();
         let found = same.iter().find(|found| found.is_certain).or(same.first())?;
-        Some((found.form, range))
+        Some((found.form.clone(), range))
     }
 
     pub(super) fn expand_typed_postfix(&mut self, key: ExpandKey, cx: &mut Context<Self>) -> bool {
         let Some((form, range)) = self.typed_postfix(key, cx) else { return false };
         self.close_completion(cx);
-        self.expand_postfix_at(form, range, cx);
+        self.expand_postfix_at(&form, range, cx);
         true
     }
 
@@ -148,17 +152,17 @@ impl Editor {
     }
 
     /// `PostfixTemplateLookupElement.handleInsert`: a template chosen from the list, `typed` being its key.
-    pub(super) fn expand_postfix(&mut self, form: &'static Form, typed: Range<usize>, cx: &mut Context<Self>) {
+    pub(super) fn expand_postfix(&mut self, form: &Rc<Form>, typed: Range<usize>, cx: &mut Context<Self>) {
         self.secondary.clear();
         let start = typed.start.saturating_sub(usize::from(self.document.rope().get_char(typed.start.wrapping_sub(1)) == Some('.')));
         self.expand_postfix_at(form, start..typed.end, cx);
     }
 
     /// `expandTemplate`.
-    fn expand_postfix_at(&mut self, form: &'static Form, key: Range<usize>, cx: &mut Context<Self>) {
+    fn expand_postfix_at(&mut self, form: &Rc<Form>, key: Range<usize>, cx: &mut Context<Self>) {
         let settings = PostfixSettings::get(cx);
         let site = Site::new(&self.document, key.clone());
-        let found = site.as_ref().and_then(|site| site.templates(true, &settings).into_iter().find(|found| found.form == form));
+        let found = site.as_ref().and_then(|site| site.templates(true, &settings).into_iter().find(|found| found.form == *form));
         let Some((site, found)) = site.zip(found) else { return self.error_hint(CANNOT_EXPAND, cx) };
         if found.candidates.len() < 2 {
             return self.put_postfix(&site, form, found.candidates.first(), cx);
@@ -168,11 +172,11 @@ impl Editor {
         self.edit(key.start, key.end, "", false, cx);
         if let Some(site) = Site::new(&self.document, key.start..key.start) {
             let candidates = found.candidates;
-            cx.emit(EditorEvent::ChooseExpression(Expressions { form, site: Rc::new(site), candidates }));
+            cx.emit(EditorEvent::ChooseExpression(Expressions { form: form.clone(), site: Rc::new(site), candidates }));
         }
     }
 
-    fn put_postfix(&mut self, site: &Site, form: &'static Form, candidate: Option<&Candidate>, cx: &mut Context<Self>) {
+    fn put_postfix(&mut self, site: &Site, form: &Rc<Form>, candidate: Option<&Candidate>, cx: &mut Context<Self>) {
         match site.expansion(form, candidate) {
             Some((template, range)) => self.put_template_with(&template, range, None, false, site.import(form), cx),
             None => self.error_hint(CANNOT_EXPAND, cx),
@@ -189,7 +193,7 @@ impl Editor {
     pub fn choose_expression(&mut self, of: &Expressions, index: usize, cx: &mut Context<Self>) {
         self.mark_ranges(Vec::new(), cx);
         if let Some(candidate) = of.candidates.get(index) {
-            self.put_postfix(&of.site, of.form, Some(candidate), cx);
+            self.put_postfix(&of.site, &of.form, Some(candidate), cx);
         }
     }
 }

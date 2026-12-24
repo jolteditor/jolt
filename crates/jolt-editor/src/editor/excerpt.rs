@@ -51,7 +51,7 @@ impl Excerpt {
         self.gutter(cx).width + Self::text_width(document, COLUMNS_AFTER_TEXT, cx) + f32::from(scrollbar::THICKNESS)
     }
 
-    fn text_width(document: &Document, columns_after: f32, cx: &App) -> f32 {
+    pub(super) fn text_width(document: &Document, columns_after: f32, cx: &App) -> f32 {
         let columns = |line: usize| {
             document.line(line).chars().fold(0, |column, c| column + if c == '\t' { TAB_SIZE - column % TAB_SIZE } else { 1 })
         };

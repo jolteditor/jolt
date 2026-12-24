@@ -28,7 +28,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    actions, canvas, div, px,
+    actions, canvas, div, point, px,
 };
 
 use crate::current_theme::tree;
@@ -286,6 +286,8 @@ pub struct Tree<T: TreeId> {
     also_selected: Vec<T>,
     anchor: Option<T>,
     hovered: Option<T>,
+    /// `setEnabled`: a disabled tree takes no mouse and no keys, and looks the same.
+    enabled: bool,
     layout: TreeLayout,
     style: TreeStyle,
     /// `TreeHoverListener`: the hovered row is painted like a selection.
@@ -479,6 +481,7 @@ impl<T: TreeId> Tree<T> {
             also_selected: Vec::new(),
             anchor: None,
             hovered: None,
+            enabled: true,
             layout,
             style: TreeStyle::Default,
             hover_painting: false,
@@ -631,6 +634,24 @@ impl<T: TreeId> Tree<T> {
         let index = self.selected_index()?;
         let scroll = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
         Some(self.origin.y + px(self.layout.inset_top + index as f32 * self.layout.row_height + scroll))
+    }
+
+    /// `getPathBounds`: where a row's renderer, `width` wide, is in the window.
+    pub fn renderer_bounds(&self, id: &T, width: f32) -> Option<gpui::Bounds<Pixels>> {
+        let index = self.rows.iter().position(|row| &row.id == id)?;
+        let scroll = self.scroll_handle.0.borrow().base_handle.offset();
+        let top = self.layout.inset_top + index as f32 * self.layout.row_height;
+        let origin = self.origin + scroll + point(px(self.layout.renderer_x(self.rows[index].depth)), px(top));
+        Some(gpui::Bounds::new(origin, gpui::size(px(width), px(self.layout.row_height))))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled = enabled;
+        cx.notify();
     }
 
     /// Rows `separator` picks are separators.
@@ -1289,6 +1310,9 @@ impl<T: TreeId> Tree<T> {
     /// `BasicTreeUI.Handler.mousePressed`: a press on the expand control toggles its node; a press
     /// elsewhere selects the row, and a second press activates it.
     fn mouse_down(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let Some(row) = self.rows.get(index).cloned() else { return };
         if self.is_separator(&row.id) {
@@ -1353,6 +1377,9 @@ impl<T: TreeId> Tree<T> {
     /// `Tree.processMouseEvent`: a right click selects its row unless that row is selected, then
     /// the popup shows.
     fn right_mouse_down(&mut self, index: Option<usize>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let id = index.and_then(|index| self.rows.get(index)).map(|row| row.id.clone());
         if id.as_ref().is_some_and(|id| !self.is_selected(id)) {
@@ -1604,6 +1631,9 @@ impl<T: TreeId> Tree<T> {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                if !this.enabled {
+                                    return;
+                                }
                                 cx.stop_propagation();
                                 window.focus(&this.focus_handle, cx);
                                 this.toggle(&chevron_id, cx);
@@ -1757,7 +1787,7 @@ impl<T: TreeId> Tree<T> {
             .flex_col()
             .key_context(KEY_CONTEXT)
             .children(search_popup)
-            .track_focus(&self.focus_handle)
+            .when(self.enabled, |tree| tree.track_focus(&self.focus_handle))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_first))

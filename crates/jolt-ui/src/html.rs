@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from platform/util/src/com/intellij/openapi/util/text/HtmlChunk.java.
 
 //! The simple HTML of IntelliJ's messages (what `HtmlChunk` builds) as runs of text for
-//! [`crate::wrapped_text`]: bold, links, gray spans, line breaks and entities.
+//! [`crate::wrapped_text`]: bold, code, links, gray spans, line breaks and entities.
 
 use gpui::{Font, Hsla, SharedString};
 
@@ -18,6 +18,8 @@ pub struct HtmlStyle {
 
 pub struct HtmlRun {
     pub run: Run,
+    /// Whether it is in a `<code>`, which has no look of its own here.
+    pub code: bool,
     /// Where it leads.
     pub link: Option<SharedString>,
 }
@@ -64,7 +66,7 @@ fn decoded(text: &str) -> String {
 /// The runs of `html`, `<br>` as a newline. White space collapses; unknown tags are dropped.
 pub fn runs(html: &str, style: &HtmlStyle) -> Vec<HtmlRun> {
     let mut runs: Vec<HtmlRun> = Vec::new();
-    let mut bold = 0;
+    let (mut bold, mut code) = (0, 0);
     // The spans' colors, the innermost last.
     let mut spans: Vec<Option<Hsla>> = Vec::new();
     let mut link: Option<SharedString> = None;
@@ -93,12 +95,15 @@ pub fn runs(html: &str, style: &HtmlStyle) -> Vec<HtmlRun> {
         if !text.is_empty() {
             let color = if link.is_some() { style.link } else { spans.iter().rev().find_map(|color| *color).unwrap_or(style.color) };
             let font = if bold > 0 { &style.bold } else { &style.font };
-            runs.push(HtmlRun { run: Run::new(decoded(&std::mem::take(&mut text)), font.clone(), color), link: link.clone() });
+            let run = Run::new(decoded(&std::mem::take(&mut text)), font.clone(), color);
+            runs.push(HtmlRun { run, code: code > 0, link: link.clone() });
         }
         let Some(((tag, name), (_, end))) = name.zip(tag) else { return runs };
         match name.as_str() {
             "b" | "strong" => bold += 1,
             "/b" | "/strong" => bold -= 1,
+            "code" => code += 1,
+            "/code" => code -= 1,
             "span" => spans.push(attribute(tag, "style").filter(|style| style.replace(' ', "").contains("color:gray")).map(|_| gray())),
             "/span" => drop(spans.pop()),
             "a" => link = attribute(tag, "href").map(|href| decoded(href).into()),
@@ -118,7 +123,7 @@ mod tests {
         let style = HtmlStyle { font: font.clone(), bold: font.bold(), color: gpui::black(), link: gpui::blue() };
         runs(html, &style)
             .into_iter()
-            .map(|HtmlRun { run, link }| (run.text.to_string(), run.color == gray(), link.map(|link| link.to_string())))
+            .map(|HtmlRun { run, link, .. }| (run.text.to_string(), run.color == gray(), link.map(|link| link.to_string())))
             .collect()
     }
 

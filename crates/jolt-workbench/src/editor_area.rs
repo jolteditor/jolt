@@ -800,6 +800,13 @@ impl EditorArea {
                             cx.with_window(area.entity_id(), |window, cx| jolt_settings::edit_live_template(&template, window, cx));
                         });
                     }
+                    EditorEvent::EditPostfixTemplate(group, form) => {
+                        let (area, group, form) = (cx.weak_entity(), *group, form.clone());
+                        cx.defer(move |cx| {
+                            let Some(area) = area.upgrade() else { return };
+                            cx.with_window(area.entity_id(), |window, cx| jolt_settings::edit_postfix_template(group, &form, window, cx));
+                        });
+                    }
                     EditorEvent::FindAll(text, options) => {
                         let Some(path) = this.path_of(&editor) else { return };
                         let request = crate::find_files::FindRequest::in_file(path, this.root.clone(), text.clone(), *options, cx);

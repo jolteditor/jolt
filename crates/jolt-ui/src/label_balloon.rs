@@ -23,10 +23,18 @@ const ANIMATION_CYCLE: Duration = Duration::from_millis(500);
 const FRAMES: u32 = 8;
 /// `BalloonImpl.ARC`'s default (`ToolTip.arc`).
 const ARC: i32 = 4;
+/// A message's border (`JBUI.Borders.empty(2, 4)`), and its icon (`AllIcons.General.BalloonInformation`) with the gap after it
+/// (`JLabel.getIconTextGap` by 1.5).
+const MESSAGE_BORDER: (f32, f32) = (4., 2.);
+const ICON: &str = "expui/status/info.svg";
+const ICON_SIZE: f32 = 16.;
+const ICON_GAP: f32 = 6.;
 
 struct Shown {
     id: usize,
     text: SharedString,
+    /// Whether it is a message with an icon, not a label alone.
+    is_message: bool,
     style: BalloonStyle,
     placement: Placement,
     opacity: f32,
@@ -61,6 +69,22 @@ impl<V: 'static> LabelBalloons<V> {
         }
     }
 
+    /// A message for `fadeout` (`createHtmlTextBalloonBuilder` with `MessageType.INFO`).
+    pub fn show_message(
+        &mut self,
+        text: impl Into<SharedString>,
+        point: Point<Pixels>,
+        fadeout: Duration,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let style = Self::error_style(cx.theme());
+        // `NotificationInfo.backgroundColor`.
+        let fill =
+            cx.theme().color_or("Notification.ToolWindow.informativeBackground", if cx.theme().is_dark() { 0x33412E } else { 0xBAEEBA });
+        self.show_as(true, text.into(), point, BalloonStyle { fill, ..style }, fadeout, window, cx);
+    }
+
     /// `Balloon.show(point, Position.below)`: `text` below `point` (in the window), for `fadeout`
     /// once it has faded in.
     pub fn show(
@@ -72,17 +96,36 @@ impl<V: 'static> LabelBalloons<V> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let text = text.into();
+        self.show_as(false, text.into(), point, style, fadeout, window, cx);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "what the two kinds of balloon differ in")]
+    fn show_as(
+        &mut self,
+        is_message: bool,
+        text: SharedString,
+        point: Point<Pixels>,
+        style: BalloonStyle,
+        fadeout: Duration,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let content = (f32::from(java_string_width(&text, &font, theme.ui_font_size, window)).ceil(), metrics.height as f32);
+        let content = if is_message {
+            let (left, top) = MESSAGE_BORDER;
+            (left + ICON_SIZE + ICON_GAP + content.0 + left, top + content.1.max(ICON_SIZE) + top)
+        } else {
+            content
+        };
         let viewport = window.viewport_size();
         let pane = (f32::from(viewport.width), f32::from(viewport.height));
         let placement = balloon::place(&style, content, (f32::from(point.x), f32::from(point.y)), Position::Below, pane);
         let id = self.next;
         self.next += 1;
-        self.shown.push(Shown { id, text, style, placement, opacity: 0., hiding: false });
+        self.shown.push(Shown { id, text, is_message, style, placement, opacity: 0., hiding: false });
         let (this, owner, handle) = (self.this, cx.weak_entity(), window.window_handle());
         self.keys = Some(cx.intercept_keystrokes(move |_, window, cx| {
             if window.window_handle() == handle {
@@ -149,6 +192,8 @@ impl<V: 'static> LabelBalloons<V> {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let color = theme.color_or("Label.foreground", 0xDFE1E5);
+        // `NotificationInfo.foregroundColor`.
+        let message_color = theme.color_chain(&["Notification.ToolWindow.informativeForeground", "ToolTip.foreground"], 0xDFE1E5);
         let this = self.this;
         self.shown
             .iter()
@@ -176,11 +221,17 @@ impl<V: 'static> LabelBalloons<V> {
                             .mt(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
                             .line_height(metrics.line_height())
                             .whitespace_nowrap()
-                            .text_color(color)
+                            .text_color(if shown.is_message { message_color } else { color })
                             .child(shown.text.clone()),
                     )
-                    .child(watch)
-                    .into_any_element();
+                    .child(watch);
+                let text = if shown.is_message {
+                    let icon = div().absolute().left(px(MESSAGE_BORDER.0)).top(px(MESSAGE_BORDER.1)).child(crate::icon(ICON));
+                    let text = text.pl(px(MESSAGE_BORDER.0 + ICON_SIZE + ICON_GAP)).pt(px(MESSAGE_BORDER.1));
+                    div().relative().child(icon).child(text).into_any_element()
+                } else {
+                    text.into_any_element()
+                };
                 balloon::render(&shown.style, &shown.placement, shown.opacity, text, window, cx)
             })
             .collect()

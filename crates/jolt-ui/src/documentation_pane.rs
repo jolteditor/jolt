@@ -20,11 +20,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Entity, Font, FontStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
+    App, Bounds, Entity, Font, FontStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled, Window, bounds, div, point, px, size,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::html::{self, HtmlStyle};
 use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::{ActionShortcuts, ActionTexts};
 use crate::scrollbar::{self, Scrollbar};
@@ -124,6 +125,8 @@ enum TextKind {
     Paragraph,
     /// A paragraph in a list or a table cell, with no space around it.
     Plain,
+    /// Text that is in no paragraph.
+    Loose,
     Heading(u8),
 }
 
@@ -423,6 +426,37 @@ enum Paint {
     Box { background: Option<Hsla>, border: Option<Hsla>, radius: f32 },
 }
 
+impl Paint {
+    fn render(&self, index: usize, area: &Bounds<f32>, open: &OpenLink, cx: &App) -> gpui::AnyElement {
+        let place = |element: gpui::Div| {
+            element.absolute().left(px(area.left())).top(px(area.top())).w(px(area.size.width)).h(px(area.size.height))
+        };
+        let linked = |element: gpui::Div, link: &Option<SharedString>| match link.clone().zip(Some(open.clone())) {
+            None => element.into_any_element(),
+            Some((link, open)) => element
+                .id(("link", index))
+                .cursor_pointer()
+                .hover(|style| style.underline())
+                .on_click(move |_, window, cx| open(&link, window, cx))
+                .into_any_element(),
+        };
+        match self {
+            Paint::Box { background, border, radius } => place(div())
+                .rounded(px(*radius))
+                .when_some(*background, |element, color| element.bg(color))
+                .when_some(*border, |element, color| element.border_1().border_color(color))
+                .into_any_element(),
+            Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(LINK_ICON_SIZE))), link),
+            Paint::Text { text, font, color, size, baseline, strikethrough, link } => {
+                let text = wrapped_text::text_at(text.clone(), font.clone(), *color, *size, area.left(), *baseline, cx);
+                // `DocumentationWindowMoveListener`: a drag from the text doesn't move the window.
+                let text = text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                linked(text.when(*strikethrough, |text| text.line_through()), link)
+            }
+        }
+    }
+}
+
 /// The text of a block as the wrapping takes it.
 struct Text {
     runs: Vec<Run>,
@@ -449,6 +483,7 @@ impl Layout<'_> {
             Block::Text(TextKind::Heading(level), _) => {
                 (style.size + px([8., 6., 4., 3., 2., 1.][usize::from(*level).clamp(1, 6) - 1]), None, true)
             }
+            Block::Text(TextKind::Loose, _) => (style.size, None, false),
             Block::Text(..) => (style.size, Some(PARAGRAPH_LINE_HEIGHT), false),
             Block::Code(_) => (style.size, Some(CODE_LINE_HEIGHT), false),
             Block::Path(_) => (crate::fonts::small_font_size(style.size), None, false),
@@ -538,7 +573,7 @@ impl Layout<'_> {
                 // The definition's own space is under it.
                 Block::Path(_) => self.place_text(block, x, y + css(SPACE), width),
                 Block::Definition(_) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
-                Block::Text(TextKind::Plain, _) => self.place_text(block, x, y, width),
+                Block::Text(TextKind::Plain | TextKind::Loose, _) => self.place_text(block, x, y, width),
                 Block::Text(TextKind::Paragraph, _) => self.place_text(block, x, y + css(SPACE), width) + css(SPACE),
                 Block::Text(TextKind::Heading(_), _) => self.place_text(block, x, y + css(4) + css(SPACE), width) + css(SPACE),
                 Block::Code(_) => {
@@ -768,6 +803,42 @@ pub struct PlacedPane {
     text_height: f32,
 }
 
+/// A line or two of HTML in a `JBHtmlPane`, as `DescriptionEditorPane` has it: text with code and line breaks in it.
+#[derive(IntoElement)]
+pub struct HtmlText {
+    html: SharedString,
+    width: f32,
+    background: Hsla,
+}
+
+impl HtmlText {
+    /// The code's boxes are mixed with the background, that of what the text is on.
+    pub fn new(html: impl Into<SharedString>, width: f32, background: Hsla) -> Self {
+        Self { html: html.into(), width, background }
+    }
+}
+
+impl RenderOnce for HtmlText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = Style::new(self.background, cx);
+        let html = HtmlStyle { font: style.font.clone(), bold: style.bold.clone(), color: style.text, link: style.link };
+        let spans = html::runs(&self.html, &html).into_iter().map(|part| Span {
+            bold: part.run.font.weight == style.bold.weight,
+            text: part.run.text.to_string(),
+            code: part.code,
+            link: part.link,
+            ..Span::default()
+        });
+        let block = Block::Text(TextKind::Loose, spans.collect());
+        let mut layout = Layout { style: &style, window, cx, paints: Vec::new() };
+        let height = layout.place_text(&block, 0., 0., self.width);
+        let paints = layout.paints;
+        let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, cx));
+        div().relative().w(px(self.width)).h(px(height)).children(paints)
+    }
+}
+
 /// The background of documentation on its own (`DocumentationEditorPane.BACKGROUND_COLOR`).
 pub fn background(cx: &App) -> Hsla {
     let theme = cx.theme();
@@ -911,34 +982,8 @@ impl PlacedPane {
         let shown = shown - self.height..shown + 2. * self.height;
         let visible = |(_, (area, _)): &(usize, &(Bounds<f32>, Paint))| area.bottom() > shown.start && area.top() < shown.end;
         let paints = self.paints.iter().enumerate().filter(visible);
-        let text = div().relative().w_full().h(px(self.text_height)).children(paints.map(|(index, (area, paint))| {
-            let place = |element: gpui::Div| {
-                element.absolute().left(px(area.left())).top(px(area.top())).w(px(area.size.width)).h(px(area.size.height))
-            };
-            let linked = |element: gpui::Div, link: &Option<SharedString>| match link.clone().zip(Some(open.clone())) {
-                None => element.into_any_element(),
-                Some((link, open)) => element
-                    .id(("link", index))
-                    .cursor_pointer()
-                    .hover(|style| style.underline())
-                    .on_click(move |_, window, cx| open(&link, window, cx))
-                    .into_any_element(),
-            };
-            match paint {
-                Paint::Box { background, border, radius } => place(div())
-                    .rounded(px(*radius))
-                    .when_some(*background, |element, color| element.bg(color))
-                    .when_some(*border, |element, color| element.border_1().border_color(color))
-                    .into_any_element(),
-                Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(LINK_ICON_SIZE))), link),
-                Paint::Text { text, font, color, size, baseline, strikethrough, link } => {
-                    let text = wrapped_text::text_at(text.clone(), font.clone(), *color, *size, area.left(), *baseline, cx);
-                    // `DocumentationWindowMoveListener`: a drag from the text doesn't move the window.
-                    let text = text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                    linked(text.when(*strikethrough, |text| text.line_through()), link)
-                }
-            }
-        }));
+        let text = paints.map(|(index, (area, paint))| paint.render(index, area, open, cx));
+        let text = div().relative().w_full().h(px(self.text_height)).children(text);
         let view = div().id("documentation").size_full().overflow_y_scroll().track_scroll(&scroll.handle).child(text);
         // Its menu: the documentation tool window, the font size and other settings.
         let more = ActionButton::new("documentation-more", "expui/general/moreVertical.svg").size(px(MORE_BUTTON.1));

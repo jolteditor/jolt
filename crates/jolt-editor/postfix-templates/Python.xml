@@ -1,0 +1,152 @@
+<!-- Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+Modified by the Jolt authors: collected by scripts/postfix-templates.py from python/python-code-insight/resources/postfixTemplates in intellij-community. -->
+<templates>
+  <template ids="await">
+    <description>Awaits an expression: &lt;code&gt;expr.await&lt;/code&gt; &amp;rarr; &lt;code&gt;await expr&lt;/code&gt;.</description>
+    <before>&lt;spot&gt;expr&lt;/spot&gt;.await
+</before>
+    <after>await expr
+</after>
+  </template>
+  <template ids="dict|list|set|str|tuple">
+    <description>Wraps an expression with a built-in constructor such as &lt;code&gt;str&lt;/code&gt;, &lt;code&gt;list&lt;/code&gt;, &lt;code&gt;set&lt;/code&gt;, &lt;code&gt;dict&lt;/code&gt; or &lt;code&gt;tuple&lt;/code&gt;.</description>
+    <before>&lt;spot&gt;expr&lt;/spot&gt;.list
+</before>
+    <after>list(expr)
+</after>
+  </template>
+  <template ids="cast">
+    <description>Wraps an expression with &lt;code&gt;typing.cast()&lt;/code&gt;.</description>
+    <before>&lt;spot&gt;expr&lt;/spot&gt;.cast
+</before>
+    <after>cast(, expr)
+</after>
+  </template>
+  <template ids="compg|compl|comps">
+    <description>Builds a list, set or generator comprehension over an iterable expression.</description>
+    <before>&lt;spot&gt;[1, 2, 3]&lt;/spot&gt;.compl
+</before>
+    <after>[e for e in [1, 2, 3]]
+</after>
+  </template>
+  <template ids="compd">
+    <description>Builds a dict comprehension over an iterable expression.</description>
+    <before>&lt;spot&gt;[1, 2, 3]&lt;/spot&gt;.compd
+</before>
+    <after>{e: e for e in [1, 2, 3]}
+</after>
+  </template>
+  <template ids="enum|fore|itere">
+    <description>Iterates over the enumeration of the expression as source in the &lt;code&gt;for&lt;/code&gt; statement.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.enum</before>
+    <after>def f(a):
+    for i, e in enumerate(a):
+        &lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="for|iter">
+    <description>Iterates over the expression as source in the &lt;code&gt;for&lt;/code&gt; statement.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.for</before>
+    <after>def f(a):
+    for i in a:
+        &lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="if">
+    <description>Uses the expression as a condition in the &lt;code&gt;if&lt;/code&gt; statement.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.if</before>
+    <after>def f(a):
+    if a:
+        &lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="isinstance">
+    <description>Checks the type of an expression with &lt;code&gt;isinstance()&lt;/code&gt;.</description>
+    <before>&lt;spot&gt;expr&lt;/spot&gt;.isinstance
+</before>
+    <after>isinstance(expr, )
+</after>
+  </template>
+  <template ids="ifn">
+    <description>Checks if the expression is &lt;code&gt;None&lt;/code&gt;.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.ifn</before>
+    <after>def f(a):
+    if a is None:
+        &lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="ifnn">
+    <description>Checks if the expression is not &lt;code&gt;None&lt;/code&gt;.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.ifnn</before>
+    <after>def f(a):
+    if a is not None:
+        &lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="len">
+    <description>Converts postfix &lt;code&gt;.len&lt;/code&gt; calls to &lt;code&gt;len&lt;/code&gt; calls.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.len</before>
+    <after>def f(a):
+    len(a)&lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="main">
+    <description>Surrounds the current statement with the &lt;code&gt;if __name__ == '__main__:'&lt;/code&gt; expression.</description>
+    <before>&lt;spot&gt;abs(1)&lt;/spot&gt;.main</before>
+    <after>if __name__ == '__main__':
+    abs(1)</after>
+  </template>
+  <template ids="not">
+    <description>Negate the expression.</description>
+    <before>def f(a):
+    return &lt;spot&gt;a&lt;/spot&gt;$key</before>
+    <after>def f(a):
+    return not a</after>
+  </template>
+  <template ids="par">
+    <description>Encloses the selected expression in parentheses.</description>
+    <before>def f():
+    a = &lt;spot&gt;1, 2&lt;/spot&gt;$key
+    return a</before>
+    <after>def f():
+    a = (1, 2)
+    return a</after>
+  </template>
+  <template ids="print">
+    <description>Surrounds the expression with the &lt;code&gt;print&lt;/code&gt; function for Python 3 or with the &lt;code&gt;print&lt;/code&gt; statement for Python 2.</description>
+    <before>&lt;spot&gt;a&lt;/spot&gt;.print</before>
+    <after>print(a)</after>
+  </template>
+  <template ids="return">
+    <description>Returns a value of the containing method.</description>
+    <before>def f():
+    a = 1
+    &lt;spot&gt;a&lt;/spot&gt;.return</before>
+    <after>def f():
+    a = 1
+    return a</after>
+  </template>
+  <template ids="raise|yield">
+    <description>Prefixes an expression statement with a keyword such as &lt;code&gt;raise&lt;/code&gt; or &lt;code&gt;yield&lt;/code&gt;.</description>
+    <before>&lt;spot&gt;expr&lt;/spot&gt;.raise
+</before>
+    <after>raise expr
+</after>
+  </template>
+  <template ids="while">
+    <description>Uses the expression as condition in the &lt;code&gt;while&lt;/code&gt; statement.</description>
+    <before>def f(a):
+    &lt;spot&gt;a&lt;/spot&gt;.while</before>
+    <after>def f(a):
+    while a:
+        &lt;spot&gt;&lt;/spot&gt;</after>
+  </template>
+  <template ids="with">
+    <description>Wraps a context-manager expression in a &lt;code&gt;with&lt;/code&gt; statement.</description>
+    <before>&lt;spot&gt;expr&lt;/spot&gt;.with
+</before>
+    <after>with expr as name:
+    
+</after>
+  </template>
+</templates>
