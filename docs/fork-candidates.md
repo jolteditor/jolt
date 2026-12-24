@@ -1479,6 +1479,36 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   back a typed letter asks to delete the file (`NavBarPopup`'s list, `ListWithFilter`).
 - **Jolt:** takes back the letter (`NavBar::open_pending` in `crates/jolt-workbench/src/nav_bar.rs`); ⌘⌫ deletes.
 
+### Enter after the last item of a YAML list doesn't always go on with it
+
+- **IntelliJ:** Enter after `- a` starts the next item, but not at the very end of a file for a list at the margin, nor after the
+  first item of a list that starts in another's line (`- - a`): there the formatter finds no list to go on with
+  (`YAMLEnterAtIndentHandler`, `YAMLFormattingContext`).
+- **Jolt:** the same, in `Code::yaml_place` (`crates/jolt-editor/src/smart_keys/yaml.rs`).
+- **Fork:** always start the next item.
+
+### Enter in an empty YAML item can leave more than the list
+
+- **IntelliJ:** Enter after a lone `- ` takes the hyphen away and goes to the column of the key that the list is in, so a line
+  written there goes on with the mapping. With text after the caret (`- |a`) the hyphen goes all the same, which takes the text out of
+  the list (`YAMLEnterAtIndentHandler.preprocessEnter`).
+- **Jolt:** the same, by `Code::empty_item_before` (`crates/jolt-editor/src/smart_keys/yaml.rs`).
+- **Fork:** with text after the caret, put an empty item above it.
+
+### Moving a key out of a YAML item's first line breaks the item
+
+- **IntelliJ:** Move Statement swaps whole lines, so in `- a: 1` with `b: 2` below it, moving `b` up puts it before the hyphen
+  (`YAMLStatementMover`).
+- **Jolt:** the same, by `Text::yaml` (`crates/jolt-syntax/src/moving/yaml.rs`).
+- **Fork:** swap what is after the hyphen, and leave the hyphen in its place.
+
+### Lines pasted into a YAML list go to the outermost one
+
+- **IntelliJ:** several lines pasted into an item become items at the column of the line's first hyphen, which for `- - a` is the
+  outer list's (`YAMLCopyPasteProcessor.fixOffset`). It also does that in the value of an item's key (`- run: `).
+- **Jolt:** the same, in `Code::pasted_in_yaml` (`crates/jolt-editor/src/smart_keys/yaml_pasting.rs`).
+- **Fork:** the innermost hyphen, and no items for the value of a key.
+
 ### The mouse wheel steps a spinner by three
 
 - **IntelliJ:** `JBIntSpinner.mouseWheelMoved` adds `getUnitsToScroll`, which is meant for lines of text: 3 for each notch. Numbers

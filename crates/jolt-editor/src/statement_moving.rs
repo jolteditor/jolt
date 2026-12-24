@@ -2,7 +2,6 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveUpDown/MoveStatementHandler.java
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveUpDown/MoverWrapper.java
-
 // - platform/lang-impl/src/com/intellij/codeInsight/editorActions/moveLeftRight/MoveElementLeftRightActionHandler.java
 
 //! Move Statement and Move Element: what the syntax tree says to move, as a change of the text.
@@ -386,6 +385,24 @@ mod tests {
         );
         check("a.java", "enum A {\n  B|,\n  C;\n  int x;\n}\n", "enum A {\n  C,\n  B|;\n  int x;\n}\n");
         stays("a.js", "f(a,\n  b|\n);\n", false);
+    }
+
+    #[test]
+    fn keys_and_items_of_yaml_pass_each_other() {
+        check("a.yaml", "a|:\n  b: 1\nc:\n  d: 2\n", "c:\n  d: 2\na|:\n  b: 1\n");
+        check("a.yaml", "a:\n  b|:\n    c: 1\n  d:\n    e: 2\nf: 1\n", "a:\n  d:\n    e: 2\n  b|:\n    c: 1\nf: 1\n");
+        check("a.yaml", "|- a:\n    b\n  c:\n    d\n- e\n- f\n", "- e\n|- a:\n    b\n  c:\n    d\n- f\n");
+        // What several lines are in.
+        check("a.yaml", "a:\n  - b: 1\n    |c: 2\n  - d: 3|\n    e: 4\n  - f\n", "a:\n  - f\n  - b: 1\n    |c: 2\n  - d: 3|\n    e: 4\n");
+        // A list may stand as deep as its key.
+        assert_eq!(moved("a.yaml", "a:\n- b\n- c\nd|: 1\n", false), "d|: 1\na:\n- b\n- c\n");
+        assert_eq!(moved("a.yaml", "a:\n- b|\n- c\nd: 1\n", true), "a:\n- c\n- b|\nd: 1\n");
+        // Comments that stand deeper are in the key; others go by themselves.
+        assert_eq!(moved("a.yaml", "a:\n  b: 1\n  # c\nd|: 2\n", false), "d|: 2\na:\n  b: 1\n  # c\n");
+        assert_eq!(moved("a.yaml", "a:\n  b: 1\n\n# c\nd|: 2\n", false), "a:\n  b: 1\n\nd|: 2\n# c\n");
+        assert_eq!(moved("a.yaml", "a: 1\n# b|\nc:\n  d: 1\n", true), "a: 1\nc:\n  d: 1\n# b|\n");
+        // The lines of a text move alone.
+        check("a.yaml", "a: >\n  b|\n  c\n  d\n", "a: >\n  c\n  b|\n  d\n");
     }
 
     #[test]

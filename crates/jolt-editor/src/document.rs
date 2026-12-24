@@ -12,6 +12,7 @@ use jolt_syntax::{Language, Span, Syntax};
 use ropey::Rope;
 
 use crate::code_style::CodeStyle;
+use crate::line_indents::LineIndents;
 use crate::live_templates::Piece;
 
 /// Above this size language features are off and the file is not sent to language servers
@@ -36,6 +37,7 @@ pub struct Document {
     is_template: bool,
     /// What is asked for that file.
     style: Arc<CodeStyle>,
+    indents: LineIndents,
 }
 
 impl Document {
@@ -49,6 +51,7 @@ impl Document {
             path: None,
             is_template: false,
             style: Arc::default(),
+            indents: LineIndents::default(),
         }
     }
 
@@ -177,11 +180,15 @@ impl Document {
         if let Some(syntax) = &mut self.syntax {
             syntax.edit(&self.rope, self.rope.char_to_byte(start)..self.rope.char_to_byte(end), text);
         }
+        let change = self.indents.before_change(&self.rope, start, end);
         if start < end {
             self.rope.remove(start..end);
         }
         if !text.is_empty() {
             self.rope.insert(start, text);
+        }
+        if let Some(change) = change {
+            self.indents.changed(&self.rope, change);
         }
         // What is a variable can change anywhere.
         if self.is_template {
@@ -189,11 +196,17 @@ impl Document {
         }
     }
 
+    /// The columns that each line is indented by; none for a blank line.
+    pub(crate) fn line_indents(&self) -> impl Fn(usize) -> Option<usize> {
+        self.indents.get(&self.rope, self.tab_size())
+    }
+
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
     /// language features. Parses nothing yet.
     pub fn set_language(&mut self, path: &Path) {
         self.path = Some(path.into());
         self.style = crate::code_style::of(path);
+        self.indents = LineIndents::default();
         let language = Language::for_path(path).filter(|_| self.language_features);
         if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
             self.syntax = language.map(Syntax::new);
@@ -204,6 +217,7 @@ impl Document {
     pub fn set_language_of(&mut self, other: &Self) {
         self.syntax = other.syntax.as_ref().filter(|_| self.language_features).map(|syntax| Syntax::new(syntax.language()));
         self.style = other.style.clone();
+        self.indents = LineIndents::default();
     }
 
     /// The file's name, if it has one.
@@ -286,7 +300,7 @@ impl Document {
     /// The document as it is with what is asked for its file now, if that is something else.
     pub(crate) fn with_new_code_style(&self) -> Option<Self> {
         let style = self.path.as_deref().map(crate::code_style::of).unwrap_or_default();
-        (style != self.style).then(|| Self { style, ..self.clone() })
+        (style != self.style).then(|| Self { style, indents: LineIndents::default(), ..self.clone() })
     }
 
     /// The document without what its text has for indentation: only what is asked for it, or its language's, counts.

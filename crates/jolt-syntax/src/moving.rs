@@ -13,6 +13,7 @@
 
 mod elements;
 mod python;
+mod yaml;
 
 use std::ops::Range;
 
@@ -862,6 +863,7 @@ impl Syntax {
         }
         match text.language {
             "python" => text.python(lines, down),
+            "yaml" => text.yaml(lines, down),
             language if LANGUAGES.contains(&language) => text.movement(lines, selection, down),
             _ => None,
         }

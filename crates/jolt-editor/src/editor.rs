@@ -5817,11 +5817,7 @@ struct IndentGuide {
 // IndentGuides.buildDescriptors pushes the previous indentation on a jump of
 // more than one column. Stop looking back at the nearest top-level statement.
 fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<IndentGuide> {
-    let indent = |line: usize| {
-        let text = doc.line(line);
-        let body = text.trim_start();
-        (!body.is_empty()).then(|| crate::line_actions::visual_column(&text[..text.len() - body.len()], doc.tab_size()))
-    };
+    let indent = doc.line_indents();
     let start = (0..first.min(doc.line_count())).rev().find(|&i| indent(i) == Some(0)).unwrap_or(0);
     let guide = |level, opening: usize, end| IndentGuide { level, opening, start: (opening + 1).max(first), end };
     let mut result = vec![];

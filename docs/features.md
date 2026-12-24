@@ -639,7 +639,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Fill Paragraph in Markdown, Python and other code.
   - Dragging text to and from other apps and other windows; the outline sliding back after a drop that did nothing.
   - Colors with copied text on Linux and Windows (the clipboard gets plain text); colors in text dragged or pasted.
-  - Java's text blocks and JSON, YAML, Markdown and Python's own paste rules.
+  - Java's text blocks and JSON, Markdown and Python's own paste rules.
   - Overwrite mode (Insert), Sticky Selection, Toggle Center View, focusing the gutter.
   - Scrolling to the bottom doesn't scroll sideways.
 
@@ -682,7 +682,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - An empty last line is no line to move past.
   - Python's `if a: b` on one line is passed; IntelliJ breaks it up to get in.
   - Rust: no rule for a block's last expression: moving a statement below it leaves code that doesn't compile.
-- **Missing:** HTML and XML tags, YAML, CSS and the other languages (lines move).
+- **Missing:** HTML and XML tags, CSS and the other languages (lines move).
 
 #### Unwrap/Remove
 
@@ -918,6 +918,32 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   TypeScript 95.5 %, Java 94.4 %. The misses looked at were mostly a project's own style, or comments the test had joined.
 - **Checked:** the settings page, light: only text and check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
   keys as the system sends them, three carets, undo.
+
+#### YAML's structure
+
+- **Works:** the keys follow the indentation, as in IntelliJ's YAML plugin, also while the file is incomplete:
+  - Enter goes below a key's value or into an empty one, and starts the next `- ` of a list. In an item without anything it
+    ends the list.
+  - The first `- ` of a list goes to its place below the key. Backspace takes away a `- ` as one.
+  - `|` and `>` texts keep their indentation. Brackets and quotes come in pairs only where a value starts.
+  - Pasted lines are indented as the place they go to; several lines pasted into a list become items. `one.two` pasted between
+    keys becomes a key in a key, or goes to the one there is.
+  - Copied lines bring the indentation of the first one along.
+  - Move Statement takes a key or an item with all that is in it past the next one, and the comments that stand deeper.
+- **Checked:** Enter, `- `, Backspace, End and the pairs against the reference: 728 of 810 cases give the same text and caret, the
+  others are below. Move Statement: 146 of 168 moves, up and down. All 70 cases of IntelliJ's paste tests, all 10 of its copy tests.
+- **Checked:** in a file of 135,000 lines Enter takes 0.25 s in an unoptimized build, 0.1 s of it for drawing.
+- **Differs:**
+  - Enter between `[]` or `{}` puts the brackets on lines of their own with one level between, as in other languages. IntelliJ
+    leaves the closing one on the caret's line, or indents by what comes before the bracket.
+  - Enter before a value (`a: |b`) always puts it below its key, one level deeper. IntelliJ does so only for keys at the margin; others
+    end up beside their key, where they mean something else.
+  - A `- ` typed below a finished value stays where it is.
+  - Below a text over several lines without quotes, a `? ` key or `a: - b`, Enter goes to the key; IntelliJ often one level deeper.
+  - Lines that Move Statement takes out of their list keep their indentation. A comment at the top of the file moves too.
+  - Text pasted into a `|` or `>` text is indented to it.
+- **Missing:** the options on Settings | Editor | General | Smart Keys | YAML (both on here), Auto-Indent Lines, languages
+  inside YAML's texts, quotes added around what is pasted.
 
 #### Tags
 
@@ -1202,6 +1228,7 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Indent guides, whitespace and sticky lines
 
+- **Works:** guides in long files: drawing in a block of 210,000 lines takes 0.1 s in an unoptimized build (9 s before).
 - **Missing:**
   - Indent guides don't highlight the caret's block.
   - Sticky lines follow indentation, not code structure; off by default, not clickable, no line

@@ -98,6 +98,11 @@ impl Editor {
             if lines && !part.ends_with('\n') {
                 part.push('\n');
             }
+            if single && !lines {
+                let range = self.char_index(start)..self.char_index(end);
+                let code = Code::new(&self.document, range.clone(), SmartKeysSettings::get(cx));
+                part = code.copied_from_yaml(&range).unwrap_or(part);
+            }
             // `StringLiteralCopyPasteProcessor`: what is in a string comes out as what it stands for.
             if single && !lines && part.contains('\\') {
                 let range = self.char_index(start)..self.char_index(end);

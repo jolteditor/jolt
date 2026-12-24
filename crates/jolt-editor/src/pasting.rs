@@ -45,6 +45,9 @@ pub(crate) fn paste(document: &Document, selection: Range<usize>, text: &str, ra
     if let Some(text) = code.pasted_in_comment(selection.start, &text) {
         return plain(text);
     }
+    if code.is_yaml() {
+        return code.pasted_in_yaml(&selection, &text);
+    }
     if let Some((quote, breaker)) = code.string_text(&selection) {
         return plain(match raw.filter(|raw| fits_string(raw, quote)) {
             Some(raw) => raw.to_owned(),
@@ -298,6 +301,204 @@ mod tests {
         assert_eq!(unescape(r#"a\n\"\d"#).as_deref(), Some("a\n\"\\d"));
         assert_eq!(unescape("a"), None);
         assert!(fits_string(r#"a\"b\\"#, '"') && !fits_string(r#"a\\"b"#, '"'));
+    }
+
+    /// IntelliJ's own cases, from `plugins/yaml/backend/testData/org/jetbrains/yaml/paste/data`, where some don't say where the
+    /// caret goes.
+    #[test]
+    fn yaml_keeps_its_structure() {
+        let cases = [
+            ("top:\n  someKey1: start| end\n  someKey2: value2", " middle", "top:\n  someKey1: start middle end\n  someKey2: value2"),
+            (
+                "top:\n  someKey:\n    |",
+                "key1:\n  subKey: val1\n\nkey2: val2",
+                "top:\n  someKey:\n    key1:\n      subKey: val1\n\n    key2: val2",
+            ),
+            (
+                "top:\n  someKey:\n    |",
+                "  key1:\n    subKey: val1\n\n  key2: val2",
+                "top:\n  someKey:\n    key1:\n      subKey: val1\n\n    key2: val2",
+            ),
+            ("top:\n  someKey:\n    |", "\n\n\n", "top:\n  someKey:\n    \n\n\n"),
+            (
+                "top:\n  someKey: value\n|",
+                "  key1:\n    subKey: val1\n\n  key2: val2",
+                "top:\n  someKey: value\n  key1:\n    subKey: val1\n\n  key2: val2",
+            ),
+            ("dependencies:\n  - |", "line1\nline2\nline3", "dependencies:\n  - line1\n  - line2\n  - line3|"),
+            ("dependencies:\n  - |", "line1\n- line2\n- line3", "dependencies:\n  - line1\n  - line2\n  - line3|"),
+            ("dependencies:\n  - |", "- line1\n- line2\n- line3", "dependencies:\n  - line1\n  - line2\n  - line3|"),
+            ("top:\n  - |", "- item", "top:\n  - item"),
+            ("top:\n  - |", "-item", "top:\n  - -item"),
+            ("top:\n  - |", "- item1\n- item2\n- item3", "top:\n  - item1\n  - item2\n  - item3"),
+            ("top:\n  - |", "-item1\n-item2\n-item3", "top:\n  - -item1\n  - -item2\n  - -item3"),
+            ("top:\n  - |", "- item1\nitem2\n- item3", "top:\n  - item1\n  - item2\n  - item3"),
+            ("top:\n  - some text | on line", "- item", "top:\n  - some text - item on line"),
+            ("top:\n  - some text | on line", "-item", "top:\n  - some text -item on line"),
+            ("top:\n  - some text | on line", "- item1\n- item2\n- item3", "top:\n  - some text - item1\n  - item2\n  - item3 on line"),
+            ("top:\n  - some text | on line", "-item1\n-item2\n-item3", "top:\n  - some text -item1\n  - -item2\n  - -item3 on line"),
+            ("top:\n  - some text | on line", "- item1\nitem2\n- item3", "top:\n  - some text - item1\n  - item2\n  - item3 on line"),
+            ("top:\n  - some text on line|", "- item", "top:\n  - some text on line- item"),
+            ("top:\n  - some text on line|", "-item", "top:\n  - some text on line-item"),
+            ("top:\n  - some text on line|", "- item1\n- item2\n- item3", "top:\n  - some text on line- item1\n  - item2\n  - item3"),
+            ("top:\n  - some text on line|", "-item1\n-item2\n-item3", "top:\n  - some text on line-item1\n  - -item2\n  - -item3"),
+            ("top:\n  - some text on line|", "- item1\nitem2\n- item3", "top:\n  - some text on line- item1\n  - item2\n  - item3"),
+            ("top:\n  - some text on line |", "- item", "top:\n  - some text on line - item"),
+            ("top:\n  - some text on line |", "-item", "top:\n  - some text on line -item"),
+            ("top:\n  - some text on line |", "- item1\n- item2\n- item3", "top:\n  - some text on line - item1\n  - item2\n  - item3"),
+            ("top:\n  - some text on line |", "-item1\n-item2\n-item3", "top:\n  - some text on line -item1\n  - -item2\n  - -item3"),
+            ("top:\n  - some text on line |", "- item1\nitem2\n- item3", "top:\n  - some text on line - item1\n  - item2\n  - item3"),
+            (
+                "top:\n  - one two -three | four",
+                "- item1\n- item2\n- item3",
+                "top:\n  - one two -three - item1\n  - item2\n  - item3| four",
+            ),
+            (
+                "aaa:\n  bbb:\n    ccc:\n      - foo\n      - bar\n      - |\n      - boo",
+                "just-text",
+                "aaa:\n  bbb:\n    ccc:\n      - foo\n      - bar\n      - just-text\n      - boo",
+            ),
+            (
+                "top:\n  someKey:\n  # use double list for clear indent\n  - - |",
+                "key1:\n  subKey: val1\n\nkey2: val2",
+                "top:\n  someKey:\n  # use double list for clear indent\n  - - key1:\n        subKey: val1\n\n      key2: val2",
+            ),
+            (
+                "top:\n  someKey:\n  # use double list for clear indent\n  - - |",
+                "  key1:\n    subKey: val1\n\n  key2: val2",
+                "top:\n  someKey:\n  # use double list for clear indent\n  - - key1:\n        subKey: val1\n\n      key2: val2",
+            ),
+            (
+                "top:\n  someKey:\n  # use double list for clear indent\n  - - |",
+                "\n\n\n",
+                "top:\n  someKey:\n  # use double list for clear indent\n  - - \n\n\n",
+            ),
+            (
+                "top:\n  someKey:\n    |someWord|",
+                "key1:\n  subKey: val1\n\nkey2: val2",
+                "top:\n  someKey:\n    key1:\n      subKey: val1\n\n    key2: val2",
+            ),
+            (
+                "top:\n  someKey:\n    |someWord|",
+                "  key1:\n    subKey: val1\n\n  key2: val2",
+                "top:\n  someKey:\n    key1:\n      subKey: val1\n\n    key2: val2",
+            ),
+            (
+                "top:\n  someKey: some value|",
+                "\nkey1:\n  subKey: val1\n\nkey2: val2",
+                "top:\n  someKey: some value\nkey1:\n  subKey: val1\n\nkey2: val2|",
+            ),
+            (
+                "top:\n  someKey: some|value",
+                "\nkey1:\n  subKey: val1\n\nkey2: val2",
+                "top:\n  someKey: some\nkey1:\n  subKey: val1\n\nkey2: val2|value",
+            ),
+            (
+                "top:\n  subtop:\n    someKey1: some value 1\n    |someKey2: some value 1",
+                "key1:\n  subKey: val1\n\nkey2: val2\n",
+                "top:\n  subtop:\n    someKey1: some value 1\n    key1:\n      subKey: val1\n\n    key2: val2\n    |someKey2: some value 1",
+            ),
+            (
+                "top:\n  subtop:\n    someKey1: some value 1\n    |someKey2: some value 1",
+                "  key1:\n    subKey: val1\n\n  key2: val2\n",
+                "top:\n  subtop:\n    someKey1: some value 1\n    key1:\n      subKey: val1\n\n    key2: val2\n    |someKey2: some value 1",
+            ),
+            (
+                "top:\n  subtop:\n    someKey1: some value 1\n  |  someKey2: some value 1",
+                "key1:\n  subKey: val1\n\nkey2: val2\n",
+                "top:\n  subtop:\n    someKey1: some value 1\n  key1:\n    subKey: val1\n\n  key2: val2\n  |  someKey2: some value 1",
+            ),
+            (
+                "top:\n  subtop:\n    someKey1: some value 1\n  |  someKey2: some value 1",
+                "  key1:\n    subKey: val1\n\n  key2: val2\n",
+                "top:\n  subtop:\n    someKey1: some value 1\n  key1:\n    subKey: val1\n\n  key2: val2\n  |  someKey2: some value 1",
+            ),
+            (
+                "top:\n  subtop:\n    someKey1: some value 1\n  |  # Hello world",
+                "key1:\n  subKey: val1\n\nkey2: val2",
+                "top:\n  subtop:\n    someKey1: some value 1\n  key1:\n    subKey: val1\n\n  key2: val2|  # Hello world",
+            ),
+            (
+                "top:\n  subtop:\n    someKey1: some value 1\n  |  # Hello world",
+                "  key1:\n    subKey: val1\n\n  key2: val2",
+                "top:\n  subtop:\n    someKey1: some value 1\n  key1:\n    subKey: val1\n\n  key2: val2|  # Hello world",
+            ),
+            ("top:\n  |first: value1\n", "next.subKey:", "top:\n  next:\n    subKey:|\n  first: value1\n"),
+            ("top:\n  |\n  first: value1\n", "next.subKey", "top:\n  next:\n    subKey:|\n  first: value1\n"),
+            (
+                "top:\n  first: value1\n  |\n  last: value2\n",
+                "next.subKey:  ",
+                "top:\n  first: value1\n  next:\n    subKey:|\n  last: value2\n",
+            ),
+            ("top:\n  first: value1\n  |last: value2\n", "next.subKey", "top:\n  first: value1\n  next:\n    subKey:|\n  last: value2\n"),
+            (
+                "top:\n  middle: &an\n    first:\n      - hello\n      - world\n    |\n    last: value2\n",
+                "next.subKey",
+                "top:\n  middle: &an\n    first:\n      - hello\n      - world\n    next:\n      subKey:|\n    last: value2\n",
+            ),
+            ("top:\n  first: value1\n  |\n", "next.subKey", "top:\n  first: value1\n  next:\n    subKey:|\n"),
+            ("top:\n  first: value1\n|", "next.subKey", "top:\n  first: value1\nnext:\n  subKey:|"),
+            (
+                "#additional empty lines at the end\ntop:\n  first: value1\n|\n\n",
+                "next.subKey",
+                "#additional empty lines at the end\ntop:\n  first: value1\nnext:\n  subKey:|\n\n",
+            ),
+            (
+                "#empty lines before caret\ntop:\n  first: value1\n\n\n|",
+                "next.subKey",
+                "#empty lines before caret\ntop:\n  first: value1\n\n\nnext:\n  subKey:|",
+            ),
+            (
+                "#empty lines before and after caret\ntop:\n  first: value1\n\n\n|\n\n",
+                "next.subKey",
+                "#empty lines before and after caret\ntop:\n  first: value1\n\n\nnext:\n  subKey:|\n\n",
+            ),
+            ("top:\n  first: start |\n", "next.subKey", "top:\n  first: start next.subKey|\n"),
+            ("key.|.top: value\n", "next.subKey", "key.next.subKey|.top: value\n"),
+            ("top:\n  next: value1\n  |\n", "some strange text", "top:\n  next: value1\n  some strange text|\n"),
+            ("top:\n  next: value1\n  key:\n    |\n", "some. strange. text", "top:\n  next: value1\n  key:\n    some. strange. text|\n"),
+            ("top:\n  next: value1\n  key:\n    |\n", "some.strange..text", "top:\n  next: value1\n  key:\n    some.strange..text|\n"),
+            ("top:\n  next: value1\n  key:\n    |\n", "'quoted.string'", "top:\n  next: value1\n  key:\n    'quoted.string'\n"),
+            ("top:\n  next: value1\n  key:\n    |\n", "\"quoted.string\"", "top:\n  next: value1\n  key:\n    \"quoted.string\"\n"),
+            ("top:\n  next: value1\n  key:\n    |\n", "[x.y]", "top:\n  next: value1\n  key:\n    [x.y]|\n"),
+            ("top:\n  next: value1\n  |\n", "word", "top:\n  next: value1\n  word|\n"),
+            (
+                "top:\n  |first: value1\n  next:\n    hello: world\n",
+                "next.subKey",
+                "top:\n  first: value1\n  next:\n    subKey:|\n    hello: world\n",
+            ),
+            (
+                "top:\n  |first: value1\n  next:\n    hello: world\n    subKey: already defined\n",
+                "next.subKey",
+                "top:\n  first: value1\n  next:\n    hello: world\n    subKey:| already defined\n",
+            ),
+            (
+                "top:\n  |first: value1\n  next:\n  - item1\n  - item2\n",
+                "next.subKey",
+                "top:\n  next.subKey|first: value1\n  next:\n  - item1\n  - item2\n",
+            ),
+            ("top:\n  next: value1\n  key:\n    |\n", "'x'.\">\"", "top:\n  next: value1\n  key:\n    'x':\n      \">\":\n"),
+            ("top:\n  key:\n    |", "next.subKey", "top:\n  key:\n    next:\n      subKey:|"),
+            (
+                "top:\n  prev: >\n    block scalar text here\n  key:\n    |",
+                "next.subKey",
+                "top:\n  prev: >\n    block scalar text here\n  key:\n    next:\n      subKey:|",
+            ),
+            (
+                "top:\n  key1: hello\n  |",
+                "workspace{w1}/next.^sub[Key]*(%magic%)",
+                "top:\n  key1: hello\n  workspace{w1}/next:\n    ^sub[Key]*(%magic%):|",
+            ),
+            (".top:\n  key1: hello\n|\n", ".leading.subKey", ".top:\n  key1: hello\n.leading:\n  subKey:|\n"),
+        ];
+        for (text, paste, expected) in cases {
+            let result = pasted("a.yaml", text, paste);
+            let result = if expected.contains('|') { result } else { result.replace('|', "") };
+            assert_eq!(result, expected, "{paste:?} in {text:?}");
+        }
+        // Ours: the text of a block scalar stays one.
+        assert_eq!(pasted("a.yaml", "a: >\n  b |\n", "c\n  d\ne"), "a: >\n  b c\n    d\n  e|\n");
+        assert_eq!(pasted("a.yaml", "- a: \"|\"\n", "b\nc"), "- a: \"b\nc|\"\n");
     }
 
     #[test]

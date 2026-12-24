@@ -24,6 +24,8 @@
 
 mod going_on;
 mod tags;
+mod yaml;
+mod yaml_pasting;
 
 use std::ops::Range;
 
@@ -230,6 +232,7 @@ impl<'a> Code<'a> {
         let literals = document.literals(reach.clone());
         let mut brackets = Vec::new();
         if typing.is_some() {
+            let is_yaml = document.syntax().is_some_and(|syntax| syntax.language().name == "yaml");
             // Brackets in a page's text are only signs.
             let scripts = document.syntax().filter(|syntax| syntax.language().is_markup()).map(|syntax| syntax.scripts());
             let is_code = |at: usize| {
@@ -238,7 +241,7 @@ impl<'a> Code<'a> {
             };
             let mut literals = literals.iter().peekable();
             for (index, character) in document.rope().chars_at(reach.start).take(reach.len()).enumerate() {
-                if !matches!(character, '(' | ')' | '[' | ']' | '{' | '}') {
+                if !matches!(character, '(' | ')' | '[' | ']' | '{' | '}') || is_yaml && matches!(character, '(' | ')') {
                     continue;
                 }
                 let at = reach.start + index;
@@ -409,6 +412,16 @@ impl<'a> Code<'a> {
         if self.is_in_markup(caret) {
             return None;
         }
+        if self.is_yaml() {
+            let goes_past = || self.at(caret) == Some(character) || self.literal_around(caret).is_some();
+            match character {
+                ' ' if selection.is_empty() => return self.space_after_hyphen(caret),
+                '(' | ')' => return None,
+                '[' | '{' if !self.starts_in_yaml(caret) => return None,
+                _ if is_quote(character) && !goes_past() && !self.starts_in_yaml(caret) => return None,
+                _ => {}
+            }
+        }
         match character {
             '(' | '[' | '{' => self.opened(selection, character),
             ')' | ']' | '}' => self.close(&selection, character),
@@ -451,7 +464,7 @@ impl<'a> Code<'a> {
         let caret = selection.start;
         let edit = if character == '{' && self.wraps_statements(caret) { None } else { self.open(selection.clone(), character) };
         let start = self.line_start(caret);
-        let is_placed = character != '[' && self.skip_blanks_back(caret) == start && !self.is_in_literal(caret);
+        let is_placed = character != '[' && !self.is_yaml() && self.skip_blanks_back(caret) == start && !self.is_in_literal(caret);
         let indent = if is_placed { self.indent_of_opening(start, character) } else { None };
         let Some(indent) = indent.filter(|indent| *indent != self.document.text(start, caret)) else { return edit };
         let text = edit.as_ref().map_or_else(|| character.to_string(), |edit| edit.text.clone());
@@ -467,7 +480,10 @@ impl<'a> Code<'a> {
         // `isPairedBracesAllowedBeforeTypeInJava`.
         let next = self.at(selection.end);
         let starts_comment = || self.literals.iter().any(|(literal, kind)| *kind == Literal::Comment && literal.start == selection.end);
-        if !next.is_none_or(|next| next.is_whitespace() || matches!(next, ';' | ',' | ')' | ']' | '}' | '{' | '.')) && !starts_comment() {
+        if !next.is_none_or(|next| next.is_whitespace() || matches!(next, ';' | ',' | ')' | ']' | '}' | '{' | '.'))
+            && !starts_comment()
+            && !self.is_yaml()
+        {
             return None;
         }
         let mut brackets: Vec<_> = self.brackets.iter().copied().filter(|(at, _)| !selection.contains(at)).collect();
@@ -571,6 +587,11 @@ impl<'a> Code<'a> {
     pub fn backspace(&self, caret: usize) -> Option<Edit> {
         let typing = self.typing?;
         let before = self.before(caret)?;
+        if self.is_yaml()
+            && let Some(edit) = self.backspace_in_yaml(caret)
+        {
+            return Some(edit);
+        }
         if let Some(edit) = self.unindent(caret, typing) {
             return Some(edit);
         }
@@ -594,7 +615,7 @@ impl<'a> Code<'a> {
         let start = self.line_start(caret);
         if self.settings.backspace == SmartBackspace::Off
             || self.skip_blanks_back(caret) != start
-            || self.literal_around(start).is_some_and(|(_, kind)| *kind == Literal::String)
+            || self.literal_around(start).is_some_and(|(_, kind)| *kind == Literal::String) && !self.is_yaml()
         {
             return None;
         }
@@ -846,11 +867,15 @@ impl<'a> Code<'a> {
         self.typing?;
         let start = self.line_start(caret);
         let end = self.line_end_offset(caret);
-        if self.skip_blanks(start) != end || self.literal_around(caret).is_some() || caret == self.document.len_chars() {
+        let is_in_literal = if self.is_yaml() { self.is_quoted_in_yaml(caret) } else { self.is_in_literal(caret) };
+        if self.skip_blanks(start) != end || is_in_literal || caret == self.document.len_chars() {
             return None;
         }
         let previous = self.last_code_before(start);
-        let indent = self.indent_after(previous, None, start..end).or_else(|| Some(self.line_indent(previous?)))?;
+        let indent = match self.is_yaml() {
+            true => " ".repeat(self.blank_line_in_yaml(start)),
+            false => self.indent_after(previous, None, start..end).or_else(|| Some(self.line_indent(previous?)))?,
+        };
         let blanks = self.document.text(start, end);
         let length = indent.chars().count();
         let edit = if blanks.starts_with(&indent) { (start..start, String::new()) } else { (start..end, indent) };
@@ -871,7 +896,7 @@ impl<'a> Code<'a> {
         };
         let rest = self.skip_blanks(selection.end);
         let rest_character = self.at(rest).filter(|c| !matches!(c, '\n' | '\r'));
-        if self.typing.is_none() || blanks_end == caret && rest_character.is_some() {
+        if self.typing.is_none() || blanks_end == caret && (rest_character.is_some() || self.is_yaml()) {
             let spaces = (selection.end..rest).take_while(|at| self.at(*at) == Some(' ')).count();
             let blanks = if self.typing.is_none() && caret > start { spaces } else { 0 };
             let mut edit = plain(selection, &own_indent);
@@ -880,6 +905,12 @@ impl<'a> Code<'a> {
             return edit;
         }
         if let Some(edit) = self.enter_in_comment(&selection, &own_indent, rest) {
+            return edit;
+        }
+        if self.is_yaml()
+            && self.settings.indent_on_enter
+            && let Some(edit) = self.enter_in_yaml(&selection, rest, rest_character)
+        {
             return edit;
         }
         // The lines of a comment stay as they are, with the blanks before what goes to the next one.
@@ -1059,6 +1090,112 @@ mod tests {
     }
     fn backspace(name: &str, text: &str) -> String {
         after(name, text, |code, selected| code.backspace(selected.start))
+    }
+
+    /// The answers of IntelliJ's YAML plugin, most of them for its own tests' files.
+    #[test]
+    fn yaml_goes_by_its_indentation() {
+        let on_enter = [
+            ("top:\n  key:|\n", "top:\n  key:\n    |\n"),
+            ("top:\n  key: value|\n", "top:\n  key: value\n  |\n"),
+            ("top:\n  -|\n", "top:\n  -\n    |\n"),
+            ("top:\n  - key:|\n", "top:\n  - key:\n      |\n"),
+            ("top:\n  - hello|\n", "top:\n  - hello\n  - |\n"),
+            ("top:\n- hello|\n", "top:\n- hello\n- |\n"),
+            ("- a|", "- a\n|"),
+            ("a:\n  - b: c|\n    d: e\n", "a:\n  - b: c\n    |\n    d: e\n"),
+            ("- - a|\n", "- - a\n  |\n"),
+            ("- [which npm]|\n- (x)", "- [which npm]\n- |\n- (x)"),
+            ("top:\n  hello:\n    country: x\n  |", "top:\n  hello:\n    country: x\n  \n  |"),
+            ("top:\n  - item1\n  - |", "top:\n  - item1\n|"),
+            ("top:\n  nested:\n    seq:\n      - item1\n      - |", "top:\n  nested:\n    seq:\n      - item1\n    |"),
+            ("top:\n- item1\n- |\n", "top:\n- item1\n|\n"),
+            ("- a: b: c|\n", "- a: b: c\n  |\n"),
+            ("a: http://x|\n", "a: http://x\n|\n"),
+            ("\"a: b\":|\n", "\"a: b\":\n  |\n"),
+            ("a: &x|\n", "a: &x\n  |\n"),
+            ("a: *x|\n", "a: *x\n|\n"),
+            ("a: # c|\n", "a: # c\n|\n"),
+            ("a: # c|\n  b: c", "a: # c\n  |\n  b: c"),
+            ("a:\n  - b\n  # d|\n", "a:\n  - b\n  # d\n  - |\n"),
+            ("- # c|\n", "- # c\n  |\n"),
+            ("k:\n  a: >-|\n", "k:\n  a: >-\n    |\n"),
+            ("k:\n  a: >\n    text\n      x: y|\n", "k:\n  a: >\n    text\n      x: y\n    |\n"),
+            ("k:\n  a: \"b|c\"\n", "k:\n  a: \"b\n  |c\"\n"),
+            ("k:\n  - a b\n    c|\n", "k:\n  - a b\n    c\n  |\n"),
+            ("a:\n  - b|c\n", "a:\n  - b\n  - |c\n"),
+            ("a:\n  - b| c\n", "a:\n  - b\n    |c\n"),
+            ("k:\n  a: [b,| c]\n", "k:\n  a: [b,\n      |c]\n"),
+            ("k:\n  a: [b,|]\n", "k:\n  a: [b,\n  |]\n"),
+            ("k:\n  a: [\n    b,|\n  ]\n", "k:\n  a: [\n    b,\n    |\n  ]\n"),
+            ("---|\n", "---\n|\n"),
+            // Ours: IntelliJ leaves the first at the margin, and puts the second below its key.
+            ("a: [|]\n", "a: [\n  |\n]\n"),
+            ("a:\n  b: c| d\n", "a:\n  b: c\n    |d\n"),
+        ];
+        for (text, expected) in on_enter {
+            assert_eq!(enter("a.yaml", text), expected, "{text:?}");
+        }
+        let on_space = [
+            ("top:\n  a:\n  -|\n  b:\n", "top:\n  a:\n    - |\n  b:\n"),
+            ("a:\n    -|\n", "a:\n  - |\n"),
+            ("- a:\n  -|\n", "- a:\n    - |\n"),
+            ("  -|\n", "- |\n"),
+            ("a:\n  b:\n-|\n", "-"),
+            ("a:\n    - b\n    -|\n", "-"),
+            ("a:\n-|\n- b\n", "-"),
+            ("a: >\n  -|\n", "-"),
+        ];
+        for (text, expected) in on_space {
+            assert_eq!(typed("a.yaml", text, ' '), expected, "{text:?}");
+        }
+        assert_eq!(backspace("a.yaml", "a:\n  - b\n  - |"), "a:\n  - b\n  |");
+        assert_eq!(backspace("a.yaml", "- - |\n"), "- |\n");
+        assert_eq!(backspace("a.yaml", "a: \"- |\""), "-");
+        assert_eq!(backspace("a.yaml", "a:\n     |\n"), "a:\n    |\n");
+        assert_eq!(backspace("a.yaml", "a:\n  b: >\n      |x\n"), "a:\n  b: >\n    |x\n");
+        let end = |text| after("a.yaml", text, |code, selected| code.line_end(selected.start));
+        assert_eq!(end("a:\n  b: c\n|    \nd: e\n"), "a:\n  b: c\n  |  \nd: e\n");
+        assert_eq!(end("a: >\n  x\n|\n"), "a: >\n  x\n  |\n");
+    }
+
+    /// `YAMLCopyTest`.
+    #[test]
+    fn lines_copied_from_yaml_bring_their_indentation() {
+        let copied = |text: &str| {
+            let range = text.find("<<").unwrap()..text.find(">>").unwrap() - 2;
+            let mut document = Document::from_text(&text.replace("<<", "").replace(">>", ""));
+            document.set_language(Path::new("a.yaml"));
+            document.parse(None);
+            Code::new(&document, range.clone(), SmartKeysSettings::default()).copied_from_yaml(&range)
+        };
+        for text in [
+            "a: b <<hello>> c",
+            "a:\n  <<b>>: c\n  d: e",
+            "a:\n  <<b: c>>\n  d: e",
+            "a:\n  b: c\n  <<d: e>>",
+            "a:\n  <<b: 1\n  c: 2\nd: 3>>",
+            "a: <<b\nc: d>>",
+        ] {
+            assert_eq!(copied(text), None, "{text:?}");
+        }
+        assert_eq!(copied("a:\n  <<b: 1\n  c: 2>>\n  d: 3").as_deref(), Some("  b: 1\n  c: 2"));
+        assert_eq!(copied("a:\n  <<b: 1\n  c: 2\n\n>>").as_deref(), Some("  b: 1\n  c: 2\n\n"));
+        assert_eq!(copied("a:\n  - b\n  <<- c\n  - d\n\n>>").as_deref(), Some("  - c\n  - d\n\n"));
+        assert_eq!(copied("a:\n  - <<b: 1\n    c: 2>>\n    d: 3").as_deref(), Some("    b: 1\n    c: 2"));
+        assert_eq!(copied("a:\n  - <<- b\n    - c>>\n    - d").as_deref(), Some("    - b\n    - c"));
+    }
+
+    #[test]
+    fn signs_in_the_text_of_yaml_stand_alone() {
+        for (text, sign) in [("a: b|", '['), ("a: don|", '\''), ("a: b |", '"'), ("a: |", '('), ("a: >\n  |", '['), ("a:|", '"')] {
+            assert_eq!(typed("a.yaml", text, sign), "-", "{text:?}");
+        }
+        assert_eq!(typed("a.yaml", "a: |b\n", '{'), "a: {|}b\n");
+        assert_eq!(typed("a.yaml", "- |\n", '['), "- [|]\n");
+        assert_eq!(typed("a.yaml", "a: &x |\n", '['), "a: &x [|]\n");
+        assert_eq!(typed("a.yaml", "a: |\n", '"'), "a: \"|\"\n");
+        assert_eq!(typed("a.yaml", "a: \"b|\"\n", '"'), "a: \"b\"|\n");
     }
 
     #[test]

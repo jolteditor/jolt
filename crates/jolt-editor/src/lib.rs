@@ -17,6 +17,7 @@ pub mod code_style;
 mod comments;
 pub mod gutter;
 mod line_actions;
+mod line_indents;
 mod line_joining;
 pub mod line_status;
 pub mod live_templates;

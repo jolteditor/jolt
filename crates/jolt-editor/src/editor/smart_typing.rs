@@ -167,7 +167,9 @@ impl Editor {
         let quoted = std::mem::take(&mut self.quoted_at);
         let may_be_tags = || self.document.syntax().is_some_and(|syntax| syntax.language().has_tags());
         let is_smart = matches!(character, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '"' | '\'' | '`')
-            || matches!(character, '>' | '/' | '=' | '?') && may_be_tags();
+            || matches!(character, '>' | '/' | '=' | '?') && may_be_tags()
+            // An item of a YAML list.
+            || character == ' ' && self.document.syntax().is_some_and(|syntax| syntax.language().name == "yaml");
         if !is_smart || self.marked.is_some() {
             return false;
         }
