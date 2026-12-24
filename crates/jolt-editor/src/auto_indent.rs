@@ -11,6 +11,7 @@ use std::ops::Range;
 use jolt_syntax::LineIndent;
 
 use crate::Document;
+use crate::line_actions::visual_column;
 use crate::settings::SmartKeysSettings;
 use crate::smart_keys::{Code, indent_style};
 
@@ -47,7 +48,9 @@ pub(crate) fn indented_as(
 ) -> Vec<(Range<usize>, String)> {
     let Some(syntax) = doc.syntax() else { return Vec::new() };
     let rope = doc.rope();
-    let level = if tabs { "\t".to_owned() } else { " ".repeat(columns) };
+    let tab = doc.tab_size();
+    // In whole levels.
+    let continuation = doc.code_style().continuation.map(|continuation| continuation.div_ceil(columns));
     let mut changed: HashMap<usize, String> = HashMap::new();
     let mut edits = Vec::new();
     for line in lines.clone() {
@@ -62,10 +65,13 @@ pub(crate) fn indented_as(
                 let line = rope.byte_to_line(byte);
                 changed.get(&line).cloned().unwrap_or_else(|| blanks(doc, line))
             };
-            syntax.line_indent(rope, rope.char_to_byte(text), keeps_comments).map(|indent| match indent {
+            syntax.line_indent(rope, rope.char_to_byte(text), keeps_comments, continuation).map(|indent| match indent {
                 LineIndent::None => String::new(),
                 LineIndent::Unknown => Code::new(doc, start..start, settings).indent_of_pasted(start, &own),
-                LineIndent::From { place, levels, spaces } => format!("{}{}{}", of(place), level.repeat(levels), " ".repeat(spaces)),
+                LineIndent::From { place, levels, spaces } => {
+                    let width = visual_column(&of(place), tab) + levels * columns + spaces;
+                    crate::line_actions::blanks(width, tabs, tab)
+                }
                 LineIndent::Below(place) => {
                     let line = rope.byte_to_line(place);
                     let old = blanks(doc, line).chars().count();

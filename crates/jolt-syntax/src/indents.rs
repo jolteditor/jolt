@@ -157,10 +157,11 @@ fn is_bare_body(parent: Node, node: Node) -> bool {
 impl Syntax {
     /// What the indentation of a line goes by whose first character that isn't blank is at the byte `at`; none if that is to be
     /// kept: a comment in the first column if `keeps_comments`, a line of a string, or where the indentation itself says what a line is in.
-    pub fn line_indent(&self, rope: &Rope, at: usize, keeps_comments: bool) -> Option<LineIndent> {
+    pub fn line_indent(&self, rope: &Rope, at: usize, keeps_comments: bool, continuation: Option<usize>) -> Option<LineIndent> {
         let tree = self.tree()?;
         let language = self.language();
-        let (typing, name) = (language.typing(), language.name);
+        let (mut typing, name) = (language.typing(), language.name);
+        typing.continuation = continuation.unwrap_or(typing.continuation);
         if matches!(name, "yaml" | "markdown" | "markdown_inline") {
             return None;
         }

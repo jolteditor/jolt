@@ -118,6 +118,8 @@ pub struct ListItem {
     pub enabled: bool,
     /// Grey text in a column after the text (`OptionListCellRenderer`'s option).
     pub column: Option<SharedString>,
+    /// Gray text right after the text (a `<span>` of an action's text).
+    pub note: Option<SharedString>,
     /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
     pub selected_icon: Option<SharedString>,
     /// Drawn by its owner rather than as an icon, a text and a shortcut.
@@ -172,21 +174,9 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                     MenuIcon::Checked => Some(CHECKMARK.into()),
                     MenuIcon::None | MenuIcon::Unchecked => None,
                 },
-                id: item.id,
-                text: item.text,
                 shortcut: item.shortcut,
                 enabled: item.enabled,
-                badge: None,
-                mark: None,
-                buttons: Vec::new(),
-                column: None,
-                selected_icon: None,
-                custom: None,
-                bold: false,
-                indent: 0,
-                tooltip: None,
-                search: SearchShow::Always,
-                mnemonic: None,
+                ..ListItem::new(item.id, item.text)
             }),
         })
         .collect()
@@ -238,6 +228,7 @@ impl ListItem {
             enabled: true,
             unported: false,
             column: None,
+            note: None,
             selected_icon: None,
             custom: None,
             bold: false,
@@ -290,6 +281,11 @@ impl ListItem {
     pub fn toggle(self, on: bool) -> Self {
         let item = Self { toggle: true, ..self };
         if on { item.checked() } else { item }
+    }
+
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 
     pub fn column(mut self, column: impl Into<SharedString>) -> Self {
@@ -1452,7 +1448,11 @@ impl ListPopup {
                             let font = if item.bold { bold(&font) } else { font.clone() };
                             crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil() + indent_width(item, window, cx)
                         }
-                        _ => width_of(&item.text, &font),
+                        // Each run's width is rounded, the first one with the blank between them.
+                        _ => match &item.note {
+                            Some(note) => width_of(&format!("{} ", item.text), &font) + width_of(note, &font),
+                            None => width_of(&item.text, &font),
+                        },
                     };
                     Some(
                         SELECTION_INSET
@@ -1862,6 +1862,10 @@ impl Render for ListPopup {
                             }
                             None => text(item.text.clone(), text_x, color).when(item.bold, |text| text.font_weight(FontWeight::SEMIBOLD)),
                         })
+                        .children(item.note.clone().map(|note| {
+                            let before = java_string_width(&format!("{} ", item.text), &font, font_size, window);
+                            text(note, text_x + f32::from(before), crate::color_util::gray())
+                        }))
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own
                         // left (`SimpleColoredComponent.doPaintText`), though its preferred width

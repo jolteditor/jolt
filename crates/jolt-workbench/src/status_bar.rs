@@ -27,6 +27,7 @@ pub struct Crumb {
     pub text: SharedString,
 }
 
+const ICON: i32 = 16;
 /// `minIconHeight`: 18 + 1 + 1.
 const MIN_ICON_HEIGHT: i32 = 20;
 /// `JBUI.Borders.empty(0, 10)` around the status bar's content.
@@ -35,7 +36,7 @@ const HORIZONTAL_PADDING: f32 = 10.;
 const NAV_ICON_TEXT_GAP: f32 = 4.;
 /// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
 pub(crate) const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
-/// `CodeStyleStatusBarPanel`'s strut, between its icon, which Jolt doesn't show, and its text.
+/// `CodeStyleStatusBarPanel`'s strut, between its icon and its text.
 const INDENT_STRUT: f32 = 4.;
 /// The corner arc of a hovered widget (`WidgetEffectRenderer.paintHover`).
 const HOVER_ARC: f32 = 4.;
@@ -46,8 +47,7 @@ pub(crate) enum Widget {
     Position(SharedString),
     Endings(&'static str),
     Encoding(&'static str),
-    /// The columns of a level, or none for a tab.
-    Indent(Option<usize>),
+    Indent(crate::editor_area::indents::IndentState),
     ReadOnly(bool),
     LanguageServices(crate::language_service_widget::StatusIcon),
 }
@@ -138,7 +138,6 @@ fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div 
     let nav_insets = theme.defaults().insets("StatusBar.Breadcrumbs.navBarInsets").unwrap_or(Insets::new(3, 0, 4, 4));
     let ipad = theme.defaults().insets("StatusBar.Breadcrumbs.itemBackgroundInsets").unwrap_or(Insets::new(2, 4, 2, 4));
     let chevron_inset = theme.int("StatusBar.Breadcrumbs.chevronInset", 0);
-    const ICON: i32 = 16;
     let item_height = ipad.top + ipad.bottom + ICON.max(metrics.height);
     let baseline = ipad.top + metrics.colored_component_baseline(item_height - ipad.top - ipad.bottom);
 
@@ -186,7 +185,6 @@ fn widget(
     cx: &mut App,
 ) -> gpui::AnyElement {
     let id = ("status-widget", index);
-    let strut = if matches!(widget, Widget::Indent(_)) { INDENT_STRUT } else { 0. };
     let (item, content) = match widget {
         Widget::Position(text) => {
             // `PositionPanel.getTooltipText` and its shortcut, Go to Line's.
@@ -204,25 +202,29 @@ fn widget(
                 editors.update(cx, |area, cx| area.toggle_read_only(window, cx));
             });
             let path = if locked { "expui/general/locked.svg" } else { "expui/general/unlocked.svg" };
-            (item, div().flex().items_center().child(icon(path)).into_any_element())
+            (item, centered_icon(path, height).into_any_element())
         }
-        Widget::Endings(_) | Widget::Encoding(_) | Widget::Indent(_) => {
-            let text: SharedString = match widget {
-                Widget::Endings(text) | Widget::Encoding(text) => text.into(),
-                // `IndentStatusBarUIContributor.getIndentInfo`.
-                Widget::Indent(Some(columns)) => code_style_message("indent.status.bar.spaces", &[&columns.to_string()], cx),
-                _ => code_style_message("indent.status.bar.tab", &[], cx),
-            };
-            let mut item = div();
-            if !matches!(widget, Widget::Indent(_)) {
-                let lines = matches!(widget, Widget::Endings(_));
-                item = jolt_ui::with_bounds(item, move |bounds, window, cx| {
-                    editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
-                });
-            }
-            let label = text_at_baseline(text.clone(), metrics.string_y(height), metrics);
-            // `CodeStyleStatusBarWidget`'s popup isn't ported.
-            let unported = matches!(widget, Widget::Indent(_));
+        Widget::Indent(state) => {
+            // `IndentStatusBarUIContributor.createTooltip`.
+            let title = format!("{} {}", code_style_message("indent.status.bar.indent.tooltip", &[], cx), state.text);
+            let item = jolt_ui::with_bounds(div(), move |bounds, window, cx| {
+                editors.update(cx, |area, cx| area.show_indents_popup(bounds.origin, window, cx));
+            });
+            let content = div()
+                .flex()
+                .children(state.icon.map(|path| centered_icon(path, height)))
+                .child(div().w(px(INDENT_STRUT)))
+                .child(text_at_baseline(state.text, metrics.string_y(height), metrics));
+            let help = jolt_ui::help_tooltip::HelpTooltip::new(title).remark(state.remark);
+            (help.install_on(item.id(id), id, window, cx), content.into_any_element())
+        }
+        Widget::Endings(_) | Widget::Encoding(_) => {
+            let (Widget::Endings(text) | Widget::Encoding(text)) = widget else { unreachable!() };
+            let lines = matches!(widget, Widget::Endings(_));
+            let item = jolt_ui::with_bounds(div(), move |bounds, window, cx| {
+                editors.update(cx, |ed, cx| ed.format_menu(lines, bounds.origin, window, cx));
+            });
+            let label = text_at_baseline(text.into(), metrics.string_y(height), metrics);
             let help = match widget {
                 // `LineSeparatorPanel`: the separator escaped (`StringUtil.escapeLineBreak`).
                 Widget::Endings(text) => {
@@ -234,17 +236,17 @@ fn widget(
                     ide_message("tooltip.line.separator", &[separator], cx)
                 }
                 // `EncodingPanel.getWidgetState`.
-                Widget::Encoding(text) => ide_message("status.bar.text.file.encoding", &[text], cx),
-                // `IndentStatusBarUIContributor.createTooltip`.
-                _ => format!("{} {text}", code_style_message("indent.status.bar.indent.tooltip", &[], cx)),
+                _ => ide_message("status.bar.text.file.encoding", &[text], cx),
             };
-            (
-                jolt_ui::help_tooltip::HelpTooltip::new(help).install_on(item.id(id), id, window, cx),
-                jolt_ui::unported::wrap(label, unported),
-            )
+            (jolt_ui::help_tooltip::HelpTooltip::new(help).install_on(item.id(id), id, window, cx), label.into_any_element())
         }
     };
-    framed(item, height, content, cx).pl(px(WIDGET_INSETS.left as f32 + strut)).into_any_element()
+    framed(item, height, content, cx).into_any_element()
+}
+
+/// An icon in the middle of a widget, on a whole pixel (`BoxLayout`, `TextPanel.WithIconAndArrows`).
+fn centered_icon(path: &'static str, height: i32) -> Div {
+    div().flex_none().mt(px(((height - ICON) / 2) as f32)).child(icon(path))
 }
 
 /// A widget around its content: its insets, and its look while hovered.

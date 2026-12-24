@@ -67,9 +67,6 @@ const FILTER_DELAY: Duration = Duration::from_millis(300);
 const PATH_SEPARATOR: &str = " | ";
 /// `fillConflictsPanel`: how many conflicts are named.
 const NAMED_CONFLICTS: usize = 3;
-/// `JBColor.gray`.
-const GRAY: u32 = 0x808080;
-
 const FOLDER: &str = "expui/nodes/folder.svg";
 const IDE_BUNDLE: &str = "messages.IdeBundle";
 
@@ -887,7 +884,7 @@ fn shortcuts_cell(
     let ranges = if filter.is_empty() { Vec::new() } else { marked_ranges(&data.text, filter) };
     cell = cell.append(Fragment::new(data.text.clone(), color)).highlight_matches(1, &ranges);
     if let Some((_, text)) = &data.bound {
-        let gray = gpui::rgb(GRAY).into();
+        let gray = jolt_ui::color_util::gray();
         cell = cell.append_all(inherited_fragments(inherited, foreground)).append(Fragment::new(text.clone(), gray).underline(true));
     }
     ShortcutsCell::new(cell, data.shortcuts.clone(), height)
@@ -895,7 +892,7 @@ fn shortcuts_cell(
 
 /// The text between an action's name and the one whose shortcuts it takes.
 fn inherited_fragments(inherited: &SharedString, foreground: gpui::Hsla) -> [Fragment; 3] {
-    [Fragment::new(" ", foreground), Fragment::new(inherited.clone(), gpui::rgb(GRAY).into()), Fragment::new(" ", foreground)]
+    [Fragment::new(" ", foreground), Fragment::new(inherited.clone(), jolt_ui::color_util::gray()), Fragment::new(" ", foreground)]
 }
 
 fn render_row(

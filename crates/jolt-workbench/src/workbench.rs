@@ -159,6 +159,7 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
+        crate::editor_config::project_opened(&root);
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
         crate::find_files::project_opened(&root, window_id, cx);
@@ -502,8 +503,14 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::Reloaded(path) => this.language_servers.read(cx).document_reloaded(path, cx),
             crate::editor_area::EditorAreaEvent::Saved(path) => {
                 this.language_servers.read(cx).document_saved(path);
+                if path.file_name().is_some_and(|name| name == crate::editor_config::FILE_NAME) {
+                    crate::editor_config::refresh(cx);
+                }
                 this.refresh_vcs(cx);
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
+            }
+            crate::editor_area::EditorAreaEvent::FindFile(text) => {
+                this.search_everywhere_for("FileSearchEverywhereContributor", Some(text.clone()), window, cx);
             }
             crate::editor_area::EditorAreaEvent::SavedAll(paths) => {
                 this.language_servers.update(cx, |servers, cx| servers.act_on_save(paths, window, cx));

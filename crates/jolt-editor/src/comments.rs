@@ -11,7 +11,6 @@ use std::ops::Range;
 use jolt_syntax::{Literal, Typing};
 
 use crate::Document;
-use crate::editor::TAB_SIZE;
 use crate::line_actions::blanks;
 
 /// Replacements of the text, in order, at offsets in the text before them.
@@ -133,7 +132,8 @@ impl Comments<'_> {
     }
 
     fn width(&self, blanks: Range<usize>) -> usize {
-        blanks.fold(0, |width, at| if self.at(at) == Some('\t') { TAB_SIZE * (width / TAB_SIZE + 1) } else { width + 1 })
+        let tab = self.document.tab_size();
+        blanks.fold(0, |width, at| if self.at(at) == Some('\t') { tab * (width / tab + 1) } else { width + 1 })
     }
 
     /// `computeMinIndent`: that of the lines and of a comment just above them.
@@ -158,7 +158,7 @@ impl Comments<'_> {
             while self.width(start..offset) < indent {
                 if !matches!(self.at(offset), Some(' ' | '\t')) {
                     // `generateNewWhiteSpace`.
-                    edits.push((start..offset, blanks(indent, self.document.indent_style().1)));
+                    edits.push((start..offset, blanks(indent, self.document.indent_style().1, self.document.tab_size())));
                     break;
                 }
                 offset += 1;

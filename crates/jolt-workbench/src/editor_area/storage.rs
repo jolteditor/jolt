@@ -127,7 +127,7 @@ impl FileState {
     pub fn new(saved: Arc<Document>) -> Self {
         Self {
             original: saved.format,
-            format: saved.format,
+            format: saved.wanted_format(),
             saved,
             dirty: false,
             recovered: false,
@@ -137,7 +137,9 @@ impl FileState {
         }
     }
     pub fn changed(&mut self, doc: &Document) {
-        self.dirty = self.recovered || self.original != self.format || !self.saved.same_text(doc);
+        // What a new file is to be isn't a change.
+        let is_usual = [self.original, self.saved.wanted_format()].contains(&self.format);
+        self.dirty = self.recovered || !is_usual || !self.saved.same_text(doc);
         if !self.dirty {
             self.clear();
         }

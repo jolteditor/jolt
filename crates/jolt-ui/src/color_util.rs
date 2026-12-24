@@ -2,8 +2,14 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/util/ui/src/com/intellij/ui/ColorUtil.java
 // - platform/util/ui/src/com/intellij/ui/MixedColorProducer.java
+// - platform/util/ui/src/com/intellij/ui/JBColor.java (GRAY)
 
 use gpui::{Hsla, Rgba};
+
+/// `JBColor.GRAY`, the same in all themes.
+pub fn gray() -> Hsla {
+    gpui::rgb(0x808080).into()
+}
 
 /// ColorUtil.blendColorsInRgb blends squared byte values and returns an opaque color.
 pub fn blend_colors_in_rgb(background: Hsla, foreground: Hsla, value: f64) -> Hsla {

@@ -648,23 +648,15 @@ impl EditorArea {
         };
         let options = TabOptions::get(cx);
         // `EditorCompositePanel`: the banners over the editor.
-        let content = match selected.filter(|&i| self.has_banner(&self.tabs[i], cx)) {
-            Some(index) => {
-                let above = !options.vertical() && !options.after() && !options.hidden();
-                let ignore = super::analysis_ignore_banner::shows(&self.tabs[index].path, cx);
-                let untrusted = !jolt_settings::trusted_projects::is_trusted(&self.root);
-                let trust = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side, above, !ignore));
-                let ignore = ignore.then(|| super::analysis_ignore_banner::render(side, above, !untrusted));
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .children(trust)
-                    .children(ignore)
-                    .child(div().flex_1().min_h_0().child(content))
-                    .into_any_element()
-            }
-            None => content,
+        let above = !options.vertical() && !options.after() && !options.hidden();
+        let banners = selected.map_or_else(Vec::new, |index| self.banners(&self.tabs[index], side, cx));
+        let count = banners.len();
+        let banners: Vec<_> =
+            banners.into_iter().enumerate().map(|(index, banner)| banner.tabs_above(above).place(index == 0, index + 1 == count)).collect();
+        let content = if banners.is_empty() {
+            content
+        } else {
+            div().size_full().flex().flex_col().children(banners).child(div().flex_1().min_h_0().child(content)).into_any_element()
         };
         div().size_full().min_h_0().min_w_0().child(
             div()

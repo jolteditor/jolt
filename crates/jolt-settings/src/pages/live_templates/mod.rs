@@ -23,7 +23,7 @@ use gpui::{
 };
 use jolt_editor::live_templates::{ExpandKey, LiveTemplate, LiveTemplates};
 use jolt_ui::ActiveTheme;
-use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, changed_color, comment_color, foreground, own_color};
+use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, changed_color, foreground, own_color};
 use jolt_ui::colored_text::Fragment;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
@@ -129,7 +129,7 @@ fn fragments(model: &Model, node: &Node, state: &CellState, cx: &App) -> Vec<Fra
             let Some(template) = model.template(*id) else { return Vec::new() };
             let color = if LiveTemplates::is_changed(template) { own_color(changed_color(cx), state, cx) } else { color };
             let key = Fragment::new(template.key.clone(), color);
-            let gray = own_color(comment_color(), state, cx);
+            let gray = own_color(jolt_ui::color_util::gray(), state, cx);
             let description = Some(&template.description).filter(|description| !description.is_empty());
             std::iter::once(key).chain(description.map(|text| Fragment::new(format!(" ({text})"), gray))).collect()
         }

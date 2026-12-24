@@ -77,7 +77,7 @@ impl Editor {
             monospaced: advance('l') == advance('W'),
             font: font.family.to_string(),
             font_size: size.into(),
-            tab_size: TAB_SIZE,
+            tab_size: self.document.tab_size(),
         };
         Some(crate::rich_copy::rich(&self.document, ranges, &defaults, |range| highlighting::looks(self.colored(range), scheme)))
     }

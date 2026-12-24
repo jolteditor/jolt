@@ -34,8 +34,7 @@ const BEFORE_TOOLBAR: f32 = 4.;
 const AFTER_TOOLBAR: f32 = 9.;
 /// `JBPopup.showUnderneathOf`: the popup's distance from the component's left.
 const UNDERNEATH_X: f32 = 2.;
-/// `HINT_FOREGROUND` and `ERROR_MESSAGE_FOREGROUND`: `JBColor.GRAY` and `Color.RED`.
-const HINT: u32 = 0x808080;
+/// `ERROR_MESSAGE_FOREGROUND`: `Color.RED`.
 const ERROR: u32 = 0xFF0000;
 
 const DUPLICATE: &str = "duplicate";
@@ -296,8 +295,8 @@ impl Render for SchemesPanel {
         let naming = self.naming.is_some();
         let hint = text(IDE_BUNDLE, "hint.scheme.editing", &[], cx);
         let (message, color) = match &self.error {
-            Some(error) => (Some(error.clone()), ERROR),
-            None => (if naming { Some(hint) } else { self.info.clone() }, HINT),
+            Some(error) => (Some(error.clone()), gpui::rgb(ERROR).into()),
+            None => (if naming { Some(hint) } else { self.info.clone() }, jolt_ui::color_util::gray()),
         };
         let this = cx.weak_entity();
         let tooltip = text(IDE_BUNDLE, "action.presentation.AbstractSchemesPanel.text", &[], cx);
@@ -331,7 +330,7 @@ impl Render for SchemesPanel {
                 let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
                 let top = HEIGHT as i32 / 2 - metrics.height / 2;
                 let baseline = metrics.label_baseline(top, metrics.height);
-                let text = jolt_ui::form::text_at(message, 0., baseline, theme.ui_font_size, gpui::rgb(color).into(), cx);
+                let text = jolt_ui::form::text_at(message, 0., baseline, theme.ui_font_size, color, cx);
                 div().relative().flex_1().h_full().child(text)
             }))
             .children(self.menu.render(window))

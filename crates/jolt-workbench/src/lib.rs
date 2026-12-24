@@ -26,6 +26,7 @@ mod diff_window;
 mod documentation_popup;
 mod editor_actions;
 mod editor_area;
+mod editor_config;
 mod file_structure_popup;
 mod file_type;
 mod file_watcher;
@@ -164,6 +165,7 @@ pub fn init(cx: &mut App) {
             jolt_settings::AppProperties::set(ERRORS_FIRST_KEY, setting.errors_first.into());
         },
     });
+    editor_config::install();
     actions_on_save::init(cx);
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
@@ -308,6 +310,13 @@ pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
     Some(workbench.read(cx).unsaved_files(cx))
+}
+
+/// For the debug port: opens the file at `path` in `window`. False without a project in it.
+pub fn open_in(window: &mut gpui::Window, path: PathBuf, cx: &mut App) -> bool {
+    let Some(workbench) = window.root::<workbench::Workbench>().flatten() else { return false };
+    workbench.update(cx, |workbench, cx| workbench.open_file(path, window, cx));
+    true
 }
 
 /// For the debug port: shows made-up problems in the selected editor of `window` and tells its counts.

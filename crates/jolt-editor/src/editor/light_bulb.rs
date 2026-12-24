@@ -154,7 +154,7 @@ impl Editor {
         let document = projection.as_ref().map_or(&self.document, |projection| &projection.doc);
         let line = self.shown_caret(projection.as_deref()).line;
         let text_x = first_non_space(document, line).map(|column| {
-            let columns = crate::line_actions::visual_column(&document.line_slice(line, 0, column));
+            let columns = document.visual_column(line, column);
             columns as f32 * self.metrics(cx).space_width
         });
         let view = f32::from(self.painted.get().0.size.height);

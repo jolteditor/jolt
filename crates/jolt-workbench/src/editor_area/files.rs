@@ -18,6 +18,7 @@ use std::{
 use storage::{Failure, FileState, Journal};
 
 use super::file_dialogs;
+use super::indents::IndentState;
 
 /// How a save of a document went.
 pub(super) enum SaveOutcome {
@@ -77,15 +78,15 @@ impl EditorArea {
         let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| !tab.is_diff()) else { return vec![] };
         let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
         let (position, indent) = match content {
-            TabContent::Editor(editor) => (editor.read(cx).position_text(), editor.read(cx).document().indent_style()),
-            TabContent::Notice(_) | TabContent::Diff(_) => (String::new(), (4, false)),
+            TabContent::Editor(editor) => (editor.read(cx).position_text(), IndentState::of(&tab.path, editor.read(cx).document(), cx)),
+            TabContent::Notice(_) | TabContent::Diff(_) => Default::default(),
         };
         let fmt = tab.file.as_ref().map(|s| s.format).unwrap_or_default();
         let mut widgets = vec![
             Widget::Position(position.into()),
             Widget::Endings(fmt.endings.label()),
             Widget::Encoding(fmt.encoding.label()),
-            Widget::Indent((!indent.1).then_some(indent.0)),
+            Widget::Indent(indent),
         ];
         if let Some(stamp) = tab.stamp {
             widgets.push(Widget::ReadOnly(stamp.readonly));
@@ -423,6 +424,9 @@ impl EditorArea {
 
     /// Reads the files again that other programs changed, if they are open.
     pub(crate) fn changed_on_disk(&mut self, changes: &crate::file_watcher::Changes, window: &mut Window, cx: &mut Context<Self>) {
+        if changes.files.iter().any(|file| file.path.file_name().is_some_and(|name| name == crate::editor_config::FILE_NAME)) {
+            crate::editor_config::refresh(cx);
+        }
         let changed: Vec<PathBuf> = self.document_paths().into_iter().filter(|path| changes.concern(path)).collect();
         if !changed.is_empty() {
             self.refresh_files(&changed, false, window, cx);
@@ -436,6 +440,9 @@ impl EditorArea {
     /// also reads the files whose stamp stayed, which a change within the stamp's resolution
     /// leaves the same.
     fn refresh_files(&mut self, paths: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            crate::editor_config::refresh(cx);
+        }
         let mut deleted = Vec::new();
         for path in self.document_paths() {
             if !paths.is_empty() && !paths.iter().any(|p| path.starts_with(p)) {

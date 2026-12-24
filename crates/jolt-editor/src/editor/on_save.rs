@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/TrailingSpacesStripper.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/impl/TrailingSpacesOptionsProvider.java
 // - platform/core-impl/src/com/intellij/openapi/editor/impl/StripTrailingSpacesUtil.java
 // - platform/core-impl/src/com/intellij/openapi/editor/impl/LineSet.java (the flags of modified lines)
 
@@ -9,7 +10,7 @@
 use std::ops::Range;
 
 use super::*;
-use crate::settings::{GeneralSettings, StripSpaces};
+use crate::settings::{GeneralSettings, OnSaveSettings, StripSpaces};
 
 /// The lines changed since the last save, as ranges in order that don't touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,9 +55,14 @@ impl ChangedLines {
     }
 }
 
-/// The trailing spaces of the lines that `strips`, but not those before a caret on the line, nor those in a string or
-/// comment that goes on.
-fn trailing_spaces(document: &Document, strips: impl Fn(usize) -> bool, carets: &[Position]) -> Vec<(Range<usize>, String)> {
+/// The trailing spaces of the lines that `strips`, but not those before a caret on the line, nor those in a string that goes
+/// on unless `in_strings`.
+fn trailing_spaces(
+    document: &Document,
+    strips: impl Fn(usize) -> bool,
+    in_strings: bool,
+    carets: &[Position],
+) -> Vec<(Range<usize>, String)> {
     let mut found = Vec::new();
     for line in (0..document.line_count()).filter(|line| strips(*line)) {
         let text = document.line(line);
@@ -66,10 +72,11 @@ fn trailing_spaces(document: &Document, strips: impl Fn(usize) -> bool, carets: 
             continue;
         }
         let range = document.char_index(line, start)..document.char_index(line, end);
-        let in_string = document
-            .literals(range.end..(range.end + 1).min(document.len_chars()))
-            .iter()
-            .any(|(literal, kind)| *kind == jolt_syntax::Literal::String && literal.start < range.end && range.end < literal.end);
+        let in_string = !in_strings
+            && document
+                .literals(range.end..(range.end + 1).min(document.len_chars()))
+                .iter()
+                .any(|(literal, kind)| *kind == jolt_syntax::Literal::String && literal.start < range.end && range.end < literal.end);
         if !in_string {
             found.push((range, String::new()));
         }
@@ -95,18 +102,34 @@ impl Editor {
         self.strip_later
     }
 
+    /// What is asked for the file goes over the settings (`TrailingSpacesStripper.getOptions`).
+    fn on_save(&self, cx: &App) -> OnSaveSettings {
+        let (settings, style) = (GeneralSettings::get(cx).on_save, self.document.code_style());
+        OnSaveSettings {
+            strip: match style.strips_spaces {
+                Some(true) => StripSpaces::Whole,
+                Some(false) => StripSpaces::None,
+                None => settings.strip,
+            },
+            ensure_line_break: style.ensures_line_break.unwrap_or(settings.ensure_line_break),
+            ..settings
+        }
+    }
+
     /// Changes the text as the options say before it is saved. `active`: a caret keeps the spaces before it.
     pub fn prepare_to_save(&mut self, active: bool, cx: &mut Context<Self>) {
-        let settings = GeneralSettings::get(cx).on_save;
+        let settings = self.on_save(cx);
         self.strip_later = false;
         let carets: Vec<_> = if active && settings.keep_spaces_on_caret_line { self.all_carets().collect() } else { Vec::new() };
+        // `ENFORCED_REMOVAL` where it is asked for the file.
+        let enforced = self.document.code_style().strips_spaces == Some(true);
         // Two spaces are a line break in Markdown (`MarkdownSettings.isStripTrailingSpacesOnSave`, off).
         let markdown = self.document.syntax().is_some_and(|syntax| syntax.language().name == "markdown");
-        let strips = settings.strip != StripSpaces::None && !markdown;
+        let strips = settings.strip != StripSpaces::None && (enforced || !markdown);
         if strips {
             self.document.parse(None);
             let all = settings.strip == StripSpaces::Whole;
-            let spaces = trailing_spaces(&self.document, |line| all || self.changed_lines.contains(line), &carets);
+            let spaces = trailing_spaces(&self.document, |line| all || self.changed_lines.contains(line), enforced, &carets);
             self.edit_transparently(spaces, cx);
         }
         if settings.remove_blank_lines
@@ -126,7 +149,7 @@ impl Editor {
     /// The text is what the file has now.
     pub fn saved(&mut self, active: bool, cx: &App) {
         // The lines whose spaces a caret kept are stripped the next time.
-        let kept = active && GeneralSettings::get(cx).on_save.strip == StripSpaces::Changed;
+        let kept = active && self.on_save(cx).strip == StripSpaces::Changed;
         let lines: Vec<_> = if kept { self.all_carets().map(|caret| caret.line).collect() } else { Vec::new() };
         let trailing = |line: &usize| self.document.line(*line).ends_with([' ', '\t']);
         let lines: Vec<_> = lines.into_iter().filter(trailing).collect();
@@ -256,7 +279,7 @@ mod tests {
         document.parse(None);
         let at = |line, column| Position { line, column };
         let ranges = |carets: &[Position]| {
-            let spaces = trailing_spaces(&document, |line| line != 0, carets);
+            let spaces = trailing_spaces(&document, |line| line != 0, false, carets);
             spaces.into_iter().map(|(range, _)| range).collect::<Vec<_>>()
         };
         assert_eq!(ranges(&[]), [18..20, 21..25, 28..29]);

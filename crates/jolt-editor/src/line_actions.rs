@@ -79,9 +79,8 @@ pub(crate) fn merged(doc: &Document, edits: &[(Range<usize>, String)]) -> Option
     Some((first.start..last.end, text))
 }
 
-/// An indentation of `width` columns.
-pub(crate) fn blanks(width: usize, tabs: bool) -> String {
-    let tab = crate::editor::TAB_SIZE;
+/// An indentation of `width` columns, with tabs of `tab` columns or without.
+pub(crate) fn blanks(width: usize, tabs: bool, tab: usize) -> String {
     if tabs { "\t".repeat(width / tab) + &" ".repeat(width % tab) } else { " ".repeat(width) }
 }
 
@@ -105,8 +104,8 @@ pub(crate) fn indent(doc: &Document, spans: &[(Position, Position)], back: bool)
         if let Some(caret) = caret.filter(|caret| end == doc.line_len(line) && caret.column < end) {
             end = caret.column;
         }
-        let width = visual_column(&doc.line_slice(line, 0, end));
-        let new = blanks(if back { width.saturating_sub(level) } else { width + level }, tabs);
+        let width = doc.visual_column(line, end);
+        let new = blanks(if back { width.saturating_sub(level) } else { width + level }, tabs, doc.tab_size());
         let length = new.chars().count();
         for (index, span) in after.iter_mut().enumerate() {
             let (start, stop) = (span.0.min(span.1), span.0.max(span.1));
@@ -144,12 +143,12 @@ pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> R
     let column = if start == 0 && end == doc.len_chars() {
         0
     } else {
-        let visual = visual_column(&doc.line_slice(caret.line, 0, caret.column));
+        let visual = doc.visual_column(caret.line, caret.column);
         let mut x = 0;
         doc.line_slice(target, 0, visual)
             .chars()
             .take_while(|&ch| {
-                x = advance(x, ch);
+                x = advance(x, ch, doc.tab_size());
                 x <= visual
             })
             .count()
@@ -157,13 +156,13 @@ pub(crate) fn delete(doc: &Document, caret: Position, selection: Selection) -> R
     Replacement { start, end, text: String::new(), caret: Position { line, column }, anchor: None }
 }
 
-pub(crate) fn advance(column: usize, ch: char) -> usize {
-    let tab = crate::editor::TAB_SIZE;
+/// The column after a character at `column`, with tabs of `tab` columns.
+pub(crate) fn advance(column: usize, ch: char, tab: usize) -> usize {
     column + if ch == '\t' { tab - column % tab } else { 1 }
 }
 
-pub(crate) fn visual_column(text: &str) -> usize {
-    text.chars().fold(0, advance)
+pub(crate) fn visual_column(text: &str, tab: usize) -> usize {
+    text.chars().fold(0, |column, ch| advance(column, ch, tab))
 }
 
 pub(crate) fn permutation_range(doc: &Document, selection: Selection) -> Option<(usize, usize)> {

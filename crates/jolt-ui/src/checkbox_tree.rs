@@ -162,11 +162,6 @@ pub fn changed_color(cx: &App) -> gpui::Hsla {
     gpui::rgb(if cx.theme().is_dark() { 0x589DF6 } else { 0x0000FF }).into()
 }
 
-/// `JBColor.GRAY`, of what is after a node's name.
-pub fn comment_color() -> gpui::Hsla {
-    gpui::rgb(0x808080).into()
-}
-
 /// A row's icon and text.
 fn cell_of<T>(
     id: &T,

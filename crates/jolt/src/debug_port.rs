@@ -10,6 +10,7 @@
 //!   or dispatch a named action to the focused element.
 //! - `openproject PATH`: opens another project, as Open does.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
+//! - `open PATH`: opens a file in the window's editor area.
 //! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`.
 //! - `menu PATH`: writes the entries of the popup menus and list popups alive, newest first, as
 //!   the reference build's `menutree` writes a group's.
@@ -377,6 +378,13 @@ impl State {
                     // openproject PATH: opens another project, as Open does.
                     let root = args.join(" ");
                     cx.defer(move |cx| jolt_workbench::open_or_activate(root.into(), cx));
+                }
+                "open" => {
+                    // open PATH: as from the project view.
+                    let path = args.first().ok_or("expected PATH")?;
+                    if !jolt_workbench::open_in(window, path.into(), cx) {
+                        return Err("no workbench".into());
+                    }
                 }
                 "unsaved" => {
                     // unsaved: the files with unsaved changes in the window's editors, `|`-separated.

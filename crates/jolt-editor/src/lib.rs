@@ -13,6 +13,7 @@ pub mod feature_usage;
 #[cfg(feature = "debug-port")]
 pub use error_stripe::AnimationTrace;
 mod braces;
+pub mod code_style;
 mod comments;
 pub mod gutter;
 mod line_actions;

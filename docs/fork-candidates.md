@@ -1449,3 +1449,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   longest text it may have (`ActionOnSaveColumnInfo`, `ActivatedOnColumnInfo`).
 - **Jolt:** the same (`crates/jolt-settings/src/pages/actions_on_save.rs`).
 - **Fork:** put the links on the second line, or always show them.
+
+### A broken line switches a whole `.editorconfig` off
+
+- **IntelliJ:** a line that is neither a section nor `name = value` (a section without its `]`, a stray word) makes the
+  parser give up on the file: nothing in it counts, and the files above it aren't read. Nothing tells why
+  (`EditorConfigLoadErrorHandler`, `EditorConfigPropertiesService`).
+- **Jolt:** the same, in `ConfigFile::parse` (`crates/jolt-workbench/src/editor_config/file.rs`).
+- **Fork:** skip the line, as the specification says, and mark it in the editor.

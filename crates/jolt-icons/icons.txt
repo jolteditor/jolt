@@ -38,7 +38,9 @@ platform/icons/src/expui/general/chevronRight.svg
 platform/icons/src/expui/general/add.svg
 platform/icons/src/expui/general/dropdown.svg
 platform/icons/src/expui/general/moreVertical.svg
+platform/icons/src/expui/ide/configFile.svg
 platform/icons/src/expui/ide/externalLink.svg
+platform/lang-impl/resources/icons/expui/indentDetection.svg
 platform/icons/src/expui/codeInsight/quickfixBulb.svg
 platform/icons/src/expui/general/moreVertical_stroke.svg
 platform/icons/src/expui/general/hide.svg
@@ -80,6 +82,7 @@ platform/icons/src/expui/fileTypes/properties.svg
 platform/icons/src/expui/fileTypes/image.svg
 platform/icons/src/expui/fileTypes/archive.svg
 platform/icons/src/expui/fileTypes/config.svg
+platform/icons/src/expui/fileTypes/editorConfig.svg
 
 # Editor inspection widget (TrafficLightRenderer)
 platform/icons/src/expui/general/inspections/inspectionsOK.svg

@@ -31,10 +31,12 @@ mod analysis_ignore_banner;
 mod commands;
 mod context_actions;
 mod documents;
+mod editor_config_banner;
 mod file_dialogs;
 mod files;
 mod floating;
 mod groups;
+pub(crate) mod indents;
 mod line_status;
 mod places;
 pub(crate) use line_status::{changed_lines, line_status_ranges};
@@ -299,6 +301,8 @@ pub enum EditorAreaEvent {
     Saved(PathBuf),
     /// All unsaved files were saved, these.
     SavedAll(Vec<PathBuf>),
+    /// Search Everywhere's files with a name.
+    FindFile(String),
     /// Files were made, renamed or deleted.
     FilesChanged,
     /// A file's document took the text the file has now.
@@ -341,6 +345,7 @@ impl EditorArea {
         .detach();
         analysis_ignore_banner::init(cx);
         cx.observe_global::<analysis_ignore_banner::Dismissed>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<jolt_editor::code_style::CodeStylesChanged>(|_, cx| cx.notify()).detach();
         Self {
             groups: Default::default(),
             history: Default::default(),
@@ -1704,10 +1709,29 @@ impl EditorArea {
             })
     }
 
-    /// Whether a banner shows over the tab's file: the project isn't trusted, or it is an
-    /// `.analysisignore`. A comparison isn't a file of the project.
+    /// Whether the project isn't trusted, and the tab's file is an `.analysisignore` or an `.editorconfig` with something
+    /// to say about it. A comparison isn't a file of the project.
+    fn noticed(&self, tab: &EditorTab, cx: &App) -> [bool; 3] {
+        let is_file = !tab.is_diff();
+        [
+            is_file && !jolt_settings::trusted_projects::is_trusted(&self.root),
+            is_file && analysis_ignore_banner::shows(&tab.path, cx),
+            is_file && editor_config_banner::shows(&tab.path, &self.root),
+        ]
+    }
+
+    /// Whether a banner shows over the tab's file.
     fn has_banner(&self, tab: &EditorTab, cx: &App) -> bool {
-        !tab.is_diff() && (!jolt_settings::trusted_projects::is_trusted(&self.root) || analysis_ignore_banner::shows(&tab.path, cx))
+        self.noticed(tab, cx).contains(&true)
+    }
+
+    /// The banners over the tab's file in the group `side`.
+    fn banners(&self, tab: &EditorTab, side: usize, cx: &App) -> Vec<jolt_ui::editor_notification_panel::EditorNotificationPanel> {
+        let [untrusted, ignores, no_config] = self.noticed(tab, cx);
+        let untrusted = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side));
+        let ignores = ignores.then(|| analysis_ignore_banner::banner(side));
+        let no_config = no_config.then(|| editor_config_banner::banner(self.root.clone(), side));
+        untrusted.into_iter().chain(ignores).chain(no_config).collect()
     }
 
     fn render_notice(&self, text: SharedString, cx: &App) -> impl IntoElement + use<> {

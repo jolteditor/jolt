@@ -15,9 +15,6 @@ use crate::smart_keys::Edit as SmartEdit;
 
 /// `EditorTransferHandler.OUTLINE_STROKE_WIDTH`.
 const OUTLINE_WIDTH: f32 = 2.;
-/// `JBColor.GRAY`.
-const OUTLINE_COLOR: u32 = 0x808080;
-
 /// A press on the selected text, which drags it once the mouse moves (`myKeepSelectionOnMousePress`).
 #[derive(Clone, Copy)]
 pub(super) struct Kept {
@@ -60,7 +57,7 @@ impl Render for Outline {
             |bounds, _, window, _| {
                 // The stroke's right and bottom sides end a pixel inside the image.
                 let size = gpui::size((bounds.size.width - px(1.)).max(px(1.)), (bounds.size.height - px(1.)).max(px(1.)));
-                let (color, clear) = (gpui::rgb(OUTLINE_COLOR), gpui::transparent_black());
+                let (color, clear) = (jolt_ui::color_util::gray(), gpui::transparent_black());
                 window.paint_quad(gpui::quad(
                     Bounds::new(bounds.origin, size),
                     px(0.),

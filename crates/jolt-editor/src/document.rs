@@ -11,6 +11,7 @@ use std::sync::Arc;
 use jolt_syntax::{Language, Span, Syntax};
 use ropey::Rope;
 
+use crate::code_style::CodeStyle;
 use crate::live_templates::Piece;
 
 /// Above this size language features are off and the file is not sent to language servers
@@ -33,6 +34,8 @@ pub struct Document {
     path: Option<Arc<Path>>,
     /// Whether it is a live template's text, whose variables no language knows.
     is_template: bool,
+    /// What is asked for that file.
+    style: Arc<CodeStyle>,
 }
 
 impl Document {
@@ -45,6 +48,7 @@ impl Document {
             syntax: None,
             path: None,
             is_template: false,
+            style: Arc::default(),
         }
     }
 
@@ -107,6 +111,11 @@ impl Document {
 
     pub fn rope(&self) -> &Rope {
         &self.rope
+    }
+
+    /// The column where the character at `column` of a line shows, tabs being wider than others.
+    pub(crate) fn visual_column(&self, line: usize, column: usize) -> usize {
+        crate::line_actions::visual_column(&self.line_slice(line, 0, column), self.tab_size())
     }
 
     /// The text between two character indexes.
@@ -184,6 +193,7 @@ impl Document {
     /// language features. Parses nothing yet.
     pub fn set_language(&mut self, path: &Path) {
         self.path = Some(path.into());
+        self.style = crate::code_style::of(path);
         let language = Language::for_path(path).filter(|_| self.language_features);
         if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
             self.syntax = language.map(Syntax::new);
@@ -193,6 +203,7 @@ impl Document {
     /// Takes `other`'s language, for a text compared with it.
     pub fn set_language_of(&mut self, other: &Self) {
         self.syntax = other.syntax.as_ref().filter(|_| self.language_features).map(|syntax| Syntax::new(syntax.language()));
+        self.style = other.style.clone();
     }
 
     /// The file's name, if it has one.
@@ -265,6 +276,45 @@ impl Document {
     /// The columns of an indentation level, and whether it is a tab, as the text has it.
     pub fn indent_style(&self) -> (usize, bool) {
         crate::smart_keys::indent_style(self, self.syntax.as_ref().map(|syntax| syntax.language().typing()))
+    }
+
+    /// What is asked for its file.
+    pub fn code_style(&self) -> &CodeStyle {
+        &self.style
+    }
+
+    /// The document as it is with what is asked for its file now, if that is something else.
+    pub(crate) fn with_new_code_style(&self) -> Option<Self> {
+        let style = self.path.as_deref().map(crate::code_style::of).unwrap_or_default();
+        (style != self.style).then(|| Self { style, ..self.clone() })
+    }
+
+    /// The document without what its text has for indentation: only what is asked for it, or its language's, counts.
+    pub fn without_found_indents(&self) -> Self {
+        Self { style: Arc::new(CodeStyle { detects_indents: false, ..self.code_style().clone() }), ..self.clone() }
+    }
+
+    /// The columns of a level and whether it is a tab, as most of its text has it, whatever is asked for it.
+    pub fn found_indents(&self) -> (usize, bool) {
+        crate::smart_keys::found_indents(self, self.without_found_indents().indent_style())
+    }
+
+    /// The columns of a tab.
+    pub fn tab_size(&self) -> usize {
+        self.style.tab_size.unwrap_or(crate::editor::TAB_SIZE)
+    }
+
+    /// The column where long lines are to end (`CodeStyleSettings.getRightMargin`).
+    pub fn right_margin(&self) -> usize {
+        self.style.right_margin.unwrap_or(crate::editor::RIGHT_MARGIN)
+    }
+
+    /// The format to save it in: the file's own, but for what an empty file or a single line doesn't tell
+    /// (`FileDocumentManagerImpl.getLineSeparator`, `EditorConfigEncodingCache.computeAndCacheEncoding`).
+    pub fn wanted_format(&self) -> FileFormat {
+        let endings = self.style.endings.filter(|_| self.line_count() == 1).unwrap_or(self.format.endings);
+        let encoding = self.style.encoding.filter(|_| self.rope.len_chars() == 0).unwrap_or(self.format.encoding);
+        FileFormat { encoding, endings }
     }
 
     /// What the Tab key inserts at a column.

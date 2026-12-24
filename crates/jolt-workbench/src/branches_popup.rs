@@ -93,9 +93,6 @@ const BRANCH_NAME_LENGTH_DELTA: usize = 4;
 /// `DvcsIncomingOutgoingColors` (dark).
 const INCOMING_FOREGROUND: u32 = 0x548AF7;
 const OUTGOING_FOREGROUND: u32 = 0x57965C;
-/// `JBColor.GRAY`, the tracked branch's and the shortcuts' color.
-const SECONDARY_FOREGROUND: u32 = 0x808080;
-
 /// The groups of refs (`GitRefType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RefType {
@@ -1608,33 +1605,14 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             _ => false,
         }
     };
-    present(ActionGroups::entries(BRANCH_ACTIONS, cx), &update)
-        .into_iter()
-        .map(|entry| match entry {
-            MenuEntry::Separator => ListEntry::Separator,
-            MenuEntry::Item(item) => ListEntry::Item(ListItem {
-                badge: None,
-                mark: None,
-                buttons: Vec::new(),
-                toggle: matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked),
-                unported: item.unported,
-                submenu: item.id.as_ref() == TRACKED_BRANCH,
-                id: item.id,
-                text: item.text,
-                shortcut: item.shortcut,
-                icon: None,
-                enabled: item.enabled,
-                column: None,
-                selected_icon: None,
-                custom: None,
-                bold: false,
-                indent: 0,
-                tooltip: None,
-                search: Default::default(),
-                mnemonic: None,
-            }),
-        })
-        .collect()
+    let mut entries = jolt_ui::list_popup::from_menu(present(ActionGroups::entries(BRANCH_ACTIONS, cx), &update));
+    for entry in &mut entries {
+        if let ListEntry::Item(item) = entry {
+            item.icon = None;
+            item.submenu = item.id.as_ref() == TRACKED_BRANCH;
+        }
+    }
+    entries
 }
 
 /// The tracked branch's group in a branch's actions (`Git.Branch.Tracked`).
@@ -1666,7 +1644,8 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
         jolt_ui::current_theme::tree::foreground(theme)
     };
     let inactive = theme.color_or("Component.infoForeground", 0x73767C);
-    let secondary_color = if state.selected { foreground } else { gpui::rgb(SECONDARY_FOREGROUND).into() };
+    // The tracked branch's and the shortcuts'.
+    let secondary_color = if state.selected { foreground } else { jolt_ui::color_util::gray() };
     let (main_icon, text, disabled, secondary, counters, arrow): (
         Option<&str>,
         String,

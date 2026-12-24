@@ -109,7 +109,7 @@ use crate::settings::EditorSettings;
 /// `CodeStyleDefaults.DEFAULT_TAB_SIZE`.
 pub(crate) const TAB_SIZE: usize = 4;
 /// `CodeStyleSettings.RIGHT_MARGIN`.
-const RIGHT_MARGIN: usize = 120;
+pub(crate) const RIGHT_MARGIN: usize = 120;
 /// The `editor.caret.width` registry value.
 const CARET_WIDTH: f32 = 2.;
 /// The text's inset on the left when the vertical bar is there: the bar's width
@@ -1269,6 +1269,15 @@ impl Editor {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<crate::code_style::CodeStylesChanged>(|this, cx| {
+            if let Some(document) = this.document.with_new_code_style() {
+                this.document = Arc::new(document);
+                this.wrap_by_name(cx);
+                this.clamp_scroll(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         let this = cx.weak_entity();
         let line_height = Self::editor_metrics(cx).line_height_px();
         let stripe = cx.new(|_| {
@@ -2315,8 +2324,8 @@ impl Editor {
         let xy = |offset: usize| {
             let position = self.position_of(offset);
             let position = view.as_ref().map_or(position, |p| p.visual(position));
-            let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
-            let x = crate::line_actions::visual_column(&line) as f32 * metrics.space_width + self.hints_width_before(position, cx);
+            let column = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(position.line, position.column);
+            let x = column as f32 * metrics.space_width + self.hints_width_before(position, cx);
             (x.trunc(), (position.line as i32 * metrics.line_height) as f32)
         };
         let (start, end) = (xy(preview.start), xy(preview.end));
@@ -2417,8 +2426,7 @@ impl Editor {
         if let Some(block) = self.block() {
             return format!("{} carets", block.last - block.first + 1);
         }
-        let line_text = self.document.line_slice(self.caret.line, 0, self.caret.column);
-        let column = crate::line_actions::visual_column(&line_text);
+        let column = self.document.visual_column(self.caret.line, self.caret.column);
         let mut text = format!("{}:{}", self.caret.line + 1, column + 1);
         if let Some((start, end)) = self.selection() {
             let chars = self.char_index(end) - self.char_index(start);
@@ -2505,8 +2513,7 @@ impl Editor {
         let width = px(self.gutter(cx).width);
         let view = self.projection(cx);
         let caret = self.shown_caret(view.as_deref());
-        let visual =
-            crate::line_actions::visual_column(&view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(caret.line, 0, caret.column));
+        let visual = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(caret.line, caret.column);
         // `visualPositionToXY`, in whole pixels.
         let hints = self.hints_width_before(caret, cx);
         let x = width + px((visual as f32 * metrics.space_width + hints).trunc()) - self.scroll.x;
@@ -2568,9 +2575,9 @@ impl Editor {
         let view = self.projection(cx);
         let position = self.position_of(offset.min(self.document.len_chars()));
         let position = view.as_ref().map_or(position, |p| p.visual(position));
-        let line = view.as_ref().map_or(&self.document, |p| &p.doc).line_slice(position.line, 0, position.column);
+        let column = view.as_ref().map_or(&self.document, |p| &p.doc).visual_column(position.line, position.column);
         let hints = self.hints_width_before(position, cx);
-        let x = (crate::line_actions::visual_column(&line) as f32 * metrics.space_width + hints).trunc();
+        let x = (column as f32 * metrics.space_width + hints).trunc();
         (x, (position.line as i32 * metrics.line_height) as f32)
     }
 
@@ -2626,7 +2633,7 @@ impl Editor {
         let (font, size) = self.font(cx);
         let (mut column, past_hints) = column_for_x(doc, line, x, &metrics, font, size, self.gaps(line, cx), window);
         if self.column_mode && column == self.document.line_len(line) {
-            let end = crate::line_actions::visual_column(&self.document.line(line));
+            let end = self.document.visual_column(line, usize::MAX);
             column += ((f32::from(x) / metrics.space_width).round() as usize).saturating_sub(end);
         }
         let p = Position { line, column };
@@ -3845,7 +3852,7 @@ impl Editor {
             mirrored_inset: mirrored_text_inset(cx),
             diff: self.kind == EditorKind::Diff,
             additional: self.additional(cx),
-            right_margin: if self.kind == EditorKind::Example { usage_example::RIGHT_MARGIN } else { RIGHT_MARGIN },
+            right_margin: if self.kind == EditorKind::Example { usage_example::RIGHT_MARGIN } else { self.document.right_margin() },
             highlights: self.highlights.clone(),
             names: self.names(),
             diagnostics: self.painted_diagnostics(&span, cx),
@@ -4604,8 +4611,7 @@ impl Frame {
                 && decorations.indent_guides
                 && let Some(plain) = cx.theme().scheme_color("INDENT_GUIDE")
             {
-                let caret_line = self.document.line_slice(self.caret.line, 0, self.caret.column);
-                let caret_level = crate::line_actions::visual_column(&caret_line);
+                let caret_level = self.document.visual_column(self.caret.line, self.caret.column);
                 for IndentGuide { level, opening, start, end } in indent_guides(&self.document, first, last) {
                     // `guideColor`: the pair of brackets' at the caret, the one the caret is at, or another.
                     let indent = || self.document.line(opening).chars().take_while(|c| c.is_whitespace()).count();
@@ -5459,11 +5465,11 @@ impl DisplayLine {
         let source = document.line_slice(line, first_column, end);
         let mut text = String::with_capacity(source.len());
         let mut starts = Vec::with_capacity(source.len() + 1);
-        let mut column = 0;
+        let (mut column, tab) = (0, document.tab_size());
         for ch in source.chars() {
             starts.push(text.len());
             if ch == '\t' {
-                let spaces = TAB_SIZE - column % TAB_SIZE;
+                let spaces = tab - column % tab;
                 text.extend(std::iter::repeat_n(' ', spaces));
                 column += spaces;
             } else {
@@ -5734,7 +5740,7 @@ fn sticky_parents(doc: &Document, first: usize) -> Vec<usize> {
     let indent = |line: usize| {
         let s = doc.line(line);
         let body = s.trim_start();
-        (!body.is_empty()).then(|| crate::line_actions::visual_column(&s[..s.len() - body.len()]))
+        (!body.is_empty()).then(|| crate::line_actions::visual_column(&s[..s.len() - body.len()], doc.tab_size()))
     };
     let mut level = indent(first).unwrap_or_default();
     for i in (0..first).rev() {
@@ -5777,7 +5783,7 @@ fn indent_guides(doc: &Document, first: usize, last: usize) -> Vec<IndentGuide> 
     let indent = |line: usize| {
         let text = doc.line(line);
         let body = text.trim_start();
-        (!body.is_empty()).then(|| crate::line_actions::visual_column(&text[..text.len() - body.len()]))
+        (!body.is_empty()).then(|| crate::line_actions::visual_column(&text[..text.len() - body.len()], doc.tab_size()))
     };
     let start = (0..first.min(doc.line_count())).rev().find(|&i| indent(i) == Some(0)).unwrap_or(0);
     let guide = |level, opening: usize, end| IndentGuide { level, opening, start: (opening + 1).max(first), end };

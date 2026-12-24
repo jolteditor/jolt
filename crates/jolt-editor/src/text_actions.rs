@@ -84,8 +84,8 @@ pub(crate) fn convert_indents(doc: &Document, range: Range<usize>, tabs: bool) -
         let start = line_start(doc, line);
         let old: String = doc.line(line).chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
         // From where the selection starts, as in IntelliJ.
-        let width = old.chars().skip(range.start.saturating_sub(start)).fold(0, advance);
-        let new = blanks(width, tabs);
+        let width = old.chars().skip(range.start.saturating_sub(start)).fold(0, |width, c| advance(width, c, doc.tab_size()));
+        let new = blanks(width, tabs, doc.tab_size());
         if width > 0 && old != new {
             edits.push((start..start + old.chars().count(), new));
         }
@@ -94,13 +94,13 @@ pub(crate) fn convert_indents(doc: &Document, range: Range<usize>, tabs: bool) -
 }
 
 /// `FormatConstants.getReservedLineWrapWidthInColumns` is 0 for plain text.
-fn preferred_wrap(line: &[char], margin: usize) -> Option<usize> {
+fn preferred_wrap(line: &[char], margin: usize, tab: usize) -> Option<usize> {
     if !line.contains(&'\t') {
         return (line.len() > margin).then_some(margin);
     }
     let mut width = 0;
     for (index, c) in line.iter().enumerate() {
-        width = advance(width, *c);
+        width = advance(width, *c, tab);
         if width >= margin {
             return index.checked_sub(1);
         }
@@ -150,11 +150,11 @@ fn wrap_position(line: &[char], preferred: usize) -> Option<usize> {
 }
 
 /// `doWrapLongLinesIfNecessary`: wraps a line's text, each new line with its indentation; and where the last one starts.
-fn wrap_line(text: &str, margin: usize) -> (String, Option<usize>) {
+fn wrap_line(text: &str, margin: usize, tab: usize) -> (String, Option<usize>) {
     let mut rest: Vec<char> = text.chars().collect();
     let indent: Vec<char> = rest.iter().copied().take_while(|c| matches!(c, ' ' | '\t')).collect();
     let (mut out, mut last) = (String::new(), None);
-    while let Some(at) = preferred_wrap(&rest, margin).and_then(|preferred| wrap_position(&rest, preferred)) {
+    while let Some(at) = preferred_wrap(&rest, margin, tab).and_then(|preferred| wrap_position(&rest, preferred)) {
         // Not after only white space, nor where the new line would be no shorter.
         if at >= rest.len() || rest[..at].iter().all(|c| matches!(c, ' ' | '\t')) || indent.len() >= at {
             break;
@@ -199,7 +199,7 @@ pub(crate) fn fill_paragraph(doc: &Document, caret: usize, margin: usize) -> Opt
     let lines: Vec<_> = (first_line..=last_line).map(|line| doc.line(line).trim().to_owned()).filter(|line| !line.is_empty()).collect();
     // The line's indentation, which stays, counts for the margin.
     let indent = doc.text(line_start(doc, first_line), start);
-    let (text, wrapped) = wrap_line(&(indent.clone() + &lines.join(" ")), margin);
+    let (text, wrapped) = wrap_line(&(indent.clone() + &lines.join(" ")), margin, doc.tab_size());
     let skipped = indent.chars().count();
     Some((start..end, text.chars().skip(skipped).collect(), wrapped.map(|at| at - skipped)))
 }

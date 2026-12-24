@@ -52,9 +52,8 @@ impl Excerpt {
     }
 
     pub(super) fn text_width(document: &Document, columns_after: f32, cx: &App) -> f32 {
-        let columns = |line: usize| {
-            document.line(line).chars().fold(0, |column, c| column + if c == '\t' { TAB_SIZE - column % TAB_SIZE } else { 1 })
-        };
+        let columns =
+            |line: usize| document.line(line).chars().fold(0, |column, c| crate::line_actions::advance(column, c, document.tab_size()));
         let longest = (0..document.line_count()).map(columns).max().unwrap_or(0);
         let space = Editor::editor_metrics(cx).space_width;
         ((longest as f32 * space).floor() + columns_after * space).floor()

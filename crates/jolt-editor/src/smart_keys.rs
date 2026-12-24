@@ -153,9 +153,19 @@ fn rightmost_closing(brackets: &[(usize, char)], start: usize, target: char) -> 
     last
 }
 
-/// The columns of a level and whether it is a tab, as most of the text has it (in place of
-/// `DetectableIndentOptionsProvider`), else the language's.
+/// The columns of a level and whether it is a tab: as asked for the file, else as most of the text has it, else the
+/// language's (`CodeStyleSettings.getIndentOptionsByFile`).
 pub(crate) fn indent_style(document: &Document, typing: Option<Typing>) -> (usize, bool) {
+    let asked = document.code_style();
+    let own = (typing.map_or(crate::editor::TAB_SIZE, |typing| typing.indent), typing.is_some_and(|typing| typing.tabs));
+    let known = asked.tabs.is_some() && (asked.indent_size.is_some() || asked.tabs == Some(true));
+    let (size, tabs) = if known || !asked.detects_indents { own } else { found_indents(document, own) };
+    let tabs = asked.tabs.unwrap_or(tabs);
+    (asked.indent_size.unwrap_or(if tabs { document.tab_size() } else { size }), tabs)
+}
+
+/// What most of the text has (in place of `DetectableIndentOptionsProvider`), else what is given.
+pub(crate) fn found_indents(document: &Document, (default, default_tabs): (usize, bool)) -> (usize, bool) {
     let (mut tabs, mut spaces, mut steps) = (0, 0, [0; 9]);
     let mut before = 0;
     for line in document.rope().lines().take(SAMPLED_LINES) {
@@ -175,11 +185,10 @@ pub(crate) fn indent_style(document: &Document, typing: Option<Typing>) -> (usiz
         }
         before = width;
     }
-    let default = typing.map_or(crate::editor::TAB_SIZE, |typing| typing.indent);
     // One long step is a continuation rather than a level.
     let most =
         (2..steps.len()).max_by_key(|step| (steps[*step], *step == default)).filter(|step| steps[*step] > usize::from(*step > default));
-    let uses_tabs = if tabs == spaces { typing.is_some_and(|typing| typing.tabs) } else { tabs > spaces };
+    let uses_tabs = if tabs == spaces { default_tabs } else { tabs > spaces };
     (most.unwrap_or(default), uses_tabs)
 }
 
@@ -530,11 +539,7 @@ impl<'a> Code<'a> {
             let column = (blanks.len() - 1) / level * level;
             return Some(Edit::new(start + column..caret, String::new(), 0));
         }
-        let width = |blanks: &str| {
-            blanks
-                .chars()
-                .fold(0, |width, c| if c == '\t' { crate::editor::TAB_SIZE * (width / crate::editor::TAB_SIZE + 1) } else { width + 1 })
-        };
+        let width = |blanks: &str| crate::line_actions::visual_column(blanks, self.style_of.tab_size());
         let (previous, next) = (self.last_code_before(start), self.at(end));
         let target = self.indent_after(previous, next).or_else(|| Some(self.line_indent(previous?)))?;
         if width(&self.document.text(start, end)) > width(&target) {
@@ -571,14 +576,16 @@ impl<'a> Code<'a> {
     }
 
     fn deeper(&self, indent: &str) -> String {
-        let (level, tabs) = indent_style(self.style_of, self.typing);
-        let tabs = if indent.is_empty() { tabs } else { indent.starts_with('\t') };
-        if tabs { format!("{indent}\t") } else { format!("{indent}{}", " ".repeat(level)) }
+        let ((level, tabs), tab) = (indent_style(self.style_of, self.typing), self.style_of.tab_size());
+        crate::line_actions::blanks(crate::line_actions::visual_column(indent, tab) + level, tabs, tab)
     }
 
     /// `Type.CONTINUATION`.
     fn continued(&self, indent: &str) -> String {
-        (0..self.typing.map_or(1, |typing| typing.continuation)).fold(indent.to_owned(), |indent, _| self.deeper(&indent))
+        let ((level, tabs), tab) = (indent_style(self.style_of, self.typing), self.style_of.tab_size());
+        let columns = self.style_of.code_style().continuation;
+        let columns = columns.unwrap_or_else(|| level * self.typing.map_or(1, |typing| typing.continuation));
+        crate::line_actions::blanks(crate::line_actions::visual_column(indent, tab) + columns, tabs, tab)
     }
 
     /// The first offset from `offset` on in its line that isn't blank, or the line's end.

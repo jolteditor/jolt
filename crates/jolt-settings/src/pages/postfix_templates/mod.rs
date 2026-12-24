@@ -22,7 +22,7 @@ use gpui::{
 use jolt_editor::live_templates::ExpandKey;
 use jolt_editor::postfix::{Body, Form, GROUPS, OwnTemplate, PostfixSettings, new_id};
 use jolt_ui::checkbox::CheckBox;
-use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, changed_color, comment_color, foreground, own_color};
+use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged, changed_color, foreground, own_color};
 use jolt_ui::colored_text::Fragment;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::form_layout::{Cell, Row};
@@ -96,7 +96,8 @@ fn fragments(model: &Model, node: &Node, state: &CellState, cx: &App) -> Vec<Fra
             let Some((_, template)) = model.template(*id) else { return Vec::new() };
             let color = if template.stands_out() { own_color(changed_color(cx), state, cx) } else { color };
             let example = Some(&template.form.example).filter(|example| !example.is_empty());
-            let example = example.map(|text| Fragment::new(format!("  {text}"), own_color(comment_color(), state, cx)).smaller());
+            let example =
+                example.map(|text| Fragment::new(format!("  {text}"), own_color(jolt_ui::color_util::gray(), state, cx)).smaller());
             std::iter::once(Fragment::new(template.form.key.to_string(), color)).chain(example).collect()
         }
     }

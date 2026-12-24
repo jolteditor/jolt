@@ -110,5 +110,6 @@ icons! {
         IMAGE = "expui/fileTypes/image.svg",
         ARCHIVE = "expui/fileTypes/archive.svg",
         CONFIG = "expui/fileTypes/config.svg",
+        EDITOR_CONFIG = "expui/fileTypes/editorConfig.svg",
     }
 }

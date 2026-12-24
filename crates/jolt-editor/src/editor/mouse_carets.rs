@@ -65,10 +65,10 @@ impl Gesture {
 
 /// The character at a column, the one before it if the column is inside a tab, or with `lean` the one after
 /// (`logicalPositionToOffset`, `leanToNextLogicalPosition`).
-fn character(text: &str, column: usize, lean: bool) -> usize {
+fn character(text: &str, column: usize, lean: bool, tab: usize) -> usize {
     let mut at = 0;
     for (index, ch) in text.chars().enumerate() {
-        let next = advance(at, ch);
+        let next = advance(at, ch, tab);
         if at >= column || next > column {
             return index + usize::from(at < column && lean);
         }
@@ -84,9 +84,9 @@ fn rectangle(doc: &Document, start: Place, end: Place) -> Vec<Span> {
     let (first, last) = (start.0.min(last), end.0.min(last));
     let span = |line: usize| {
         let text = doc.line(line);
-        let width = visual_column(&text);
+        let (width, tab) = (visual_column(&text, doc.tab_size()), doc.tab_size());
         let (from, to) = (start.1.min(width), end.1.min(width));
-        let at = |column, lean| Position { line, column: character(&text, column, lean) };
+        let at = |column, lean| Position { line, column: character(&text, column, lean, tab) };
         (at(from, to < from), at(to, from < to))
     };
     let mut spans: Vec<_> = if first <= last { (first..=last).map(span).collect() } else { (last..=first).rev().map(span).collect() };
@@ -113,8 +113,8 @@ impl Editor {
         let (index, _) = column_for_x(doc, line, x, &metrics, font, size, gaps, window);
         let visual = Position { line, column: index };
         let logical = projection.as_ref().map_or(visual, |view| view.logical(visual));
-        let column = visual_column(&self.document.line_slice(logical.line, 0, logical.column));
-        let shown = visual_column(&doc.line_slice(line, 0, index)) as isize;
+        let column = self.document.visual_column(logical.line, logical.column);
+        let shown = doc.visual_column(line, index) as isize;
         // Past the end, the nearest column.
         let nearest =
             if index == doc.line_len(line) { ((f32::from(x) - hints).max(0.) / metrics.space_width).round() as isize } else { shown };
@@ -216,7 +216,7 @@ impl Editor {
         place.1 = place.1.saturating_add_signed(across as isize);
         let (line, column) = *place;
         self.select_carets_to_target(cx);
-        let column = character(&self.document.line(line), column, false);
+        let column = character(&self.document.line(line), column, false, self.document.tab_size());
         let caret = std::mem::replace(&mut self.caret, Position { line, column });
         self.scroll_to_caret(cx);
         self.caret = caret;
@@ -231,7 +231,8 @@ impl Editor {
         if is_rectangle {
             spans.extend(rectangle(&self.document, press.from, target));
         } else {
-            let at = |place: Place| Position { line: place.0, column: character(&self.document.line(place.0), place.1, false) };
+            let tab = self.document.tab_size();
+            let at = |place: Place| Position { line: place.0, column: character(&self.document.line(place.0), place.1, false, tab) };
             let to = at(target);
             spans.push(match self.drag {
                 Some(Granularity::Word(start, end)) => {

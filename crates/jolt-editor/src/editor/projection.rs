@@ -197,12 +197,13 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, 
     if width == 0 {
         return breaks;
     }
+    let tab = doc.tab_size();
     for line in lines {
         let base = doc.char_index(line, 0);
         let hints = &hints[hints.partition_point(|hint| hint.0 < base)..];
         let hints = &hints[..hints.partition_point(|hint| hint.0 <= base + doc.line_len(line))];
         // `skipFittingLines`: even one of tabs only fits.
-        if doc.line_len(line) * TAB_SIZE + hints.iter().map(|hint| hint.1).sum::<usize>() <= width {
+        if doc.line_len(line) * tab + hints.iter().map(|hint| hint.1).sum::<usize>() <= width {
             continue;
         }
         let row: Vec<_> = doc.line(line).chars().collect();
@@ -213,7 +214,7 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, 
             let mut x = row_indent.map_or(0, |indent| indent + 1);
             let mut limit = first;
             for (i, &c) in row.iter().enumerate().skip(first) {
-                x += hint_before(i) + if c == '\t' { TAB_SIZE - x % TAB_SIZE } else { 1 };
+                x += hint_before(i) + if c == '\t' { tab - x % tab } else { 1 };
                 if x > width {
                     break;
                 }
@@ -254,7 +255,7 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, width: usize, folds: &Map, 
             if at < row.len() {
                 let indent = *row_indent.get_or_insert_with(|| {
                     let own = row.iter().position(|c| !matches!(c, ' ' | '\t')).filter(|start| *start < at).unwrap_or(0);
-                    let own = row[..own].iter().fold(0, |x, &c| x + if c == '\t' { TAB_SIZE - x % TAB_SIZE } else { 1 });
+                    let own = row[..own].iter().fold(0, |x, &c| crate::line_actions::advance(x, c, tab));
                     indent.map_or(0, |more| own + more)
                 });
                 breaks.push((base + at, indent))

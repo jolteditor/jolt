@@ -137,7 +137,7 @@ impl Editor {
                 self.convert_indents(range, id == "ConvertIndentsToTabs", cx);
             }
             "FillParagraph" if !self.one_line && self.document.syntax().is_none() => {
-                if let Some((range, text, wrapped)) = text_actions::fill_paragraph(&self.document, caret, RIGHT_MARGIN) {
+                if let Some((range, text, wrapped)) = text_actions::fill_paragraph(&self.document, caret, self.document.right_margin()) {
                     let caret = wrapped.unwrap_or_else(|| (caret.max(range.start) - range.start).min(text.chars().count()));
                     self.secondary.clear();
                     self.replace_at_carets(vec![Change { range, text, caret: Some(caret), anchor: None }], false, cx);
@@ -248,7 +248,7 @@ impl Editor {
                 Default::default()
             } else {
                 joined = last;
-                crate::line_joining::join(&self.document, first, last, RIGHT_MARGIN)
+                crate::line_joining::join(&self.document, first, last, self.document.right_margin())
             };
             let shift: isize =
                 edits.iter().map(|(range, text): &(Range<usize>, String)| text.chars().count() as isize - range.len() as isize).sum();

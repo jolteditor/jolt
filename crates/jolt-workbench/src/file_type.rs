@@ -70,12 +70,13 @@ static PLAIN_TEXT: FileType = text("PLAIN_TEXT", file_types::TEXT, &["txt", "loc
 /// `UnknownFileType`.
 static UNKNOWN: FileType = text("UNKNOWN", file_types::ANY_TYPE, &[]).shown_as("Unknown").binary();
 
-static TYPES: [FileType; 27] = [
+static TYPES: [FileType; 28] = [
     text("AnalysisIgnore", file_types::IGNORED, &[]).file_names(&[".analysisignore"]),
     text("C", file_types::TEXT, &["c", "h"]),
     text("C#", file_types::TEXT, &["cs"]),
     text("C++", file_types::TEXT, &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "inl"]),
     text("CSS", file_types::CSS, &["css"]),
+    text("EditorConfig", file_types::EDITOR_CONFIG, &[]).shown_as("File containing settings for editor").file_names(&[".editorconfig"]),
     text("GitIgnore file", file_types::IGNORED, &[]).shown_as(".gitignore (GitIgnore)").file_names(&[".gitignore"]),
     text("Go", file_types::TEXT, &["go"]),
     text("HTML", file_types::HTML, &["html", "htm", "xhtml"]),

@@ -79,15 +79,14 @@ impl Editor {
     pub(super) fn move_to_block_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
         self.document.parse(None);
         let caret = self.caret;
-        let level = crate::line_actions::visual_column(&self.document.line_slice(caret.line, 0, caret.column));
+        let level = self.document.visual_column(caret.line, caret.column);
         let guides = if level > 0 { indent_guides(&self.document, caret.line, self.document.line_count()) } else { Vec::new() };
         let guide = guides.iter().find(|guide| guide.level == level && (guide.opening..guide.end).contains(&caret.line));
         let line = guide.map(|guide| if end { guide.end } else { guide.opening }).filter(|line| *line != caret.line);
         let target = match line {
             Some(line) => {
                 let line = line.min(self.document.line_count() - 1);
-                let column = (0..self.document.line_len(line))
-                    .find(|column| crate::line_actions::visual_column(&self.document.line_slice(line, 0, *column)) >= level);
+                let column = (0..self.document.line_len(line)).find(|column| self.document.visual_column(line, *column) >= level);
                 Some(Position { line, column: column.unwrap_or(self.document.line_len(line)) })
             }
             None => braces::block_edge(&self.document, self.char_index(caret), end).map(|target| self.position_of(target)),

@@ -368,8 +368,7 @@ impl Render for PatternsPanel {
             .whitespace_nowrap()
             .overflow_hidden()
             .text_ellipsis()
-            // `JBColor.GRAY`.
-            .text_color(gpui::rgb(0x808080))
+            .text_color(jolt_ui::color_util::gray())
             .child(self.hint.clone());
         let field = self.editing.as_ref().map(|editing| self.render_field(editing, cx));
         div()

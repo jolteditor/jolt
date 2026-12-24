@@ -117,6 +117,32 @@ static LANGUAGES: [Language; 21] = [
 ];
 
 impl Language {
+    /// Its name for people.
+    pub fn display_name(&self) -> &'static str {
+        match self.name {
+            "bash" => "Shell Script",
+            "c" => "C",
+            "c_sharp" => "C#",
+            "cpp" => "C++",
+            "css" => "CSS",
+            "go" => "Go",
+            "html" => "HTML",
+            "java" => "Java",
+            "javascript" => "JavaScript",
+            "json" => "JSON",
+            "markdown" | "markdown_inline" => "Markdown",
+            "php" => "PHP",
+            "python" => "Python",
+            "ruby" => "Ruby",
+            "rust" => "Rust",
+            "toml" => "TOML",
+            "tsx" => "TypeScript JSX",
+            "typescript" => "TypeScript",
+            "yaml" => "YAML",
+            name => name,
+        }
+    }
+
     const fn aliases(mut self, aliases: &'static [&'static str]) -> Self {
         self.aliases = aliases;
         self

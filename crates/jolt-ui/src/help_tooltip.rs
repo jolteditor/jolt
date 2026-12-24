@@ -62,6 +62,8 @@ impl Alignment {
 pub struct HelpTooltip {
     title: SharedString,
     shortcut: Option<SharedString>,
+    /// The shortcut is a gray remark instead.
+    remark: bool,
     description: Option<SharedString>,
     link: Option<TooltipLink>,
     alignment: Alignment,
@@ -74,6 +76,7 @@ impl HelpTooltip {
         Self {
             title: title.into(),
             shortcut: None,
+            remark: false,
             description: None,
             link: None,
             alignment: Alignment::Cursor,
@@ -92,6 +95,13 @@ impl HelpTooltip {
     /// The shortcut after the title (`setShortcut`).
     pub fn shortcut(mut self, shortcut: Option<SharedString>) -> Self {
         self.shortcut = shortcut;
+        self
+    }
+
+    /// Gray text after the title, in place of a shortcut (`IndentStatusBarUIContributor.createTooltip`).
+    pub fn remark(mut self, remark: Option<SharedString>) -> Self {
+        self.shortcut = remark;
+        self.remark = true;
         self
     }
 
@@ -545,6 +555,8 @@ struct TipLayout {
     insets: Insets,
     width: Pixels,
     height: i32,
+    /// The shortcut's color, if it isn't a shortcut's.
+    shortcut_color: Option<gpui::Hsla>,
 }
 
 /// A line of the tooltip: the title's or a paragraph's, its shortcut at the end of the title's
@@ -699,7 +711,7 @@ impl TipLayout {
             t.defaults().insets("HelpTooltip.smallTextBorderInsets").unwrap_or(Insets::new(8, 12, 9, 12))
         };
         let height = rows.iter().map(|row| row.metrics.height + row.gap_before).sum::<i32>();
-        Self { rows, multiline, insets, width, height }
+        Self { rows, multiline, insets, width, height, shortcut_color: None }
     }
 
     fn size(&self) -> gpui::Size<Pixels> {
@@ -711,7 +723,8 @@ impl TipLayout {
 
     fn of(tooltip: &HelpTooltip, window: &Window, cx: &App) -> Self {
         let link = tooltip.link.as_ref().map(|link| &link.text);
-        Self::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx)
+        let layout = Self::new(&tooltip.title, tooltip.shortcut.as_ref(), tooltip.description.as_ref(), link, window, cx);
+        Self { shortcut_color: tooltip.remark.then(crate::color_util::gray), ..layout }
     }
 
     fn corner(&self) -> PopupCornerType {
@@ -721,7 +734,8 @@ impl TipLayout {
     /// The rows in a column, each a Swing label.
     fn rows_element(self, on_link: Option<LinkAction>, unported_link: bool, cx: &App) -> gpui::Div {
         let t = cx.theme();
-        let shortcut_color = t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 });
+        let shortcut_color =
+            self.shortcut_color.unwrap_or_else(|| t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 }));
         let width = self.width;
         div().font(crate::fonts::ui_font(&t.ui_font_family)).whitespace_nowrap().flex().flex_col().children(self.rows.into_iter().map(
             move |row| {

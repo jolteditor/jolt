@@ -271,14 +271,35 @@ impl Editor {
         };
         let edits = auto_indent::indented(&self.document, (lines, selected.is_empty()), SmartKeysSettings::get(cx));
         let caret = self.caret;
-        if let Some((whole, text)) = crate::line_actions::merged(&self.document, &edits) {
+        self.change_indents(&edits, cx);
+        if selected.is_empty() && caret.line + 1 < self.document.line_count() {
+            let line = caret.line + 1;
+            self.anchor = None;
+            self.move_caret(Position { line, column: caret.column.min(self.document.line_len(line)) }, cx);
+        }
+    }
+
+    /// `CodeStyleManager.adjustLineIndent` for the whole file, with its language's indentation whatever its text has.
+    pub fn reindent_file(&mut self, cx: &mut Context<Self>) {
+        if self.viewer || !auto_indent::is_supported(&self.document) {
+            return;
+        }
+        self.document.parse(None);
+        self.secondary.clear();
+        let document = self.document.without_found_indents();
+        let edits = auto_indent::indented(&document, (0..document.line_count(), false), SmartKeysSettings::get(cx));
+        self.change_indents(&edits, cx);
+    }
+
+    /// Replaces the lines' blanks. What is selected stays so, and a caret stays with its text.
+    fn change_indents(&mut self, edits: &[(Range<usize>, String)], cx: &mut Context<Self>) {
+        if let Some((whole, text)) = crate::line_actions::merged(&self.document, edits) {
             let mut after = (*self.document).clone();
             after.replace(whole.start, whole.end, &text);
-            // What is selected stays so, and a caret stays with its text.
             let moved = |at: Position| {
                 let offset = self.char_index(at);
                 let mut shift = 0_isize;
-                for (range, text) in &edits {
+                for (range, text) in edits {
                     let length = text.chars().count();
                     if range.end <= offset {
                         shift += length as isize - range.len() as isize;
@@ -292,11 +313,6 @@ impl Editor {
             let anchor = self.anchor.map(moved);
             let caret = moved(self.caret);
             self.replace_and_place(whole, text, vec![(anchor.unwrap_or(caret), caret)], false, cx);
-        }
-        if selected.is_empty() && caret.line + 1 < self.document.line_count() {
-            let line = caret.line + 1;
-            self.anchor = None;
-            self.move_caret(Position { line, column: caret.column.min(self.document.line_len(line)) }, cx);
         }
     }
 

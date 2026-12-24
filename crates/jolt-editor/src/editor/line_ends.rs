@@ -120,7 +120,7 @@ impl Editor {
         }
         let (end, wrapped) = view.row_end(row);
         let x = point.x - self.text_left(bounds, &self.gutter(cx), cx) + self.scroll.x;
-        let column = crate::line_actions::visual_column(&view.doc.line_slice(row, 0, end.column));
+        let column = view.doc.visual_column(row, end.column);
         let hints = self.hints_width_before(end, cx);
         (wrapped && f32::from(x) - hints >= (column as f32 - 0.5) * metrics.space_width).then_some(end)
     }

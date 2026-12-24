@@ -257,8 +257,8 @@ impl Editor {
                 rows.push(LensRow { row, placed: Vec::new() });
                 // `painterPosition`: at the end of the line's indentation.
                 let text = self.document.line(line);
-                let indent = &text[..text.len() - text.trim_start_matches([' ', '\t']).len()];
-                left = (crate::line_actions::visual_column(indent) as f32 * metrics.space_width).trunc();
+                let indent = text.len() - text.trim_start_matches([' ', '\t']).len();
+                left = (self.document.visual_column(line, indent) as f32 * metrics.space_width).trunc();
             }
             let Some(row) = rows.last_mut().filter(|row| row.placed.len() < most) else { continue };
             let width = f32::from(java_string_width(&lens.text, &font, size, cx));

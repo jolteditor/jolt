@@ -20,23 +20,22 @@ pub(super) struct Block {
 }
 
 pub(super) fn logical(doc: &Document, p: Position) -> usize {
-    let text = doc.line_slice(p.line, 0, p.column);
-    visual_column(&text) + p.column.saturating_sub(doc.line_len(p.line))
+    doc.visual_column(p.line, p.column) + p.column.saturating_sub(doc.line_len(p.line))
 }
 
-fn index(text: &str, target: usize) -> usize {
+fn index(text: &str, target: usize, tab: usize) -> usize {
     let mut col = 0;
     for (i, ch) in text.chars().enumerate() {
         if col >= target {
             return i;
         }
-        col = advance(col, ch);
+        col = advance(col, ch, tab);
     }
     text.chars().count() + target.saturating_sub(col)
 }
 
 pub(super) fn position(doc: &Document, line: usize, col: usize) -> Position {
-    Position { line, column: index(&doc.line(line), col) }
+    Position { line, column: index(&doc.line(line), col, doc.tab_size()) }
 }
 
 impl Block {
@@ -54,7 +53,7 @@ impl Block {
     pub fn ranges(self, doc: &Document) -> Vec<std::ops::Range<usize>> {
         let range = |line| {
             let (text, len) = (doc.line(line), doc.line_len(line));
-            let at = |column| doc.char_index(line, index(&text, column).min(len));
+            let at = |column| doc.char_index(line, index(&text, column, doc.tab_size()).min(len));
             at(self.left)..at(self.right)
         };
         (self.first..=self.last).map(range).collect()
@@ -67,8 +66,8 @@ impl Block {
                 result.push('\n');
             }
             let text = doc.line(line);
-            let start = index(&text, self.left);
-            let end = index(&text, self.right);
+            let start = index(&text, self.left, doc.tab_size());
+            let end = index(&text, self.right, doc.tab_size());
             result.push_str(&doc.line_slice(line, start, end));
             result.extend(std::iter::repeat_n(' ', end.saturating_sub(start.max(doc.line_len(line)))));
         }
@@ -99,8 +98,8 @@ impl Block {
             }
             let row = doc.line(line);
             let part = parts[(line - self.first) % parts.len()];
-            let start = index(&row, left);
-            let end = index(&row, right);
+            let start = index(&row, left, doc.tab_size());
+            let end = index(&row, right, doc.tab_size());
             let len = doc.line_len(line);
             text.push_str(&doc.line_slice(line, 0, start));
             if !part.is_empty() {
@@ -117,7 +116,8 @@ impl Block {
         }
         // Different paste lengths cannot be represented by a single rectangle.
         // Collapse to the primary caret instead of selecting a new block of text.
-        let uniform = parts.iter().all(|part| visual_column(part) == visual_column(parts[0]));
+        let width = |part: &str| visual_column(part, doc.tab_size());
+        let uniform = parts.iter().all(|part| width(part) == width(parts[0]));
         Replacement {
             start: doc.char_index(self.first, 0),
             end: doc.char_index(self.last, doc.line_len(self.last)),

@@ -118,11 +118,9 @@ pub(crate) fn confirm_loading(root: PathBuf, window: &Window, cx: &mut App) {
 
 /// The banner over the editor of the group `side` in a project that isn't trusted, `last` when no
 /// other is below it.
-pub(crate) fn banner(root: PathBuf, side: usize, tabs_above: bool, last: bool) -> impl IntoElement + use<> {
+pub(crate) fn banner(root: PathBuf, side: usize) -> EditorNotificationPanel {
     let text = "Safe mode, limited functionality. Trust the project to access full IDE functionality.";
     EditorNotificationPanel::new(format!("untrusted-project-banner-{side}"), Status::Warning, text)
-        .tabs_above(tabs_above)
-        .place(true, last)
         .link("Trust project\u{2026}", move |_, window, cx| confirm_loading(root.clone(), window, cx))
         .unported_link("Read more")
 }

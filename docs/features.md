@@ -435,12 +435,12 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The frame's title from project and tab (`ProjectFrameHelper.updateTitle`).
   - Background tasks (`InfoAndProgressPanel`): the first one's text and bar, how many more there
     are, its cancel button, a tooltip; a spinner where there is no room.
+  - The indents widget: what new lines get and why, and its popup ([EditorConfig](#editorconfig-and-indents)).
   - The Processes popup (a click on the task, or Show Processes): every task with its bar, details
     and cancel button. It moves, resizes and keeps its place. Escape, the title's button or the
     last task's end close it; Tab and Space reach the cancel buttons.
 - **Missing:**
   - Breadcrumbs don't follow the focused component (a tree's selection) and can't be clicked.
-  - The indent widget shows what the file uses, but can't be clicked.
   - Right-click menu listed but not working.
   - Only language servers and their installation show as background tasks; Git's, search's and
     others don't yet.
@@ -516,6 +516,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Extend Selection](#extend-selection) | Grow and shrink the selection | Works |
 | [Editor tabs and splits](#editor-tabs-and-splits) | Tabs, preview tabs, pinning, splits, detached windows | Partial |
 | [Encodings and line separators](#encodings-and-line-separators) | Detecting and preserving encodings and separators | Partial |
+| [EditorConfig and indents](#editorconfig-and-indents) | `.editorconfig` files, and the status bar's indents widget | Partial |
 | [Saving and recovery](#saving-and-recovery) | Saving, external change detection, crash recovery | Partial |
 | [Actions on save](#actions-on-save) | Reformatting, optimizing imports and cleaning up when saving | Partial |
 | [Scratch files](#scratch-files) | Files outside the project | Partial |
@@ -792,7 +793,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     when nothing is selected.
   - Text in `<pre>` and lines of strings stay as they are.
   - rustfmt's and gofmt's ways in Rust and Go.
-- **Missing:** code style options, `.editorconfig`, languages within others (scripts in HTML), several carets (one is left).
+- **Missing:** code style options other than `.editorconfig`'s, languages within others (scripts in HTML), several carets (one is left).
 
 #### Indentation and saving
 
@@ -813,7 +814,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Not checked:** the page in dark; scroll jumps against the reference.
 - **Differs:** trailing spaces inside a string that goes on over several lines stay, in every language.
 - **Missing:**
-  - Smart tabs, continuation indents and `.editorconfig`.
+  - Smart tabs, and continuation indents on Enter.
 
 #### Smart keys
 
@@ -1141,6 +1142,31 @@ What the language servers tell about a declaration, in a row of its own above it
   - Latin-1 and Windows-1252 files open as binary.
   - Changing either always converts and saves; no Reload in another encoding.
   - No File Encodings page; the File menu's separator and BOM actions are disabled.
+
+#### EditorConfig and indents
+
+- **Works:**
+  - `.editorconfig` files from the file's folder up to `root = true`: `indent_style`, `indent_size`, `tab_width`,
+    `end_of_line`, `charset`, `trim_trailing_whitespace`, `insert_final_newline` and `max_line_length`. Also
+    `ij_continuation_indent_size`, and these for one language (`ij_java_indent_size`).
+  - They set what Enter, Tab, Indent, Auto-Indent and pasting write, how wide tabs show, where the right margin is, what
+    saving cleans up, and what servers are asked to reformat to. Line breaks and charset count for new files only.
+  - Open editors follow a file that is changed, added or removed, by Jolt or another program.
+  - The widget's popup: opening the files, switching EditorConfig or the detection of indents off and on for the project,
+    keeping the usual indents in a file, and Reindent File.
+  - A banner over `.editorconfig` files while the project doesn't use them.
+- **Checked** against the reference: what Enter and Tab write (16 configurations, 80 cases), the saved bytes (18 cases),
+  the widget, its tooltip, every popup and the banner, in light; the widget, tooltip, two popups and the banner in dark.
+- **Differs:**
+  - What the files say nothing about is still detected from the text. IntelliJ stops detecting as soon as one applies.
+  - `charset` counts for every empty file, not only for those made in the IDE.
+  - `ij_indent_size` and `ij_any_indent_size` also count with `indent_style = tab`.
+- **Not checked:** the popups' edges on screen, detached windows, Linux and Windows.
+- **Missing:**
+  - Configure Indents and Open Settings: the Code Style page is empty.
+  - Completion, checks and colors in `.editorconfig` files; the New EditorConfig File dialog; the preview beside one.
+  - IntelliJ's other `ij_` options: formatting is the servers' work. Visual guides, smart tabs and formatter tags could count.
+  - `latin1`, as Jolt can't read it. The banner about a file in another charset than it should have.
 
 #### Saving and recovery
 
@@ -2656,7 +2682,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 | `extended-toolwindows-ui` | Horizontal stripes and extra tool window placements | Todo | |
 | `editor-tab-grouping` | Groups editor tabs by directory and keeps agent tabs apart | Todo | Relevant to agent workflows |
 | `minimap` | Minimap beside the editor | Todo | |
-| `editorconfig` | Applies `.editorconfig` properties (indentation, charset, line endings, final newline, trailing whitespace) to the editor, and helps edit `.editorconfig` files | Todo | Applying the properties matters most; editing help could come from LSP or TextMate |
+| `editorconfig` | Applies `.editorconfig` properties (indentation, charset, line endings, final newline, trailing whitespace) to the editor, and helps edit `.editorconfig` files | Partial | See [EditorConfig and indents](#editorconfig-and-indents). Editing help is missing |
 | `env-files-support` | `.env` files: highlighting, plus completion and usages of variable names in Java, Kotlin, Python and PHP code | Todo | MIT, not Apache 2.0: bundled from adelf/idea-php-dotenv-plugin. Highlighting could come from LSP or TextMate; completion in code needs a language server |
 | `copyright` | Inserts and updates copyright notices | Todo | |
 | `grazie` | Spelling and grammar checks | Todo | Uses LanguageTool, which is LGPL 2.1: check before porting |
