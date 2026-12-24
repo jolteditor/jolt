@@ -32,9 +32,15 @@ which a plugin in `plugins/` names.
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | JavaScript, TypeScript, JSX, TSX | Yes | TypeScript itself, version 7 or newer | Yes, while typing | Partial: missing imports and the members of an interface, all its server has | Yes | Yes, importing what it inserts | Yes, with organizing imports and reformatting a selection. Its server can't extract, inline or tell the hierarchy of types | Types, enum values and the names of parameters that get a literal | References and implementations | Yes |
 | C, C++ | Yes | clangd | Yes, while typing | Yes | Yes | Yes, adding the `#include` of what it inserts | Yes, with the hierarchy of types, switching between header and source, and reformatting a selection; clangd can't organize includes | Types, parameter names and positions in lists | clangd has none | Yes |
-| C#, Java, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
-| HTML, XML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
-| Kotlin, Swift, SQL, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
+| HTML | Yes | Visual Studio Code's | In styles and scripts, while typing | None | Yes | Yes | Tags are renamed in pairs, files reformatted | None | None | Yes |
+| CSS; SCSS and Less without colors | Yes | Visual Studio Code's | Yes, while typing | Its server's: a property's closest names | Yes | Yes | Within a file, with reformatting | None | None | Yes |
+| JSON | Yes | Visual Studio Code's | Yes, also what the file's schema forbids | None | Yes, from the schema | Yes, from the schema | Reformatting | None | None | Yes |
+| YAML | Yes | yaml-language-server | Yes, also what the file's schema forbids | Its server's | Yes, from the schema | Yes, from the schema | Anchors; reformatting | None | The schema's name, which opens it | Yes |
+| TOML | Yes | Tombi | Yes, also what the file's schema forbids | Its server's | Yes, from the schema | Yes, from the schema | Into other `Cargo.toml` files and such; reformatting | Tombi's | None | Yes |
+| Shell | Yes | bash-language-server | With ShellCheck installed | With ShellCheck installed | Yes, a command's manual | Yes, also commands on the `PATH` | Going to functions and variables, usages, renaming; reformatting with shfmt installed | None | None | Yes |
+| C#, Java, Ruby, PHP | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| XML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| Kotlin, Swift, SQL, Dockerfile and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
 
 Live templates: IntelliJ's own in Java, Python, shell and HTML; Jolt's own in Rust, Go, JavaScript, TypeScript, C, C++ and C#;
 the other languages have none yet, but templates can be written for them ([Live templates](#live-templates)).
@@ -69,6 +75,16 @@ there is a server ([Commands after a dot](#commands-after-a-dot)).
   one, it doesn't find a project's own headers in other folders, and Jolt doesn't say so. Without a `.clang-format`,
   Reformat Code uses LLVM's style, which indents by 2. Headers (`.h`) are colored as C++. Not supported yet:
   Objective-C, CUDA.
+- **HTML, CSS and JSON:** Visual Studio Code's servers, which the npm package `vscode-langservers-extracted` has as programs.
+  One offer installs all three. JSON files with a known name, such as `package.json` and `tsconfig.json`, have a schema from
+  schemastore.org or the tool's own site, which the server downloads when such a file is open; a file's own `$schema` counts
+  too. Not supported yet: the rest of schemastore.org's catalog, schemas chosen by the user, completing the names and versions
+  of packages, class names across HTML and CSS files, Emmet.
+- **YAML:** yaml-language-server, from npm. It finds schemas in schemastore.org's catalog by itself.
+- **TOML:** Tombi, from npm, or as installed with Homebrew, uv and the like. It has the schemas of `Cargo.toml` and
+  `pyproject.toml`, and asks crates.io and PyPI for versions.
+- **Shell:** bash-language-server, from npm, for sh and Bash. Without ShellCheck it finds hardly any errors, and without shfmt
+  Reformat Code does nothing; Jolt doesn't say so or offer them yet. Not supported: zsh, scripts without an extension.
 
 More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the editor](#errors-in-the-editor),
 [Completion](#completion), [Quick fixes](#quick-fixes-and-context-actions), [Language server client](#language-server-client).
@@ -2489,7 +2505,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 ## Language server client
 
 `jolt-lsp`, ported from `platform/lsp-impl`, and `language_servers.rs` in `jolt-workbench`, which
-runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty, Ruff, TypeScript and clangd.
+runs the servers that the plugins name. So far those are rust-analyzer, gopls, ty, Ruff,
+TypeScript, clangd, Visual Studio Code's for HTML, CSS and JSON, yaml-language-server, Tombi and bash-language-server.
 
 - **Works:** starting and stopping a server, incremental and full text sync, saves, diagnostics that
   follow edits, requests with cancellation, progress, messages for the user. In the app:
@@ -2501,8 +2518,10 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - Diagnostics that a server only gives when asked (`textDocument/diagnostic`), beside those it sends: TypeScript, ty and
     Ruff give all of theirs so, rust-analyzer those it finds itself. Jolt asks 250 ms after a change, about the changed file
     first, then the other files that show, then the other tabs (`pulled_diagnostics.rs`, `pulling.rs`).
-  - Settings that a server asks for (`workspace/configuration`): those that its plugin has for it.
-  - A missing server is offered for installation, saying the command that runs.
+  - Settings that a server asks for (`workspace/configuration`): those that its plugin has for it. It is also told them once
+    it runs, as some servers only listen.
+  - A missing server is offered for installation, saying the command that runs; once, if one package has several.
+  - A server can ask to show a file, with something selected, or a web page (`window/showDocument`).
   - The status bar's Language Services widget (`language_service_widget.rs`): an icon for each of the
     file's servers with a dot for its state, and a popup that lists all servers with their versions,
     restarts them, stops those of other files, and shows what a crashed one last wrote.
@@ -2531,13 +2550,16 @@ runs the servers that the plugins name. So far those are rust-analyzer, gopls, t
   - After a change Jolt asks about the other open files again, if the server says that they depend on each other. IntelliJ
     asks only about the changed one, so errors that a change causes elsewhere show only once that file is edited.
 - **Checked:** clangd 21 (Apple's), on small CMake, C++ and C projects: errors, fixes, completion with includes, parameters,
-  documentation, declarations, implementations, callers, subtypes, renaming, reformatting, hints and colors. TypeScript 7.1.2, on a small project: errors, also those that a change causes in another open file, fixes, completion
+  documentation, declarations, implementations, callers, subtypes, renaming, reformatting, hints and colors.
+  vscode-langservers-extracted 4.10.0, yaml-language-server 2.0.0, Tombi 1.12.4 and bash-language-server 5.8.1, on a file each:
+  errors, completion, documentation, reformatting (not shell), renaming a tag, going to a CSS variable and a shell function, the
+  schema's lens; the offer, with a stand-in for npm. TypeScript 7.1.2, on a small project: errors, also those that a change causes in another open file, fixes, completion
   with imports, parameters, documentation, declarations (also into libraries), implementations, usages, callers, renaming
   across files, organizing imports, reformatting, hints, lenses, colors and the offer to install it. gopls 0.25.0, and ty 1.5.0 with Ruff 0.17.8, on small projects: errors, fixes, completion with imports, parameters, documentation,
   usages, symbols, colors, renaming and reformatting. rust-analyzer 1.100.1, on a small project and on Jolt itself
   (`cargo test -p jolt-lsp --test rust_analyzer -- --ignored`). In the app: starting, edits, undo,
   saves, a crash, quitting, an untrusted project, a failed installation.
-- **Not checked:** JSX elements in depth, projects with references or several `tsconfig.json`; an installation that succeeds; the widget against the reference, which has no
+- **Not checked:** JSX elements in depth, projects with references or several `tsconfig.json`; ShellCheck and shfmt; `window/showDocument` with a file; the widget against the reference, which has no
   servers; running on Windows and Linux; other servers.
 
 ## Git (`plugins/git4idea`)

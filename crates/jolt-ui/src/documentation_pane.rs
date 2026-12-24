@@ -257,6 +257,9 @@ fn read_spans<'a>(events: &mut std::iter::Peekable<impl Iterator<Item = Event<'a
     let mut spans: Vec<Span> = Vec::new();
     let (mut bold, mut italic, mut strikethrough) = (0, 0, 0);
     let mut link: Option<SharedString> = None;
+    // Whether this is in the text for a picture that the text itself holds, such as the icons in the documentation of HTML and
+    // CSS, which says nothing.
+    let mut icon = false;
     while let Some(event) = events.next_if(|event| match event {
         Event::Start(tag) => is_inline(tag),
         Event::End(tag) => matches!(tag, TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image),
@@ -264,6 +267,17 @@ fn read_spans<'a>(events: &mut std::iter::Peekable<impl Iterator<Item = Event<'a
         _ => true,
     }) {
         let (text, code) = match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                icon = dest_url.starts_with("data:");
+                continue;
+            }
+            Event::End(TagEnd::Image) => {
+                icon = false;
+                continue;
+            }
+            _ if icon => continue,
+            // What was between an icon and the text.
+            Event::Text(text) if spans.is_empty() && text.trim().is_empty() => continue,
             Event::Text(text) => (text.to_string(), false),
             Event::Code(text) => (text.to_string(), true),
             Event::SoftBreak => (" ".into(), false),
@@ -1056,6 +1070,12 @@ mod tests {
         let header = Block::Text(TextKind::Paragraph, vec![Span { bold: true, ..span("a") }]);
         let cell = Block::Text(TextKind::Plain, vec![Span { code: true, ..span("b") }]);
         assert_eq!(blocks("| a |\n|---|\n| `b` |\n\nend").first(), Some(&Block::Table(vec![vec![header], vec![cell]])));
+    }
+
+    #[test]
+    fn pictures_in_the_text_are_left_out() {
+        let expected = vec![Span { italic: true, ..span("New") }, span(" Chart")];
+        assert_eq!(blocks("![Icon](data:image/svg+xml;base64,AA) _New_ ![Chart](a.png)"), [Block::Text(TextKind::Paragraph, expected)]);
     }
 
     #[test]

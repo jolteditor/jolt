@@ -30,7 +30,7 @@ use jolt_editor::{
     DocumentationProvider, HighlightLevel, HoverDocumentation, Occurrence, OccurrenceProvider, ParameterInfoProvider, Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
-use jolt_lsp::{Action, Client, DocumentationLayout, Event, FileChange, Progress, ServerCommand, ServerConfig, State};
+use jolt_lsp::{Action, Client, DocumentationLayout, Event, FileChange, Progress, ServerCommand, ServerConfig, ShownDocument, State};
 use jolt_plugins::{Command, Plugin, Project, ServerSource};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
@@ -137,6 +137,8 @@ pub(crate) struct LanguageServers {
     pending: HashSet<ServerKey>,
     /// Not there, or crashed too often: these don't start by themselves.
     blocked: HashSet<ServerKey>,
+    /// What the user has been asked to install: one package can have several servers.
+    offered: HashSet<&'static str>,
     crashes: HashMap<ServerKey, Vec<Instant>>,
     last_run: usize,
     /// The editors that have shown the servers' diagnostics.
@@ -187,6 +189,7 @@ impl LanguageServers {
             halted: HashMap::new(),
             pending: HashSet::new(),
             blocked: HashSet::new(),
+            offered: HashSet::new(),
             crashes: HashMap::new(),
             last_run: 0,
             shown: HashSet::new(),
@@ -863,6 +866,31 @@ impl LanguageServers {
                     drop(answered);
                 });
             }
+            Event::ShowDocument(request, shown) => {
+                let (this, window) = (cx.weak_entity(), self.window);
+                cx.defer(move |cx| {
+                    let answered = window.update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            let success = match shown {
+                                ShownDocument::Page(url) => {
+                                    cx.open_url(&url);
+                                    true
+                                }
+                                ShownDocument::File { path, takes_focus, selection } => {
+                                    path.is_file()
+                                        && this
+                                            .editors
+                                            .update(cx, |editors, cx| editors.show_document(path, selection, takes_focus, window, cx))
+                                }
+                            };
+                            if let Some(running) = this.running.iter().find(|running| running.run == run) {
+                                running.client.document_shown(request, success);
+                            }
+                        })
+                    });
+                    drop(answered);
+                });
+            }
             Event::NamesChanged => {
                 for path in &self.running[index].open {
                     for editor in self.editors.read(cx).editors_of(path) {
@@ -954,10 +982,13 @@ impl LanguageServers {
 
     /// Asks whether to install a server that isn't there.
     fn offer(&mut self, server: Server, source: ServerSource, cx: &mut Context<Self>) {
+        if !self.offered.insert(server.installed_as()) {
+            return;
+        }
         let title = format!("{} is not installed", server.installed_as());
         let purpose = format!("Jolt needs it for language features in {} files.", server.server.languages);
         let (content, action) = match source {
-            ServerSource::Installed(_) => return,
+            ServerSource::Installed(_) | ServerSource::Npm(_) => return,
             ServerSource::Install(command) => {
                 let this = cx.weak_entity();
                 let line =
@@ -976,7 +1007,7 @@ impl LanguageServers {
             ServerSource::Unavailable(reason) => (reason, None),
         };
         let mut notification = Notification::new(INSTALLATION, title, escape_html(&content), NotificationType::Information);
-        notification.display_id = Some(format!("language.server.missing.{}", server.server.id).into());
+        notification.display_id = Some(format!("language.server.missing.{}", server.installed_as()).into());
         notification.suggestion = action.is_some();
         notification.sticky = true;
         notification.actions.extend(action);
@@ -1004,7 +1035,10 @@ impl LanguageServers {
                 this.pending.remove(&key);
                 match installed {
                     Ok(true) => {
-                        this.blocked.remove(&key);
+                        for other in this.servers.iter().filter(|other| other.installed_as() == server.installed_as()) {
+                            this.blocked.remove(&other.key());
+                        }
+                        this.offered.remove(server.installed_as());
                         this.sync(cx);
                     }
                     Ok(false) => {}
@@ -1339,6 +1373,10 @@ fn matches_pattern(pattern: &str, name: &str) -> bool {
     (0..=name.len()).filter(|at| name.is_char_boundary(*at)).any(|at| matches_pattern(rest, &name[at..]))
 }
 
+/// Files of JSON with comments, beyond those named after a tool's `rc` file.
+const COMMENTED_JSON: &[&str] =
+    &["api-extractor.json", "babel.config.json", "devcontainer.json", ".devcontainer.json", "language-configuration.json", "tslint.json"];
+
 /// `LspClientDescriptor.getLanguageId`.
 fn language_id(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -1350,6 +1388,18 @@ fn language_id(path: &Path) -> String {
         return name;
     }
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    // Tools that read these allow comments in them.
+    let with_comments = name.starts_with("tsconfig") || name.starts_with("jsconfig") || name.ends_with("rc.json");
+    if extension == "json" && (with_comments || COMMENTED_JSON.contains(&name.as_str())) {
+        return "jsonc".into();
+    }
+    // What a name such as `.bashrc` says about its language.
+    match name.as_str() {
+        ".babelrc" | ".swcrc" | ".eslintrc" => return "jsonc".into(),
+        name if name.starts_with('.') && name.ends_with("rc") && !name.contains("sh") => return "json".into(),
+        name if name.starts_with(".bash") || name == ".profile" => return "shellscript".into(),
+        _ => {}
+    }
     let id = match extension.as_str() {
         // IntelliJ sends the extension, which rust-analyzer happens to accept; the protocol says this.
         "rs" => "rust",
@@ -1361,6 +1411,10 @@ fn language_id(path: &Path) -> String {
         "fs" | "fsx" => "fsharp",
         "pcss" => "postcss",
         "phtml" => "php",
+        "htm" | "xhtml" => "html",
+        "webmanifest" => "json",
+        "sh" | "bash" => "shellscript",
+        "yml" => "yaml",
         "pug" => "jade",
         "py" => "python",
         "rb" => "ruby",
@@ -1405,6 +1459,12 @@ mod tests {
         assert_eq!(id("/a/x.go"), "go");
         assert_eq!(id("/a/go.mod"), "go.mod");
         assert_eq!(id("/a/Makefile"), "");
+        assert_eq!(id("/a/package.json"), "json");
+        assert_eq!(id("/a/tsconfig.build.json"), "jsonc");
+        assert_eq!(id("/a/.prettierrc"), "json");
+        assert_eq!(id("/a/.bashrc"), "shellscript");
+        assert_eq!(id("/a/ci.yml"), "yaml");
+        assert_eq!(id("/a/x.scss"), "scss");
     }
 
     #[test]

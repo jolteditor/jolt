@@ -69,7 +69,10 @@ impl Client {
         }
         let text = self.text(path)?;
         let text_document = TextDocumentIdentifier::new(path_to_uri(path).ok()?);
-        let options = FormattingOptions { tab_size: indent as u32, insert_spaces: !tabs, ..FormattingOptions::default() };
+        // Without this, the servers for JSON, HTML and CSS take the last line break away.
+        let insert_final_newline = (text.len_lines() > 1 && text.line(text.len_lines() - 1).len_bytes() == 0).then_some(true);
+        let options =
+            FormattingOptions { tab_size: indent as u32, insert_spaces: !tabs, insert_final_newline, ..FormattingOptions::default() };
         let work_done_progress_params = WorkDoneProgressParams::default();
         let (whole, part) = match range {
             None => {

@@ -54,7 +54,7 @@ impl host::Host for Host {
     }
 
     fn which(&mut self, name: String) -> Option<String> {
-        find_program(&name, env::split_paths(jolt_env::variables().get(OsStr::new("PATH"))?))?.into_os_string().into_string().ok()
+        which(&name)
     }
 
     fn probe(&mut self, command: Command) -> bool {
@@ -90,6 +90,11 @@ impl host::Host for Host {
 fn slash_path(path: &Path) -> Option<String> {
     let names: Option<Vec<&str>> = path.components().map(|name| name.as_os_str().to_str()).collect();
     Some(names?.join("/"))
+}
+
+/// The full path of a program on the user's `PATH`.
+pub(crate) fn which(name: &str) -> Option<String> {
+    find_program(name, env::split_paths(jolt_env::variables().get(OsStr::new("PATH"))?))?.into_os_string().into_string().ok()
 }
 
 fn find_program(name: &str, folders: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {

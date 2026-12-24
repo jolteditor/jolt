@@ -95,6 +95,36 @@ impl EditorArea {
         }
     }
 
+    /// Opens a file as a language server asks, with what it asks for selected (`LspServerNotificationsHandlerImpl.openFile`).
+    /// Whether an editor has it then.
+    pub(crate) fn show_document(
+        &mut self,
+        path: PathBuf,
+        selection: Option<jolt_lsp::types::Range>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(range) = selection else {
+            self.remember(cx);
+            self.open_at_path(path.clone(), if focus { OpenMode::Focus } else { OpenMode::Select }, window, cx);
+            return self.cached_editor(&path).is_some();
+        };
+        let target = jolt_lsp::Target { path, range };
+        self.navigate_to_place(&target, focus, window, cx);
+        let Some(editor) = self.cached_editor(&target.path) else { return false };
+        editor.update(cx, |editor, cx| {
+            let rope = editor.document().rope();
+            let place = |position| jolt_lsp::to_offset(rope, position);
+            if let (Some(start), Some(end)) = (place(range.start), place(range.end))
+                && start != end
+            {
+                editor.select_range(start, end, cx);
+            }
+        });
+        true
+    }
+
     /// `FileDocumentManager.getDocument`: the file's editor, made without a tab when it has none.
     /// `read` is the file's text if the caller has read it: a save then takes a later change on
     /// disk for the conflict it is.

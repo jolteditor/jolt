@@ -60,12 +60,7 @@ impl Guest for TypeScript {
         if let Some(program) = own.into_iter().chain(host::which("tsc")).find(|program| has_server(program)) {
             return ServerSource::Installed(command(&program, &["--lsp", "--stdio"]));
         }
-        match host::which("npm") {
-            Some(npm) => ServerSource::Install(command(&npm, &["install", "--global", "typescript@latest"])),
-            None => ServerSource::Unavailable(
-                "It comes with TypeScript 7 or newer, which npm installs. Get Node.js, which has npm, from nodejs.org first.".into(),
-            ),
-        }
+        ServerSource::Npm("typescript@latest".into())
     }
 
     fn initialization_options(_server: String) -> Option<String> {

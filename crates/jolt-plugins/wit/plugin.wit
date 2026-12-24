@@ -91,6 +91,8 @@ world language-plugin {
     installed(command),
     // Running this command installs it.
     install(command),
+    // Installing this npm package installs it. Jolt finds npm, or tells the user how to get it.
+    npm(string),
     download(download),
     unavailable(string),
   }

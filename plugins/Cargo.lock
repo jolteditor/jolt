@@ -97,7 +97,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-plugin-shell"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "jolt-plugin-toml"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "jolt-plugin-typescript"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "jolt-plugin-web"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "jolt-plugin-yaml"
 version = "0.1.0"
 dependencies = [
  "serde_json",

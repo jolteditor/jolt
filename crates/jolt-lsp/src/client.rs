@@ -124,12 +124,26 @@ pub enum Event {
     Message(MessageType, String),
     /// The server asks to change files (`workspace/applyEdit`): answer with
     /// [`Client::edit_applied`].
-    ApplyEdit(EditRequest, ServerEdit),
+    ApplyEdit(ServerRequest, ServerEdit),
+    /// The server asks to show something (`window/showDocument`): answer with [`Client::document_shown`].
+    ShowDocument(ServerRequest, ShownDocument),
 }
 
 /// Which request to answer.
 #[derive(Debug, Clone, PartialEq)]
-pub struct EditRequest(Value);
+pub struct ServerRequest(Value);
+
+/// What a server asks to show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShownDocument {
+    /// A web page, for the browser.
+    Page(String),
+    File {
+        path: PathBuf,
+        takes_focus: bool,
+        selection: Option<lsp_types::Range>,
+    },
+}
 
 /// Told what happens, on one of the client's threads.
 pub type Handler = Box<dyn Fn(Event) + Send + Sync>;
@@ -452,9 +466,14 @@ impl Client {
     }
 
     /// Tells the server whether its edit was made, or why not.
-    pub fn edit_applied(&self, request: EditRequest, result: Result<(), String>) {
+    pub fn edit_applied(&self, request: ServerRequest, result: Result<(), String>) {
         let answer = ApplyWorkspaceEditResponse { applied: result.is_ok(), failure_reason: result.err(), failed_change: None };
         self.lock().send(json!({"jsonrpc": "2.0", "id": request.0, "result": to_value(answer)}));
+    }
+
+    /// Tells the server whether what it asked to show is there now.
+    pub fn document_shown(&self, request: ServerRequest, success: bool) {
+        self.lock().send(json!({"jsonrpc": "2.0", "id": request.0, "result": to_value(ShowDocumentResult { success })}));
     }
 
     /// Stops the server in the background: asks it to, and kills it if it doesn't.
@@ -579,6 +598,10 @@ impl Client {
             shared.capabilities = result.capabilities;
             shared.version = result.server_info.as_ref().and_then(|info| info.version.clone());
             shared.notify::<notification::Initialized>(InitializedParams {});
+            // Some servers ask for their settings, others wait until they are told, and a few do both.
+            if let Some(settings) = self.0.config.configuration.clone() {
+                shared.notify::<notification::DidChangeConfiguration>(DidChangeConfigurationParams { settings });
+            }
         }
         let version = result.server_info.map(|info| format!("{} {}", info.name, info.version.unwrap_or_default()));
         log::info!("{self}: initialized in {elapsed:.3?} ({})", version.unwrap_or_default().trim_end());
@@ -656,11 +679,32 @@ impl Client {
         let mut params = message.get_mut("params").map(Value::take).unwrap_or_default();
         match (method, id) {
             (Some(method), Some(id)) if method == request::ApplyWorkspaceEdit::METHOD => {
-                let request = EditRequest(id);
+                let request = ServerRequest(id);
                 let label = params.get("label").and_then(Value::as_str).map(str::to_string);
                 match file_changes(params.get_mut("edit").map(Value::take).unwrap_or_default()) {
                     Ok(changes) => self.emit(Event::ApplyEdit(request, ServerEdit { label, changes })),
                     Err(error) => self.edit_applied(request, Err(error)),
+                }
+            }
+            (Some(method), Some(id)) if method == request::ShowDocument::METHOD => {
+                let request = ServerRequest(id);
+                // `showDocument`.
+                let shown = from_value::<ShowDocumentParams>(params).ok().and_then(|params| {
+                    let uri = params.uri.as_str();
+                    if uri.starts_with("http://") || uri.starts_with("https://") {
+                        return Some(ShownDocument::Page(uri.to_owned()));
+                    }
+                    // yaml-language-server's name for a schema from the web, which it expects the editor to fetch. It has the whole
+                    // address again after a `#`.
+                    if let Some(address) = uri.strip_prefix("json-schema://").and_then(|address| address.split('#').next()) {
+                        return Some(ShownDocument::Page(format!("https://{address}")));
+                    }
+                    let path = crate::uri_to_path(&params.uri)?;
+                    Some(ShownDocument::File { path, takes_focus: params.take_focus != Some(false), selection: params.selection })
+                });
+                match shown {
+                    Some(shown) => self.emit(Event::ShowDocument(request, shown)),
+                    None => self.document_shown(request, false),
                 }
             }
             (Some(method), Some(id)) => {
@@ -1055,7 +1099,11 @@ fn client_capabilities() -> ClientCapabilities {
             }),
             ..TextDocumentClientCapabilities::default()
         }),
-        window: Some(WindowClientCapabilities { work_done_progress: Some(true), ..WindowClientCapabilities::default() }),
+        window: Some(WindowClientCapabilities {
+            work_done_progress: Some(true),
+            show_document: Some(ShowDocumentClientCapabilities { support: true }),
+            ..WindowClientCapabilities::default()
+        }),
         general: Some(GeneralClientCapabilities {
             position_encodings: Some(vec![PositionEncodingKind::UTF16]),
             ..GeneralClientCapabilities::default()
@@ -1073,20 +1121,21 @@ fn client_capabilities() -> ClientCapabilities {
 mod tests {
     use super::*;
     use futures::executor::block_on;
-    use std::io::{PipeReader, PipeWriter, empty, pipe};
+    use std::io::{PipeWriter, empty, pipe};
 
     const WAIT: Duration = Duration::from_secs(10);
 
     /// The server's end of a connection.
     struct Server {
-        input: BufReader<PipeReader>,
+        /// What the client sends. A thread reads it, so that a message that doesn't come fails the test.
+        input: mpsc::Receiver<Value>,
         output: PipeWriter,
         events: mpsc::Receiver<Event>,
     }
 
     impl Server {
         fn read(&mut self) -> Value {
-            transport::read(&mut self.input).unwrap().unwrap()
+            self.input.recv_timeout(WAIT).unwrap()
         }
 
         fn write(&mut self, message: Value) {
@@ -1103,6 +1152,9 @@ mod tests {
             assert_eq!(initialize["params"]["rootUri"], "file:///project");
             self.write(json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {"capabilities": capabilities}}));
             assert_eq!(self.read()["method"], "initialized");
+            let settings = self.read();
+            assert_eq!(settings["method"], "workspace/didChangeConfiguration");
+            assert_eq!(settings["params"]["settings"]["x/y"], true);
             assert_eq!(self.event(), Event::StateChanged(State::Running));
         }
     }
@@ -1128,7 +1180,16 @@ mod tests {
         let connection =
             Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
         let client = Client::connect(config, Box::new(move |event| drop(sender.send(event))), move || Ok(connection));
-        (client, Server { input: BufReader::new(server_input), output: server_output, events })
+        let (sender, input) = mpsc::channel();
+        thread::spawn(move || {
+            let mut messages = BufReader::new(server_input);
+            while let Ok(Some(message)) = transport::read(&mut messages) {
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        (client, Server { input, output: server_output, events })
     }
 
     fn started(sync: Value) -> (Client, Server) {
@@ -1302,6 +1363,25 @@ mod tests {
         client.edit_applied(request, Err("no".into()));
         let answer = server.read();
         assert_eq!((&answer["id"], &answer["result"]), (&json!("a"), &json!({"applied": false, "failureReason": "no"})));
+    }
+
+    #[test]
+    fn a_server_asks_to_show_something() {
+        let (client, mut server) = started(json!(2));
+        let ask = |params: Value| json!({"jsonrpc": "2.0", "id": 7, "method": "window/showDocument", "params": params});
+        server.write(ask(json!({"uri": "https://example.org/a?b"})));
+        let Event::ShowDocument(request, page) = server.event() else { panic!("nothing to show") };
+        assert_eq!(page, ShownDocument::Page("https://example.org/a?b".into()));
+        client.document_shown(request, true);
+        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": 7, "result": {"success": true}}));
+        server.write(ask(json!({"uri": "file:///p/a", "takeFocus": false})));
+        let file = ShownDocument::File { path: "/p/a".into(), takes_focus: false, selection: None };
+        assert!(matches!(server.event(), Event::ShowDocument(_, shown) if shown == file));
+        server.write(ask(json!({"uri": "json-schema://example.org/a.json#https%3A%2F%2Fexample.org%2Fa.json"})));
+        let page = ShownDocument::Page("https://example.org/a.json".into());
+        assert!(matches!(server.event(), Event::ShowDocument(_, shown) if shown == page));
+        server.write(ask(json!({"uri": "other:a"})));
+        assert_eq!(server.read()["result"], json!({"success": false}));
     }
 
     #[test]
@@ -1517,7 +1597,7 @@ mod tests {
         assert_eq!(shutdown["method"], "shutdown");
         server.write(json!({"jsonrpc": "2.0", "id": shutdown["id"], "result": null}));
         assert_eq!(server.read()["method"], "exit");
-        assert_eq!(transport::read(&mut server.input).unwrap(), None);
+        assert_eq!(server.input.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected));
         drop(server.output);
         assert!(server.events.recv_timeout(Duration::from_millis(100)).is_err());
         assert_eq!(client.state(), State::ShutdownNormally);

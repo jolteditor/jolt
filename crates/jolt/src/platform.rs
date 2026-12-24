@@ -151,6 +151,11 @@ impl Platform for JoltPlatform {
     }
 
     fn open_url(&self, url: &str) {
+        // For tests of links, which would open the user's browser.
+        if cfg!(feature = "debug-port") && std::env::var_os("JOLT_LOG_LINKS").is_some() {
+            log::info!("Not opening {url}");
+            return;
+        }
         self.inner.open_url(url)
     }
 

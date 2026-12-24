@@ -85,9 +85,23 @@ impl Plugin {
     }
 
     /// Finds a server for the project in `root`. This may run programs in the project and wait for
-    /// them, so call it in the background, and only for a project the user trusts.
+    /// them, so call it in the background, and only for a project the user trusts. An npm package comes back as the command that
+    /// installs it.
     pub fn locate(&self, server: &str, project: &Project) -> Result<ServerSource> {
-        self.call(Some(project), |instance, store| instance.call_locate(store, server))
+        let source = self.call(Some(project), |instance, store| instance.call_locate(store, server))?;
+        Ok(match source {
+            ServerSource::Npm(package) => match host::which("npm") {
+                Some(npm) => ServerSource::Install(Command {
+                    program: npm,
+                    args: ["install", "--global", &package].map(String::from).to_vec(),
+                    env: Vec::new(),
+                }),
+                None => ServerSource::Unavailable(format!(
+                    "npm installs it, as {package}. Get Node.js, which has npm, from nodejs.org first, then open the project again."
+                )),
+            },
+            source => source,
+        })
     }
 
     /// The JSON for LSP's `initializationOptions`. This looks through the project's files, so call it
@@ -141,6 +155,25 @@ mod tests {
         let options = go.initialization_options("gopls", &project).unwrap().unwrap();
         assert!(options.contains(r#""semanticTokens":true"#) && options.contains(r#""parameterNames":true"#), "{options}");
         assert!(matches!(go.locate("other", &project).unwrap(), ServerSource::Unavailable(_)));
+    }
+
+    #[test]
+    fn plugins_with_servers_from_npm() {
+        let project = Project { root: "/no/such/folder".into(), find_files: Arc::new(|_| Vec::new()) };
+        for (name, count) in [("web", 3), ("yaml", 1), ("shell", 1), ("toml", 1), ("typescript", 1)] {
+            let plugin = bundled().iter().find(|plugin| plugin.name() == name).unwrap();
+            assert_eq!(plugin.servers().len(), count);
+            for server in plugin.servers() {
+                match plugin.locate(&server.id, &project).unwrap() {
+                    ServerSource::Install(command) => assert_eq!(command.args[..2], ["install", "--global"]),
+                    ServerSource::Installed(_) | ServerSource::Unavailable(_) => {}
+                    other => panic!("{other:?}"),
+                }
+                for json in [plugin.initialization_options(&server.id, &project), plugin.configuration(&server.id, &project)] {
+                    assert!(json.unwrap().is_none_or(|json| json.starts_with('{') && json.ends_with('}')));
+                }
+            }
+        }
     }
 
     #[test]
