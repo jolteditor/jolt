@@ -145,6 +145,11 @@ impl Editor {
         self.edit_beneath(range, text, |line| line, true, cx);
     }
 
+    /// What changes next is undone together with the last change.
+    pub fn join_next_step(&mut self) {
+        self.joins_step = Some(self.undo.len());
+    }
+
     /// `reloadFromDisk`: takes the text that the file has now, as a change that can be undone. The carets stay on their
     /// lines, wherever these went (`CaretImpl`'s `translateLineViaDiff`), and the view where it is.
     pub fn reload(&mut self, new: &Document, cx: &mut Context<Self>) {

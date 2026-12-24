@@ -1658,9 +1658,18 @@ impl Editor {
         self.programmatic = was;
         self.caret = self.position_of(caret);
         self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
+        self.remember_caret();
         self.scroll = scroll;
         self.clamp_scroll(cx);
         cx.notify();
+    }
+
+    /// Redoing the last change puts the caret where it is now (`UndoableGroup.getStateAfter`).
+    fn remember_caret(&mut self) {
+        let now = (self.caret, self.anchor);
+        if let Some(last) = self.undo.last_mut().filter(|last| !last.typing) {
+            last.after = Some(now);
+        }
     }
 
     pub fn replace_range(&mut self, start: usize, end: usize, text: &str, cx: &mut Context<Self>) {

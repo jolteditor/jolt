@@ -195,19 +195,36 @@ impl EditorArea {
     }
 }
 
-/// The file's content in `HEAD`, or none for a file outside a repository or not tracked
-/// (`GitTrackerContentProvider.isTrackedFile`).
 /// A file's markers against its VCS base, none when it isn't tracked
 /// (`LineStatusTrackerManager` for an editor of a file not open in a tab).
 pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::LineStatusRange>> {
     load_base(path).map(|base| jolt_editor::line_status::compute(&base, text))
 }
 
+/// The file's content in `HEAD`, or none for a file outside a repository or not tracked
+/// (`GitTrackerContentProvider.isTrackedFile`).
 fn load_base(path: &Path) -> Option<Arc<String>> {
+    base_of(path)?
+}
+
+/// The same, but for a tracked file there is an answer: none if it is new.
+fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
     let repository = jolt_git::Repository::discover(path)?;
-    if !repository.is_tracked(path) {
-        return None;
+    repository.is_tracked(path).then(|| {
+        let bytes = repository.file_content("HEAD", path).ok()?;
+        Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
+    })
+}
+
+/// The lines of a file's text that aren't the same in `HEAD`: all of a new file, none of one that isn't tracked
+/// (`VcsFacadeImpl.getChangedRangesInfo`).
+pub(crate) fn changed_lines(path: &Path, text: &str) -> Vec<std::ops::Range<usize>> {
+    match base_of(path) {
+        Some(Some(base)) => {
+            let ranges = jolt_editor::line_status::compute(&base, text).into_iter();
+            ranges.filter(|range| range.line1 < range.line2).map(|range| range.line1..range.line2).collect()
+        }
+        Some(None) => vec![0..usize::MAX],
+        None => Vec::new(),
     }
-    let bytes = repository.file_content("HEAD", path).ok()?;
-    Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
 }

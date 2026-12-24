@@ -21,7 +21,7 @@ use std::time::Duration;
 use futures::future::Either;
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity, Window};
 use jolt_editor::{Editor, RefactoringProvider};
-use jolt_lsp::{Action, Client, FileChange};
+use jolt_lsp::{Action, Client, FileChange, SourceAction};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ContextMenu;
 
@@ -109,17 +109,8 @@ impl Refactorer {
     }
 
     fn optimize_imports(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
-        let Some((run, client)) = self.client(Client::organizes_imports, cx) else { return };
-        let Some(asked) = client.organize_imports(&self.path) else { return };
-        let answer = {
-            let client = client.clone();
-            async move {
-                match asked.await {
-                    Some(action) => client.resolve_action(action).await,
-                    None => Ok((Vec::new(), None)),
-                }
-            }
-        };
+        let Some((run, client)) = self.client(|client| client.has_source_action(SourceAction::OrganizeImports), cx) else { return };
+        let Some(answer) = client.source_changes(&self.path, SourceAction::OrganizeImports) else { return };
         let (servers, path, version) = (self.servers.clone(), self.path.clone(), client.version(&self.path));
         let title = code_insight_message("process.optimize.imports", cx);
         let Some(asked) = self.wait_for(&format!("{title}\u{2026}"), answer, cx) else { return };
@@ -269,7 +260,7 @@ impl RefactoringProvider for Refactorer {
         let can = |client: &Client| match action {
             _ if let Some(by) = &by => by.kinds.iter().copied().flatten().any(|kind| client.has_actions_of(kind)),
             "RenameElement" => client.renames(),
-            "OptimizeImports" => client.organizes_imports(),
+            "OptimizeImports" => client.has_source_action(SourceAction::OrganizeImports),
             _ => client.formats() || client.formats_ranges(),
         };
         self.client(can, cx).is_some()

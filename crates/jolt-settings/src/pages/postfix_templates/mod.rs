@@ -114,7 +114,7 @@ impl PostfixTemplatesPage {
         let model = Rc::new(RefCell::new(Model::default()));
         let (shown, searched) = (model.clone(), model.clone());
         let tree = cx.new(|cx| {
-            let policy = CheckPolicy { check_children: true, uncheck_children: true, check_parents: false, uncheck_parents: true };
+            let policy = CheckPolicy::DEFAULT;
             let fragments = move |node: &Node, state: &CellState, cx: &App| fragments(&shown.borrow(), node, state, cx);
             CheckboxTree::with_fragments(Vec::new(), policy, fragments, move |node| search_text(&searched.borrow(), node), cx)
         });

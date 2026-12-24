@@ -1,5 +1,6 @@
 //! The IDE frame: the window of an open project.
 
+mod actions_on_save;
 mod analysis_ignore;
 mod annotate;
 mod autosave;
@@ -163,6 +164,7 @@ pub fn init(cx: &mut App) {
             jolt_settings::AppProperties::set(ERRORS_FIRST_KEY, setting.errors_first.into());
         },
     });
+    actions_on_save::init(cx);
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);

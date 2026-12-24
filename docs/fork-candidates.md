@@ -1441,3 +1441,11 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   constructors). So none can be the start of an own one.
 - **Jolt:** the same, with the balloon for all of them (`crates/jolt-settings/src/pages/postfix_templates`).
 - **Fork:** let Duplicate make an own template of those that are plain text, as most are.
+
+### Pointing at an action on save hides its name
+
+- **IntelliJ:** the links that show only while the mouse is over a row of Tools | Actions on Save take their room from the
+  action's name, which becomes "Reformat ..." or shorter, although the column beside it is mostly empty: it is made as wide as the
+  longest text it may have (`ActionOnSaveColumnInfo`, `ActivatedOnColumnInfo`).
+- **Jolt:** the same (`crates/jolt-settings/src/pages/actions_on_save.rs`).
+- **Fork:** put the links on the second line, or always show them.

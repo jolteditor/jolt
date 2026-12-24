@@ -503,7 +503,8 @@ impl State {
                 // settingsid ID: the Settings dialog at the page of a configurable's id.
                 "settingsid" => {
                     let id = args.first().ok_or("expected ID")?.to_string();
-                    jolt_settings::open_at(None, id.leak(), cx);
+                    let project = jolt_workbench::OpenProjects::find(Some(window.window_handle().window_id()), cx);
+                    jolt_settings::open_at(project.map(|project| (project.name, project.root)), id.leak(), cx);
                 }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.

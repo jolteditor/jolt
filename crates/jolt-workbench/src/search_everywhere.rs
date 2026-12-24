@@ -1779,6 +1779,7 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
         selection_focused: true,
         empty_text_above_center: true,
         list_inset: LIST_INSET_Y,
+        selectable: true,
         hover_selects: false,
     };
     let mut table = Table::new(

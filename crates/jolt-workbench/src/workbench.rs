@@ -505,6 +505,9 @@ impl Workbench {
                 this.refresh_vcs(cx);
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
             }
+            crate::editor_area::EditorAreaEvent::SavedAll(paths) => {
+                this.language_servers.update(cx, |servers, cx| servers.act_on_save(paths, window, cx));
+            }
             crate::editor_area::EditorAreaEvent::TabContextMenu { index, position } => this.show_tab_menu(*index, *position, window, cx),
             // `ChangesViewEditorDiffPreview.returnFocusToComponent` activates the Commit tool
             // window; `VcsLogEditorDiffPreview.returnFocusToTree` gives the focus back to the

@@ -12,12 +12,12 @@
 use std::time::Instant;
 
 use gpui::{Entity, MouseExitEvent, Size, Task, WeakEntity, canvas, size};
+use jolt_ui::ActionButton;
+use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::highlight_hover_popup::is_movement_towards;
-use jolt_ui::link_label::LinkLabel;
-use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupChain};
 use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::popup_window::{self, PopupHost};
-use jolt_ui::{ActionButton, link_label};
 
 use super::diagnostics::Severity;
 use super::*;
@@ -38,12 +38,7 @@ const MENU_SIDES: f32 = 6.;
 const MENU_BUTTON: f32 = 22.;
 /// `createLowerPanel`'s border above and below.
 const LOWER_PADDING: f32 = 4.;
-/// `DropDownLink`'s focus insets.
-const LINK_INSET: f32 = 1.;
-/// `DropDownLink.popupPoint`.
-const LIST_GAP: f32 = 4.;
 
-const CHEVRON: &str = "expui/general/chevronDown.svg";
 /// The menu's entries.
 pub(super) const CONFIGURE: &str = "ConfigureInspectionsAction";
 pub(super) const GOES_THROUGH: &str = "goes-through";
@@ -414,11 +409,8 @@ impl Editor {
 
     /// The link's list of levels, its texts under the link's.
     fn show_levels(&mut self, link: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = cx.theme();
-        let shift = theme.px("Popup.Selection.leftRightInset", 8)
-            + theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8)).left;
+        let (at, style) = DropDownLink::list_place(link, cx);
         let entries = HighlightLevel::LEVELS.map(|level| ListEntry::Item(ListItem::new(level.id(), level.name())));
-        let style = ListStyle { min_width: f32::from(link.size.width) + 2. * f32::from(shift), combo_box: true, ..Default::default() };
         let list = cx.new(|cx| ListPopup::new(None, entries.into(), cx).with_style(style));
         let on_event = |this: &mut Self, chain: &PopupChain, _: usize, id: &str, cx: &mut Context<Self>| {
             chain.close(cx);
@@ -426,7 +418,6 @@ impl Editor {
                 this.choose_level(level, cx);
             }
         };
-        let at = point(link.origin.x - shift, link.bottom() + px(LIST_GAP));
         self.show_inspection_list(list, at, on_event, window, cx);
     }
 }
@@ -448,14 +439,14 @@ impl Content {
         let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window));
         let line = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx).height as f32;
         let link: SharedString = format!("Highlight: {}", status.level.name()).into();
-        let (link_width, link_height) = link_label::LinkLabel::size(&link, true, window, cx);
+        let (link_width, link_height) = DropDownLink::size(&link, window, cx);
         let menu = if status.menu { MENU_BUTTON } else { 0. };
         let menu_width = if status.menu { MENU_BUTTON + 2. * MENU_SIDES } else { 0. };
         let rows = [line.max(menu) + 2. * PADDING, if status.details.is_some() { line + PADDING } else { 0. }];
         let details = status.details.as_deref().map_or(0., |details| PADDING + width(details) + MENU_SIDES);
-        let widest = (PADDING + width(&status.text) + menu_width).max(details).max(link_width + 2. * (LINK_INSET + PADDING)).max(MIN_WIDTH);
+        let widest = (PADDING + width(&status.text) + menu_width).max(details).max(link_width + 2. * PADDING).max(MIN_WIDTH);
         let height = rows[0] + rows[1] + link_height + 2. * LOWER_PADDING;
-        Self { status, link, link_size: size(link_width + 2. * LINK_INSET, link_height), rows, size: size(widest.ceil(), height) }
+        Self { status, link, link_size: size(link_width, link_height), rows, size: size(widest.ceil(), height) }
     }
 
     fn link_bounds(&self) -> Bounds<Pixels> {
@@ -526,9 +517,10 @@ impl gpui::Render for PopupView {
                 },
             ))
         });
-        let level = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            this.tell(move |editor, window, cx| editor.show_levels(link, window, cx), cx);
-        });
+        let weak = cx.weak_entity();
+        let level = move |link: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| this.tell(move |editor, window, cx| editor.show_levels(link, window, cx), cx)).ok();
+        };
         let this = cx.weak_entity();
         let leaves = canvas(
             |_, _, _| {},
@@ -549,13 +541,11 @@ impl gpui::Render for PopupView {
             .children(content.status.details.clone().map(|details| label(details, first, second - PADDING)))
             .children(menu)
             .child(div().absolute().left_0().top(px(first + second)).w_full().bottom_0().bg(lower))
-            .child(
-                div()
-                    .absolute()
-                    .left(link.origin.x + px(LINK_INSET))
-                    .top(link.origin.y)
-                    .child(LinkLabel::new("highlight-level", content.link.clone()).icon_after(CHEVRON).on_click(level)),
-            );
+            .child(div().absolute().left(link.origin.x).top(link.origin.y).child(DropDownLink::new(
+                "highlight-level",
+                content.link.clone(),
+                level,
+            )));
         div().size_full().child(popup_window::bordered(popup_window::default_content_border(cx), body))
     }
 }

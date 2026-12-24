@@ -36,6 +36,12 @@ impl FileType {
         self.binary
     }
 
+    /// A name for each pattern of its files.
+    pub fn sample_names(&self) -> impl Iterator<Item = String> {
+        let named = self.extensions.iter().map(|extension| format!("a.{extension}"));
+        named.chain(self.file_names.iter().map(|name| (*name).to_owned()))
+    }
+
     /// Whether it is a language's, which can have names.
     pub fn is_language(&self) -> bool {
         !self.binary && self.icon != file_types::IGNORED && ![&DIRECTORY, &PLAIN_TEXT].contains(&self) && self.name != "SVG"

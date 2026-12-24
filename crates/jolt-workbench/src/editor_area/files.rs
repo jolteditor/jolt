@@ -163,7 +163,7 @@ impl EditorArea {
     /// again each time, and one that an input method is still composing.
     pub(crate) fn save_all(&mut self, reason: SaveReason, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ok = true;
-        let mut failures = Vec::new();
+        let (mut failures, mut saved) = (Vec::new(), Vec::new());
         for path in self.document_paths() {
             if reason != SaveReason::Asked && self.entry(&path).and_then(|tab| tab.file.as_ref()).is_some_and(|s| s.recovered) {
                 continue;
@@ -171,8 +171,9 @@ impl EditorArea {
             if reason == SaveReason::Idle && self.is_not_to_save_when_idle(&path, cx) {
                 continue;
             }
+            let is_unsaved = self.entry(&path).is_some_and(EditorTab::dirty);
             match self.save_document(&path, window, cx) {
-                SaveOutcome::Saved => {}
+                SaveOutcome::Saved => saved.extend(is_unsaved.then_some(path)),
                 SaveOutcome::Vetoed => ok = false,
                 SaveOutcome::Failed(path, error) => {
                     ok = false;
@@ -181,7 +182,17 @@ impl EditorArea {
             }
         }
         self.show_save_failures(failures, window, cx);
+        if !saved.is_empty() {
+            cx.emit(EditorAreaEvent::SavedAll(saved));
+        }
         ok
+    }
+
+    /// Saves a file that the actions on save changed, which don't run for it once more.
+    pub(crate) fn save_again(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let SaveOutcome::Failed(path, error) = self.save_document(path, window, cx) {
+            self.show_save_failures(vec![(path, error)], window, cx);
+        }
     }
 
     fn is_not_to_save_when_idle(&self, path: &Path, cx: &App) -> bool {

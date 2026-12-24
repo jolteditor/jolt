@@ -3,6 +3,7 @@
 
 //! The Settings dialog (`com.intellij.openapi.options.newEditor`) and its pages.
 
+pub mod actions_on_save;
 pub mod default_exclusions;
 mod dialog;
 mod form;

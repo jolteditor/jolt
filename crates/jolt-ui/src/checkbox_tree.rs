@@ -41,12 +41,17 @@ pub fn checkbox_cell(checked: Option<bool>, cell: ColoredCell, row_height: f32, 
 }
 
 /// What checking a node does to those above and below it (`CheckPolicy`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckPolicy {
     pub check_children: bool,
     pub uncheck_children: bool,
     pub check_parents: bool,
     pub uncheck_parents: bool,
+}
+
+impl CheckPolicy {
+    /// `CheckboxTreeHelper.DEFAULT_POLICY`.
+    pub const DEFAULT: Self = Self { check_children: true, uncheck_children: true, check_parents: false, uncheck_parents: true };
 }
 
 /// Which nodes are checked (`CheckedTreeNode.isChecked`), as they are unless told otherwise.
@@ -75,10 +80,14 @@ impl<T: TreeId> Checks<T> {
         self.checked.get(id).copied().unwrap_or(true)
     }
 
-    /// `getNodeStatus`: none if the node and those in it differ.
+    /// `getNodeStatus`: none if the node and those in it differ. With the default policy a node is as those in it are,
+    /// if they agree.
     fn status(&self, node: &TreeNode<T>) -> Option<bool> {
         let own = self.is_checked(&node.id);
-        node.children.iter().all(|child| self.status(child) == Some(own)).then_some(own)
+        let Some((first, others)) = node.children.split_first() else { return Some(own) };
+        let status = self.status(first)?;
+        let agree = others.iter().all(|child| self.status(child) == Some(status));
+        (agree && (status == own || self.policy == CheckPolicy::DEFAULT)).then_some(status)
     }
 
     /// `changeNodeState`.
@@ -119,6 +128,7 @@ impl<T: TreeId> Checks<T> {
 }
 
 type Fragments<T> = dyn Fn(&T, &crate::tree::CellState, &App) -> Vec<Fragment>;
+type Icons<T> = dyn Fn(&T) -> Option<SharedString>;
 
 /// `JTree`'s `visibleRowCount`, and half a row more.
 const VISIBLE_ROWS: f32 = 20.;
@@ -128,6 +138,8 @@ const EXTRA_ROWS: f32 = 0.5;
 pub struct CheckboxTree<T: TreeId> {
     tree: Entity<Tree<T>>,
     fragments: Rc<Fragments<T>>,
+    /// The icons before the texts, if any rows have one.
+    icons: Rc<RefCell<Option<Box<Icons<T>>>>>,
     checks: Rc<RefCell<Checks<T>>>,
 }
 
@@ -155,6 +167,20 @@ pub fn comment_color() -> gpui::Hsla {
     gpui::rgb(0x808080).into()
 }
 
+/// A row's icon and text.
+fn cell_of<T>(
+    id: &T,
+    state: &crate::tree::CellState,
+    fragments: &Fragments<T>,
+    icons: &RefCell<Option<Box<Icons<T>>>>,
+    cx: &App,
+) -> ColoredCell {
+    let cell = ColoredCell::new(state.row_height);
+    let icon = icons.borrow().as_ref().and_then(|icon| icon(id));
+    let cell = if let Some(icon) = icon { cell.icon(icon) } else { cell };
+    cell.append_all(fragments(id, state, cx))
+}
+
 impl<T: TreeId> CheckboxTree<T> {
     /// A tree of `roots`, all of them checked, with the texts that `text` gives.
     pub fn new(roots: Vec<TreeNode<T>>, policy: CheckPolicy, text: impl Fn(&T) -> SharedString + 'static, cx: &mut Context<Self>) -> Self {
@@ -176,9 +202,11 @@ impl<T: TreeId> CheckboxTree<T> {
         let (shown, view) = (checks.clone(), cx.weak_entity());
         let fragments: Rc<Fragments<T>> = Rc::new(fragments);
         let shown_fragments = fragments.clone();
+        let icons: Rc<RefCell<Option<Box<Icons<T>>>>> = Rc::default();
+        let shown_icons = icons.clone();
         let tree = cx.new(|cx| {
             let cell = move |row: &crate::tree::TreeRow<T>, state: crate::tree::CellState, _: &mut Window, cx: &mut App| {
-                let cell = ColoredCell::new(state.row_height).append_all(shown_fragments(&row.id, &state, cx));
+                let cell = cell_of(&row.id, &state, &*shown_fragments, &shown_icons, cx);
                 let cell = crate::speed_search::highlight(cell, usize::MAX, state.speed_search.as_deref());
                 let checks = shown.borrow();
                 let status = path_to(&checks.roots, &row.id).and_then(|path| checks.status(path[path.len() - 1]));
@@ -207,7 +235,13 @@ impl<T: TreeId> CheckboxTree<T> {
             tree.set_roots(roots, cx);
             tree
         });
-        Self { tree, fragments, checks }
+        Self { tree, fragments, icons, checks }
+    }
+
+    /// Shows icons before the texts (`getTextRenderer().setIcon`).
+    pub fn with_icons(self, icon: impl Fn(&T) -> Option<SharedString> + 'static) -> Self {
+        self.icons.replace(Some(Box::new(icon)));
+        self
     }
 
     /// `Tree.getPreferredSize` before the tree shows: the widest row's right end, and the rows, without the
@@ -235,7 +269,7 @@ impl<T: TreeId> CheckboxTree<T> {
             hovered: false,
             row_height,
         };
-        let cell = ColoredCell::new(row_height).append_all((self.fragments)(&row.id, &state, cx));
+        let cell = cell_of(&row.id, &state, &*self.fragments, &self.icons, cx);
         CHECKBOX_WIDTH + cell.preferred_width(window, cx)
     }
 
@@ -320,6 +354,95 @@ impl<T: TreeId> Render for CheckboxTree<T> {
     }
 }
 
+/// A scroll pane with the tree: its border (`DarculaScrollPaneBorder`: `JBColor.border()` in a `drawRect` with the
+/// default stroke).
+pub fn scroll_pane<T: TreeId>(tree: &Entity<CheckboxTree<T>>, window: &Window, cx: &App) -> gpui::Div {
+    let border = cx.theme().color_or("Borders.color", 0x2B2D30);
+    div()
+        .relative()
+        .size_full()
+        .child(div().size_full().p(px(1.)).child(tree.clone()))
+        .children(crate::java2d::RectOutline::new(window.scale_factor()).elements(border))
+}
+
+/// The popup of a tree was closed.
+pub struct PopupClosed;
+
+/// The size that the user gave a popup, for the next time that it shows.
+pub type PopupSize = Rc<RefCell<Option<gpui::Size<gpui::Pixels>>>>;
+
+/// A popup with a tree of check boxes in a scroll pane (`JBPopupFactory.createComponentPopupBuilder`).
+pub struct CheckboxTreePopup<T: TreeId> {
+    tree: Entity<CheckboxTree<T>>,
+    mouse: Entity<crate::window_mouse::WindowMouse>,
+    /// Kept if the popup can be resized (`setResizable`).
+    size: Option<PopupSize>,
+}
+
+impl<T: TreeId> EventEmitter<PopupClosed> for CheckboxTreePopup<T> {}
+
+impl<T: TreeId> gpui::Focusable for CheckboxTreePopup<T> {
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.tree.read(cx).tree().focus_handle(cx)
+    }
+}
+
+impl<T: TreeId> CheckboxTreePopup<T> {
+    /// Opens it with its top left at `origin` on the screen, or where it fits near that; `content` is its size without its border.
+    pub fn open(
+        tree: Entity<CheckboxTree<T>>,
+        origin: gpui::Point<gpui::Pixels>,
+        content: gpui::Size<f32>,
+        size: Option<PopupSize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        use crate::popup_window;
+        let border = popup_window::default_content_border(cx);
+        let inset = 2. * popup_window::border_inset(border);
+        let bounds = gpui::size(content.width + inset, content.height + inset);
+        let origin = popup_window::fitted(popup_window::shown_at(origin, border), bounds, window, cx);
+        let popup = crate::component_popup::ComponentPopup {
+            bounds: gpui::Bounds::new(origin, bounds.map(px)),
+            stays_when_inactive: false,
+            dismissed: || PopupClosed,
+            closes: |_| true,
+        };
+        let view = cx.new(|cx| Self { tree, mouse: cx.new(|_| Default::default()), size });
+        crate::component_popup::show(view.clone(), popup, window, cx);
+        view
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PopupClosed);
+    }
+}
+
+impl<T: TreeId> Render for CheckboxTreePopup<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(size) = &self.size {
+            size.replace(Some(window.viewport_size()));
+        }
+        let theme = cx.theme();
+        let border = crate::popup_window::default_content_border(cx);
+        let content = div()
+            .relative()
+            .size_full()
+            .bg(theme.color_or("Tree.background", 0x191A1C))
+            .font(crate::fonts::ui_font(&theme.ui_font_family))
+            .text_size(theme.ui_font_size)
+            .child(scroll_pane(&self.tree, window, cx))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !this.tree.read(cx).tree().read(cx).is_searching() {
+                    this.close(cx);
+                    cx.stop_propagation();
+                }
+            }));
+        let resizing = self.size.is_some().then(|| crate::window_mouse::resize_zones(&self.mouse, gpui::size(0., 0.)));
+        crate::popup_window::bordered(border, content).relative().children(resizing)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +466,12 @@ mod tests {
         assert_eq!((checks.is_checked(&0), checks.is_checked(&1), status(&checks)), (true, false, None));
         checks.set(&0, true);
         assert!(checks.is_checked(&1));
+        // Checking all children leaves their parent, which shows as they do.
+        checks.policy = CheckPolicy::DEFAULT;
+        checks.set(&0, false);
+        checks.set(&1, true);
+        assert_eq!(status(&checks), None);
+        checks.set(&2, true);
+        assert_eq!((checks.is_checked(&0), status(&checks)), (false, Some(true)));
     }
 }

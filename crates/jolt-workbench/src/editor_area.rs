@@ -37,7 +37,7 @@ mod floating;
 mod groups;
 mod line_status;
 mod places;
-pub(crate) use line_status::line_status_ranges;
+pub(crate) use line_status::{changed_lines, line_status_ranges};
 mod storage;
 mod workspace;
 mod zoom_indicator;
@@ -297,6 +297,8 @@ pub enum EditorAreaEvent {
     WentToProblem(PathBuf, jolt_editor::Diagnostic),
     /// A file was saved.
     Saved(PathBuf),
+    /// All unsaved files were saved, these.
+    SavedAll(Vec<PathBuf>),
     /// Files were made, renamed or deleted.
     FilesChanged,
     /// A file's document took the text the file has now.

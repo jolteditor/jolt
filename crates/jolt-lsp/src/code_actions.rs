@@ -28,6 +28,23 @@ const MAX_QUICK_FIXES: usize = 8;
 /// The `LspIntentionActionWrapper`s registered.
 const MAX_INTENTIONS: usize = 15;
 
+/// What a server does to a whole file, without being told a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceAction {
+    OrganizeImports,
+    /// Makes the fixes that are safe to make without a look at them.
+    FixAll,
+}
+
+impl SourceAction {
+    fn kind(self) -> CodeActionKind {
+        match self {
+            Self::OrganizeImports => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+            Self::FixAll => CodeActionKind::SOURCE_FIX_ALL,
+        }
+    }
+}
+
 /// Something a server can do.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
@@ -239,21 +256,18 @@ impl Client {
         Some(async move { offered(found.await, |action| !action.kind.as_ref().is_some_and(is_quick_fix), MAX_INTENTIONS) })
     }
 
-    /// Whether the server says that it organizes imports (`supportsExplicitlyCodeActionOfKind`).
-    pub fn organizes_imports(&self) -> bool {
-        let is_known = |kind: &CodeActionKind| {
-            let rest = kind.as_str().strip_prefix(CodeActionKind::SOURCE_ORGANIZE_IMPORTS.as_str());
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        };
-        self.action_kinds().flatten().is_some_and(|kinds| kinds.iter().any(is_known))
+    /// Whether the server says that it does this (`supportsExplicitlyCodeActionOfKind`).
+    pub fn has_source_action(&self, action: SourceAction) -> bool {
+        let wanted = action.kind();
+        self.action_kinds().flatten().is_some_and(|kinds| kinds.iter().any(|kind| is_within(kind.as_str(), wanted.as_str())))
     }
 
-    /// Asks how to organize an open file's imports; none if they need nothing.
-    pub fn organize_imports(&self, path: &Path) -> Option<impl Future<Output = Option<Action>> + Send + use<>> {
-        self.organizes_imports().then_some(())?;
+    /// Asks how to do this to an open file; none if it needs nothing.
+    fn source_action(&self, path: &Path, action: SourceAction) -> Option<impl Future<Output = Option<Action>> + Send + use<>> {
+        self.has_source_action(action).then_some(())?;
         let context = CodeActionContext {
             diagnostics: Vec::new(),
-            only: Some(vec![CodeActionKind::SOURCE_ORGANIZE_IMPORTS]),
+            only: Some(vec![action.kind()]),
             trigger_kind: Some(CodeActionTriggerKind::INVOKED),
         };
         // The range doesn't matter.
@@ -300,6 +314,30 @@ impl Client {
         &self,
         action: Action,
     ) -> impl Future<Output = Result<(Vec<FileChange>, Option<Command>), String>> + Send + use<> {
+        let changes = self.changes_of(action);
+        async move {
+            let (changes, command) = changes.await?;
+            if changes.is_empty() && command.is_none() { Err("the server gave no changes".into()) } else { Ok((changes, command)) }
+        }
+    }
+
+    /// Asks for the changes that doing this to an open file makes, and a command to run after them; neither if it needs nothing.
+    pub fn source_changes(
+        &self,
+        path: &Path,
+        action: SourceAction,
+    ) -> Option<impl Future<Output = Result<(Vec<FileChange>, Option<Command>), String>> + Send + use<>> {
+        let asked = self.source_action(path, action)?;
+        let client = self.clone();
+        Some(async move {
+            match asked.await {
+                Some(action) => client.changes_of(action).await,
+                None => Ok((Vec::new(), None)),
+            }
+        })
+    }
+
+    fn changes_of(&self, action: Action) -> impl Future<Output = Result<(Vec<FileChange>, Option<Command>), String>> + Send + use<> {
         let resolves = matches!(
             self.capabilities().code_action_provider,
             Some(CodeActionProviderCapability::Options(CodeActionOptions { resolve_provider: Some(true), .. }))
@@ -324,11 +362,10 @@ impl Client {
                 Some(command) if client.can_execute(&command.command) => (Some(command), None),
                 command => (None, command),
             };
-            if changes.is_empty() && known.is_none() {
-                return Err(unknown.map_or("the server gave no changes".into(), |command| format!("unknown command {}", command.command)));
+            match unknown {
+                Some(command) if changes.is_empty() => Err(format!("unknown command {}", command.command)),
+                _ => Ok((changes, known)),
             }
-            let command = known;
-            Ok((changes, command))
         }
     }
 

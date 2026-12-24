@@ -1,5 +1,6 @@
 //! The settings pages Jolt has ported, by their configurable ids.
 
+mod actions_on_save;
 mod appearance;
 mod code_editing;
 mod completion;
@@ -23,6 +24,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity};
 
 use crate::SettingsDialog;
 
+pub use actions_on_save::ActionsOnSavePage;
 pub use appearance::{AppearanceOptions, AppearancePage};
 pub use code_editing::CodeEditingPage;
 pub use completion::{CompletionPage, CompletionPopupPage};
@@ -58,6 +60,7 @@ pub enum Page {
     InlayHints(Entity<InlayHintsPage>),
     LiveTemplates(Entity<LiveTemplatesPage>),
     PostfixTemplates(Entity<PostfixTemplatesPage>),
+    ActionsOnSave(Entity<ActionsOnSavePage>),
 }
 
 /// A page's margin: none, `(11, 16, 16, 16)`, or `(5, 16, 10, 16)` for a UI DSL page
@@ -74,7 +77,7 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 16] = [
+    let pages: [(&'static str, SearchHits); 17] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
@@ -91,6 +94,7 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
         (inlay_hints::ID, inlay_hints::search_hits),
         (live_templates::ID, live_templates::search_hits),
         (postfix_templates::ID, postfix_templates::search_hits),
+        (actions_on_save::ID, actions_on_save::search_hits),
     ];
     for (id, hits) in pages {
         for hit in hits(cx) {
@@ -121,6 +125,7 @@ pub fn is_ported(id: &str) -> bool {
             | inlay_hints::ID
             | live_templates::ID
             | postfix_templates::ID
+            | actions_on_save::ID
     )
 }
 
@@ -145,6 +150,7 @@ impl Page {
             inlay_hints::ID => Some(Self::InlayHints(cx.new(InlayHintsPage::new))),
             live_templates::ID => Some(Self::LiveTemplates(cx.new(LiveTemplatesPage::new))),
             postfix_templates::ID => Some(Self::PostfixTemplates(cx.new(PostfixTemplatesPage::new))),
+            actions_on_save::ID => Some(Self::ActionsOnSave(cx.new(ActionsOnSavePage::new))),
             _ => None,
         }
     }
@@ -153,7 +159,12 @@ impl Page {
     pub fn scrolls_itself(&self) -> bool {
         matches!(
             self,
-            Self::Keymap(_) | Self::DefaultExclusions(_) | Self::InlayHints(_) | Self::LiveTemplates(_) | Self::PostfixTemplates(_)
+            Self::Keymap(_)
+                | Self::DefaultExclusions(_)
+                | Self::InlayHints(_)
+                | Self::LiveTemplates(_)
+                | Self::PostfixTemplates(_)
+                | Self::ActionsOnSave(_)
         )
     }
 
@@ -176,6 +187,10 @@ impl Page {
             Self::DefaultExclusions(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::InlayHints(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::PostfixTemplates(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::ActionsOnSave(page) => {
+                cx.observe(page, |_, _, cx| cx.notify()).detach();
+                cx.subscribe(page, |dialog, _, event: &completion::GoToPage, cx| dialog.select(event.0, cx)).detach();
+            }
             Self::LiveTemplates(page) => {
                 cx.observe(page, |dialog, _, cx| dialog.page_changed(cx)).detach();
                 cx.subscribe(page, |dialog, _, _: &live_templates::EditShortcut, cx| {
@@ -205,6 +220,7 @@ impl Page {
             Self::InlayHints(page) => page.clone().into(),
             Self::LiveTemplates(page) => page.clone().into(),
             Self::PostfixTemplates(page) => page.clone().into(),
+            Self::ActionsOnSave(page) => page.clone().into(),
         }
     }
 
@@ -226,7 +242,7 @@ impl Page {
             Self::InlayHints(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::LiveTemplates(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::PostfixTemplates(page) => page.update(cx, |page, _| page.set_width(width)),
-            Self::Font(_) | Self::DefaultExclusions(_) => {}
+            Self::Font(_) | Self::DefaultExclusions(_) | Self::ActionsOnSave(_) => {}
         }
     }
 
@@ -251,7 +267,8 @@ impl Page {
             | Self::DefaultExclusions(_)
             | Self::InlayHints(_)
             | Self::LiveTemplates(_)
-            | Self::PostfixTemplates(_) => 0.,
+            | Self::PostfixTemplates(_)
+            | Self::ActionsOnSave(_) => 0.,
         }
     }
 
@@ -269,7 +286,7 @@ impl Page {
             | Self::General(_)
             | Self::Git(_)
             | Self::DefaultExclusions(_) => Margin::Dsl,
-            Self::InlayHints(_) | Self::LiveTemplates(_) | Self::PostfixTemplates(_) => Margin::Panel,
+            Self::InlayHints(_) | Self::LiveTemplates(_) | Self::PostfixTemplates(_) | Self::ActionsOnSave(_) => Margin::Panel,
             // `Configurable.NoMargin` and `NoScroll`.
             Self::Font(_) | Self::Keymap(_) => Margin::None,
         }
@@ -294,6 +311,7 @@ impl Page {
             Self::InlayHints(page) => page.read(cx).is_modified(cx),
             Self::LiveTemplates(page) => page.read(cx).is_modified(cx),
             Self::PostfixTemplates(page) => page.read(cx).is_modified(cx),
+            Self::ActionsOnSave(page) => page.read(cx).is_modified(),
         }
     }
 
@@ -317,6 +335,7 @@ impl Page {
             Self::InlayHints(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::LiveTemplates(page) => return page.update(cx, |page, cx| page.apply(cx)),
             Self::PostfixTemplates(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::ActionsOnSave(page) => page.update(cx, |page, cx| page.apply(cx)),
         }
         Ok(())
     }
@@ -340,6 +359,7 @@ impl Page {
             Self::InlayHints(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::LiveTemplates(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::PostfixTemplates(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::ActionsOnSave(page) => page.update(cx, |page, cx| page.reset(cx)),
         }
     }
 }

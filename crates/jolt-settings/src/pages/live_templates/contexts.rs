@@ -4,19 +4,10 @@
 
 //! Where a template applies: the text that says it, and the tree of contexts to choose from.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Render, SharedString, Size, Styled, Window, div, px, size,
-};
+use gpui::{App, AppContext as _, Context, Entity, IntoElement, Render, SharedString, Size, Window, size};
 use jolt_editor::live_templates::{ContextType, EVERYWHERE, LiveTemplate, context_types};
-use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree, NodesChanged};
-use jolt_ui::java2d::RectOutline;
 use jolt_ui::tree::TreeNode;
-use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 
 use crate::text::message;
 
@@ -120,7 +111,7 @@ fn listed(template: &LiveTemplate) -> String {
 /// The tree for a template's contexts; `changed` is told of each it turns on or off.
 pub(super) fn tree(template: &LiveTemplate, changed: impl Fn(&'static str, bool, &mut App) + 'static, cx: &mut App) -> Tree {
     let roots: Vec<_> = inheritors(None).into_iter().map(node_of).collect();
-    let policy = CheckPolicy { check_children: true, uncheck_children: true, check_parents: false, uncheck_parents: true };
+    let policy = CheckPolicy::DEFAULT;
     let tree = cx.new(|cx| {
         let mut tree = CheckboxTree::new(roots.clone(), policy, name_of, cx);
         for context in context_types() {
@@ -156,71 +147,12 @@ pub(super) fn preferred_size(tree: &Tree, window: &Window, cx: &App) -> Size<f32
     size(tree.width + ROOM.0, (tree.height + ROOM.1).min(MAX_HEIGHT))
 }
 
-/// The tree in a scroll pane's border (`DarculaScrollPaneBorder`: `JBColor.border()` in a `drawRect`
-/// with the default stroke).
-fn scroll_pane(tree: &Tree, window: &Window, cx: &App) -> gpui::Div {
-    let border = cx.theme().color_or("Borders.color", 0x2B2D30);
-    div()
-        .relative()
-        .size_full()
-        .child(div().size_full().p(px(1.)).child(tree.clone()))
-        .children(RectOutline::new(window.scale_factor()).elements(border))
-}
-
 /// The tree alone, as a dialog's content.
 pub(super) struct ContextsPanel(pub Tree);
 
 impl Render for ContextsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        scroll_pane(&self.0, window, cx)
-    }
-}
-
-pub(super) enum PopupEvent {
-    Closed,
-}
-
-/// The popup with the tree.
-pub(super) struct ContextsPopup {
-    tree: Tree,
-    mouse: Entity<WindowMouse>,
-    /// The size it has now.
-    pub size: Rc<RefCell<Option<Size<Pixels>>>>,
-}
-
-impl EventEmitter<PopupEvent> for ContextsPopup {}
-
-impl Focusable for ContextsPopup {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.tree.read(cx).tree().focus_handle(cx)
-    }
-}
-
-impl ContextsPopup {
-    pub fn new(tree: Tree, size: Rc<RefCell<Option<Size<Pixels>>>>, cx: &mut Context<Self>) -> Self {
-        Self { tree, mouse: cx.new(|_| WindowMouse::default()), size }
-    }
-}
-
-impl Render for ContextsPopup {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.size.replace(Some(window.viewport_size()));
-        let theme = cx.theme();
-        let border = jolt_ui::popup_window::default_content_border(cx);
-        let content = div()
-            .relative()
-            .size_full()
-            .bg(theme.color_or("Tree.background", 0x191A1C))
-            .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
-            .text_size(theme.ui_font_size)
-            .child(scroll_pane(&self.tree, window, cx))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.tree.read(cx).tree().read(cx).is_searching() {
-                    cx.emit(PopupEvent::Closed);
-                    cx.stop_propagation();
-                }
-            }));
-        jolt_ui::popup_window::bordered(border, content).relative().child(resize_zones(&self.mouse, size(px(0.), px(0.)).map(f32::from)))
+        jolt_ui::checkbox_tree::scroll_pane(&self.0, window, cx)
     }
 }
 

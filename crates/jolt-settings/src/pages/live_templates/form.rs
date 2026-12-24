@@ -11,14 +11,14 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Size, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px, size,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px, size,
 };
 use jolt_editor::live_templates::{ExpandKey, LiveTemplate, language_of, variable_names};
 use jolt_editor::{Document, Editor, EditorEvent, EditorKind};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::{self, CheckBox};
+use jolt_ui::checkbox_tree::{CheckboxTreePopup, PopupClosed, PopupSize};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::component_popup::ComponentPopup;
 use jolt_ui::form::{BorderedField, FIELD_HEIGHT, field_width, text_at};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
@@ -27,7 +27,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::titled_separator::TitledSeparator;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
-use super::contexts::{self, ContextsPopup, PopupEvent};
+use super::contexts;
 use super::model::Model;
 use super::variables;
 use crate::pages::editor_general::field;
@@ -115,8 +115,8 @@ pub(super) struct TemplateForm {
     /// Where the link to the contexts is in the window.
     link: Rc<Cell<Bounds<Pixels>>>,
     /// The popup with the contexts while it shows, and the size it had.
-    popup: Option<Entity<ContextsPopup>>,
-    popup_size: Rc<RefCell<Option<Size<Pixels>>>>,
+    popup: Option<Entity<CheckboxTreePopup<contexts::Node>>>,
+    popup_size: PopupSize,
     pub width: f32,
     _subscriptions: Vec<Subscription>,
 }
@@ -255,7 +255,7 @@ impl TemplateForm {
     /// Shows the contexts' popup, or closes it if it shows.
     fn toggle_contexts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(popup) = self.popup.take() {
-            return popup.update(cx, |_, cx| cx.emit(PopupEvent::Closed));
+            return popup.update(cx, |popup, cx| popup.close(cx));
         }
         let this = cx.weak_entity();
         let changed = move |id: &'static str, enabled: bool, cx: &mut App| {
@@ -275,30 +275,21 @@ impl TemplateForm {
         }
         let link = self.link.get();
         let origin = window.bounds().origin + gpui::point(link.right(), link.top() - px(content.height + POPUP_GAP));
-        let bounds = size(content.width + inset, content.height + inset);
-        let origin = jolt_ui::popup_window::fitted(jolt_ui::popup_window::shown_at(origin, border), bounds, window, cx);
-        let popup = ComponentPopup {
-            bounds: Bounds::new(origin, bounds.map(px)),
-            stays_when_inactive: false,
-            dismissed: || PopupEvent::Closed,
-            closes: |_| true,
-        };
-        let view = cx.new(|cx| ContextsPopup::new(tree, self.popup_size.clone(), cx));
-        cx.subscribe(&view, |this, view, _: &PopupEvent, cx| {
+        let view = CheckboxTreePopup::open(tree, origin, content, Some(self.popup_size.clone()), window, cx);
+        cx.subscribe(&view, |this, view, _: &PopupClosed, cx| {
             if this.popup.as_ref() == Some(&view) {
                 this.popup = None;
                 cx.notify();
             }
         })
         .detach();
-        self.popup = Some(view.clone());
-        jolt_ui::component_popup::show(view, popup, window, cx);
+        self.popup = Some(view);
     }
 
     /// The contexts' popup goes with the details.
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         if let Some(popup) = self.popup.take() {
-            popup.update(cx, |_, cx| cx.emit(PopupEvent::Closed));
+            popup.update(cx, |popup, cx| popup.close(cx));
         }
     }
 

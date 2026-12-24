@@ -826,6 +826,7 @@ fn results_table(
         selection_focused: false,
         empty_text_above_center: false,
         list_inset: 0.,
+        selectable: true,
         hover_selects: false,
     });
     // The table sits in `scrollContent`, a panel with the load-more row, not straight in the

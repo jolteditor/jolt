@@ -86,6 +86,10 @@ impl TableColumn {
 #[derive(Clone)]
 pub struct CellState {
     pub selected: bool,
+    /// Whether the mouse is over the row (`TableHoverListener.getHoveredRow`).
+    pub hovered: bool,
+    /// The cell's width.
+    pub width: f32,
     /// The text color: the selection's while selected (`RenderingUtil.getForeground`).
     pub foreground: Hsla,
     /// The speed search's matcher while its popup shows, for the renderer to mark the matches.
@@ -200,6 +204,8 @@ pub struct TableLook {
     pub list_inset: f32,
     /// Moving the mouse selects the row under it (`setAutoselectOnMouseMove`).
     pub hover_selects: bool,
+    /// Whether rows can be selected (`setRowSelectionAllowed`).
+    pub selectable: bool,
     /// The lines after the rows and the columns (`setShowGrid`, a `JTable`'s default).
     pub grid: bool,
 }
@@ -218,6 +224,7 @@ impl Default for TableLook {
             empty_text_above_center: true,
             list_inset: 0.,
             hover_selects: false,
+            selectable: true,
             grid: false,
         }
     }
@@ -360,6 +367,8 @@ impl Table {
         let selected = self.selection.contains(row);
         let state = CellState {
             selected,
+            hovered: self.hovered == Some(row),
+            width,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
             speed_search: self.speed_search.shown_matcher(),
         };
@@ -588,7 +597,7 @@ impl Table {
     }
 
     fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
-        if self.selection != selection {
+        if self.selection != selection && (self.look.selectable || selection.is_empty()) {
             let same_rows = self.selection.rows().eq(selection.rows());
             self.selection = selection;
             if !same_rows {
@@ -871,6 +880,8 @@ impl Table {
         let theme = cx.theme();
         let state = CellState {
             selected,
+            hovered: self.hovered == Some(index),
+            width: 0.,
             foreground: if selected { table::selection_foreground(theme, focused) } else { table::foreground(theme) },
             speed_search: self.speed_search.shown_matcher(),
         };
@@ -881,7 +892,7 @@ impl Table {
         let whole = [widths.iter().sum()];
         let spans = self.spanning.as_ref().is_some_and(|spanning| spanning(index));
         for (column, width) in if spans { &whole } else { widths }.iter().enumerate() {
-            let cell = renderer(index, column, state.clone(), window, cx)(window, cx);
+            let cell = renderer(index, column, CellState { width: *width, ..state.clone() }, window, cx)(window, cx);
             let key = (index, column);
             cells.push(
                 div()

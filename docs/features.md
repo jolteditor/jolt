@@ -517,6 +517,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Editor tabs and splits](#editor-tabs-and-splits) | Tabs, preview tabs, pinning, splits, detached windows | Partial |
 | [Encodings and line separators](#encodings-and-line-separators) | Detecting and preserving encodings and separators | Partial |
 | [Saving and recovery](#saving-and-recovery) | Saving, external change detection, crash recovery | Partial |
+| [Actions on save](#actions-on-save) | Reformatting, optimizing imports and cleaning up when saving | Partial |
 | [Scratch files](#scratch-files) | Files outside the project | Partial |
 | Large file viewer | Read-only paged viewer above 20 MB | Todo (documents are already marked) |
 | [Live templates](#live-templates) | Expandable code snippets | Partial |
@@ -1940,8 +1941,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Renaming a file from the name of what is in it.
   - Copy and Move ask for a path in a small box of Jolt's own, not in IntelliJ's Copy and Move dialogs.
   - Servers that ask to be told of renames only after they have started (dynamic registration).
-  - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on save, on paste, and folders.
-  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On save, on paste, and on folders for any language.
+  - Reformatting a selection in Rust: rust-analyzer can't. Reformat File, on paste, and folders.
+  - Optimize Imports in Rust: rust-analyzer doesn't offer it. On paste, and on folders for any language.
   - Introduce Parameter, Change Signature, Move for symbols, Safe Delete: servers have no common way for them.
   - A name for what gopls extracts: it stays `newVar` or `newMethod` until renamed.
   - "{server} is starting" when Extract or Inline is used too early: they are disabled until then.
@@ -1962,6 +1963,39 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Extract and Inline: with rust-analyzer each but Field, with the name typed, and undo; with gopls Extract Method on a method.
     The list that asks which, and Refactor This, pixel by pixel against IntelliJ's (light).
 - **Not checked:** dark themes, a name on a wrapped or folded line, Extract and Inline with Python.
+
+#### Actions on save
+
+`actions_on_save.rs` in `jolt-workbench` and `jolt-settings`, and the settings page `pages/actions_on_save.rs`, ported from
+`ActionsOnSaveFileDocumentManagerListener`, `FormatOnSaveAction` and `ActionsOnSaveConfigurable`.
+
+- **Works:**
+  - Settings > Tools > Actions on Save: Reformat code, Optimize imports and Run code cleanup, for each project. All are off
+    at first.
+  - Reformat code and Optimize imports for all file types or chosen ones. The list has those that a server can do it for.
+  - Reformat code for the whole file or, with Git, only the lines that differ from the last commit.
+  - They run after Save All, when another application is used and when saving idle files. The file is saved as it is, then
+    changed and saved again.
+  - All of it is one step to undo, and the caret stays at its text.
+  - Typing before the server has answered stops the rest for that file; nothing typed is lost.
+  - A slow server shows as a process that can be cancelled.
+  - Files outside the project and excluded ones are only saved.
+- **Per language:** Go: imports and format. Python with Ruff: all three. Rust: format; rust-analyzer has no imports or cleanup.
+- **Missing:**
+  - Rearrange code, Update copyright notice and Build project, and a profile for the cleanup: Jolt has none of them yet.
+  - "Configure scope..." and "Configure inspections..." lead to pages that are still empty.
+- **Differs:**
+  - Imports and cleanup come before the format; IntelliJ formats first. Servers don't format what they change.
+  - IntelliJ leaves files with syntax errors alone. Jolt leaves that to the server; rust-analyzer and gopls refuse them.
+  - "Changed lines" formats the file and keeps the changes in those lines, so it works with servers that can't format a part.
+- **Checked:**
+  - The page against the reference, light and dark, at two sizes: rows hovered, links hovered, boxes on and focused, no
+    types chosen, the list of lines, the popup of types. Only text smoothing differs.
+  - In Jolt: Apply, Revert changes, OK, choosing types by mouse and keys, the links, Back.
+  - Saving with rust-analyzer, gopls, and ty with Ruff: undo and redo, two files at once, broken Rust and Go, an excluded file, a
+    project without Git, idle saving, typing right after saving.
+- **Not checked:** the popups' edges on screen, cancelling a slow server, switching to another application, files outside the
+  project, Windows and Linux.
 
 #### Quick Documentation
 
@@ -2238,8 +2272,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 14 of 63 pages (Inlay Hints, Code Editing, Code Folding, Code Completion and its Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
-  Default Exclusions); the rest are empty.
+- **Works:** 17 of 63 pages (Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
+  Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git, Default Exclusions, Actions on
+  Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: 16 of 18 options saved but not applied; zoom and antialiasing not saved;

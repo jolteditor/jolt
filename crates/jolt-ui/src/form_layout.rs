@@ -61,6 +61,8 @@ pub struct Cell {
     pub is_panel: bool,
     /// Placed at the top of its row (`align(TOP)`), not centered.
     pub align_top: bool,
+    /// Followed by the width that its row has to spare (`resizableColumn`) in a panel that is filled.
+    pub resizable: bool,
     /// No gap below (`VerticalComponentGap(bottom = false)`), as a buttons group's title has.
     pub no_bottom_gap: bool,
     /// The texts the settings search's spotlight looks for in it: a label's or a check box's
@@ -81,6 +83,7 @@ impl Cell {
             is_toggle: false,
             is_panel: false,
             align_top: false,
+            resizable: false,
             no_bottom_gap: false,
             search: Vec::new(),
         }
@@ -106,14 +109,20 @@ impl Cell {
     /// A label for a component, enabled with it (the Kotlin UI DSL's `Cell.label`, whose label
     /// follows its component's `enabledIf`).
     pub fn label_enabled(text: impl Into<SharedString>, enabled: bool, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let color =
+            if enabled { theme.color_or("Label.foreground", 0xD1D3D9) } else { theme.color_or("Label.disabledForeground", 0x6F737A) };
+        Self::label_colored(text, color, window, cx)
+    }
+
+    /// A label in a color of its own.
+    pub fn label_colored(text: impl Into<SharedString>, color: gpui::Hsla, window: &Window, cx: &App) -> Self {
         let text = text.into();
         let text_for_search = text.clone();
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let width = f32::from(java_string_width(&text, &font, theme.ui_font_size, window));
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let color =
-            if enabled { theme.color_or("Label.foreground", 0xD1D3D9) } else { theme.color_or("Label.disabledForeground", 0x6F737A) };
         let element = div().relative().w(px(width)).h(px(metrics.height as f32)).child(crate::form::text_at(
             text,
             0.,
@@ -172,7 +181,7 @@ impl Cell {
     /// `Row.link`: an `ActionLink`, with a pixel of focus insets at its sides
     /// (`DefaultLinkButtonUI.focusInsets`).
     pub fn link(
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         text: impl Into<SharedString>,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
         window: &Window,
@@ -184,6 +193,23 @@ impl Cell {
         let (width, height) = crate::link_label::LinkLabel::size(&text, false, window, cx);
         let link = crate::link_label::LinkLabel::new(id, text.clone()).on_click(on_click);
         Self::new(div().px(px(1.)).child(link), width + 2., height, Padding::default(), Some(metrics.ascent)).searchable(text)
+    }
+
+    /// A [`DropDownLink`](crate::drop_down_link::DropDownLink); `on_open` gets its bounds in the window.
+    pub fn drop_down_link(
+        id: impl Into<gpui::ElementId>,
+        text: impl Into<SharedString>,
+        on_open: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        use crate::drop_down_link::DropDownLink;
+        let text = text.into();
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let (width, height) = DropDownLink::size(&text, window, cx);
+        let link = DropDownLink::new(id, text.clone(), on_open);
+        Self::new(link, width, height, Padding::default(), Some(metrics.ascent)).searchable(text)
     }
 
     pub fn combo(element: impl IntoElement, width: f32) -> Self {
@@ -211,6 +237,11 @@ impl Cell {
 
     pub fn gap(mut self, gap: f32) -> Self {
         self.right_gap = Some(gap);
+        self
+    }
+
+    pub fn resizable(mut self) -> Self {
+        self.resizable = true;
         self
     }
 
@@ -275,13 +306,25 @@ pub struct Row {
     pub separator: Option<SharedString>,
     /// A comment under the row above, `offset` pixels further in (to a check box's text).
     pub comment: Option<(SharedString, f32)>,
+    /// An icon before the comment's text (`<icon src='…'>&nbsp;`).
+    pub comment_icon: Option<SharedString>,
     /// `RowLayout.INDEPENDENT`: the label is not in the labels' column; the cells follow it.
     pub independent: bool,
 }
 
 impl Row {
     pub fn new(cells: Vec<Cell>) -> Self {
-        Self { label: None, cells, indent: 0, top_gap: 0., bottom_gap: 0., separator: None, comment: None, independent: false }
+        Self {
+            label: None,
+            cells,
+            indent: 0,
+            top_gap: 0.,
+            bottom_gap: 0.,
+            separator: None,
+            comment: None,
+            comment_icon: None,
+            independent: false,
+        }
     }
 
     /// `group(title)` / `groupRowsRange(title)`: the title row, 20 pixels below what precedes it.
@@ -298,6 +341,11 @@ impl Row {
     /// A comment `offset` pixels in, such as under a labeled row's component.
     pub fn comment_at(text: impl Into<SharedString>, offset: f32) -> Self {
         Self { comment: Some((text.into(), offset)), ..Self::new(Vec::new()) }
+    }
+
+    pub fn comment_icon(mut self, icon: impl Into<SharedString>) -> Self {
+        self.comment_icon = Some(icon.into());
+        self
     }
 
     pub fn labeled(label: impl Into<SharedString>, cells: Vec<Cell>) -> Self {
@@ -381,8 +429,21 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         // replaces its gap with the row's.
         if let Some((text, offset)) = row.comment {
             let x = row.indent as f32 * INDENT + offset;
-            let (element, height) = comment(&text, cx);
-            placed.push((element, x, y, 600., height));
+            let (element, mut height) = comment(&text, cx);
+            let mut shift = (0., 0.);
+            if let Some(icon) = row.comment_icon {
+                // `JBIconView.getAlignment`: the font's size of the icon is above the baseline.
+                const ICON: f32 = 16.;
+                let theme = cx.theme();
+                let size = theme.ui_font_size - px(1.);
+                let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+                let above = f32::from(size).max(metrics.ascent as f32);
+                height = above + (ICON - f32::from(size)).max(height - metrics.ascent as f32);
+                let space = java_string_width("\u{a0}", &crate::fonts::ui_font(&theme.ui_font_family), size, window);
+                shift = (ICON + f32::from(space), above - metrics.ascent as f32);
+                placed.push((crate::icon(icon).into_any_element(), x, y + above - f32::from(size), ICON, ICON));
+            }
+            placed.push((element, x + shift.0, y + shift.1, 600., height));
             let below = if previous_bottom > 0. || previous_aligned { previous_bottom } else { COMMENT_BOTTOM_GAP };
             y += height + COMPONENT_GAP + below;
             previous_bottom = 0.;
@@ -445,8 +506,21 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         let mut x = row.indent as f32 * INDENT;
         let count = cells.len();
         let toggles: Vec<bool> = cells.iter().map(|cell| cell.is_toggle).collect();
+        let visible_width = |cell: &Cell| cell.width - cell.padding.left - cell.padding.right;
+        let gap_after = |cell_index: usize, cell: &Cell| {
+            if cell_index + 1 == count {
+                0.
+            } else if let Some(gap) = cell.right_gap {
+                gap
+            } else if cell.is_label {
+                if toggles.get(cell_index + 1).copied().unwrap_or(false) { DEFAULT_GAP } else { SMALL_GAP }
+            } else {
+                DEFAULT_GAP
+            }
+        };
+        let taken: f32 = x + cells.iter().enumerate().map(|(index, cell)| visible_width(cell) + gap_after(index, cell)).sum::<f32>();
+        let spare = fill.map_or(0., |fill| (fill - taken).max(0.));
         for (cell_index, cell) in cells.into_iter().enumerate() {
-            let visible_width = cell.width - cell.padding.left - cell.padding.right;
             let cell_x = x - cell.padding.left;
             let cell_y = match cell.baseline {
                 Some(baseline) => y + ((row_height - (above + below)) / 2.).floor() + above - baseline as f32,
@@ -456,16 +530,8 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
                     y + ((row_height - (visible + gaps(&cell) + bottom_gaps(&cell))) / 2.).floor() + gaps(&cell) - cell.padding.top
                 }
             };
-            let last = cell_index + 1 == count;
-            let gap = if last {
-                0.
-            } else if let Some(gap) = cell.right_gap {
-                gap
-            } else if cell.is_label {
-                if toggles.get(cell_index + 1).copied().unwrap_or(false) { DEFAULT_GAP } else { SMALL_GAP }
-            } else {
-                DEFAULT_GAP
-            };
+            let gap = gap_after(cell_index, &cell) + if cell.resizable { spare } else { 0. };
+            let visible_width = visible_width(&cell);
             // The panel ends at the cells' visual edges, without their focus room.
             width = width.max(cell_x + cell.width - cell.padding.right);
             let bounds = gpui::Bounds::new(gpui::point(cell_x, cell_y), gpui::size(cell.width, cell.height));

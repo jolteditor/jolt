@@ -394,6 +394,22 @@ impl LanguageServers {
         self.running.iter().map(|running| &running.client)
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn editors(&self) -> &Entity<EditorArea> {
+        &self.editors
+    }
+
+    /// Whether a server for files of a type can do something, or may be able to: one that isn't running can't be asked.
+    pub(crate) fn may_serve(&self, file_type: &crate::file_type::FileType, can: impl Fn(&Client) -> bool) -> bool {
+        self.servers.iter().filter(|server| file_type.sample_names().any(|name| server.supports(Path::new(&name)))).any(|server| {
+            let running = self.running.iter().find(|running| running.server.key() == server.key());
+            running.is_none_or(|running| running.client.state() != State::Running || can(&running.client))
+        })
+    }
+
     /// The servers a file is open in.
     pub(crate) fn clients_of(&self, path: &Path) -> impl Iterator<Item = &Client> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| &running.client)
@@ -422,7 +438,6 @@ impl LanguageServers {
         })
     }
 
-    /// The servers a file is open in, each with its run.
     /// What else the servers would change if a file or folder were renamed or moved from `old` to `new`
     /// (`sendWillRenameFilesRequests`); none if they don't want to know of it.
     pub(crate) fn will_rename(&self, old: &Path, new: &Path, cx: &App) -> Option<impl Future<Output = Vec<FileChange>> + Send + use<>> {
@@ -458,6 +473,7 @@ impl LanguageServers {
         })
     }
 
+    /// The servers a file is open in, each with its run.
     pub(crate) fn runs_of(&self, path: &Path) -> impl Iterator<Item = (usize, &Client)> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| (running.run, &running.client))
     }

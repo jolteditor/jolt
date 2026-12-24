@@ -123,12 +123,25 @@ impl Editor {
             text.push_str(replacement);
             from = range.end;
         }
-        let caret = offset_after(self.char_index(self.caret), edits);
-        let anchor = self.anchor.map(|anchor| offset_after(self.char_index(anchor), edits));
+        let caret = self.follow_edits(self.char_index(self.caret), edits);
+        let anchor = self.anchor.map(|anchor| self.follow_edits(self.char_index(anchor), edits));
         self.replace_text(start, end, &text, cx);
         self.caret = self.position_of(caret);
         self.anchor = anchor.map(|anchor| self.position_of(anchor)).filter(|anchor| *anchor != self.caret);
+        self.remember_caret();
         cx.notify();
+    }
+
+    /// Where an offset is after `edits`. In a part that is replaced it goes by how the texts differ: some servers
+    /// replace much more than what changes.
+    fn follow_edits(&self, offset: usize, edits: &[(Range<usize>, String)]) -> usize {
+        let Some(index) = edits.iter().position(|(range, _)| range.start < offset && offset < range.end) else {
+            return offset_after(offset, edits);
+        };
+        let (range, text) = &edits[index];
+        let delta: isize = edits[..index].iter().map(|(range, text)| text.chars().count() as isize - range.len() as isize).sum();
+        let within = offset_after(offset - range.start, &differences(&self.document.text(range.start, range.end), text));
+        range.start.saturating_add_signed(delta) + within
     }
 
     /// [`Self::replace_ranges`], then goes through the places of the snippet that one of the texts
@@ -143,6 +156,18 @@ impl Editor {
             self.start_template(range.start.saturating_add_signed(delta), &super::snippet::Snippet::parse(snippet, |_| None), cx);
         }
     }
+}
+
+/// What makes one text like another, by characters.
+fn differences(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+    let (old, new) = (jolt_diff::Utf16Text::new(old), jolt_diff::Utf16Text::new(new));
+    let edit = |fragment: jolt_diff::DiffFragment| {
+        let range = old.char_offset(fragment.start_offset1)..old.char_offset(fragment.end_offset1);
+        (range, String::from_utf16_lossy(&new.units[fragment.start_offset2..fragment.end_offset2]))
+    };
+    let whole = |_| vec![(0..old.char_offset(old.units.len()), String::from_utf16_lossy(&new.units))];
+    let fragments = jolt_diff::compare_chars(&old.units, &new.units, jolt_diff::ComparisonPolicy::Default);
+    fragments.map(|fragments| fragments.into_iter().map(edit).collect()).unwrap_or_else(whole)
 }
 
 /// Where an offset is after `edits`, moving as [`Editor::replace_text`] says.
@@ -162,6 +187,13 @@ pub(super) fn offset_after(offset: usize, edits: &[(Range<usize>, String)]) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn differences_are_as_small_as_they_can_be() {
+        assert_eq!(differences("é a=1;", "é a = 1;"), [(3..3, " ".to_owned()), (4..4, " ".to_owned())]);
+        assert_eq!(differences("", "ab"), [(0..0, "ab".to_owned())]);
+        assert_eq!(differences("ab", "ab"), []);
+    }
 
     #[test]
     fn an_offset_follows_the_edits() {
