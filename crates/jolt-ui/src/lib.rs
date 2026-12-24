@@ -14,6 +14,7 @@ pub mod calendar_pane;
 pub mod checkbox;
 pub mod checkbox_tree;
 pub mod clipboard;
+mod closest_match;
 pub mod color_util;
 pub mod colored_text;
 pub mod combo_box;

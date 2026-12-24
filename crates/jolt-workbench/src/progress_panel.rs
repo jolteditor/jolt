@@ -28,6 +28,8 @@ const LEFT: f32 = 40.;
 const RIGHT: f32 = 4.;
 /// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
 const INSETS: Insets = Insets::new(6, 8, 6, 8);
+/// What the panel takes of the status bar while no task runs.
+pub(crate) const IDLE_WIDTH: f32 = LEFT + (INSETS.left + INSETS.right) as f32 + RIGHT;
 /// The bar and the space at its sides (`wrapProgress`, `createCompactTextAndProgress`).
 const BAR_WIDTH: f32 = 104.;
 const BAR_LEFT: f32 = 8.;

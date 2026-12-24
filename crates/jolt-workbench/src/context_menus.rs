@@ -289,6 +289,42 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
 /// `ActionPlaces.STRUCTURE_VIEW_POPUP`.
 const STRUCTURE_VIEW_POPUP: &str = "StructureViewPopup";
 
+/// The navigation bar's popup menu (`NavBarContextMenuActionGroup`: `NavbarPopupMenu`) for a file or folder, or for a symbol
+/// in the file.
+pub(crate) fn nav_bar_menu(context: &FileContext, is_symbol: bool, cx: &App) -> Vec<MenuEntry> {
+    let new_group = ActionGroups::entries_at("NewGroup", NAVIGATION_BAR_POPUP, cx);
+    let git_group = ActionGroups::entries_at("Git.ContextMenu", NAVIGATION_BAR_POPUP, cx);
+    present(ActionGroups::entries_at("NavbarPopupMenu", NAVIGATION_BAR_POPUP, cx), &|item| match item.id.as_ref() {
+        "EditSource" => {
+            item.set_enabled(true);
+            true
+        }
+        _ if is_symbol => present_symbol(item, context, &git_group),
+        "ShowFilePath" => {
+            present_open_in(item, false);
+            true
+        }
+        // With Rename and Inline in it, which the Project view's leaves out.
+        "RefactoringMenu" => {
+            item.text = "Refactor".into();
+            item.set_enabled(true);
+            true
+        }
+        "RenameFile" => {
+            item.set_enabled(true);
+            context.is_file()
+        }
+        "Inline" => {
+            item.set_enabled(false);
+            true
+        }
+        _ => present_project_view(item, context, &new_group, &git_group),
+    })
+}
+
+/// `ActionPlaces.NAVIGATION_BAR_POPUP`.
+const NAVIGATION_BAR_POPUP: &str = "NavBar";
+
 /// The Structure tool window's popup menu (`IdeActions.GROUP_STRUCTURE_VIEW_POPUP`) for a file. A server's symbols
 /// aren't elements that can be searched for, renamed, copied or compared.
 pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &App) -> Vec<MenuEntry> {
@@ -298,6 +334,13 @@ pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &Ap
             item.set_enabled(selected);
             true
         }
+        _ => present_symbol(item, context, &git_group),
+    })
+}
+
+/// An action on a server's symbol in the file `context` is about, which does nothing where it would act on the symbol.
+fn present_symbol(item: &mut MenuItem, context: &FileContext, git_group: &[MenuEntry]) -> bool {
+    match item.id.as_ref() {
         "FindUsages" | "RenameElement" | "$Cut" | "$Copy" => {
             item.set_enabled(false);
             true
@@ -310,12 +353,12 @@ pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &Ap
         // For files chosen in a view of files only.
         "OpenInRightSplit" => false,
         "PasteGroup" => {
-            present_project_view(item, context, &[], &git_group);
+            present_project_view(item, context, &[], git_group);
             item.set_enabled(false);
             true
         }
-        _ => present_project_view(item, context, &[], &git_group),
-    })
+        _ => present_project_view(item, context, &[], git_group),
+    }
 }
 
 /// The Hierarchy tool window's popup menu for an item of the file `context` is about (`CallHierarchyPopupMenu` and

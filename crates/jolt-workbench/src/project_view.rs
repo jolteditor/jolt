@@ -577,7 +577,7 @@ pub(crate) fn is_ignored(name: &str) -> bool {
 }
 
 /// The visible entries, before scope filtering and sorting.
-fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
+pub(crate) fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let entries: Vec<(PathBuf, bool)> = entries
         .filter_map(Result::ok)

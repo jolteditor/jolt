@@ -359,6 +359,12 @@ impl StructureView {
         self.tree.read(cx).selected().is_some()
     }
 
+    /// The file the selected symbol is in, and where that is declared.
+    pub fn selected_place(&self, cx: &App) -> Option<(PathBuf, usize)> {
+        let key = self.tree.read(cx).selected()?;
+        Some((self.path.clone()?, self.listed.borrow().symbol(key)?.start))
+    }
+
     /// Whether a file's structure shows: its actions are in the header then.
     pub fn has_structure(&self) -> bool {
         self.path.is_some()

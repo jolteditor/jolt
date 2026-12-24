@@ -84,7 +84,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Scroll bars](#scroll-bars) | macOS scroll bars (`MacScrollBarUI`) | Partial |
 | [Main toolbar](#main-toolbar) | Project, branch and run widgets | Partial |
 | [Tool windows](#tool-windows) | Stripes, islands, docking, floating, drag between stripes | Partial |
-| [Status bar](#status-bar) | Widgets, breadcrumbs, encoding and line separator | Partial |
+| [Navigation bar](#navigation-bar) | The path to the current file or symbol, with each step's contents a click away | Partial |
+| [Status bar](#status-bar) | Widgets, encoding and line separator | Partial |
 | [Notifications](#notifications) | Balloons for events and errors | Partial |
 | [Trusted projects](#trusted-projects) | The trust question, safe mode and its banner | Partial |
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
@@ -426,12 +427,39 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Sizes are saved per side, not per tool window.
 - **Differs:** the system's continuous corner curves vs Jolt's circular ones (a few pixels).
 
+#### Navigation bar
+
+- **Works:**
+  - The path from the project to what has the focus: the editor's file and the symbols around the caret (from the language
+    server), or what is selected in the Project, Structure or Commit view.
+  - In the status bar, at the top, or hidden: View | Appearance | Navigation Bar, or a right click on the status bar. Show
+    Members leaves the symbols out.
+  - A click on a step lists what is beside the next one. Choosing a folder goes on inside it, through folders that hold just
+    one; choosing a file or symbol opens it. A double click on a folder selects it in the Project view.
+  - Typing in the list filters it.
+  - Jump to Navigation Bar (⌘↑), also with the bar hidden: it then floats over the editor.
+  - Keys: ←, →, Home and End change the step, ↓ opens its list, Enter goes on, Escape goes back; cut, copy, paste, rename,
+    copy, move and delete work on the step or on the list's selection.
+  - The context menu of steps and of the list's rows.
+  - Too long a path scrolls to its end, by the wheel or a thin bar too.
+- **Missing:**
+  - Selecting several rows of a list.
+  - In the context menu: Find Usages, Safe Delete, Reformat Code, Optimize Imports, Override File Type, Local History.
+  - The bar in detached editor windows. Select In | Navigation Bar.
+  - Java's class names and package icons.
+- **Differs:**
+  - The bar follows at once; IntelliJ waits up to 300 ms.
+  - Backspace takes back a typed letter where IntelliJ's deletes the file.
+- **Checked:** against the reference: the bar and its lists in all places, light and dark, hovered, selected, filtered, with
+  nothing found, 420 to 1200 wide; the entries of the menus; what closes the floating bar.
+- **Not checked:** the lists' edges on screen, the floating bar over other tool windows than the Project view, Windows and
+  Linux.
+
 #### Status bar
 
 - **Works:**
   - Position (opens Go to Line), line separator, encoding and read-only toggle, in detached windows
     too.
-  - Breadcrumbs of the selected tab's file (icons only on module and file).
   - The frame's title from project and tab (`ProjectFrameHelper.updateTitle`).
   - Background tasks (`InfoAndProgressPanel`): the first one's text and bar, how many more there
     are, its cancel button, a tooltip; a spinner where there is no room.
@@ -440,8 +468,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     and cancel button. It moves, resizes and keeps its place. Escape, the title's button or the
     last task's end close it; Tab and Space reach the cancel buttons.
 - **Missing:**
-  - Breadcrumbs don't follow the focused component (a tree's selection) and can't be clicked.
-  - Right-click menu listed but not working.
+  - Of the right-click menu, only the navigation bar's options work.
   - Only language servers and their installation show as background tasks; Git's, search's and
     others don't yet.
   - Auto Show of the Processes popup, pausing tasks, the indexing banner in the popup, progress in

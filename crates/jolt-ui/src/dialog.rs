@@ -42,6 +42,14 @@ const KEY_CONTEXT: &str = "Dialog";
 /// The modal dialogs open, each one a modality level (`LaterInvocator`'s modal entities).
 static MODAL_DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether the dialog that closed last was gone through with.
+static COMPLETED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a dialog has closed since this was last asked, and not by cancelling it (`DialogWrapper.getExitCode`).
+pub fn take_completed() -> bool {
+    COMPLETED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// How many modal dialogs are open: the modality a component made now belongs to
 /// (`ModalityState.defaultModalityState`).
 pub fn modal_dialogs() -> usize {
@@ -448,6 +456,12 @@ impl DialogWrapper {
         {
             return;
         }
+        let cancelled = match result {
+            DialogResult::Cancel => true,
+            DialogResult::Button(index) => self.buttons.get(index).is_some_and(|button| button.label == "Cancel"),
+            _ => false,
+        };
+        COMPLETED.store(!cancelled, std::sync::atomic::Ordering::Relaxed);
         if let Some(on_close) = self.on_close.take() {
             on_close(result, cx);
         }

@@ -39,7 +39,7 @@ use jolt_ui::current_theme::{
     islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme,
 };
 use jolt_ui::help_tooltip::HelpTooltip;
-use jolt_ui::icons::{general, nodes};
+use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
@@ -51,7 +51,7 @@ use crate::island::{editor_island, island};
 use crate::log_view::GitLogView;
 use crate::main_toolbar::{self, MainToolbarModel};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
-use crate::status_bar::{self, Crumb};
+use crate::status_bar;
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
@@ -64,6 +64,8 @@ use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 mod content_tabs;
 mod docking;
 mod hierarchy;
+mod navigation_bar;
+pub use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 mod problems;
 mod stripe_drag;
 mod transfers;
@@ -137,6 +139,7 @@ pub struct Workbench {
     recent_locations: Option<Entity<crate::recent_locations::RecentLocations>>,
     problems_view: Entity<crate::problems_view::ProblemsView>,
     structure_view: Entity<crate::structure_view::StructureView>,
+    pub(crate) nav_bar: Entity<crate::nav_bar::NavBar>,
     problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     stripe_bounds: StripeBounds,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
@@ -556,6 +559,7 @@ impl Workbench {
             cx.new(|cx| crate::structure_view::StructureView::new(root.clone(), &editors, language_servers.clone(), window, cx));
         cx.observe(&structure_view, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&structure_view, window, Self::structure_view_event).detach();
+        let nav_bar = Self::new_nav_bar(&root, &language_servers, window, cx);
 
         let mut workbench = Self {
             floating: Default::default(),
@@ -611,6 +615,7 @@ impl Workbench {
             recent_locations: None,
             problems_view,
             structure_view,
+            nav_bar,
             problems_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             stripe_bounds,
             fetching: false,
@@ -2504,9 +2509,8 @@ impl Workbench {
         );
     }
 
-    /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
-    /// on that file.
-    fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// What a file or folder's popup menu goes by.
+    fn file_context(&self, path: PathBuf, cx: &App) -> FileContext {
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
         let mut context = FileContext::read(&path, annotated, staging);
@@ -2517,6 +2521,13 @@ impl Workbench {
             cancel: exclusions.cancel(&path, context.is_directory),
         };
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
+        context
+    }
+
+    /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
+    /// on that file.
+    fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.file_context(path, cx);
         let mut entries = context_menus::project_view_menu(&context, cx);
         self.present_fetch(&mut entries, cx);
         jolt_ui::popup_menu::ContextMenu::show(
@@ -2816,6 +2827,7 @@ impl Workbench {
             "SearchEverywhere" => self.show_search_everywhere("AllTab", window, cx),
             "RecentFiles" | "RecentChangedFiles" | "Switcher" => self.show_switcher(id, window, cx),
             "RecentLocations" => self.show_recent_locations(false, window, cx),
+            "ShowNavBar" => self.show_nav_bar(window, cx),
             crate::file_structure_popup::ACTION => self.show_file_structure(window, cx),
             crate::documentation_popup::ACTION => self.show_documentation(window, cx),
             crate::quick_definition::ACTION | crate::quick_definition::TYPE_ACTION => self.show_definition(id, window, cx),
@@ -2992,7 +3004,7 @@ impl Workbench {
                 let paths = if selection.contains(&context.path) { selection } else { vec![context.path.clone()] };
                 self.confirm_delete(paths, window, cx)
             }
-            "RenameElement" => self.show_rename(context.path.clone(), window, cx),
+            "RenameElement" | "RenameFile" => self.show_rename(context.path.clone(), window, cx),
             // `SynchronizeCurrentFileAction.synchronizeFiles`: the folders listed again, the
             // editors of changed files read again, and the files' VCS state refreshed.
             "SynchronizeCurrentFile" => {
@@ -4572,25 +4584,6 @@ impl Workbench {
     }
 
     fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // `NavBarItemComponent.effectiveIcon`: the module's 8x8 icon (`isModuleContentRoot`), the
-        // file's, and none for the folders between them.
-        let mut crumbs = vec![Crumb { icon: Some(nodes::MODULE_8X8), text: self.toolbar.project_name.clone() }];
-        match self.editors.read(cx).active_file(cx) {
-            // A revision's file (a `LightVirtualFile`) is outside the project: its name alone.
-            Some(file) if !file.local => {
-                let name = file.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                crumbs = vec![Crumb { icon: Some(file.icon), text: name.into() }];
-            }
-            Some(file) => {
-                let path = file.path.strip_prefix(&self.root).unwrap_or(&file.path);
-                let parts: Vec<String> = path.iter().map(|part| part.to_string_lossy().into_owned()).collect();
-                for (index, part) in parts.iter().enumerate() {
-                    let icon = (index + 1 == parts.len()).then_some(file.icon);
-                    crumbs.push(Crumb { icon, text: part.clone().into() });
-                }
-            }
-            None => {}
-        }
         // The editor widgets: caret position, line separator, encoding, indent.
         let mut widgets = self.editors.read(cx).status_widgets(None, cx);
         // After the position, before the line separator.
@@ -4603,19 +4596,21 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    let entries = status_bar_menu();
+                    let entries = status_bar_menu(cx);
                     jolt_ui::popup_menu::ContextMenu::show(
                         this,
                         |this| &mut this.context_menu,
                         entries,
                         event.position,
-                        |_, id, _, _| log::info!("action {id} is not ported yet"),
+                        |_, id, _, cx| {
+                            choose_nav_bar_option(&id, cx);
+                        },
                         window,
                         cx,
                     );
                 }),
             )
-            .child(status_bar::render(crumbs, widgets, &self.editors, Some(self.progress_panel.clone()), window, cx))
+            .child(status_bar::render(self.bottom_nav_bar(cx), widgets, &self.editors, Some(self.progress_panel.clone()), window, cx))
     }
 }
 
@@ -4713,10 +4708,10 @@ fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> 
 }
 
 /// `StatusBarWidgetsActionGroup` (`ViewStatusBarWidgetsGroup`) at the status bar: Status Text,
-/// the navigation bar's place (`NavBarLocationGroup`, the New UI's), then a toggle for each
+/// the navigation bar's place (`NavbarLocationGroup`, the New UI's), then a toggle for each
 /// configurable widget in the order their factories register (`StatusBarWidgetsManager`), checked
-/// while it shows. A dev build's Dev Build Info isn't a release's. None of them work yet.
-fn status_bar_menu() -> Vec<jolt_ui::popup_menu::MenuEntry> {
+/// while it shows. A dev build's Dev Build Info isn't a release's. The widgets' don't work yet.
+fn status_bar_menu(cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
     let toggle = |id: &str, text: &str, checked: bool| {
         MenuEntry::Item(MenuItem {
@@ -4726,13 +4721,17 @@ fn status_bar_menu() -> Vec<jolt_ui::popup_menu::MenuEntry> {
             ..MenuItem::new(id, text)
         })
     };
+    let option = |id: &str, text: &str| {
+        let icon = if nav_bar_option(id, cx).unwrap_or(false) { MenuIcon::Checked } else { MenuIcon::Unchecked };
+        MenuEntry::Item(MenuItem { icon, ..MenuItem::new(id, text) })
+    };
     let mut navigation_bar = MenuItem::new("NavbarLocationGroup", "Navigation Bar");
     navigation_bar.submenu = Some(vec![
-        toggle("NavBarLocationTop", "Top", false),
-        toggle("NavBarLocationBottom", "In Status Bar", true),
-        toggle("NavBarLocationHide", "Don't Show", false),
+        option("NavBarLocationTop", "Top"),
+        option("NavBarLocationBottom", "In Status Bar"),
+        option("NavBarLocationHide", "Don't Show"),
         MenuEntry::Separator,
-        toggle("ShowMembersInNavigationBar", "Show Members", true),
+        option("ShowMembersInNavigationBar", "Show Members"),
     ]);
     vec![
         toggle("StatusTextModeAction", "Status Text", false),
@@ -4817,6 +4816,7 @@ impl Render for Workbench {
         let at_side = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.anchor != Anchor::Bottom);
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
         self.update_structure_target(window, cx);
+        self.update_nav_bar(window, cx);
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
         let active_file = self.editors.read(cx).active_path().map(Path::to_path_buf);
@@ -4922,9 +4922,13 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 // `BalloonImpl`'s `hideOnAction`.
                 this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
-                if this.project_view.focus_handle(cx).contains_focused(window, cx)
-                    && let Some(path) = this.project_view.read(cx).selected(cx).map(Path::to_owned)
-                {
+                let in_project_view = this.project_view.focus_handle(cx).contains_focused(window, cx);
+                let selected = if in_project_view {
+                    this.project_view.read(cx).selected(cx).map(Path::to_owned)
+                } else {
+                    this.nav_bar_selection(window, cx)
+                };
+                if let Some(path) = selected {
                     if this.file_operation(&action.id, &path, window, cx) {
                         return;
                     }
@@ -4932,7 +4936,7 @@ impl Render for Workbench {
                     // popup menu: the safe delete dialog, or the rename popup.
                     match action.id.as_ref() {
                         "$Delete" => {
-                            let paths = this.project_view.read(cx).selection(cx);
+                            let paths = if in_project_view { this.project_view.read(cx).selection(cx) } else { Vec::new() };
                             return this.confirm_delete(if paths.is_empty() { vec![path] } else { paths }, window, cx);
                         }
                         "RenameElement" => return this.show_rename(path, window, cx),
@@ -5031,6 +5035,7 @@ impl Render for Workbench {
                     )
                     .child(toolbar),
             )
+            .children(self.top_nav_bar(cx))
             .child(
                 div()
                     .flex()

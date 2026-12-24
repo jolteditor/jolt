@@ -132,6 +132,8 @@ type ScrollTo = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 /// before the bar paints (for example while painting its content).
 pub struct Scrollbar {
     tabs: bool,
+    /// `JBThinOverlappingScrollBar`: shown on request as the tabs' bar is, in the usual colors, and as thick at all times.
+    thin: bool,
     axis: Axis,
     range: Rc<Cell<ScrollRange>>,
     scroll_to: ScrollTo,
@@ -170,6 +172,7 @@ impl Scrollbar {
         Self {
             axis,
             tabs: false,
+            thin: false,
             range: Rc::new(Cell::new(ScrollRange::default())),
             scroll_to: Rc::new(scroll_to),
             scheme_colors,
@@ -417,7 +420,7 @@ impl Scrollbar {
             let from_scheme = if self.scheme_colors { theme.editor_scheme().color(key) } else { None };
             from_scheme.map(hsla).or_else(|| theme.color_opt(key)).unwrap_or_else(|| hsla(argb(if theme.is_dark() { dark } else { light })))
         };
-        if self.tabs {
+        if self.tabs && !self.thin {
             let normal = color("Scrollbar.Tabs.ThumbColor", 0xFFABABAB, 0xFF434344);
             let (a, b) = if self.track_hovered {
                 (normal, color("Scrollbar.Tabs.HoveredThumbColor", 0xFF7F7F7F, 0xFF535455))
@@ -615,8 +618,9 @@ impl Render for Scrollbar {
         let last = self.last.clone();
         let style = style(cx);
         let tabs = self.tabs;
-        let over = self.track_hovered;
-        let colors = self.colors(cx.theme(), style);
+        let whole = self.track_hovered || self.thin;
+        // `ThinMacScrollBarUI.updateStyle`: always an overlay.
+        let colors = self.colors(cx.theme(), if self.thin { Style::Overlay } else { style });
         let track_frame = self.track.value();
         let thumb_frame = self.thumb.value();
         div().size_full().child(
@@ -657,7 +661,7 @@ impl Render for Scrollbar {
                         let painted = Geometry::painted(thumb, axis, track_frame, style);
                         let inner = if tabs {
                             let mut rect = thumb;
-                            if !over {
+                            if !whole {
                                 rect.size.height -= px(2.)
                             }
                             rect
@@ -748,6 +752,9 @@ pub fn for_handle(handle: &ScrollHandle, cx: &mut App) -> Entity<Scrollbar> {
 pub struct TabsScrollBar {
     bar: Entity<Scrollbar>,
     vertical: bool,
+    thickness: Pixels,
+    /// Along the top rather than the bottom (`JBScrollPane.Flip.VERTICAL`).
+    at_top: bool,
 }
 impl TabsScrollBar {
     pub const THICKNESS: Pixels = px(5.);
@@ -767,8 +774,16 @@ impl TabsScrollBar {
     pub fn new(handle: &ScrollHandle, vertical: bool, cx: &mut App) -> Self {
         let bar = if vertical { for_handle(handle, cx) } else { for_handle_horizontal(handle, cx) };
         bar.update(cx, |bar, _| bar.tabs = true);
-        Self { bar, vertical }
+        Self { bar, vertical, thickness: Self::THICKNESS, at_top: false }
     }
+
+    /// A horizontal `JBThinOverlappingScrollBar` (`ThinScrollBarUI.DEFAULT_THICKNESS`).
+    pub fn thin(handle: &ScrollHandle, at_top: bool, cx: &mut App) -> Self {
+        let bar = Self::new(handle, false, cx);
+        bar.bar.update(cx, |bar, _| bar.thin = true);
+        Self { thickness: px(3.), at_top, ..bar }
+    }
+
     pub fn vertical(&self) -> bool {
         self.vertical
     }
@@ -784,7 +799,7 @@ impl TabsScrollBar {
         let range = bar.read(cx).range();
         let handle = handle.clone();
         let vertical = self.vertical;
-        let thickness = Self::THICKNESS;
+        let thickness = self.thickness;
         let track = div()
             .absolute()
             .child(
@@ -812,8 +827,11 @@ impl TabsScrollBar {
                 .size_full(),
             )
             .child(bar.clone());
-        let track =
-            if vertical { track.top(end).right_0().bottom_0().w(thickness) } else { track.left_0().bottom_0().right(end).h(thickness) };
+        let track = match (vertical, self.at_top) {
+            (true, _) => track.top(end).right_0().bottom_0().w(thickness),
+            (false, true) => track.left_0().top_0().right(end).h(thickness),
+            (false, false) => track.left_0().bottom_0().right(end).h(thickness),
+        };
         row.on_hover(move |on, _, cx| Self::toggle(&bar, *on, cx)).child(track)
     }
 }

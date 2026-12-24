@@ -1,0 +1,281 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/navbar/backend/src/impl/DefaultNavBarItem.kt
+// - platform/navbar/backend/src/impl/DefaultNavBarItemProvider.kt
+// - platform/navbar/backend/src/impl/compatibilityImpl.kt
+// - platform/navbar/frontend/src/vm/impl/NavBarVmImpl.kt (autoExpand)
+// - platform/platform-impl/src/com/intellij/ide/navigationToolbar/DefaultNavBarExtension.java
+// - platform/lsp-impl/src/impl/features/documentSymbol/LspNavBarModelExtension.kt
+
+//! What the navigation bar shows: folders, files and what a file declares.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui::SharedString;
+use jolt_lsp::FileSymbol;
+
+use crate::analysis_ignore::Exclusions;
+use crate::structure::{Key, Nodes};
+
+/// What a file declares, each symbol with what names it after an edit too.
+pub(crate) struct Members {
+    nodes: Nodes,
+    keys: Vec<Key>,
+}
+
+impl Members {
+    pub fn new(symbols: Vec<FileSymbol>) -> Rc<Self> {
+        let nodes = Nodes::new(symbols);
+        let keys = nodes.keys();
+        Rc::new(Self { nodes, keys })
+    }
+
+    fn items(self: &Rc<Self>, path: &Path, ids: &[usize]) -> Vec<Item> {
+        ids.iter().map(|&id| Item::Symbol { path: path.to_owned(), members: self.clone(), id }).collect()
+    }
+
+    /// The symbols around `offset`, outermost first (`LspNavBarModelExtension.getLeafElement` and its parents).
+    fn around(self: &Rc<Self>, path: &Path, offset: usize) -> Vec<Item> {
+        let Some(innermost) = self.nodes.around(offset) else { return Vec::new() };
+        let mut ids: Vec<usize> = self.nodes.ancestors(innermost).collect();
+        ids.reverse();
+        self.items(path, &ids)
+    }
+}
+
+/// An item of the bar or of a popup (`NavBarItem`).
+#[derive(Clone)]
+pub(crate) enum Item {
+    Folder(PathBuf),
+    File {
+        path: PathBuf,
+        icon: &'static str,
+        /// Not a file on the disk (a revision's): it is in no folder.
+        local: bool,
+    },
+    Symbol {
+        path: PathBuf,
+        members: Rc<Members>,
+        id: usize,
+    },
+}
+
+/// The same thing, whatever has changed about it since.
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Folder(a), Self::Folder(b)) => a == b,
+            (Self::File { path: a, .. }, Self::File { path: b, .. }) => a == b,
+            (Self::Symbol { path: a, members: in_a, id: at_a }, Self::Symbol { path: b, members: in_b, id: at_b }) => {
+                a == b && in_a.keys[*at_a] == in_b.keys[*at_b]
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Item {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Folder(path) | Self::File { path, .. } | Self::Symbol { path, .. } => path,
+        }
+    }
+
+    pub fn symbol(&self) -> Option<&FileSymbol> {
+        match self {
+            Self::Symbol { members, id, .. } => Some(&members.nodes.all[*id].symbol),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> SharedString {
+        match self.symbol() {
+            Some(symbol) => symbol.name.clone().into(),
+            // The root of the file system has no name.
+            None => {
+                let path = self.path();
+                path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned()).into()
+            }
+        }
+    }
+
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Self::Folder(_) => jolt_ui::icons::nodes::FOLDER,
+            Self::File { icon, .. } => icon,
+            Self::Symbol { members, id, .. } => crate::search_everywhere::symbol_icon(members.nodes.all[*id].symbol.kind),
+        }
+    }
+
+    /// `PsiDirectory.isModuleContentRoot`: the project's folder, or one that is in no other.
+    pub fn is_content_root(&self, root: &Path) -> bool {
+        matches!(self, Self::Folder(path) if path == root || path.parent().is_none())
+    }
+
+    /// `NavBarItem.navigateOnClick`: choosing it goes to it rather than on to what is in it.
+    fn navigates_on_click(&self) -> bool {
+        !matches!(self, Self::Folder(_))
+    }
+
+    /// `NavBarItem.weight`, for the order of the items: folders, what files declare, then files.
+    fn weight(&self) -> u32 {
+        match self {
+            Self::Folder(_) => 4,
+            Self::Symbol { .. } => 3,
+            Self::File { .. } => 2,
+        }
+    }
+}
+
+/// The bar's items for a file or folder and the symbols of it around `caret`, up from the project's folder, or from the
+/// root of the file system for one outside it.
+pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, usize)>) -> Vec<Item> {
+    let path = target.path().to_owned();
+    if matches!(target, Item::File { local: false, .. }) {
+        return vec![target];
+    }
+    let inside = path.starts_with(root);
+    let mut folders: Vec<Item> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| !inside || folder.starts_with(root))
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(|folder| Item::Folder(folder.to_owned()))
+        .collect();
+    folders.reverse();
+    folders.push(target);
+    folders.extend(members.into_iter().flat_map(|(members, caret)| members.around(&path, caret)));
+    folders
+}
+
+/// What is in an item, in the order of its popup (`children`, `NavBarItem.compareTo`): a folder's files and folders but those
+/// excluded or ignored, or what a file or a symbol declares.
+pub(crate) fn children(item: &Item, exclusions: &Exclusions, members: Option<&Rc<Members>>) -> Vec<Item> {
+    let mut children = match item {
+        Item::Folder(folder) => crate::project_view::list_dir(folder)
+            .into_iter()
+            .filter(|(path, is_folder)| !exclusions.is_excluded(path, *is_folder))
+            .map(|(path, is_folder)| if is_folder { Item::Folder(path) } else { file(path) })
+            .collect(),
+        Item::File { path, .. } => members.map(|members| members.items(path, &members.nodes.top)).unwrap_or_default(),
+        Item::Symbol { path, members, id } => members.items(path, &members.nodes.all[*id].children),
+    };
+    children.sort_by(|a, b| b.weight().cmp(&a.weight()).then_with(|| jolt_ui::strings::natural_compare(&a.text(), &b.text())));
+    children
+}
+
+pub(crate) fn file(path: PathBuf) -> Item {
+    let icon = crate::file_type::file_icon_for(&path);
+    Item::File { path, icon, local: true }
+}
+
+/// What choosing an item in a popup leads to (`ExpandResult`).
+pub(crate) enum Expanded {
+    Navigate(Item),
+    /// The bar goes on with these items, the popup with those.
+    Next {
+        trail: Vec<Item>,
+        children: Vec<Item>,
+    },
+}
+
+/// `autoExpand`: goes on through folders with a single folder in them. Only a chosen item is gone to, not one found so.
+pub(crate) fn auto_expand(chosen: Item, children: impl Fn(&Item) -> Vec<Item>) -> Expanded {
+    let mut inside = children(&chosen);
+    if inside.is_empty() || chosen.navigates_on_click() {
+        return Expanded::Navigate(chosen);
+    }
+    let (mut trail, mut current) = (Vec::new(), chosen);
+    loop {
+        match inside.len() {
+            0 => return Expanded::Next { trail, children: vec![current] },
+            1 if current.navigates_on_click() => return Expanded::Next { trail, children: vec![current] },
+            1 => {
+                trail.push(current);
+                current = inside.remove(0);
+                inside = children(&current);
+            }
+            _ => {
+                trail.push(current);
+                return Expanded::Next { trail, children: inside };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jolt_lsp::types::SymbolKind;
+
+    fn symbol(name: &str, range: std::ops::Range<usize>, children: Vec<FileSymbol>) -> FileSymbol {
+        FileSymbol { name: name.into(), detail: None, kind: SymbolKind::CLASS, deprecated: false, start: range.start, range, children }
+    }
+
+    fn texts(items: &[Item]) -> Vec<String> {
+        items.iter().map(|item| item.text().to_string()).collect()
+    }
+
+    #[test]
+    fn trail_goes_from_the_project_to_the_caret() {
+        let root = Path::new("/work/demo");
+        let members = Members::new(vec![symbol("a", 0..10, vec![]), symbol("b", 12..40, vec![symbol("c", 20..30, vec![])])]);
+        let at = |path: &str, caret| texts(&trail(file(path.into()), root, Some((&members, caret))));
+        assert_eq!(at("/work/demo/src/main.rs", 25), ["demo", "src", "main.rs", "b", "c"]);
+        assert_eq!(at("/work/demo/src/main.rs", 11), ["demo", "src", "main.rs"]);
+        // A file outside the project is found from the root of the file system.
+        assert_eq!(texts(&trail(file("/etc/hosts".into()), root, None)), ["/", "etc", "hosts"]);
+        assert_eq!(texts(&trail(Item::Folder(root.into()), root, None)), ["demo"]);
+        let revision = Item::File { path: "/work/demo/a.rs".into(), icon: "", local: false };
+        assert_eq!(texts(&trail(revision, root, None)), ["a.rs"]);
+    }
+
+    #[test]
+    fn items_stay_the_same_after_an_edit() {
+        let before = Members::new(vec![symbol("a", 0..10, vec![]), symbol("a", 12..20, vec![])]);
+        let after = Members::new(vec![symbol("a", 0..11, vec![]), symbol("a", 13..21, vec![])]);
+        let path = Path::new("a.rs");
+        assert!(before.around(path, 15) == after.around(path, 15));
+        assert!(before.around(path, 15) != after.around(path, 5));
+    }
+
+    #[test]
+    fn choosing_goes_through_single_folders() {
+        // a/b/c holds two files, d/e/f one file, g nothing.
+        let inside = |item: &Item| -> Vec<Item> {
+            let folder = |path: &str| Item::Folder(path.into());
+            match item.path().to_str().unwrap() {
+                "a" => vec![folder("a/b")],
+                "a/b" => vec![folder("a/b/c")],
+                "a/b/c" => vec![file("a/b/c/1.rs".into()), file("a/b/c/2.rs".into())],
+                "d" => vec![folder("d/e")],
+                "d/e" => vec![file("d/e/f.rs".into())],
+                _ => Vec::new(),
+            }
+        };
+        let next = |path: &str| match auto_expand(Item::Folder(path.into()), inside) {
+            Expanded::Next { trail, children } => (texts(&trail), texts(&children)),
+            Expanded::Navigate(item) => (vec![], vec![format!("to {}", item.text())]),
+        };
+        let owned = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        assert_eq!(next("a"), (owned(&["a", "b", "c"]), owned(&["1.rs", "2.rs"])));
+        // A single file isn't gone to by itself.
+        assert_eq!(next("d"), (owned(&["d", "e"]), owned(&["f.rs"])));
+        assert_eq!(next("g"), (vec![], owned(&["to g"])));
+        assert!(matches!(auto_expand(file("a/b/c/1.rs".into()), inside), Expanded::Navigate(_)));
+    }
+
+    #[test]
+    fn popups_list_folders_first() {
+        let root = std::env::temp_dir().join(format!("jolt-nav-bar-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("zeta")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for name in ["b10.rs", "b9.rs", "A.txt"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let items = children(&Item::Folder(root.clone()), &crate::project_view::exclusions(&root), None);
+        assert_eq!(texts(&items), ["zeta", "A.txt", "b9.rs", "b10.rs"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

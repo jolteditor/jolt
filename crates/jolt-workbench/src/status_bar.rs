@@ -7,33 +7,22 @@
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/TextPanel.kt (text widgets)
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/status/WidgetEffectRenderer.kt (hover)
 // - platform/lang-impl/src/com/intellij/psi/codeStyle/statusbar/CodeStyleStatusBarPanel.java (the indent)
-// - platform/navbar/frontend/src/ui/NavBarItemComponent.kt and ui.kt (breadcrumbs)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.StatusBar)
 
-//! The status bar: breadcrumbs of the open file on the left, text widgets on the right.
+//! The status bar: the navigation bar on the left, text widgets on the right.
 
 use gpui::{
     App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use jolt_ui::current_theme::status_bar;
-use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActiveTheme, FontMetrics, Insets, Theme, icon};
-
-/// One breadcrumb: its icon and text.
-pub struct Crumb {
-    /// None for a folder between the module and the file (`NavBarItemComponent.effectiveIcon`).
-    pub icon: Option<&'static str>,
-    pub text: SharedString,
-}
 
 const ICON: i32 = 16;
 /// `minIconHeight`: 18 + 1 + 1.
 const MIN_ICON_HEIGHT: i32 = 20;
 /// `JBUI.Borders.empty(0, 10)` around the status bar's content.
 const HORIZONTAL_PADDING: f32 = 10.;
-/// `NavBarItemComponent.iconTextGap`.
-const NAV_ICON_TEXT_GAP: f32 = 4.;
 /// `JBUI.CurrentTheme.StatusBar.Widget.border()` in the New UI.
 pub(crate) const WIDGET_INSETS: Insets = Insets::new(6, 8, 6, 8);
 /// `CodeStyleStatusBarPanel`'s strut, between its icon and its text.
@@ -84,7 +73,7 @@ fn content_height(metrics: &FontMetrics) -> i32 {
 }
 
 pub(crate) fn render(
-    crumbs: Vec<Crumb>,
+    nav_bar: Option<gpui::Entity<crate::nav_bar::NavBar>>,
     widgets: Vec<Widget>,
     editors: &gpui::Entity<crate::editor_area::EditorArea>,
     progress: Option<gpui::Entity<crate::progress_panel::ProgressPanel>>,
@@ -110,67 +99,16 @@ pub(crate) fn render(
         .pr(px(HORIZONTAL_PADDING))
         .text_size(font_size)
         .child(div().flex_1().min_w_0().h(px(content_height as f32)).child(jolt_ui::size_aware::size_aware(move |size, window, cx| {
-            // `InlineLayout`: the background task on the right, the breadcrumbs in what is left.
+            // `InlineLayout`: the background task on the right, the navigation bar in what is left.
             let available = f32::from(size.width);
             let height = content_height as f32;
             let panel = progress.and_then(|panel| panel.update(cx, |panel, cx| panel.build(available, height, window, cx)));
             let (taken, panel) = panel.unzip();
-            let room = (available - taken.unwrap_or(0.)).max(0.);
-            // `NavBarIdeView`'s crumbs navigate and open popups; these only show the path.
-            let crumbs = jolt_ui::unported::Unported::unported(breadcrumbs(crumbs, &metrics, cx.theme()).relative());
-            div().flex().size_full().child(div().flex().flex_none().w(px(room)).overflow_hidden().child(crumbs)).children(panel)
+            let room = (available - taken.unwrap_or(crate::progress_panel::IDLE_WIDTH)).max(0.);
+            div().flex().size_full().child(div().flex_none().w(px(room)).h_full().children(nav_bar)).children(panel)
         })))
         // `rightPanel.border = JBUI.Borders.emptyLeft(1)`.
         .child(div().flex().pl(px(1.)).children(widgets))
-}
-
-/// The breadcrumbs (`NewNavBarPanel`): a `FlowLayout(LEFT, 0, 0)` row inside
-/// `StatusBar.Breadcrumbs.navBarInsets`, so items sit at the top inset at their preferred height
-/// rather than centered in the bar.
-///
-/// Each item (`NavBarItemComponent`, New UI) is a chevron unless it is the first, then
-/// `StatusBar.Breadcrumbs.chevronInset`, the icon, `iconTextGap` and the text, inside the item's
-/// `ipad` (`StatusBar.Breadcrumbs.itemBackgroundInsets`). Its preferred height
-/// (`SimpleColoredComponent.computePreferredHeight`) is the `ipad` plus the larger of the icon and
-/// the font height; icons and chevrons are centered on that height and the text baseline follows
-/// `getTextBaseLine` within the item less its `ipad`.
-fn breadcrumbs(crumbs: Vec<Crumb>, metrics: &FontMetrics, theme: &Theme) -> Div {
-    let nav_insets = theme.defaults().insets("StatusBar.Breadcrumbs.navBarInsets").unwrap_or(Insets::new(3, 0, 4, 4));
-    let ipad = theme.defaults().insets("StatusBar.Breadcrumbs.itemBackgroundInsets").unwrap_or(Insets::new(2, 4, 2, 4));
-    let chevron_inset = theme.int("StatusBar.Breadcrumbs.chevronInset", 0);
-    let item_height = ipad.top + ipad.bottom + ICON.max(metrics.height);
-    let baseline = ipad.top + metrics.colored_component_baseline(item_height - ipad.top - ipad.bottom);
-
-    div()
-        .flex()
-        .flex_none()
-        .items_start()
-        .pt(px(nav_insets.top as f32))
-        .pl(px(nav_insets.left as f32))
-        .pr(px(nav_insets.right as f32))
-        .text_color(status_bar::breadcrumbs_foreground(theme))
-        .children(crumbs.into_iter().enumerate().map(|(index, crumb)| {
-            let is_module = crumb.icon == Some(nodes::MODULE_8X8);
-            let icon_size = if is_module { 8 } else { ICON };
-            // The 8x8 module icon is drawn one pixel below center.
-            let icon_top = (item_height - icon_size) / 2 + if is_module { 1 } else { 0 };
-            div()
-                .h(px(item_height as f32))
-                .flex()
-                .flex_none()
-                .items_start()
-                .when(index > 0, |d| {
-                    d.child(div().mt(px(((item_height - ICON) / 2) as f32)).child(icon(general::CHEVRON_RIGHT)))
-                        .child(div().w(px(chevron_inset as f32)))
-                })
-                .child(div().w(px(ipad.left as f32)))
-                .when_some(crumb.icon, |d, path| {
-                    d.child(div().mt(px(icon_top as f32)).child(icon(path).size(px(icon_size as f32))))
-                        .child(div().w(px(NAV_ICON_TEXT_GAP)))
-                })
-                .child(text_at_baseline(crumb.text, baseline, metrics))
-                .child(div().w(px(ipad.right as f32)))
-        }))
 }
 
 /// A text widget (`TextPanel`): the widget insets left and right, the text centered on its logical

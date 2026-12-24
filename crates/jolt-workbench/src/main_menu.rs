@@ -100,7 +100,21 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
     present_action(id, text, state.search.editor, state)
 }
 
+/// The options of the classic UI and its toolbars, hidden in the New UI (`ExperimentalUI.isNewUI`,
+/// `ToolbarSettings.isAvailable`).
+const CLASSIC_UI: [&str; 6] = [
+    "ViewMainMenu",
+    "ViewNewToolbarAction",
+    "ViewObsoleteToolbarAction",
+    "ViewObsoleteNavBarAction",
+    "ViewNavigationBar",
+    "ViewMembersInNavigationBar",
+];
+
 fn present_action(id: &str, text: &str, editor: Option<jolt_editor::EditMenuState>, state: &MainMenuContext) -> Option<MenuPresentation> {
+    if CLASSIC_UI.contains(&id) {
+        return Some(MenuPresentation { checked: false, visible: false, enabled: false, text: text.to_owned(), unported: false });
+    }
     if let Some(enabled) = state.places.enabled(id) {
         return Some(MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false });
     }
@@ -267,7 +281,7 @@ pub(crate) fn observe<T: 'static>(cx: &mut gpui::Context<T>, changed: impl FnMut
     cx.observe_global::<MainMenuContext>(changed).detach();
 }
 
-fn rebuild(cx: &mut App) {
+pub(crate) fn rebuild(cx: &mut App) {
     if let Some(refresh) = cx.try_global::<RefreshMenus>().map(|refresh| refresh.0.clone()) {
         refresh(cx);
     }

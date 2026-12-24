@@ -26,7 +26,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity};
 use crate::SettingsDialog;
 
 pub use actions_on_save::ActionsOnSavePage;
-pub use appearance::{AppearanceOptions, AppearancePage};
+pub use appearance::{AppearanceOptions, AppearancePage, NavBarLocation};
 pub use code_editing::CodeEditingPage;
 pub use completion::{CompletionPage, CompletionPopupPage};
 pub use default_exclusions::{DefaultExclusionsPage, ID as DEFAULT_EXCLUSIONS};

@@ -1458,6 +1458,27 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same, in `ConfigFile::parse` (`crates/jolt-workbench/src/editor_config/file.rs`).
 - **Fork:** skip the line, as the specification says, and mark it in the editor.
 
+### The navigation bar stays where it was looked through
+
+- **IntelliJ:** going into folders in the navigation bar's lists changes the bar. It goes back to the current file only once
+  that changes: leaving the bar with Escape, or choosing the file that is open already, leaves another path in it
+  (`NavBarVmImpl`'s `contextItems.distinctUntilChanged()`).
+- **Jolt:** the same, by `NavBar::follow`'s `followed` in `crates/jolt-workbench/src/nav_bar.rs`.
+- **Fork:** go back to the current file when the bar loses the focus.
+
+### Typing in a filtered list doesn't select the best match
+
+- **IntelliJ:** as a letter narrows the list, the first row is selected, however well another matches; only as rows come back,
+  after Backspace, is the best among those selected (`NameFilteringListModel.refilter`, `ListWithFilter`).
+- **Jolt:** the same, by `ClosestMatch` in `crates/jolt-ui/src/closest_match.rs`.
+- **Fork:** always select the best match.
+
+### Backspace in the navigation bar's list deletes the file
+
+- **IntelliJ:** Delete's shortcut on macOS is Backspace alone too, and the list's data context has the selected file. Taking
+  back a typed letter asks to delete the file (`NavBarPopup`'s list, `ListWithFilter`).
+- **Jolt:** takes back the letter (`NavBar::open_pending` in `crates/jolt-workbench/src/nav_bar.rs`); ⌘⌫ deletes.
+
 ### The mouse wheel steps a spinner by three
 
 - **IntelliJ:** `JBIntSpinner.mouseWheelMoved` adds `getUnitsToScroll`, which is meant for lines of text: 3 for each notch. Numbers

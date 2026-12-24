@@ -26,6 +26,8 @@
 //! - `resize W H`: resizes the window's content; `size`: the window's content size.
 //! - `windows`: how many windows are open; `use N`: the window the commands act on, by the order
 //!   they opened (0, the first, by default).
+//! - `batch COMMAND ;; COMMAND ...`: runs commands with nothing in between, neither timers nor drawing. For what the
+//!   system does at once, such as making the window behind a closed one active.
 //! - `close`: closes the window as its close button does, through its should-close handler.
 //! - `nswindow`: the native window's class, level and whether it hides while the application is
 //!   inactive.
@@ -84,14 +86,18 @@ pub fn start(cx: &mut App) {
         let mut state = State::default();
         loop {
             while let Ok((line, reply)) = incoming.try_recv() {
-                let answer = cx.update(|cx| state.handle(&line, cx));
-                // The platform's activation callback updates the window itself, so it runs here,
-                // with the app not borrowed.
-                #[cfg(target_os = "macos")]
-                if let Some(native) = state.fake_key.take() {
-                    fake_key::make_key(native);
+                let mut answers = Vec::new();
+                let commands = line.strip_prefix("batch ").map_or(vec![line.as_str()], |batch| batch.split(" ;; ").collect());
+                for command in commands {
+                    answers.push(cx.update(|cx| state.handle(command, cx)));
+                    // The platform's activation callback updates the window itself, so it runs here,
+                    // with the app not borrowed.
+                    #[cfg(target_os = "macos")]
+                    if let Some(native) = state.fake_key.take() {
+                        fake_key::make_key(native);
+                    }
                 }
-                let _ = reply.send(answer);
+                let _ = reply.send(answers.join(" ;; "));
             }
             if let Some(trace) = &state.trace
                 && trace.offscreen
@@ -493,6 +499,8 @@ impl State {
                 }
                 // carets: the selected editor's text and carets, as `typing` with actions gives them.
                 "carets" => return jolt_workbench::debug_carets(window, cx),
+                // navbar: the navigation bar's items, the selected one in brackets, and what its popup lists.
+                "navbar" => return jolt_workbench::debug_nav_bar(window, cx),
                 // hierarchy: the Hierarchy tool window's tabs, and what the selected one lists.
                 "hierarchy" => return jolt_workbench::debug_hierarchy(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.

@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
+use futures::channel::oneshot;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Pixels, Point, Size, Styled, Window, WindowId, div, point, px,
@@ -176,6 +177,8 @@ pub fn default_border(cx: &App) -> Hsla {
 thread_local! {
     /// The owners of the popups that have the focus, one for each popup.
     static OWNERS: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
+    /// Told once a window owns no popup any more.
+    static WAITING: RefCell<Vec<(WindowId, oneshot::Sender<()>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Held while a popup with the focus shows, for its owner to stay active.
@@ -196,7 +199,20 @@ impl Drop for Owned {
                 owners.remove(index);
             }
         });
+        if !owns_popup(self.0) {
+            let waiting = WAITING.with_borrow_mut(|waiting| waiting.extract_if(.., |(owner, _)| *owner == self.0).collect::<Vec<_>>());
+            waiting.into_iter().for_each(|(_, done)| _ = done.send(()));
+        }
     }
+}
+
+/// Ends once none of `window`'s popups has the focus.
+pub fn popups_closed(window: WindowId) -> impl Future<Output = ()> {
+    let (done, closed) = oneshot::channel();
+    if owns_popup(window) {
+        WAITING.with_borrow_mut(|waiting| waiting.push((window, done)));
+    }
+    async move { _ = closed.await }
 }
 
 /// `cancelOnClickOutside`: has `close` called once the popup in `window` has lost the focus to another

@@ -50,6 +50,7 @@ pub mod main_menu;
 mod main_toolbar;
 mod merge_dialog;
 mod multiline_popup;
+mod nav_bar;
 mod navigation;
 mod new_branch_dialog;
 mod parallel;
@@ -104,7 +105,7 @@ use jolt_ui::ActiveTheme;
 use jolt_ui::current_theme::main_toolbar as toolbar_theme;
 
 pub use commit_view::VcsSettings;
-pub use workbench::{Workbench, save_all};
+pub use workbench::{Workbench, choose_nav_bar_option, nav_bar_option, save_all};
 
 /// The open projects, by their windows: what actions outside a window (the Settings dialog) need
 /// to know of the project they act on, readable while the window itself is being updated.
@@ -475,6 +476,15 @@ pub fn debug_typing(window: &mut gpui::Window, text: &str, keys: &str, actions: 
         }
         serde_json::json!(text.into_iter().collect::<String>()).to_string()
     }))
+}
+
+/// For the debug port: the navigation bar's items, and what its popup lists; the floating bar's in its window.
+pub fn debug_nav_bar(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    if let Some(bar) = window.root::<nav_bar::NavBar>().flatten() {
+        return Ok(bar.read(cx).describe());
+    }
+    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    Ok(workbench.read(cx).nav_bar.read(cx).describe())
 }
 
 /// For the debug port: the Hierarchy tool window's tabs, and what the selected one lists.

@@ -38,8 +38,8 @@ use gpui::{
 
 pub use dialog::SettingsDialog;
 pub use pages::{
-    GeneralOptions, GitOptions, LIVE_TEMPLATES, edit_live_template, edit_postfix_template, set_shows_intention_preview,
-    shows_intention_preview,
+    AppearanceOptions, GeneralOptions, GitOptions, LIVE_TEMPLATES, NavBarLocation, edit_live_template, edit_postfix_template,
+    set_shows_intention_preview, shows_intention_preview,
 };
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, config_dir, save, saved_theme,

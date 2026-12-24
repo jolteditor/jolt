@@ -35,6 +35,11 @@ const IMPLEMENTED: &[&str] = &[
     "SearchEverywhere",
     "TextSearchAction",
     "RecentLocations",
+    "ShowNavBar",
+    "NavBarLocationTop",
+    "NavBarLocationBottom",
+    "NavBarLocationHide",
+    "ShowMembersInNavigationBar",
     "ToggleBookmark",
     "ShowBookmarks",
     "GotoNextBookmark",
@@ -381,6 +386,9 @@ fn editor_option<'a>(id: &str, settings: &'a mut jolt_editor::EditorSettings) ->
 
 /// `ToggleAction.isSelected`, for a toggle the app runs itself.
 fn is_on(id: &str, cx: &App) -> bool {
+    if let Some(on) = jolt_workbench::nav_bar_option(id, cx) {
+        return on;
+    }
     if id == "ToggleInlayHintsGloballyAction" {
         return jolt_editor::GeneralSettings::get(cx).inlay_hints;
     }
@@ -423,6 +431,7 @@ fn perform(id: &str, cx: &mut App) {
             set_menus(cx);
             cx.refresh_windows();
         }
+        _ if jolt_workbench::choose_nav_bar_option(id, cx) => {}
         // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after
         // an editor's in a text field.
         _ => {

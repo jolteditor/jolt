@@ -54,6 +54,17 @@ pub struct AppearanceOptions {
     pub right_layout: bool,
     pub widescreen_layout: bool,
     pub remember_sizes: bool,
+    /// The navigation bar's options, which its menu sets (`NavbarLocationGroup`).
+    pub navigation_bar: bool,
+    pub navigation_bar_location: NavBarLocation,
+    pub members_in_navigation_bar: bool,
+}
+
+/// `NavBarLocation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavBarLocation {
+    Top,
+    Bottom,
 }
 
 impl Default for AppearanceOptions {
@@ -78,6 +89,9 @@ impl Default for AppearanceOptions {
             right_layout: false,
             widescreen_layout: false,
             remember_sizes: true,
+            navigation_bar: true,
+            navigation_bar_location: NavBarLocation::Bottom,
+            members_in_navigation_bar: true,
         }
     }
 }
@@ -105,6 +119,10 @@ impl AppearanceOptions {
         map.insert("right_layout".into(), Value::Bool(self.right_layout));
         map.insert("widescreen_layout".into(), Value::Bool(self.widescreen_layout));
         map.insert("remember_sizes".into(), Value::Bool(self.remember_sizes));
+        map.insert("navigation_bar".into(), Value::Bool(self.navigation_bar));
+        let location = if self.navigation_bar_location == NavBarLocation::Top { "top" } else { "bottom" };
+        map.insert("navigation_bar_location".into(), Value::String(location.into()));
+        map.insert("members_in_navigation_bar".into(), Value::Bool(self.members_in_navigation_bar));
         map
     }
 
@@ -113,6 +131,15 @@ impl AppearanceOptions {
         let mut options = Self::default();
         if let Some(value) = map.get("different_tool_window_background").and_then(Value::as_bool) {
             options.different_tool_window_background = value;
+        }
+        if let Some(value) = map.get("navigation_bar").and_then(Value::as_bool) {
+            options.navigation_bar = value;
+        }
+        if map.get("navigation_bar_location").and_then(Value::as_str) == Some("top") {
+            options.navigation_bar_location = NavBarLocation::Top;
+        }
+        if let Some(value) = map.get("members_in_navigation_bar").and_then(Value::as_bool) {
+            options.members_in_navigation_bar = value;
         }
         if let Some(value) = map.get("compact_mode").and_then(Value::as_bool) {
             options.compact_mode = value;

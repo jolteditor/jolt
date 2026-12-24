@@ -140,6 +140,8 @@ pub struct ListItem {
     pub search: SearchShow,
     /// The letter or digit that chooses it (`MnemonicsSearch`).
     pub mnemonic: Option<char>,
+    /// The text's color, where it isn't the list's, in a list with [`ListStyle::cells`].
+    pub color: Option<gpui::Hsla>,
 }
 
 /// When an item shows in a popup with a speed search (`ListPopupImpl.shouldBeShowing` as
@@ -238,7 +240,13 @@ impl ListItem {
             toggle: false,
             search: SearchShow::Always,
             mnemonic: None,
+            color: None,
         }
+    }
+
+    pub fn color(mut self, color: Option<gpui::Hsla>) -> Self {
+        self.color = color;
+        self
     }
 
     pub fn mnemonic(mut self, mnemonic: char) -> Self {
@@ -390,6 +398,10 @@ pub struct ListStyle {
     /// The action whose shortcut also chooses the selected item (`IntentionHintComponent`'s
     /// `activateSelectedElement`).
     pub choosing_action: Option<&'static str>,
+    /// A plain list whose rows are `SimpleColoredComponent`s in `SelectablePanel`s without insets.
+    pub cells: Option<Cells>,
+    /// Typing leaves the popup as large as it is (`ListWithFilter.setAutoPackHeight(false)`).
+    pub keeps_size: bool,
     /// A key context of the popup's own besides `ListPopup`, where its owner binds keymap actions
     /// it registers on the popup (`registerCustomShortcutSet` on its content).
     pub key_context: Option<&'static str>,
@@ -407,6 +419,14 @@ pub struct ColoredRenderer {
     pub icon_when_any: bool,
 }
 
+/// Such rows: the list's border, the renderer's `ipad` at the sides, and a selected row's text color.
+#[derive(Clone, Copy, Debug)]
+pub struct Cells {
+    pub border: f32,
+    pub ipad: f32,
+    pub selection_foreground: gpui::Hsla,
+}
+
 impl ListStyle {
     /// `BasicOptionButtonUI.OptionButtonPopup`: at least as wide as the button less its insets (New
     /// UI), over the main button's background.
@@ -420,6 +440,13 @@ impl ListStyle {
             ..Default::default()
         }
     }
+}
+
+/// The popup menu of a row, given its id (`PopupHandler` on the list): its entries, and what runs the one chosen.
+#[derive(Clone)]
+pub struct RowMenu {
+    pub entries: std::rc::Rc<dyn Fn(&SharedString, &mut App) -> Vec<crate::popup_menu::MenuEntry>>,
+    pub choose: std::rc::Rc<dyn Fn(SharedString, SharedString, &mut App)>,
 }
 
 thread_local! {
@@ -480,8 +507,15 @@ pub struct ListPopup {
     on_select: Option<std::rc::Rc<dyn Fn(&SharedString, &mut App)>>,
     /// Takes a key before the list does (`WizardPopup.registerAction`).
     on_key: Option<std::rc::Rc<dyn Fn(&gpui::Keystroke, &mut App) -> bool>>,
+    /// The popup menu of the selected row, and what shows it.
+    row_menu: Option<RowMenu>,
+    context_menu: crate::popup_menu::ContextMenu,
+    /// Where the pointer was when the popup came up under it: only once it moves does a row get selected.
+    pointer: Option<Point<Pixels>>,
     /// Where its window is on the screen.
     screen_bounds: Option<gpui::Bounds<Pixels>>,
+    /// Another window has taken the focus.
+    left: bool,
     /// Told of a click on an item's icon, which then isn't chosen (as the Branch filter's stars
     /// toggle a favorite, `handleSelect` with `isIconAt`).
     on_icon_click: Option<IconClickHandler>,
@@ -532,7 +566,11 @@ impl ListPopup {
             selected_button: None,
             on_select: None,
             on_key: None,
+            row_menu: None,
+            context_menu: Default::default(),
+            pointer: None,
             screen_bounds: None,
+            left: false,
             on_icon_click: None,
             ad_text: None,
             on_action: None,
@@ -626,7 +664,13 @@ impl ListPopup {
     /// Typing filters the items (`ListPopupImpl`'s speed search): the pattern shows in a field at
     /// the top while it holds one.
     pub fn with_speed_search(mut self) -> Self {
-        self.speed_search = Some(SpeedSearch { pattern: String::new(), all: self.entries.clone(), size: None });
+        self.speed_search = Some(SpeedSearch {
+            pattern: String::new(),
+            all: self.entries.clone(),
+            size: None,
+            shown: Vec::new(),
+            closest: Default::default(),
+        });
         self.refilter();
         self
     }
@@ -635,7 +679,8 @@ impl ListPopup {
     /// show, each separator carried to the next item shown, and the item whose text is the
     /// pattern, or else starts with it, selected, or else the first selectable one.
     fn refilter(&mut self) {
-        let Some(search) = &self.speed_search else { return };
+        let previous = self.selected_id();
+        let Some(search) = &mut self.speed_search else { return };
         let holding = !search.pattern.is_empty();
         let matcher = holding.then(|| {
             crate::name_matcher::MatcherBuilder::new(&format!("*{}", search.pattern))
@@ -647,19 +692,22 @@ impl ListPopup {
         let (mut full, mut starts) = (None, None);
         let mut entries = Vec::new();
         let mut separator: Option<ListEntry> = None;
-        for entry in &search.all {
+        // The items shown, as their places among all entries and among those shown.
+        let mut shown: Vec<(usize, usize)> = Vec::new();
+        for (at, entry) in search.all.iter().enumerate() {
             match entry {
                 ListEntry::Separator | ListEntry::Header(_) => separator = Some(entry.clone()),
                 ListEntry::Item(item) => {
-                    let shown = match item.search {
+                    let passes = match item.search {
                         SearchShow::Always => true,
                         SearchShow::OnlyWhileSearching => holding,
                         SearchShow::NotWhileSearching => !holding,
                     } && matcher.as_ref().is_none_or(|matcher| matcher.matches(&item.text));
-                    if !shown {
+                    if !passes {
                         continue;
                     }
                     entries.extend(separator.take());
+                    shown.push((at, entries.len()));
                     let text = item.text.to_uppercase();
                     if holding && full.is_none() && text == upper {
                         full = Some(entries.len());
@@ -670,6 +718,21 @@ impl ListPopup {
                     entries.push(entry.clone());
                 }
             }
+        }
+        if self.style.chooser {
+            // `ListWithFilter.onSpeedSearchPatternChanged`: refiltering clears the selection. The item selected before stays so
+            // as the pattern goes.
+            let (before, after) = (std::mem::take(&mut search.shown), shown.iter().map(|(at, _)| *at).collect::<Vec<_>>());
+            search.closest.refiltered(&before, &after, &search.pattern, |at| match &search.all[at] {
+                ListEntry::Item(item) => &item.text,
+                _ => "",
+            });
+            search.shown = after;
+            let is_previous = |at: usize| matches!(&entries[at], ListEntry::Item(item) if Some(&item.id) == previous.as_ref());
+            let selected = if holding { search.closest.index() } else { shown.iter().position(|(_, at)| is_previous(*at)) };
+            self.selected = shown.get(selected.unwrap_or(0)).map(|(_, at)| *at);
+            self.entries = entries;
+            return;
         }
         self.entries = entries;
         let selectable = |index: usize| matches!(self.entries.get(index), Some(ListEntry::Item(item)) if item.enabled);
@@ -689,7 +752,7 @@ impl ListPopup {
         if self.selected_id() != selected {
             self.tell_selected(cx);
         }
-        if self.style.chooser {
+        if self.style.chooser && !self.style.keeps_size {
             self.pack_height(window, cx);
         }
         self.scroll.set_offset(Point::default());
@@ -703,8 +766,10 @@ impl ListPopup {
     fn pack_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(size) = self.speed_search.as_mut().and_then(|search| search.size.take()) else { return };
         let natural = self.size(window, cx);
+        // The field that shows the pattern is a `SearchTextField`, 15 columns wide.
+        let field = if self.pattern().is_some() { crate::form::field_width(15, window, cx) } else { 0. };
         // `calculateSizeForPack`: room for a horizontal scroll bar when the content is wider.
-        let bar = if size.width < natural.width { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
+        let bar = if size.width < natural.width.max(field) { f32::from(crate::scrollbar::THICKNESS) } else { 0. };
         let height = natural.height + self.pattern_height(cx) + bar;
         if let Some(search) = &mut self.speed_search {
             search.size = Some(gpui::size(size.width, height));
@@ -753,11 +818,34 @@ impl ListPopup {
         self
     }
 
+    /// A right click shows `row_menu` for the selected row.
+    pub fn with_row_menu(mut self, row_menu: RowMenu) -> Self {
+        self.row_menu = Some(row_menu);
+        self
+    }
+
+    /// `PopupHandler.invokePopup`: what is chosen there closes this popup too, which loses the focus to it.
+    fn show_row_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((menu, id)) = self.row_menu.clone().zip(self.selected_id()) else { return };
+        let entries = (menu.entries)(&id, cx);
+        let choose = move |_: &mut Self, action: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+            cx.emit(ListPopupEvent::Dismissed);
+            let (menu, id) = (menu.clone(), id.clone());
+            cx.defer(move |cx| (menu.choose)(id, action, cx));
+        };
+        crate::popup_menu::ContextMenu::show(self, |this| &mut this.context_menu, entries, position, choose, window, cx);
+    }
+
     pub fn selected_id(&self) -> Option<SharedString> {
         match self.entries.get(self.selected?)? {
             ListEntry::Item(item) => Some(item.id.clone()),
             _ => None,
         }
+    }
+
+    /// Whether it closes because another window has taken the focus.
+    pub fn is_left(&self) -> bool {
+        self.left
     }
 
     /// Where its window is on the screen, once it has one.
@@ -782,11 +870,26 @@ impl ListPopup {
     /// The list's inset above its first row (`PopupUtil.getListInsets`): none below a title, nor in a
     /// combo box's list below the speed search's field (`ComboBoxPopup.configureList`).
     fn top_inset(&self) -> f32 {
-        if self.title.is_some() || self.style.flat || self.style.combo_box && self.is_searching() { 0. } else { BOTTOM_INSET }
+        if self.title.is_some() || self.style.flat || self.style.combo_box && self.is_searching() { 0. } else { self.border(BOTTOM_INSET) }
     }
 
     fn bottom_inset(&self) -> f32 {
-        if self.style.flat { 0. } else { BOTTOM_INSET }
+        if self.style.flat { 0. } else { self.border(BOTTOM_INSET) }
+    }
+
+    /// The list's border where it has one of its own, else the usual inset.
+    fn border(&self, usual: f32) -> f32 {
+        self.style.cells.map_or(usual, |cells| cells.border)
+    }
+
+    /// How far a row's selection is from the list's sides.
+    fn selection_inset(&self) -> f32 {
+        self.border(SELECTION_INSET)
+    }
+
+    /// Where a row's content starts.
+    fn content_x(&self) -> f32 {
+        self.style.cells.map_or(SELECTION_INSET + INNER_INSET, |cells| cells.border + cells.ipad)
     }
 
     /// The list's cells: each item's row with the separator above it, as (top, height) in the
@@ -811,7 +914,7 @@ impl ListPopup {
     fn list_height(&self, cx: &App) -> f32 {
         let cells = self.cells(cx);
         if cells.is_empty() && (self.style.width.is_some() || self.style.chooser) {
-            return self.top_inset() + ROW_HEIGHT * NO_ROWS_COUNT + (ROW_HEIGHT / 2.).floor() + BOTTOM_INSET;
+            return self.top_inset() + ROW_HEIGHT * NO_ROWS_COUNT + (ROW_HEIGHT / 2.).floor() + self.bottom_inset();
         }
         let max = self.style.max_rows.unwrap_or(DEFAULT_MAX_ROW_COUNT);
         let last = cells.get(max.min(cells.len()).wrapping_sub(1));
@@ -1114,6 +1217,7 @@ impl ListPopup {
     /// The height of the field that shows the pattern, while there is one.
     fn pattern_height(&self, cx: &App) -> f32 {
         match self.pattern() {
+            Some(_) if self.style.cells.is_some() => crate::form::FIELD_HEIGHT,
             Some(_) if self.style.chooser => CHOOSER_FIELD_HEIGHT,
             Some(_) => search_geometry(cx).2,
             None => 0.,
@@ -1364,8 +1468,9 @@ impl ListPopup {
         if self.style.combo_box {
             return if item.icon.is_some() { ICON_SIZE + LCR_GAP } else { 0. };
         }
-        if self.style.own_icon_room {
-            return if item.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
+        if self.style.own_icon_room || self.style.cells.is_some() {
+            let border = if self.style.cells.is_some() { crate::colored_text::TEXT_BORDER } else { 0. };
+            return border + if item.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
         }
         // An item with an icon only while selected keeps its room too (an `EmptyIcon`).
         let any = self
@@ -1444,7 +1549,7 @@ impl ListPopup {
                 ListEntry::Item(item) => {
                     let text = match (&item.column, column_x) {
                         (Some(column), Some(column_x)) => column_x + width_of(column, &font),
-                        _ if self.style.combo_box => {
+                        _ if self.style.combo_box || self.style.cells.is_some() => {
                             let font = if item.bold { bold(&font) } else { font.clone() };
                             crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil() + indent_width(item, window, cx)
                         }
@@ -1454,6 +1559,9 @@ impl ListPopup {
                             None => width_of(&item.text, &font),
                         },
                     };
+                    if let Some(cells) = self.style.cells {
+                        return Some(2. * (cells.border + cells.ipad) + self.icon_room(item, cx) + text + crate::colored_text::TEXT_BORDER);
+                    }
                     Some(
                         SELECTION_INSET
                             + INNER_INSET
@@ -1491,7 +1599,8 @@ impl ListPopup {
         };
         let ad = if self.ad_text.is_some() { ad_height(cx) } else { 0. };
         // `JBList.getPreferredSize`: at least as wide as its empty text.
-        let empty_text = crate::status_text::preferred_width(self.empty_text(), window, cx);
+        let empty_text =
+            crate::status_text::preferred_width(self.empty_text(), window, cx) + 2. * self.style.cells.map_or(0., |c| c.border);
         let width = rows.max(title).max(filter).max(empty_text);
         let width = match self.style.width {
             // `JBViewport.getPreferredScrollableViewportSize` without a row.
@@ -1500,6 +1609,7 @@ impl ListPopup {
             // `JBList.getPreferredSize`: at least as wide as its empty text even so.
             Some(width) if self.scrolls() => width.max(empty_text) + f32::from(crate::scrollbar::THICKNESS),
             Some(width) => width.max(empty_text),
+            None if self.style.cells.is_some() && self.scrolls() => width + f32::from(crate::scrollbar::THICKNESS),
             None => width,
         };
         // `setAdText`: the label added (its plain text in its border), then its text wrapped in
@@ -1526,6 +1636,9 @@ struct SpeedSearch {
     all: Vec<ListEntry>,
     /// The popup's size when typing began.
     size: Option<gpui::Size<f32>>,
+    /// The items that show in a `chooser`, as their places in `all`, and the closest of them (`NameFilteringListModel`).
+    shown: Vec<usize>,
+    closest: crate::closest_match::ClosestMatch,
 }
 
 /// `ListWithFilter.mySearchField`: the field, and its border below.
@@ -1534,11 +1647,12 @@ const CHOOSER_FIELD_HEIGHT: f32 = crate::search_field::FIELD_HEIGHT + 1.;
 /// The speed search's pattern field (`ListPopupImpl.mySpeedSearchPatternField`, a
 /// `SearchTextField` as `AbstractPopup.customizeSearchFieldLook` shows it): the search icon, the
 /// pattern and the clear icon, a line below, at the popup's top. A `chooser`'s is
-/// `ListWithFilter.mySearchField`: a usual one without a border, as wide as the popup.
+/// `ListWithFilter.mySearchField`: a usual one without a border, as wide as the popup; or, `bordered`, just a usual one.
 fn render_pattern_field(
     pattern: String,
     nothing_found: bool,
     chooser: bool,
+    bordered: bool,
     width: f32,
     popup: gpui::WeakEntity<ListPopup>,
     cx: &App,
@@ -1546,13 +1660,22 @@ fn render_pattern_field(
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
     let none = gpui::Edges::<Pixels>::default();
-    let (outer, input, height) = if chooser { (none, none, CHOOSER_FIELD_HEIGHT) } else { search_geometry(cx) };
-    let margins = if chooser { crate::search_field::margins() } else { none };
+    let (outer, input, height) = match (bordered, chooser) {
+        (true, _) => (gpui::Edges::all(px(crate::form::FIELD_INSETS)), none, crate::form::FIELD_HEIGHT),
+        (false, true) => (none, none, CHOOSER_FIELD_HEIGHT),
+        (false, false) => search_geometry(cx),
+    };
+    let margins = match (bordered, chooser) {
+        (true, _) => crate::form::field_margins(),
+        (false, true) => crate::search_field::margins(),
+        (false, false) => none,
+    };
     let field_height = if chooser { crate::search_field::FIELD_HEIGHT } else { metrics.height as f32 };
     // `SideBorder`'s `JBColor.border()`.
     let separator = if chooser { theme.color_or("Borders.color", 0x33353B) } else { theme.color_or("Popup.separatorColor", 0x33353B) };
     // `ListWithFilter.noHits`: `LightColors.RED`.
     let background = (chooser && nothing_found).then(|| theme.color_or("SearchField.errorBackground", 0x743A3A));
+    let background = background.or_else(|| theme.color_opt("TextField.background").filter(|_| bordered));
     // The text field inside the borders (an empty border and no margins, `TextFieldWithoutMargins`),
     // its extensions laid out as `TextFieldWithPopupHandlerUI.updateIconsLayout` lays them.
     let left = outer.left + input.left;
@@ -1573,8 +1696,14 @@ fn render_pattern_field(
         .relative()
         .w(px(width))
         .h(px(height))
-        // The line below the field (`customLine` at the bottom), inside the outer border.
-        .child(div().absolute().left(outer.left).right(outer.right).top(px(height) - outer.bottom - px(1.)).h(px(1.)).bg(separator))
+        .map(|field| match bordered {
+            // The panel the field is in shows around it.
+            true => field.bg(theme.color_or("Panel.background", 0x2B2D30)),
+            // The line below the field (`customLine` at the bottom), inside the outer border.
+            false => field.child(
+                div().absolute().left(outer.left).right(outer.right).top(px(height) - outer.bottom - px(1.)).h(px(1.)).bg(separator),
+            ),
+        })
         .child(
             div()
                 .absolute()
@@ -1583,6 +1712,11 @@ fn render_pattern_field(
                 .w(px(field_width))
                 .h(px(field_height))
                 .when_some(background, |field, color| field.bg(color))
+                .when(bordered, |field| {
+                    let radius = px(theme.int("Component.arc", 8) as f32 / 2.);
+                    let line = div().absolute().top_0().left_0().size_full().rounded(radius).border_1();
+                    field.rounded(radius).child(line.border_color(theme.color_or("Component.borderColor", 0x40434A)))
+                })
                 .children(holders)
                 .child(
                     div()
@@ -1715,6 +1849,9 @@ impl Render for ListPopup {
         let selected_foreground = theme.color_or("List.selectionForeground", 0xD1D3D9);
         let column_color = theme.color_or("Label.infoForeground", 0x73767C);
         let colored = self.style.colored_renderer.is_some();
+        let cells = self.style.cells;
+        let selected_foreground = cells.map_or(selected_foreground, |cells| cells.selection_foreground);
+        let selection_inset = self.selection_inset();
         let sized_icons = self.style.sized_icons;
         let icon_size = self.icon_size(cx);
         let button_width = button_width(cx);
@@ -1772,12 +1909,12 @@ impl Render for ListPopup {
                     let expanded = self.expandable.expanded() == Some(&index);
                     let color = if !item.enabled {
                         disabled
-                    } else if selected && colored {
+                    } else if selected && (colored || cells.is_some()) {
                         selected_foreground
                     } else {
-                        foreground
+                        item.color.unwrap_or(foreground)
                     };
-                    let content_x = SELECTION_INSET + INNER_INSET;
+                    let content_x = self.content_x();
                     let text_x = content_x + self.icon_room(item, cx) + mnemonic_room + indent_width(item, window, cx);
                     // The number, right-aligned in its column, in the selection's color while selected.
                     let mnemonic = self.mnemonic(index).map(|digit| {
@@ -1797,8 +1934,8 @@ impl Render for ListPopup {
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
-                                .left(px(SELECTION_INSET))
-                                .right(px(SELECTION_INSET))
+                                .left(px(selection_inset))
+                                .right(px(selection_inset))
                                 .rounded(px(SELECTION_ARC / 2.))
                                 .bg(selection);
                             // A row the hint continues draws as its start, past the list's edge.
@@ -1904,7 +2041,14 @@ impl Render for ListPopup {
                             row.child(self.render_buttons(index, &item.buttons, icon_size, window, cx))
                         })
                         .children(self.expandable.bounds_recorder(&index))
-                        .on_mouse_move(cx.listener(move |this, _, window, cx| this.mouse_over(index, window, cx)))
+                        .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                            // `NavBarListWrapper`: the pointer coming over the list selects nothing.
+                            if cells.is_some() && this.pointer.is_none_or(|at| at == event.position) {
+                                this.pointer = Some(event.position);
+                                return;
+                            }
+                            this.mouse_over(index, window, cx)
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_selected(index, cx);
                             this.choose(index, cx);
@@ -1964,6 +2108,12 @@ impl Render for ListPopup {
             .key_context(self.key_contexts().as_str())
             .when(self.on_action.is_some(), |d| d.on_action(cx.listener(Self::perform)))
             .on_key_down(cx.listener(Self::on_key_down))
+            .when(self.row_menu.is_some(), |popup| {
+                popup.on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| this.show_row_menu(event.position, window, cx)),
+                )
+            })
             .size_full()
             .relative()
             .bg(background)
@@ -1984,6 +2134,7 @@ impl Render for ListPopup {
                             pattern.to_owned(),
                             self.entries.is_empty(),
                             self.style.chooser,
+                            self.style.cells.is_some(),
                             width,
                             cx.entity().downgrade(),
                             cx,
@@ -1992,6 +2143,7 @@ impl Render for ListPopup {
                     .child(self.list_pane(rows, cx).children(nothing))
                     .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, cx))),
             ))
+            .children(self.context_menu.render(window))
     }
 }
 
@@ -2260,7 +2412,9 @@ impl PopupWindow {
                     } else if was_active {
                         // Not from within the popup's update: closing may tell the popup.
                         let left_close = left_close.clone();
+                        let popup = cx.weak_entity();
                         cx.defer(move |cx| {
+                            popup.update(cx, |popup, _| popup.left = true).ok();
                             left_close(cx);
                             // The owner may have stopped being active with it (`is_active`).
                             cx.refresh_windows();

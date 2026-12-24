@@ -84,9 +84,16 @@ where
                 // Which window is active is known once the activation settles.
                 let own = window.window_handle();
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    let settled = std::time::Duration::from_millis(50);
+                    cx.background_executor().timer(settled).await;
+                    // One of its own popups may have the focus, and leave it to another window.
+                    if crate::popup_window::owns_popup(own.window_id()) {
+                        crate::popup_window::popups_closed(own.window_id()).await;
+                        cx.background_executor().timer(settled).await;
+                    }
                     this.update(cx, |_, cx| {
                         let left = own.update(cx, |_, window, _| !window.is_window_active()).unwrap_or(false);
+                        let left = left && !crate::popup_window::owns_popup(own.window_id());
                         if left && (!stays_when_inactive || cx.active_window().is_some()) {
                             cx.emit(dismissed());
                         }

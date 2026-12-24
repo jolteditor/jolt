@@ -499,8 +499,43 @@ pub mod status_bar {
         t.color_or("StatusBar.Widget.hoverBackground", 0x393B40)
     }
 
-    pub fn breadcrumbs_foreground(t: &Theme) -> Hsla {
-        t.color_chain(&["StatusBar.Breadcrumbs.foreground", "Label.foreground"], 0xCED0D6)
+    /// An item of the navigation bar (`JBUI.CurrentTheme.StatusBar.Breadcrumbs`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Breadcrumb {
+        pub hovered: bool,
+        pub selected: bool,
+        pub focused: bool,
+        /// In the bar that shows over the editor.
+        pub floating: bool,
+    }
+
+    /// `NavBarItemComponent.update`: an item's text color.
+    pub fn breadcrumb_foreground(t: &Theme, item: Breadcrumb) -> Hsla {
+        let keys: &[&str] = match item {
+            Breadcrumb { hovered: true, .. } => &["StatusBar.Breadcrumbs.hoverForeground", "Label.foreground"],
+            Breadcrumb { selected: true, focused: true, .. } => &["StatusBar.Breadcrumbs.selectionForeground", "List.selectionForeground"],
+            Breadcrumb { selected: true, .. } => {
+                &["StatusBar.Breadcrumbs.selectionInactiveForeground", "List.selectionInactiveForeground", "List.foreground"]
+            }
+            Breadcrumb { floating: true, .. } => &["StatusBar.Breadcrumbs.floatingForeground", "Label.foreground"],
+            _ => &["StatusBar.Breadcrumbs.foreground", "StatusBar.Widget.foreground", "Label.foreground"],
+        };
+        t.color_chain(keys, 0xCED0D6)
+    }
+
+    /// `NavBarItemComponent.highlightColor`: what is behind an item.
+    pub fn breadcrumb_highlight(t: &Theme, item: Breadcrumb) -> Option<Hsla> {
+        let (keys, fallback): (&[&str], u32) = match item {
+            Breadcrumb { hovered: true, .. } => (&["StatusBar.Breadcrumbs.hoverBackground", "ActionButton.hoverBackground"], 0x393B40),
+            Breadcrumb { selected: true, focused: true, .. } => {
+                (&["StatusBar.Breadcrumbs.selectionBackground", "List.selectionBackground"], 0x2E436E)
+            }
+            Breadcrumb { selected: true, .. } => {
+                (&["StatusBar.Breadcrumbs.selectionInactiveBackground", "List.selectionInactiveBackground"], 0x43454A)
+            }
+            _ => return None,
+        };
+        Some(t.color_chain(keys, fallback))
     }
 }
 
