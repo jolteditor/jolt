@@ -43,27 +43,14 @@ impl Workbench {
         self.active_stack.iter().rev().find(available).copied()
     }
 
-    /// Keeps which tool window was active last and the weights of the docked areas shown, and tells
-    /// the main menu what its window actions see.
+    /// Keeps which tool window was active last, and tells the main menu what its window actions see.
     pub(super) fn update_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
         let active = self.active_tool_window(window, cx);
+        self.focused_tool = active;
         if let Some(active) = active {
             // `ActiveStack.push`.
             self.active_stack.retain(|id| *id != active);
             self.active_stack.push(active);
-        }
-        // `ToolWindowManagerDecorators.movedOrResized`: a frame that is resized changes them too.
-        let viewport = window.viewport_size();
-        let (left, right, bottom) = self.fitted_sizes(window, cx);
-        for (weight, size, total) in [
-            (&mut self.left_weight, left, viewport.width),
-            (&mut self.right_weight, right, viewport.width),
-            (&mut self.bottom_weight, bottom, viewport.height),
-        ] {
-            if size > px(0.) {
-                // `getAdjustedRatio`: half a pixel more, so that it gives the same size back.
-                *weight = (size + px(0.5)) / total;
-            }
         }
         if !window.is_window_active() {
             return;
@@ -151,7 +138,7 @@ impl Workbench {
             views: tool.id == layout::PROJECT,
             pinned,
             view_modes: options(view_modes(tool)),
-            places: options(places(tool)),
+            places: options(places(tool, cx)),
         }
     }
 
@@ -240,6 +227,7 @@ impl Workbench {
                 let Some(tool) = active else { return false };
                 self.tool_option_chosen(tool, &id[TOOL_OPTION.len()..], window, cx);
             }
+            _ if self.perform_layout_action(id, window, cx) => {}
             // `frame.toggleFullScreen`, and the two actions of `MacWindowActionBase`.
             "ToggleFullScreen" => window.toggle_fullscreen(),
             "MinimizeCurrentWindow" if cfg!(target_os = "macos") => window.minimize_window(),
@@ -272,12 +260,7 @@ impl Workbench {
         if let Some((_, size)) = self.maximized.take_if(|(maximized, _)| *maximized == id) {
             return self.set_docked_size(anchor, size, cx);
         }
-        let (left, right, bottom) = self.fitted_sizes(window, cx);
-        let size = match anchor {
-            Anchor::Left => left,
-            Anchor::Right => right,
-            Anchor::Bottom => bottom,
-        };
+        let size = self.area_size(anchor, window, cx);
         let viewport = window.viewport_size();
         self.set_docked_size(anchor, viewport.width.max(viewport.height), cx);
         self.maximized = Some((id, size));
@@ -332,25 +315,61 @@ pub(super) fn view_modes(tool: &ToolWindowInfo) -> Vec<MenuEntry> {
     .collect()
 }
 
+/// `ToolWindowMoveAction.Anchor` in the menu's order: each place a tool window can have, with the id of its item.
+pub(super) const PLACES: [(&str, Anchor, bool); 6] = [
+    ("LeftTop", Anchor::Left, false),
+    ("LeftBottom", Anchor::Left, true),
+    ("BottomLeft", Anchor::Bottom, false),
+    ("BottomRight", Anchor::Bottom, true),
+    ("RightBottom", Anchor::Right, true),
+    ("RightTop", Anchor::Right, false),
+];
+
+/// `getToolWindowMoveActionText`: a place's name, another where a side's tool windows go beside each other.
+pub(super) fn place_name(anchor: Anchor, split: bool, side_by_side: bool, cx: &App) -> String {
+    let part = |name: &str| crate::main_menu::message("messages.UIBundle", &format!("tool.window.move.to.{name}.action.name"), &[], cx);
+    let (first, second) = match (anchor, split) {
+        (Anchor::Left, false) if side_by_side => return part("left"),
+        (Anchor::Right, true) if side_by_side => return part("right"),
+        (Anchor::Left, true) if side_by_side => ("left", "side.by.side"),
+        (Anchor::Right, false) if side_by_side => ("right", "side.by.side"),
+        (Anchor::Left, false) => ("left", "top"),
+        (Anchor::Left, true) => ("left", "bottom"),
+        (Anchor::Bottom, false) => ("bottom", "left"),
+        (Anchor::Bottom, true) => ("bottom", "right"),
+        (Anchor::Right, true) => ("right", "bottom"),
+        (Anchor::Right, false) => ("right", "top"),
+    };
+    format!("{} {}", part(first), part(second))
+}
+
 /// `ToolWindowMoveAction`: each place with its icon, the current one disabled.
-pub(super) fn places(tool: &ToolWindowInfo) -> Vec<MenuEntry> {
+pub(super) fn places(tool: &ToolWindowInfo, cx: &App) -> Vec<MenuEntry> {
     use jolt_ui::icons::actions;
-    [
-        ("Left Top", Anchor::Left, false, actions::MOVE_TO_LEFT_TOP),
-        ("Left Bottom", Anchor::Left, true, actions::MOVE_TO_LEFT_BOTTOM),
-        ("Bottom Left", Anchor::Bottom, false, actions::MOVE_TO_BOTTOM_LEFT),
-        ("Bottom Right", Anchor::Bottom, true, actions::MOVE_TO_BOTTOM_RIGHT),
-        ("Right Bottom", Anchor::Right, true, actions::MOVE_TO_RIGHT_BOTTOM),
-        ("Right Top", Anchor::Right, false, actions::MOVE_TO_RIGHT_TOP),
-    ]
-    .into_iter()
-    .map(|(label, side, split, path)| {
-        let mut item = MenuItem::new(label, label);
-        item.icon = jolt_ui::popup_menu::MenuIcon::Path(path.into());
-        item.set_enabled(!(side == tool.anchor && split == tool.split));
-        MenuEntry::Item(item)
-    })
-    .collect()
+    let how = docked_areas::Arrangement::get(cx);
+    PLACES
+        .into_iter()
+        .map(|(id, anchor, split)| {
+            let side_by_side = how.is_side_by_side(anchor);
+            // `getToolWindowMoveActionIcon`.
+            let path = match (anchor, split) {
+                (Anchor::Left, false) if side_by_side => actions::MOVE_TO_LEFT,
+                (Anchor::Left, true) if side_by_side => actions::MOVE_TO_LEFT_SIDE_BY_SIDE,
+                (Anchor::Right, false) if side_by_side => actions::MOVE_TO_RIGHT_SIDE_BY_SIDE,
+                (Anchor::Right, true) if side_by_side => actions::MOVE_TO_RIGHT,
+                (Anchor::Left, false) => actions::MOVE_TO_LEFT_TOP,
+                (Anchor::Left, true) => actions::MOVE_TO_LEFT_BOTTOM,
+                (Anchor::Bottom, false) => actions::MOVE_TO_BOTTOM_LEFT,
+                (Anchor::Bottom, true) => actions::MOVE_TO_BOTTOM_RIGHT,
+                (Anchor::Right, true) => actions::MOVE_TO_RIGHT_BOTTOM,
+                (Anchor::Right, false) => actions::MOVE_TO_RIGHT_TOP,
+            };
+            let mut item = MenuItem::new(id, place_name(anchor, split, side_by_side, cx));
+            item.icon = jolt_ui::popup_menu::MenuIcon::Path(path.into());
+            item.set_enabled((anchor, split) != (tool.anchor, tool.split));
+            MenuEntry::Item(item)
+        })
+        .collect()
 }
 
 /// `ActivateToolWindowAction.Manager.getActionIdForToolWindow`: spaces left out.

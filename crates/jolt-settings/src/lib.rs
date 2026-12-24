@@ -28,6 +28,7 @@ pub mod system_shortcuts;
 mod text;
 mod theme_sync;
 pub mod trusted_projects;
+pub mod window_layouts;
 pub mod window_state;
 
 use std::path::PathBuf;

@@ -208,6 +208,10 @@ platform/icons/src/expui/actions/moveToBottomLeft.svg
 platform/icons/src/expui/actions/moveToBottomRight.svg
 platform/icons/src/expui/actions/moveToRightBottom.svg
 platform/icons/src/expui/actions/moveToRightTop.svg
+platform/icons/src/expui/actions/moveToLeft.svg
+platform/icons/src/expui/actions/moveToLeftSideBySide.svg
+platform/icons/src/expui/actions/moveToRight.svg
+platform/icons/src/expui/actions/moveToRightSideBySide.svg
 
 # The diff viewer's tool chooser (FrameDiffTool.getIcon: AllIcons.Diff.SideBySide and Unified)
 platform/icons/src/expui/diff/sideBySide.svg

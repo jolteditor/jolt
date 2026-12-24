@@ -14,6 +14,13 @@ pub enum Anchor {
     Bottom,
 }
 
+impl Anchor {
+    pub const ALL: [Anchor; 3] = [Anchor::Left, Anchor::Right, Anchor::Bottom];
+}
+
+/// `WindowInfoImpl.DEFAULT_WEIGHT`.
+pub const DEFAULT_WEIGHT: f32 = 0.33;
+
 #[derive(Clone, Debug)]
 pub struct ToolWindowInfo {
     pub id: &'static str,
@@ -37,6 +44,10 @@ pub struct ToolWindowInfo {
     pub floating: bool,
     /// Where its floating window was last (`WindowInfo.floatingBounds`).
     pub floating_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    /// The part of the frame its docked area takes (`WindowInfo.weight`), and its part of an area it shares
+    /// (`WindowInfo.sideWeight`).
+    pub weight: f32,
+    pub side_weight: f32,
 }
 
 impl ToolWindowInfo {
@@ -54,7 +65,15 @@ impl ToolWindowInfo {
             small_icon: icon,
             floating: false,
             floating_bounds: None,
+            weight: DEFAULT_WEIGHT,
+            side_weight: 0.5,
         }
+    }
+
+    /// A quarter of the frame, as the default layout gives those at the sides.
+    fn quarter(mut self) -> Self {
+        self.weight = 0.25;
+        self
     }
 
     /// Registered without a stripe button (`isShowStripeButton` false in the default layout).
@@ -108,10 +127,10 @@ pub fn has_content(id: &str) -> bool {
 pub fn default_layout() -> Vec<ToolWindowInfo> {
     use Anchor::*;
     vec![
-        ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).visible(),
-        ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).empty_text("No changes").top_toolbar(),
-        ToolWindowInfo::new(STRUCTURE, "Structure", toolwindows::STRUCTURE, Left).split(),
-        ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).empty_text("No notifications"),
+        ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).quarter().visible(),
+        ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).quarter().empty_text("No changes").top_toolbar(),
+        ToolWindowInfo::new(STRUCTURE, "Structure", toolwindows::STRUCTURE, Left).quarter().split(),
+        ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).quarter().empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),
         ToolWindowInfo::new(PROBLEMS, "Problems", toolwindows::PROBLEMS, Bottom),
         ToolWindowInfo::new("Terminal", "Terminal", toolwindows::TERMINAL, Bottom),

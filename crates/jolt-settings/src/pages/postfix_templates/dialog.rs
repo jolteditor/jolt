@@ -266,7 +266,7 @@ impl TemplateForm {
             })
             .ok();
         };
-        jolt_ui::input_dialog::show(title, label, "", None, |_| true, window, named, cx);
+        jolt_ui::input_dialog::InputDialogOptions::new(title, label).show(window, named, cx);
     }
 
     fn render_key(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

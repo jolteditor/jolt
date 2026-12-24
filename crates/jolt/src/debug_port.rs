@@ -157,16 +157,24 @@ impl State {
             "mainmenu" => {
                 // mainmenu PATH: writes the whole menu bar as `menu` writes a popup's entries, a submenu's
                 // id being its name and an unported item's "(unported)" a flag.
-                fn list(items: &[gpui::OwnedMenuItem], depth: usize, out: &mut String) {
+                fn list(items: &[gpui::OwnedMenuItem], path: &[&str], out: &mut String) {
                     for item in items {
-                        let indent = "  ".repeat(depth);
+                        let indent = "  ".repeat(path.len());
                         match item {
                             gpui::OwnedMenuItem::Separator => out.push_str(&format!("{indent}---\n")),
                             gpui::OwnedMenuItem::SystemMenu(menu) => out.push_str(&format!("{indent}{} >\t#{}\n", menu.name, menu.name)),
                             gpui::OwnedMenuItem::Submenu(menu) => {
-                                let flags = if menu.disabled { "\t(disabled)" } else { "" };
+                                let path = [path, &[menu.name.as_ref()]].concat();
+                                let checked = crate::platform::is_submenu_checked(&path);
+                                let flags = if menu.disabled {
+                                    "\t(disabled)"
+                                } else if checked {
+                                    "\t(checked)"
+                                } else {
+                                    ""
+                                };
                                 out.push_str(&format!("{indent}{} >{flags}\t#{}\n", menu.name, menu.name));
-                                list(&menu.items, depth + 1, out);
+                                list(&menu.items, &path, out);
                             }
                             gpui::OwnedMenuItem::Action { name, action, checked, disabled, .. } => {
                                 let id = action
@@ -194,7 +202,7 @@ impl State {
                 let mut out = String::new();
                 for menu in cx.get_menus().unwrap_or_default() {
                     out.push_str(&format!("{} >\t#{}\n", menu.name, menu.name));
-                    list(&menu.items, 1, &mut out);
+                    list(&menu.items, &[menu.name.as_ref()], &mut out);
                 }
                 return match std::fs::write(path, out) {
                     Ok(()) => "ok".into(),
@@ -529,10 +537,22 @@ impl State {
                     let project = jolt_workbench::OpenProjects::find(Some(window.window_handle().window_id()), cx);
                     jolt_settings::open_at(project.map(|project| (project.name, project.root)), id.leak(), cx);
                 }
+                // appearance NAME true|false: one of the options of Settings | Appearance, by its name in the saved settings.
+                "appearance" => {
+                    let [name, value] = args[..] else { return Err("expected NAME true|false".into()) };
+                    let mut options = cx.try_global::<jolt_settings::AppearanceOptions>().cloned().unwrap_or_default().to_json();
+                    if options.insert(name.to_owned(), serde_json::Value::Bool(value == "true")).is_none() {
+                        return Err(format!("no option {name}"));
+                    }
+                    cx.set_global(jolt_settings::AppearanceOptions::from_json(&options));
+                    cx.refresh_windows();
+                }
                 "perform" => {
                     // perform ID: runs an IntelliJ action id as a shortcut or menu would, from the focused element.
-                    let id = args.first().ok_or("expected ID")?;
-                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id: (*id).to_owned().into() }), cx);
+                    if args.is_empty() {
+                        return Err("expected ID".into());
+                    }
+                    window.dispatch_action(Box::new(jolt_ui::PerformAction { id: args.join(" ").into() }), cx);
                 }
                 "capture" | "capture-once" => {
                     let path = args.first().ok_or("expected PATH")?;

@@ -93,7 +93,7 @@ impl Default for AppearanceOptions {
             left_layout: false,
             right_layout: false,
             widescreen_layout: false,
-            remember_sizes: true,
+            remember_sizes: false,
             navigation_bar: true,
             navigation_bar_location: NavBarLocation::Bottom,
             members_in_navigation_bar: true,
@@ -104,6 +104,9 @@ impl Default for AppearanceOptions {
 }
 
 impl Global for AppearanceOptions {}
+
+/// The key of `remember_sizes`. Not `remember_sizes`, which was saved as on before it had any effect.
+const REMEMBER_SIZES: &str = "remember_size_for_each_tool_window";
 
 impl AppearanceOptions {
     pub fn to_json(&self) -> Map<String, Value> {
@@ -125,7 +128,7 @@ impl AppearanceOptions {
         map.insert("left_layout".into(), Value::Bool(self.left_layout));
         map.insert("right_layout".into(), Value::Bool(self.right_layout));
         map.insert("widescreen_layout".into(), Value::Bool(self.widescreen_layout));
-        map.insert("remember_sizes".into(), Value::Bool(self.remember_sizes));
+        map.insert(REMEMBER_SIZES.into(), Value::Bool(self.remember_sizes));
         map.insert("navigation_bar".into(), Value::Bool(self.navigation_bar));
         let location = if self.navigation_bar_location == NavBarLocation::Top { "top" } else { "bottom" };
         map.insert("navigation_bar_location".into(), Value::String(location.into()));
@@ -205,7 +208,7 @@ impl AppearanceOptions {
         if let Some(value) = map.get("widescreen_layout").and_then(Value::as_bool) {
             options.widescreen_layout = value;
         }
-        if let Some(value) = map.get("remember_sizes").and_then(Value::as_bool) {
+        if let Some(value) = map.get(REMEMBER_SIZES).and_then(Value::as_bool) {
             options.remember_sizes = value;
         }
         options
@@ -443,12 +446,7 @@ const UNAPPLIED: &[&str] = &[
     "full-path",
     "project-colors",
     "keep-popups",
-    "tw-bars",
     "tw-names",
-    "tw-left",
-    "tw-right",
-    "tw-wide",
-    "tw-sizes",
     "mnemonics-controls",
     "mnemonics-menu",
     "menu-icons",

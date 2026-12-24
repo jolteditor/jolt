@@ -485,7 +485,7 @@ impl LiveTemplatesPage {
         let done = move |name: String, cx: &mut App| {
             this.update(cx, |this, cx| named(this, &name, cx)).ok();
         };
-        jolt_ui::input_dialog::show(title, label, old, comment, accepts, window, done, cx);
+        jolt_ui::input_dialog::InputDialogOptions::new(title, label).initial(old).comment(comment).accepts(accepts).show(window, done, cx);
     }
 
     fn add_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {

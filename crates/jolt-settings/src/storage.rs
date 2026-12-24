@@ -247,6 +247,7 @@ pub fn load(cx: &mut App) {
         cx.set_global(GitOptions::from_json(git));
     }
     crate::default_exclusions::load(options.get("defaultExclusions"), cx);
+    crate::window_layouts::load(options.get("windowLayouts"), cx);
     if let Some(Value::Array(ids)) = options.get("doNotAsk") {
         cx.set_global(DoNotAsk(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()));
     }
@@ -725,6 +726,9 @@ pub fn save(cx: &App) {
     }
     if let Some(lines) = crate::default_exclusions::to_json() {
         options.insert("defaultExclusions".into(), lines);
+    }
+    if let Some(layouts) = crate::window_layouts::to_json(cx) {
+        options.insert("windowLayouts".into(), layouts);
     }
 
     let Some(path) = options_path() else { return };

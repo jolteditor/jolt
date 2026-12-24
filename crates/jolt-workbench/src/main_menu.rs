@@ -41,7 +41,7 @@ use crate::context_menus::FileContext;
 pub(crate) use files::{FileState, TabsState, separator_of};
 
 /// A message without its mnemonic.
-fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> String {
+pub(crate) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> String {
     jolt_actions::strip_mnemonic(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default())
 }
 
@@ -388,6 +388,11 @@ pub fn group_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
     }
 }
 
+/// The entries of a group that computes them and shows them in place, without a submenu of its own.
+pub fn inline_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
+    (id == "CustomLayoutsGroup").then(|| crate::workbench::layouts_menu(cx))
+}
+
 /// How the app rebuilds its menu bar once the context changes.
 pub struct RefreshMenus(pub Rc<dyn Fn(&mut App)>);
 
@@ -434,6 +439,10 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         let untrusted = state.root.as_deref().is_some_and(|root| !jolt_settings::trusted_projects::is_trusted(root));
         return Some(MenuPresentation { checked: false, visible: untrusted, enabled: untrusted, text: text.to_owned(), unported: false });
     }
+    // These hide only in the main menu (`RestoreDefaultLayoutAction`, `StoreDefaultLayoutAction`).
+    if matches!(id, "RestoreDefaultLayout" | "StoreDefaultLayout") {
+        return Some(MenuPresentation::new(text, id == "RestoreDefaultLayout" || !crate::workbench::is_factory_default_active(cx)));
+    }
     // `EditorToggleDecorationAction.update`.
     if id.starts_with("EditorToggleShow") {
         return Some(MenuPresentation { checked: false, visible: false, enabled: false, text: text.to_owned(), unported: false });
@@ -475,6 +484,13 @@ fn present_action(
     let projects = cx.try_global::<crate::OpenProjects>().map_or(0, |projects| projects.0.len());
     match id {
         "CloseProject" => return Some(MenuPresentation::new(text, projects > 0)),
+        // In the main menu these two are in the active layout's submenu.
+        "RestoreDefaultLayout" | "StoreDefaultLayout" => return Some(MenuPresentation::hidden()),
+        "RestoreFactoryDefaultLayout" => {
+            let checked = crate::workbench::is_factory_default_active(cx);
+            return Some(MenuPresentation { checked, ..MenuPresentation::new(text, projects > 0) });
+        }
+        "StoreNewLayout" => return Some(MenuPresentation::new(text, projects > 0)),
         "CloseAllProjects" | "CloseOtherProjects" => {
             return Some(MenuPresentation { visible: projects > 1, ..MenuPresentation::new(text, projects > 1) });
         }

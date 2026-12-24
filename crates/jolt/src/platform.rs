@@ -392,3 +392,60 @@ pub(crate) fn native_view(window: &(impl raw_window_handle::HasWindowHandle + ?S
     // window. Called on the AppKit main thread with the window borrowed.
     Some(unsafe { handle.ns_view.cast().as_ref() })
 }
+
+/// The native item of the submenu at `path` in the menu bar, by the titles.
+#[cfg(target_os = "macos")]
+fn native_submenu(path: &[&str]) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    // SAFETY: AppKit's documented methods of `NSApplication`, `NSMenu` and `NSMenuItem`, called on the main thread, which is
+    // the only one that runs the app's code; every object is checked for nil and retained.
+    unsafe {
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+        let mut menu: Option<Retained<AnyObject>> = msg_send![&*app?, mainMenu];
+        let mut item = None;
+        for title in path {
+            let title = objc2_foundation::NSString::from_str(title);
+            let parent = menu?;
+            let index: isize = msg_send![&*parent, indexOfItemWithTitle: &*title];
+            if index < 0 {
+                return None;
+            }
+            let found: Option<Retained<AnyObject>> = msg_send![&*parent, itemAtIndex: index];
+            let found = found?;
+            menu = msg_send![&*found, submenu];
+            item = Some(found);
+        }
+        item
+    }
+}
+
+/// Checks the submenu at `path` in the menu bar. gpui's menus have check marks on actions only.
+pub(crate) fn check_submenu(path: &[&str]) {
+    #[cfg(target_os = "macos")]
+    if let Some(item) = native_submenu(path) {
+        // SAFETY: `NSMenuItem.state` takes an `NSControlStateValue`, a word, here `NSControlStateValueOn`.
+        let _: () = unsafe { objc2::msg_send![&*item, setState: 1isize] };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+}
+
+/// Whether the submenu at `path` in the menu bar is checked.
+#[cfg(feature = "debug-port")]
+pub(crate) fn is_submenu_checked(path: &[&str]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: as in `check_submenu`.
+        native_submenu(path).is_some_and(|item| unsafe {
+            let state: isize = objc2::msg_send![&*item, state];
+            state == 1
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}

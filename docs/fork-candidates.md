@@ -1542,5 +1542,17 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 - **IntelliJ:** `ThreeComponentsSplitter.Divider` has code that gives both sides the same room on a double click, but the
   splitter's mouse listener (`MyMouseAdapter`) passes on presses, releases and moves only, so it never runs.
-- **Jolt:** the same: `divider` in `crates/jolt-workbench/src/workbench.rs` can only be dragged.
+- **Jolt:** the same: `area_divider` in `crates/jolt-workbench/src/workbench/docked_areas.rs` can only be dragged.
 - **Fork:** a double click could put back the tool window's usual size.
+- The same goes for the divider between two tool windows that share an area (`OnePixelDivider.MyMouseAdapter`): a double click
+  would halve the area, and one with ⌘ put the two beside or above each other. Its own line takes clicks, but between islands it
+  has no width. Jolt: `render_docked` in `crates/jolt-workbench/src/workbench/docked_areas.rs`. A fork should take them in the
+  whole zone around the line.
+
+### Restoring a layout measures tool windows in the middle of a change
+
+- **IntelliJ:** when a layout turns the widescreen arrangement off and hides one of two tool windows at a side, the other one takes
+  the width it has just then (`ToolWindowPane.removeDecorator`, `getComponentWeight`), before the splitters are laid out again.
+  It can end up 30 px wide.
+- **Jolt:** it keeps its width (`DockedAreas::remove` in `crates/jolt-workbench/src/workbench/docked_areas.rs`).
+- **Fork:** it could take the width the layout has for it. Both keep the present one when another tool window hides.

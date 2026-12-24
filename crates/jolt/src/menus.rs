@@ -517,6 +517,10 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, compact: bool, cx: &App) ->
                     items.extend(item.map(|item| computed_items(&[item])).into_iter().flatten());
                     continue;
                 }
+                if let Some(entries) = main_menu::inline_entries(id, cx) {
+                    items.extend(computed_items(&entries));
+                    continue;
+                }
                 let computed = main_menu::group_entries(id, cx).map(|entries| computed_items(&entries));
                 // A group that computes its children when it shows; one that isn't ported is left out.
                 if children.is_empty() && computed.is_none() {
@@ -628,4 +632,24 @@ fn set_menus(cx: &mut App) {
         menus.push(Menu::new(text).items(items));
     }
     cx.set_menus(menus);
+    check_active_layout(&main_menu, cx);
+}
+
+/// The active layout's submenu of Window | Layouts is checked (`CustomLayoutActionGroup` is a `Toggleable`).
+fn check_active_layout(main_menu: &[MenuEntry], cx: &App) {
+    fn submenu<'a>(entries: &'a [MenuEntry], wanted: &str) -> Option<(&'a str, &'a [MenuEntry])> {
+        entries.iter().find_map(|entry| match entry {
+            MenuEntry::Submenu { id, text, children } if id == wanted => Some((text.as_str(), children.as_slice())),
+            _ => None,
+        })
+    }
+    let Some((window, children)) = submenu(main_menu, "WindowMenu") else { return };
+    let Some((layouts, _)) = submenu(children, "LayoutsGroup") else { return };
+    for entry in jolt_workbench::main_menu::inline_entries("CustomLayoutsGroup", cx).unwrap_or_default() {
+        if let jolt_ui::popup_menu::MenuEntry::Item(item) = entry
+            && item.icon == jolt_ui::popup_menu::MenuIcon::Checked
+        {
+            crate::platform::check_submenu(&[window, layouts, &item.text]);
+        }
+    }
 }

@@ -476,12 +476,6 @@ pub mod status_bar {
         t.color_opt("StatusBar.background").unwrap_or_else(|| super::window::background(t))
     }
 
-    /// An estimate of the status bar's height, for clamping layout. The status bar computes its real
-    /// height from the font (`IdeStatusBarImpl.getPreferredSize`).
-    pub fn height(t: &Theme) -> Pixels {
-        px(if t.is_compact() { 24. } else { 30. })
-    }
-
     /// `StatusBar.borderColor`, painted `StatusBar.topBorderWidth` thick along the top.
     pub fn border_color(t: &Theme) -> Hsla {
         t.color_or("StatusBar.borderColor", 0x919191)

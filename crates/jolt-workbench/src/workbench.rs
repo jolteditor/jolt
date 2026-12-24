@@ -35,9 +35,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::content_tab::ContentTab;
-use jolt_ui::current_theme::{
-    islands, main_toolbar as main_toolbar_theme, status_bar as status_bar_theme, tool_window, window as window_theme,
-};
+use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, tool_window, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
@@ -62,6 +60,8 @@ use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
 mod content_tabs;
+mod custom_layouts;
+mod docked_areas;
 mod docking;
 mod file_actions;
 mod frame_options;
@@ -70,6 +70,7 @@ mod navigation_bar;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 mod window_actions;
 mod window_layout;
+pub(crate) use custom_layouts::{is_factory_default_active, layouts_menu};
 pub(crate) use frame_options::{COLUMN_MODE, WIDGETS_GROUP, is_widget_on, status_bar_height, widgets_menu};
 pub use frame_options::{choose_frame_option, frame_option};
 mod problems;
@@ -97,14 +98,8 @@ pub struct Workbench {
     pub(crate) editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
-    left_width: Pixels,
-    right_width: Pixels,
-    bottom_height: Pixels,
-    /// The docked areas' sizes as parts of the frame (`WindowInfo.weight`): a tool window shown
-    /// takes this part of the frame's current size, and dragging a divider sets it.
-    left_weight: f32,
-    right_weight: f32,
-    bottom_weight: f32,
+    /// The sizes of the areas that tool windows dock in.
+    docked: docked_areas::DockedAreas,
     /// A tool window's popup menu while it shows.
     pub(crate) context_menu: jolt_ui::popup_menu::ContextMenu,
     /// The tool window whose header opened `context_menu` (`ToolWindowHeader.isPopupShowing`).
@@ -116,6 +111,8 @@ pub struct Workbench {
     modifiers: gpui::Modifiers,
     /// The tool windows by when they were active, the last one last (`ActiveStack`).
     active_stack: Vec<&'static str>,
+    /// The tool window with the focus as of the last frame.
+    focused_tool: Option<&'static str>,
     /// The layout from before Hide All Tool Windows (`layoutToRestoreLater`).
     layout_to_restore: Option<window_layout::WindowLayout>,
     /// The maximized tool window and its size before (`ToolWindowPaneState.maximizedProportion`).
@@ -192,6 +189,16 @@ impl Workbench {
         // The main menu presents its actions for the active project.
         crate::main_menu::refresh(root.clone(), cx);
         cx.observe_window_bounds(window, |this, window, _| this.frame_bounds = window.bounds()).detach();
+        // As Swing hands the focus on when the focused component goes: to the tool window it was in, if that still shows, else
+        // to the editors. A tool window that another one replaces would keep it otherwise, and no action would reach the frame.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let shown = |id: &&str| this.tool_windows.iter().any(|tool| tool.id == *id && tool.visible && !tool.floating);
+            match this.focused_tool.filter(shown) {
+                Some(id) => this.activate(id, window, cx),
+                None => this.editors.focus_handle(cx).focus(window, cx),
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 // The floating tool windows are the frame's (`FloatingDecorator` is its dialog):
@@ -598,19 +605,14 @@ impl Workbench {
             commit_view,
             log_view,
             editors,
-            // `WindowInfoImpl.DEFAULT_WEIGHT` and the Project tool window's 0.25, of the frame.
-            left_width: window.viewport_size().width * 0.25,
-            right_width: window.viewport_size().width * 0.25,
-            bottom_height: window.viewport_size().height * 0.33,
-            left_weight: 0.25,
-            right_weight: 0.25,
-            bottom_weight: 0.33,
+            docked: Default::default(),
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
             header_menu_tool: None,
             stripe_drag: None,
             stripe_keys: Default::default(),
             modifiers: Default::default(),
             active_stack: Vec::new(),
+            focused_tool: None,
             layout_to_restore: None,
             maximized: None,
             widget_bounds: Default::default(),
@@ -2180,7 +2182,7 @@ impl Workbench {
         let current = self.tool_windows.iter().find(|tw| tw.id == tool)?;
         let anchor = current.anchor;
         let mut dock = MenuItem::new("ToolWindowMove", "Move to");
-        dock.submenu = Some(window_actions::places(current));
+        dock.submenu = Some(window_actions::places(current, cx));
         // `ToolWindowStripeButtonPopup`: Hide, Move to, Show Tool Window Names.
         if kind == ToolMenu::Stripe {
             return Some(vec![
@@ -2356,14 +2358,6 @@ impl Workbench {
         }
         let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
         let anchor = current.anchor;
-        let moves = [
-            ("Left Top", Anchor::Left, false),
-            ("Left Bottom", Anchor::Left, true),
-            ("Bottom Left", Anchor::Bottom, false),
-            ("Bottom Right", Anchor::Bottom, true),
-            ("Right Bottom", Anchor::Right, true),
-            ("Right Top", Anchor::Right, false),
-        ];
         if content_tabs::chosen(&self.usage_views, id, tool == layout::FIND, cx)
             || content_tabs::chosen(&self.hierarchy_views, id, tool == layout::HIERARCHY, cx)
         {
@@ -2396,14 +2390,20 @@ impl Workbench {
             self.redock(tool, window, cx);
             return;
         }
-        if let Some(&(_, side, split)) = moves.iter().find(|m| m.0 == id) {
+        if let Some(&(_, side, split)) = window_actions::PLACES.iter().find(|place| place.0 == id) {
+            // `hideIfNeededAndShowAfterTask`: one that shows does so in its new place, with its size and the focus.
+            let was_visible = self.tool_windows.iter().any(|tw| tw.id == tool && tw.visible);
+            let was_active = self.is_active(tool, window, cx);
             self.redock(tool, window, cx);
             self.hide_tool_window(tool, window, cx);
             if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == tool) {
                 tw.anchor = side;
                 tw.split = split;
             }
-            self.show_tool_window(tool, window, cx);
+            if was_visible && self.make_visible(tool, window, cx) && was_active {
+                self.activate(tool, window, cx);
+            }
+            cx.notify();
         } else if id == "ProjectView.CustomizeTrees" {
             jolt_settings::open_filtered(
                 Some((self.toolbar.project_name.clone(), self.root.clone())),
@@ -2432,12 +2432,7 @@ impl Workbench {
                 Anchor::Right => id.ends_with("Left"),
                 Anchor::Bottom => id.ends_with("Up"),
             };
-            let (left, right, bottom) = self.fitted_sizes(window, cx);
-            let size = match anchor {
-                Anchor::Left => left,
-                Anchor::Right => right,
-                Anchor::Bottom => bottom,
-            };
+            let size = self.area_size(anchor, window, cx);
             self.resize_docked(anchor, size + delta * if grow { 5. } else { -5. }, window, cx)
         } else {
             self.activate(tool, window, cx);
@@ -3718,6 +3713,10 @@ impl Workbench {
             self.hide_tool_window(id, window, cx);
             return;
         }
+        if !target.visible && !target.floating {
+            let beside = self.docked_beside(&target);
+            self.docked.share_size(id, beside, &mut self.tool_windows, docked_areas::Arrangement::get(cx));
+        }
         if self.make_visible(id, window, cx) {
             self.activate(id, window, cx);
         }
@@ -3739,27 +3738,11 @@ impl Workbench {
                 tw.visible = true;
             }
             self.open_floating(id, window, cx);
-            cx.notify();
-            return false;
-        }
-        if !target.visible {
-            // `ToolWindowPane.setWeight`: the area takes its weight of the frame's size.
-            let viewport = window.viewport_size();
-            match target.anchor {
-                Anchor::Left => self.left_width = (viewport.width * self.left_weight).floor(),
-                Anchor::Right => self.right_width = (viewport.width * self.right_weight).floor(),
-                Anchor::Bottom => self.bottom_height = (viewport.height * self.bottom_weight).floor(),
-            }
-        }
-        for tw in &mut self.tool_windows {
-            if tw.id == id {
-                tw.visible = true;
-            } else if tw.anchor == target.anchor && tw.split == target.split && !tw.floating {
-                tw.visible = false;
-            }
+        } else if !target.visible {
+            self.show_docked(id, window, cx);
         }
         cx.notify();
-        true
+        !target.floating
     }
 
     /// `ToolWindow.activate`: shows the tool window if hidden and activates it, never hiding it.
@@ -3796,9 +3779,7 @@ impl Workbench {
             None => self.is_active(id, window, cx),
         };
         self.close_floating(id, cx);
-        if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
-            tw.visible = false;
-        }
+        self.remove_docked(id, window);
         if was_active {
             if float.is_some() {
                 window.activate_window();
@@ -4121,8 +4102,7 @@ impl Workbench {
         // toolbar show while the tool window is active or under the mouse, and always while it is
         // narrower than 120 pixels (`showsHeaderIconsAlways`).
         let popup_showing = self.header_menu_tool == Some(id) && self.context_menu.is_open();
-        let icons_visible =
-            active || self.hovered_tool_window == Some(id) || popup_showing || self.decorator_width(tw.anchor, window, cx) < px(120.);
+        let icons_visible = active || self.hovered_tool_window == Some(id) || popup_showing || self.has_narrow_header(tw, window, cx);
 
         // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
         // against the right edge, overflowing past the left one when the header is narrower; the
@@ -4482,118 +4462,6 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The docked sizes as laid out (`ThreeComponentsSplitter.doLayout`): when the window is too small
-    /// to leave the editor `ide.mainSplitter.min.size`, the side panes give up the lack in proportion
-    /// to their sizes, down to that minimum each. The stored sizes stay, for when it grows again.
-    fn fitted_sizes(&self, window: &Window, cx: &Context<Self>) -> (Pixels, Pixels, Pixels) {
-        let theme = cx.theme();
-        let viewport = window.viewport_size();
-        let (left_side, right_side) = self.side_widths(cx);
-        let left = if self.visible(Anchor::Left).is_empty() { px(0.) } else { self.left_width };
-        let right = if self.visible(Anchor::Right).is_empty() { px(0.) } else { self.right_width };
-        let bottom = if self.visible(Anchor::Bottom).is_empty() { px(0.) } else { self.bottom_height };
-        let width = viewport.width - left_side - right_side;
-        let height = viewport.height - main_toolbar_theme::height(theme) - self.top_nav_bar_height(cx) - status_bar_height(cx);
-        let (left, right) = fit_splitter(left, right, width);
-        let (_, bottom) = fit_splitter(px(0.), bottom, height);
-        (left, right, bottom)
-    }
-
-    /// The width of the tool windows docked at `anchor` (their decorators'): the side panes' fitted
-    /// widths, and the frame between the stripes for those at the bottom.
-    fn decorator_width(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Pixels {
-        let (left, right, _) = self.fitted_sizes(window, cx);
-        match anchor {
-            Anchor::Left => left,
-            Anchor::Right => right,
-            Anchor::Bottom => {
-                let (left, right) = self.side_widths(cx);
-                window.viewport_size().width - left - right
-            }
-        }
-    }
-
-    /// The tool windows docked at `anchor`, stacked when one is split.
-    fn render_docked(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Option<Div> {
-        let visible = self.visible(anchor);
-        if visible.is_empty() {
-            return None;
-        }
-        let theme = cx.theme();
-        let (left_width, right_width, bottom_height) = self.fitted_sizes(window, cx);
-        let mut column = div().flex().flex_col().flex_none();
-        column = match anchor {
-            Anchor::Left => column.w(left_width).h_full(),
-            Anchor::Right => column.w(right_width).h_full(),
-            Anchor::Bottom => column.h(bottom_height).w_full(),
-        };
-        let islands: Vec<AnyElement> = visible
-            .into_iter()
-            .map(|tw| {
-                let (record, id) = (self.island_bounds.clone(), tw.id);
-                island(theme, tool_window::background(theme), self.render_tool_window(tw, window, cx))
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(id, bounds), |_, _, _, _| {})
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full(),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        Some(column.children(islands))
-    }
-
-    /// Resizes the docked area whose divider is dragged (`ThreeComponentsSplitter.Divider`): it ends
-    /// at the mouse.
-    fn drag_divider(&mut self, event: &DragMoveEvent<DraggedDivider>, window: &mut Window, cx: &mut Context<Self>) {
-        let anchor = event.drag(cx).0;
-        let position = event.event.position;
-        let viewport = window.viewport_size();
-        let (left, right) = self.side_widths(cx);
-        let size = match anchor {
-            Anchor::Left => position.x - left,
-            Anchor::Right => viewport.width - right - position.x,
-            Anchor::Bottom => viewport.height - status_bar_height(cx) - position.y,
-        };
-        self.resize_docked(anchor, size, window, cx)
-    }
-
-    /// The room the docked areas share with the editors, across and down.
-    fn splitter_sizes(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
-        let viewport = window.viewport_size();
-        let (left, right) = self.side_widths(cx);
-        let toolbar = main_toolbar_theme::height(cx.theme()) + self.top_nav_bar_height(cx);
-        (viewport.width - left - right, viewport.height - toolbar - status_bar_height(cx))
-    }
-
-    /// `ToolWindowPane.stretch` and `Divider.clamp`: the size `anchor`'s area takes, leaving
-    /// itself, the area across from it and the editors their least.
-    fn resize_docked(&mut self, anchor: Anchor, size: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let (width, height) = self.splitter_sizes(window, cx);
-        let (left, right, _) = self.fitted_sizes(window, cx);
-        let max = match anchor {
-            Anchor::Left => width - right,
-            Anchor::Right => width - left,
-            Anchor::Bottom => height,
-        } - SPLITTER_MIN_SIZE;
-        self.set_docked_size(anchor, size.min(max), cx)
-    }
-
-    fn set_docked_size(&mut self, anchor: Anchor, size: Pixels, cx: &mut Context<Self>) {
-        // `ThreeComponentsSplitter.firstSize`.
-        let size = size.max(SPLITTER_MIN_SIZE);
-        match anchor {
-            Anchor::Left => self.left_width = size,
-            Anchor::Right => self.right_width = size,
-            Anchor::Bottom => self.bottom_height = size,
-        }
-        cx.notify();
-    }
-
     fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // The editor widgets: caret position, line separator, encoding, indent.
         let mut widgets = self.editors.read(cx).status_widgets(None, cx);
@@ -4729,35 +4597,6 @@ fn main_toolbar_menu(color_index: usize) -> Vec<jolt_ui::popup_menu::MenuEntry> 
     ]
 }
 
-/// The divider being dragged, by the docked area it resizes.
-#[derive(Clone, Copy)]
-struct DraggedDivider(Anchor);
-
-/// gpui draws a view under the cursor while dragging; dividers show nothing.
-struct DividerDrag;
-
-impl Render for DividerDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}
-
-/// The handle between a docked area and the editor: it lies over the gap between the two islands
-/// (`ManyIslandDivider`), so it takes no space of its own.
-fn divider(anchor: Anchor) -> impl IntoElement {
-    let handle = div()
-        .id(SharedString::from(format!("divider-{anchor:?}")))
-        .absolute()
-        .on_drag(DraggedDivider(anchor), |_, _, _, cx| cx.new(|_| DividerDrag));
-    // `ide.splitter.mouseZone`: `Divider.isInside` takes both of its ends.
-    let zone = px(6.);
-    if anchor == Anchor::Bottom {
-        div().h(px(0.)).w_full().flex_none().relative().child(handle.left_0().top(-zone / 2.).h(zone + px(1.)).w_full().cursor_row_resize())
-    } else {
-        div().w(px(0.)).h_full().flex_none().relative().child(handle.top_0().left(-zone / 2.).w(zone + px(1.)).h_full().cursor_col_resize())
-    }
-}
-
 /// The cell of a stripe button, with the stripe's padding around the button.
 fn stripe_cell(theme: &Theme, left: bool) -> Div {
     let cell = tool_window::stripe::button_size(theme);
@@ -4798,6 +4637,7 @@ impl Render for Workbench {
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
         self.update_structure_target(window, cx);
         self.update_nav_bar(window, cx);
+        self.update_docked_areas(window, cx);
         self.update_window_state(window, cx);
         let project_visible = self.tool_windows.iter().any(|tw| tw.id == layout::PROJECT && tw.visible);
         self.editors.update(cx, |editors, cx| editors.set_project_view_visible(project_visible, cx));
@@ -4854,9 +4694,20 @@ impl Render for Workbench {
                     .left_0()
                     .size_full(),
             );
-        let left_divider = left.is_some().then(|| divider(Anchor::Left));
-        let right_divider = right.is_some().then(|| divider(Anchor::Right));
-        let bottom_divider = bottom.is_some().then(|| divider(Anchor::Bottom));
+        let left_divider = left.is_some().then(|| docked_areas::area_divider(Anchor::Left));
+        let right_divider = right.is_some().then(|| docked_areas::area_divider(Anchor::Right));
+        let bottom_divider = bottom.is_some().then(|| docked_areas::area_divider(Anchor::Bottom));
+        // `ToolWindowPane`'s splitters, one in the other: the areas at the sides are as high as the editors, or in the
+        // widescreen layout as the frame, with the bottom one between them.
+        let row = || div().flex().flex_1().min_h_0().min_w_0();
+        let column = || div().flex().flex_col().flex_1().min_h_0().min_w_0();
+        let docked = if docked_areas::Arrangement::get(cx).is_widescreen() {
+            let middle = column().child(row().child(editor)).children(bottom_divider).children(bottom);
+            row().children(left).children(left_divider).child(middle).children(right_divider).children(right)
+        } else {
+            let middle = row().children(left).children(left_divider).child(editor).children(right_divider).children(right);
+            column().child(middle).children(bottom_divider).children(bottom)
+        };
         // The islands keep their gap from an edge without a bar.
         let (left_side, right_side) = self.side_widths(cx);
         let left_stripe = self.shows_stripe(Anchor::Left, cx).then(|| self.render_stripe(Anchor::Left, window, cx));
@@ -5043,22 +4894,9 @@ impl Render for Workbench {
                         div()
                             .relative()
                             .flex()
-                            .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .children(left)
-                                    .children(left_divider)
-                                    .child(editor)
-                                    .children(right_divider)
-                                    .children(right),
-                            )
-                            .children(bottom_divider)
-                            .children(bottom)
+                            .child(docked)
                             // The balloons, at the bottom right of the tool window pane.
                             .child(self.notifications.clone()),
                     )
@@ -5557,23 +5395,6 @@ fn current_branch(root: &std::path::Path) -> Option<String> {
     }
 }
 
-/// `ide.mainSplitter.min.size`: the least size of the editor area and of each tool window pane.
-const SPLITTER_MIN_SIZE: Pixels = px(30.);
-
-/// `ThreeComponentsSplitter.doLayout` for the outer panes `first` and `last` (0 when hidden) around
-/// the inner one, in `total` length.
-fn fit_splitter(first: Pixels, last: Pixels, total: Pixels) -> (Pixels, Pixels) {
-    let lack = first + last - (total - SPLITTER_MIN_SIZE);
-    if lack <= px(0.) {
-        return (first, last);
-    }
-    let ratio = f32::from(first) / f32::from(first + last);
-    let shrink = |size: Pixels, share: f32| {
-        if size > px(0.) { (size - px((f32::from(lack) * share).trunc())).max(SPLITTER_MIN_SIZE) } else { size }
-    };
-    (shrink(first, ratio), shrink(last, 1. - ratio))
-}
-
 /// `path` with its `.` and `..` parts resolved, as the virtual file system resolves a typed path.
 fn normalize(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
@@ -5599,23 +5420,6 @@ pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     #[cfg(not(unix))]
     {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    }
-}
-
-#[cfg(test)]
-mod splitter_tests {
-    use super::*;
-
-    #[test]
-    fn panes_keep_their_sizes_while_they_fit() {
-        assert_eq!(fit_splitter(px(300.), px(0.), px(1000.)), (px(300.), px(0.)));
-    }
-
-    #[test]
-    fn panes_shrink_to_leave_the_editor_its_minimum() {
-        // IntelliJ at 450px: a 424px pane in 374px shrinks to 344.
-        let (left, right) = fit_splitter(px(424.), px(0.), px(374.));
-        assert_eq!((left, right), (px(344.), px(0.)));
     }
 }
 
@@ -5647,18 +5451,15 @@ impl Workbench {
     }
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |ed, cx| ed.restore(window, cx));
-        let Some(data) = jolt_settings::ProjectProperties::get(&self.root, "layout") else { return };
+        let Some(data) = jolt_settings::ProjectProperties::get(&self.root, "layout") else {
+            // A project opened for the first time gets the active one of the named layouts.
+            let layouts = jolt_settings::window_layouts::get(cx);
+            return self.start_with_layout(window_layout::WindowLayout::named(layouts.active_layout()), window, cx);
+        };
         let layout = window_layout::WindowLayout::from_json(&data, self.window_layout());
         self.layout_to_restore = data.get("restore").map(|restore| window_layout::WindowLayout::from_json(restore, self.window_layout()));
-        [self.left_weight, self.right_weight, self.bottom_weight] = layout.weights;
-        let size = window.viewport_size();
-        self.left_width = size.width * self.left_weight;
-        self.right_width = size.width * self.right_weight;
-        self.bottom_height = size.height * self.bottom_weight;
-        self.tool_windows = layout.windows;
-        // These aren't available before they have a tab, whether they were shown or not.
+        self.start_with_layout(layout, window, cx);
         for tool in self.tool_windows.iter_mut().filter(|t| matches!(t.id, layout::FIND | layout::HIERARCHY)) {
-            tool.visible = false;
             tool.on_stripe = false;
         }
         // Saved before floating was kept per tool window: the floating ones, then shown.

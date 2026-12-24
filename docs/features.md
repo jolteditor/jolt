@@ -122,7 +122,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | UI font | Custom UI font and size | Ported |
 | [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Partial |
 | Tree indent guides and smaller indents | Tree appearance options | Ported |
-| Widescreen tool window layout | Side tool windows span the full height | Todo (option in Settings, not applied) |
+| Tool window layouts | Side by side, widescreen, sizes; named layouts | Ported (see [Tool windows](#tool-windows)) |
 | Tool window names | Names under stripe icons | Todo (option in Settings, not applied) |
 | Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo (options in Settings, not applied) |
 | Different tool window background | Separate background for tool windows | Todo (option in Settings, not applied) |
@@ -450,15 +450,23 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Hide All (⇧⌘F12), which brings them back when chosen again, also after a restart; Hide Side, Bottom and Active (⇧Esc);
     Jump to Last (F12); Close Active Tab (⌃⇧F4); Maximize (⇧⌘') and Stretch (⌃⌥ and an arrow).
   - View | Appearance | Tool Window Bars hides the bars. ⌘ pressed twice and held shows them for as long.
-  - The areas keep their share of the frame when it is resized, and their dividers stop 30 px from the other side.
+  - Two tool windows share an area: above each other at the sides, beside each other at the bottom. A divider between them
+    resizes both, and each keeps its share while the other is hidden.
+  - Settings | Appearance: side-by-side layout on the left and right, widescreen layout, remember size for each tool window.
+    "Move to" names and icons, and the drop areas, follow them.
+  - Window | Layouts: named layouts of all projects, with the settings above. New, Save, Restore (⇧F12), Rename, Delete, and the
+    default one. A project opened for the first time gets the active layout.
+  - The areas keep their size when the frame is resized, and their dividers stop 30 px from the other side.
   - Dragging stripe buttons and headers (`ToolWindowDragHelper`): image follows the pointer, slots
     open, docking area highlight with "Move to …", drop moves it (kept across restarts), away from
     stripes it floats.
 - **Checked:** dragging mid-drag and after the drop, pixel for pixel. The panels' edges after hiding, restoring, stretching and
-  maximizing, at the dividers' limits, and without the bars or the status bar.
+  maximizing, at the dividers' limits, and without the bars or the status bar; in every arrangement of up to five tool windows,
+  from 640×480 to 1200×800, after switching between arrangements and layouts. Every drop area in four arrangements. The Layouts
+  menu's entries; the New, Rename and Delete dialogs with and without their errors.
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; Windows and Linux.
 - **Missing:**
-  - Window | Layouts; the lists of tabs other than the Project view's (Show List of Tabs).
+  - The lists of tabs other than the Project view's (Show List of Tabs). Layouts in Quick Switch Scheme (⌃`).
   - Marked: Dock Unpinned, Undock, Window, Speed Search, Show Tool Window Names, Help,
     Show on Double-Click, Configure Local Changes.
   - Header gap for window buttons is IntelliJ's fallback 78 (the reference's runtime reports 84), so
@@ -468,8 +476,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The More button can't be dragged to the other side; Escape doesn't cancel a drag; a floating
     window can't be dragged onto a stripe.
   - Stripe tooltips show at the pointer, not beside the button.
-  - Sizes are saved per side, not per tool window.
-- **Differs:** the system's continuous corner curves vs Jolt's circular ones (a few pixels).
+- **Differs:**
+  - The system's continuous corner curves vs Jolt's circular ones (a few pixels).
+  - Restoring a layout that also turns widescreen off keeps the width of a side two tool windows shared; IntelliJ's comes out at
+    random.
 
 #### Navigation bar
 
@@ -2499,7 +2509,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
-  - Appearance: 15 of 18 options saved but not applied; zoom and antialiasing not saved;
+  - Appearance: 10 of 18 options saved but not applied; zoom and antialiasing not saved;
     Background Image and the color scheme gear do nothing.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching

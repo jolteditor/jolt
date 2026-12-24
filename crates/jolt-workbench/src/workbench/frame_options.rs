@@ -203,8 +203,7 @@ fn empty_gap(theme: &Theme) -> Pixels {
 
 /// The height the status bar takes at the frame's bottom, or without it the gap there.
 pub(crate) fn status_bar_height(cx: &App) -> Pixels {
-    let theme = cx.theme();
-    if options(cx).status_bar { status_bar_theme::height(theme) } else { empty_gap(theme) }
+    if options(cx).status_bar { px(crate::status_bar::height(cx)) } else { empty_gap(cx.theme()) }
 }
 
 impl Workbench {

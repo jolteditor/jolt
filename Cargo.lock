@@ -3227,6 +3227,7 @@ dependencies = [
  "log",
  "objc2-core-foundation",
  "rust-embed",
+ "serde",
  "serde_json",
 ]
 

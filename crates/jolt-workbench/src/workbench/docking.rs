@@ -76,8 +76,9 @@ impl Workbench {
         tool.floating = false;
         let shown = std::mem::replace(&mut tool.visible, false);
         self.close_floating(id, cx);
-        if shown {
-            self.show_tool_window(id, window, cx);
+        // With the size of its own, not its area's.
+        if shown && self.make_visible(id, window, cx) {
+            self.activate(id, window, cx);
         }
         cx.notify();
     }
@@ -89,8 +90,13 @@ impl Workbench {
         if tool.floating {
             return;
         }
+        let shown = tool.visible;
+        // Its docked area is left to the one it shared it with.
+        self.remove_docked(id, window);
+        let Some(tool) = self.tool_windows.iter_mut().find(|t| t.id == id) else { return };
         tool.floating = true;
-        if tool.visible {
+        tool.visible = shown;
+        if shown {
             // The frame's focus can't stay in a tool window that left it: it goes back to the
             // editor, and the tool window is active in its own window.
             if self.is_active(id, window, cx) {
@@ -121,9 +127,8 @@ impl Workbench {
             let size = docked.unwrap_or_else(|| {
                 let mut size = window.viewport_size();
                 match tool.anchor {
-                    Anchor::Left => size.width = self.left_width,
-                    Anchor::Right => size.width = self.right_width,
-                    Anchor::Bottom => size.height = self.bottom_height,
+                    Anchor::Bottom => size.height *= tool.weight,
+                    _ => size.width *= tool.weight,
                 }
                 size
             });

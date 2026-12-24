@@ -30,6 +30,8 @@ pub(super) const SEPARATOR_HEIGHT: f32 = 11.;
 /// The drop area's height or width when no tool window of the side shows
 /// (`getFirstVisibleToolWindowSize`'s `JBUI.scale(350)`).
 const DEFAULT_TOOL_WINDOW_SIZE: f32 = 350.;
+/// The width of a side's drop area where two tool windows go beside each other (`getDropArea`: 200 each).
+const SIDE_BY_SIDE_WIDTH: f32 = 400.;
 /// `StripeV2.containsPoint`: the bottom drop zone is at least the stripe and 40 pixels high.
 const BOTTOM_ZONE_EXTRA: f32 = 40.;
 /// The drop tooltip's distance from the dragged image (`relocate`'s `JBUI.scale(10)`).
@@ -261,41 +263,54 @@ impl Workbench {
         Some((whole, parts))
     }
 
+    /// The pane, between the stripes and from the main toolbar to the status bar, which the editors' component or a docked
+    /// one reaches.
+    fn pane_bounds(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        let bounds = self.stripe_bounds.borrow();
+        let (left, right) = (bounds.get(LEFT_COLUMN)?, bounds.get(RIGHT_COLUMN)?);
+        let height = self.splitter_sizes(window, cx).1;
+        Some(Bounds::new(point(left.right(), left.top()), size(right.left() - left.right(), height)))
+    }
+
+    /// The pane's edge at `anchor` as large as the tool window's part of the frame (`getAdjustedPaneContentsScreenBounds`).
+    fn pane_edge(&self, tool: &ToolWindowInfo, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        let pane = self.pane_bounds(window, cx)?;
+        let frame = window.viewport_size();
+        let (width, height) = ((frame.width * tool.weight).floor(), (frame.height * tool.weight).floor());
+        Some(match tool.anchor {
+            Anchor::Left => Bounds::new(pane.origin, size(width, pane.size.height)),
+            Anchor::Right => Bounds::new(point(pane.right() - width, pane.top()), size(width, pane.size.height)),
+            Anchor::Bottom => Bounds::new(point(pane.left(), pane.bottom() - height), size(pane.size.width, height)),
+        })
+    }
+
     /// `StripeV2.getDropArea` (`getToolWindowDropAreaBounds`): a side's docked component, or else the
-    /// pane's edge as wide as the side's first shown tool window (350 without one), as tall as the
-    /// editors' component; the bottom's, or else the pane's bottom quarter, at least 200 high. The
+    /// pane's edge as wide as the side's first shown tool window (350 without one, and 400 where they go beside each other),
+    /// as tall as the editors' component; the bottom's, or else the pane's bottom quarter, at least 200 high. The
     /// halves are its two tool windows' components (`ToolWindowDropArea`), or its halves.
     fn drop_area(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Option<DropArea> {
         let theme = cx.theme();
-        let bounds = self.stripe_bounds.borrow();
-        let (left_column, right_column) = (*bounds.get(LEFT_COLUMN)?, *bounds.get(RIGHT_COLUMN)?);
-        drop(bounds);
         let editor = self.island_bounds.borrow().get(EDITOR).map(|area| {
             let editor_frame = if theme.is_islands() { islands::margin(theme) } else { px(0.) };
             Bounds::new(area.origin - point(editor_frame, editor_frame), area.size + size(editor_frame * 2., editor_frame * 2.))
         });
-        let vertical = anchor != Anchor::Bottom;
+        let vertical = docked_areas::Arrangement::get(cx).is_stacked(anchor);
         if let Some((whole, parts)) = self.docked_components(anchor, cx) {
             return Some(DropArea::new(whole, vertical, (parts.len() == 2).then(|| (parts[0], parts[1]))));
         }
-        // The pane: between the stripes, from the main toolbar to the status bar, which the editors'
-        // component reaches.
-        let top = left_column.top();
-        let bottom = editor.map_or(left_column.bottom(), |editor| editor.bottom().max(left_column.bottom()));
-        let pane = Bounds::new(point(left_column.right(), top), size(right_column.left() - left_column.right(), bottom - top));
-        let (left_size, right_size, _) = self.fitted_sizes(window, cx);
+        let pane = self.pane_bounds(window, cx)?;
         let bounds = match anchor {
             Anchor::Bottom => {
                 let height = px(200.).max(pane.size.height / 4.);
                 Bounds::new(point(pane.left(), pane.bottom() - height), size(pane.size.width, height))
             }
             side => {
-                let width = if self.visible(side).is_empty() {
-                    px(DEFAULT_TOOL_WINDOW_SIZE)
-                } else if side == Anchor::Left {
-                    left_size
-                } else {
-                    right_size
+                // `getFirstVisibleToolWindowSize`: none is docked here, so one that floats.
+                let floating = self.tool_windows.iter().find(|tool| tool.anchor == side && tool.visible);
+                let width = match floating {
+                    _ if !vertical => px(SIDE_BY_SIDE_WIDTH),
+                    Some(tool) => (window.viewport_size().width * tool.weight).floor(),
+                    None => px(DEFAULT_TOOL_WINDOW_SIZE),
                 };
                 let x = if side == Anchor::Left { pane.left() } else { pane.right() - width };
                 let (y, height) = editor.map_or((pane.top(), pane.size.height), |editor| (editor.top(), editor.size.height));
@@ -443,28 +458,15 @@ impl Workbench {
         let Some(tool) = self.tool_windows.iter().find(|tw| tw.id == id) else { return };
         // `isPointInVisibleDockedToolWindow`: dropped back on itself.
         if tool.visible && !tool.floating {
-            let (left, right, bottom) = self.fitted_sizes(window, cx);
-            let viewport = window.viewport_size();
-            let bounds = self.stripe_bounds.borrow();
-            let (Some(left_column), Some(right_column)) = (bounds.get(LEFT_COLUMN).copied(), bounds.get(RIGHT_COLUMN).copied()) else {
-                return;
-            };
-            drop(bounds);
-            let own = match tool.anchor {
-                Anchor::Left => Bounds::new(point(left_column.right(), left_column.top()), size(left, left_column.size.height)),
-                Anchor::Right => Bounds::new(point(right_column.left() - right, right_column.top()), size(right, right_column.size.height)),
-                Anchor::Bottom => Bounds::new(point(px(0.), left_column.bottom() - bottom), size(viewport.width, bottom)),
-            };
-            if own.contains(&drag.position) {
+            let own = self.pane_edge(tool, window, cx);
+            if own.is_none_or(|own| own.contains(&drag.position)) {
                 return;
             }
         }
-        // `setToolWindowType(FLOATING)` at the drop point, its floating size or its docked one.
-        let size = tool
-            .floating_bounds
-            .map(|bounds| bounds.size)
-            .or_else(|| self.docked_sizes.borrow().get(id).copied())
-            .unwrap_or_else(|| size(px(DEFAULT_TOOL_WINDOW_SIZE), px(DEFAULT_TOOL_WINDOW_SIZE)));
+        // `setToolWindowType(FLOATING)` at the drop point, its floating size or its part of the frame
+        // (`getDefaultFloatingToolWindowSize`).
+        let size = tool.floating_bounds.or_else(|| self.pane_edge(tool, window, cx)).map(|bounds| bounds.size);
+        let Some(size) = size else { return };
         let origin = window.bounds().origin + drag.position - drag.grab;
         if let Some(tool) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
             tool.floating_bounds = Some(Bounds::new(origin, size));
@@ -499,15 +501,8 @@ impl Workbench {
     fn relocate_drop_tooltip(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = &self.stripe_drag else { return };
         let tooltip = drag.target.map(|target| {
-            // `ToolWindowMoveAction.getToolWindowMoveActionText`: the place's name.
-            let place = match (target.anchor, target.split) {
-                (Anchor::Left, false) => "Left Top",
-                (Anchor::Left, true) => "Left Bottom",
-                (Anchor::Bottom, false) => "Bottom Left",
-                (Anchor::Bottom, true) => "Bottom Right",
-                (Anchor::Right, true) => "Right Bottom",
-                (Anchor::Right, false) => "Right Top",
-            };
+            let side_by_side = docked_areas::Arrangement::get(cx).is_side_by_side(target.anchor);
+            let place = window_actions::place_name(target.anchor, target.split, side_by_side, cx);
             let title = format!("Move to {place}");
             match drag.tooltip.clone().filter(|tooltip| tooltip.read(cx).title == title) {
                 Some(tooltip) => {
