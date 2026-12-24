@@ -52,8 +52,6 @@ const LINK_LEFT: f32 = 2. + 1.;
 const LINK_BOTTOM: f32 = 12.;
 /// The separator under the schemes (`JSeparator`): its height, and its line's place in it.
 const SEPARATOR_HEIGHT: f32 = 3.;
-/// The toolbars' height (`DarculaTextBorder`'s field, which is taller).
-const TOOLBAR_HEIGHT: f32 = 34.;
 /// `FlowLayout(LEFT, 0, 5)`: above and below what the system shortcuts' conflicts panel has.
 const CONFLICTS_GAP: f32 = 5.;
 /// The tree's scroll pane's border.
@@ -533,9 +531,10 @@ impl KeymapPage {
         }
         self.reset_tree(cx);
         // The toolbar, whose first button this is.
+        let insets = action_toolbar::insets(cx.theme());
         let toolbar = Bounds::new(
-            point(button.left() - px(action_toolbar::INSET_X), button.top() - px((TOOLBAR_HEIGHT - action_toolbar::BUTTON_HEIGHT) / 2.)),
-            gpui::size(px(right_toolbar_width()), px(TOOLBAR_HEIGHT)),
+            point(button.left() - px(insets.left), button.top() - px(insets.top)),
+            gpui::size(px(right_toolbar_width(cx)), px(action_toolbar::height(cx.theme()))),
         );
         ShortcutFilteringPanel::show(&self.filtering.clone(), toolbar, window, cx);
     }
@@ -784,7 +783,6 @@ impl KeymapPage {
         let edit = HelpTooltip::new(message("edit.shortcut.action.text", cx))
             .shortcut(Some(mac_shortcut_text(&[(false, false, false, false, "enter")]).into()));
         let left = action_toolbar::ActionToolbar::new("keymap-edit")
-            .height(TOOLBAR_HEIGHT)
             .button(
                 ActionButton::new("keymap-expand", general::EXPAND_ALL)
                     .action("ExpandAll", None)
@@ -821,7 +819,7 @@ impl KeymapPage {
                 this.update(cx, |this, cx| this.find_by_shortcut(bounds, window, cx)).ok();
             });
         let clear_text = message("filter.clear.action.text", cx);
-        let right = action_toolbar::ActionToolbar::new("keymap-filter").height(TOOLBAR_HEIGHT).button(find);
+        let right = action_toolbar::ActionToolbar::new("keymap-filter").button(find);
         let right = if filtering {
             right.button(
                 ActionButton::new("keymap-clear-filter", "expui/general/close.svg")
@@ -837,24 +835,25 @@ impl KeymapPage {
         };
         let _ = &window;
         let clear = self.filter.clone();
-        let field = BorderedField::new(self.filter.clone(), half - right_toolbar_width())
+        let field = BorderedField::new(self.filter.clone(), half - right_toolbar_width(cx))
             .with_extension(Extension::search(true))
             .with_extension(Extension::clear(!self.filter.read(cx).text().is_empty(), move |_, cx| {
                 clear.update(cx, |field, cx| field.set_text("", cx));
             }));
         div()
             .flex_none()
-            .h(px(TOOLBAR_HEIGHT))
+            .h(px(action_toolbar::height(cx.theme())))
             .flex()
             .child(div().flex_none().w(px(half)).child(left))
             .child(div().flex_none().on_action(cx.listener(Self::filter_action)).child(field))
-            .child(div().flex_none().w(px(right_toolbar_width())).child(right))
+            .child(div().flex_none().w(px(right_toolbar_width(cx))).child(right))
     }
 }
 
 /// The filter's toolbar: its two buttons between its insets.
-fn right_toolbar_width() -> f32 {
-    2. * (action_toolbar::INSET_X + action_toolbar::BUTTON_WIDTH)
+fn right_toolbar_width(cx: &App) -> f32 {
+    let insets = action_toolbar::insets(cx.theme());
+    insets.left + 2. * action_toolbar::BUTTON_WIDTH + insets.right
 }
 
 /// `KeymapsRenderer.customizeCellRenderer`: a node's cell, with its shortcuts.

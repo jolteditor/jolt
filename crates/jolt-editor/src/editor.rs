@@ -1045,7 +1045,11 @@ impl Editor {
     }
 
     fn gutter_scale(&self, cx: &App) -> crate::gutter::GutterScale {
-        crate::gutter::GutterScale { editor: self.metrics(cx).scale, device: self.device_scale.get() }
+        crate::gutter::GutterScale {
+            editor: self.metrics(cx).scale,
+            device: self.device_scale.get(),
+            gaps: crate::gutter::GutterGaps::of(cx.theme()),
+        }
     }
 
     /// The gutter's layout with the editor's annotations.
@@ -1085,7 +1089,7 @@ impl Editor {
         }
         // `getFoldingAreaWidth`: none without the folding outline in an editor not a file's.
         if self.line_markers_hidden {
-            return layout.without_line_markers();
+            return layout.without_line_markers(scale.gaps);
         }
         match self.kind {
             EditorKind::Preview => layout.without_folding_area(),

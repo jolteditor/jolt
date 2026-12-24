@@ -537,7 +537,7 @@ impl LineStatusPopup {
                     .disabled(text.trim().is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
             );
-        let actions_width = actions.preferred_width();
+        let actions_width = actions.preferred_width(cx.theme());
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let inset = COMMIT_BORDER_INSET;
         let message = div()
@@ -683,7 +683,7 @@ impl Render for LineStatusPopup {
             toolbar
         };
         let commit_width = self.commit_size(cx).map_or(0., |(width, _)| width);
-        let toolbar_width = toolbar.preferred_width() + commit_width + BORDER_INSETS.1 + BORDER_INSETS.3 + 2.;
+        let toolbar_width = toolbar.preferred_width(cx.theme()) + commit_width + BORDER_INSETS.1 + BORDER_INSETS.3 + 2.;
         let fragment = self.fragment().cloned();
         let has_fragment = fragment.is_some();
         let (width, height) = self.size(cx);

@@ -185,7 +185,7 @@ fn layout(title: &SharedString, check_box: bool, cx: &App) -> Layout {
     }
     let bottom = bottom.max(title_top + ICON) + VERTICAL_GAP;
     let buttons_top = bottom + SOUTH_TOP;
-    Layout { title_top, message_top, check_box_top, buttons_top, height: buttons_top + button::HEIGHT + BORDER_AFTER_BUTTONS }
+    Layout { title_top, message_top, check_box_top, buttons_top, height: buttons_top + button::height(cx) + BORDER_AFTER_BUTTONS }
 }
 
 /// `NioFiles.getFileName`: the folder's name, or the path of one without a name.
@@ -330,7 +330,7 @@ impl Render for StartupDialog {
         let help = alert_dialog::not_draggable(div())
             .absolute()
             .left(px(BORDER))
-            .top(px(layout.buttons_top + (button::HEIGHT - button::HELP_SIZE) / 2.))
+            .top(px(layout.buttons_top + (button::height(cx) - button::HELP_SIZE) / 2.))
             .child(jolt_ui::unported::wrap(HelpButton::new("trust-help"), true));
         let theme = cx.theme();
         let text = |(runs, size): (Vec<Run>, Pixels), top: f32, focus: &FocusHandle| {

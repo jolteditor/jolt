@@ -1982,7 +1982,7 @@ impl Workbench {
         let content_size = content.read(cx).preferred_size(window, cx);
         content.update(cx, |dialog, cx| dialog.fill(content_size.width, window, cx));
         let focus = content.read(cx).focus(cx);
-        let (link, packed, accept) = (content.clone(), content.clone(), content.clone());
+        let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
@@ -1992,14 +1992,17 @@ impl Workbench {
             do_not_ask: None,
             left_buttons: Vec::new(),
             pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| {
-                gpui::size(content_size.width, packed.read(cx).preferred_height())
+                gpui::size(content_size.width, packed.read(cx).preferred_height(cx))
             }))),
             // `GitPullDialog.updateTitle`: the local branch it pulls to.
             title: current.map_or_else(|| "Pull".into(), |branch| format!("Pull to {branch}").into()),
             content: content.clone().into(),
             content_size,
             content_min_size: None,
-            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Pull")],
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Cancel"),
+                jolt_ui::dialog::DialogButton::default("Pull").enabled_when(move |cx| valid.read(cx).ok_enabled(cx)),
+            ],
             help: true,
             focus: Some(focus),
             error: None,
@@ -2030,7 +2033,7 @@ impl Workbench {
         let content_size = content.read(cx).preferred_size(cx);
         content.update(cx, |dialog, cx| dialog.fill(content_size.width, cx));
         let focus = content.read(cx).focus(cx);
-        let (link, packed, accept) = (content.clone(), content.clone(), content.clone());
+        let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
             content_border: true,
             south_additional: Some(jolt_ui::dialog::SouthAdditional {
@@ -2047,7 +2050,10 @@ impl Workbench {
             content: content.clone().into(),
             content_size,
             content_min_size: None,
-            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), jolt_ui::dialog::DialogButton::default("Merge")],
+            buttons: vec![
+                jolt_ui::dialog::DialogButton::new("Cancel"),
+                jolt_ui::dialog::DialogButton::default("Merge").enabled_when(move |cx| valid.read(cx).ok_enabled(cx)),
+            ],
             help: true,
             focus: Some(focus),
             error: None,
@@ -2074,7 +2080,7 @@ impl Workbench {
     fn rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
         let content = cx.new(|cx| crate::rebase_dialog::RebaseDialog::new(&repository, self.root.clone(), cx));
-        let content_size = content.read(cx).preferred_size();
+        let content_size = content.read(cx).preferred_size(cx);
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, enabled) = (content.clone(), content.clone(), content.clone(), content.downgrade());
         let options = jolt_ui::dialog::DialogOptions {
@@ -2085,7 +2091,7 @@ impl Workbench {
             }),
             do_not_ask: None,
             left_buttons: Vec::new(),
-            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| packed.read(cx).preferred_size()))),
+            pack: Some(jolt_ui::dialog::Follow::Preferred(std::rc::Rc::new(move |cx| packed.read(cx).preferred_size(cx)))),
             title: "Rebase".into(),
             content: content.clone().into(),
             content_size,
@@ -3840,6 +3846,10 @@ impl Workbench {
         let button_size = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let id = tw.id;
         let is_project = id == layout::PROJECT;
+        let title = if is_project { SharedString::from(self.project_view.read(cx).pane().name()) } else { tw.title.clone() };
+        let title_font = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::ui_font(&theme.ui_font_family) };
+        let title_size = tool_window::header_font_size(theme);
+        let title = div().w(jolt_ui::text_metrics::java_string_width(&title, &title_font, title_size, window)).child(title);
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
         // toolbar show while the tool window is active or under the mouse, and always while it is
         // narrower than 120 pixels (`showsHeaderIconsAlways`).
@@ -3921,19 +3931,21 @@ impl Workbench {
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    // `TabContentLayout`'s id label, between `headerLabelLeftRightInsets`.
+                    // `TabContentLayout`'s id label, between `headerLabelLeftRightInsets`; the arrow `ContentLabel.ICONS_GAP`
+                    // after the text.
                     .child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(2.))
+                            .gap(px(3.))
                             .pl(label_insets.left)
                             .pr(label_insets.right)
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(title_size)
                             .text_color(tool_window::header_foreground(theme))
                             .whitespace_nowrap()
-                            .child(if is_project { SharedString::from(self.project_view.read(cx).pane().name()) } else { tw.title.clone() })
+                            .child(title)
                             .when(is_project, |d| {
                                 jolt_ui::on_press_with_bounds(
                                     d.h_full().child(icon(general::CHEVRON_DOWN)),

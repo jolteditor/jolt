@@ -151,9 +151,13 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
         div()
             .relative()
             .size_full()
-            .child(
-                div().absolute().left(px(left)).top(px(top + ROW_GAP)).child(crate::main_toolbar::project_avatar(&name, color, window, cx)),
-            )
+            .child(div().absolute().left(px(left)).top(px(top + ROW_GAP)).child(crate::main_toolbar::project_avatar(
+                &name,
+                color,
+                PROJECT_ICON_SIZE as i32,
+                window,
+                cx,
+            )))
             .child(line(name.clone(), top + ROW_GAP, &label, theme.ui_font_size, name_color).left(px(text_x)))
             .child(line(path.clone(), path_row + ROW_GAP, &medium, medium_size, info).left(px(text_x)))
             .when_some(branch.clone(), |row, branch| {

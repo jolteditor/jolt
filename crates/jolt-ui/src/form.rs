@@ -20,8 +20,10 @@ use crate::field_extensions::{self, Extension};
 use crate::text_field::{TextField, TextFieldStyle};
 use crate::{ActiveTheme, FontMetrics};
 
-/// A text field's height: 3 pixels of focus room around a 28 pixel body.
-pub const FIELD_HEIGHT: f32 = 34.;
+/// A text field's height: `TextField.minimumSize`'s with the focus room (`DarculaTextFieldUI.getMinimumHeight`).
+pub fn field_height(cx: &App) -> f32 {
+    f32::from(cx.theme().size("TextField.minimumSize", crate::Size::new(49, 24)).height) + 2. * FIELD_INSETS
+}
 pub const FIELD_INSETS: f32 = 3.;
 /// `DarculaTextFieldUI.getDefaultMargins` for a `DarculaTextBorderNew` field: (2, 9, 2, 6) inside
 /// the insets.
@@ -147,7 +149,9 @@ impl RenderOnce for BorderedField {
             style.font = font;
         }
         self.field.update(cx, |field, _| field.set_style(style));
-        let layout = field_extensions::layout(self.width, FIELD_HEIGHT, FIELD_INSETS, field_margins(), &self.extensions);
+        let body_height = field_height(cx) - 2. * FIELD_INSETS;
+        let radius = px(cx.theme().int("Component.arc", 8) as f32 / 2.);
+        let layout = field_extensions::layout(self.width, field_height(cx), FIELD_INSETS, field_margins(), &self.extensions);
         let (text_x, text_right) = self.text_insets.unwrap_or((layout.text_left, layout.text_right));
         let theme = cx.theme();
         let width = self.width;
@@ -157,7 +161,7 @@ impl RenderOnce for BorderedField {
                 .left(px(FIELD_INSETS - 1.))
                 .top(px(FIELD_INSETS - 1.))
                 .w(px(width - 2. * FIELD_INSETS + 2.))
-                .h(px(30.))
+                .h(px(body_height + 2.))
                 .border_2()
                 .border_color(color)
         } else {
@@ -166,7 +170,7 @@ impl RenderOnce for BorderedField {
                 .left(px(FIELD_INSETS))
                 .top(px(FIELD_INSETS))
                 .w(px(width - 2. * FIELD_INSETS))
-                .h(px(28.))
+                .h(px(body_height))
                 .border_1()
                 .border_color(if self.enabled {
                     theme.color_or("Component.borderColor", 0x40434A)
@@ -179,27 +183,27 @@ impl RenderOnce for BorderedField {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(FIELD_HEIGHT))
+            .h(px(field_height(cx)))
             .child(
                 div()
                     .absolute()
                     .left(px(FIELD_INSETS))
                     .top(px(FIELD_INSETS))
                     .w(px(width - 2. * FIELD_INSETS))
-                    .h(px(28.))
-                    .rounded(px(4.))
+                    .h(px(body_height))
+                    .rounded(radius)
                     .when(self.enabled, |body| {
                         body.bg(self.background.unwrap_or_else(|| theme.color_or("TextField.background", 0x191A1C)))
                     }),
             )
-            .child(ring.rounded(px(4.)))
+            .child(ring.rounded(radius))
             .child(
                 div()
                     .absolute()
                     .left(px(text_x))
                     .top(px(FIELD_INSETS))
                     .w(px((width - text_x - text_right).max(0.)))
-                    .h(px(28.))
+                    .h(px(body_height))
                     .child(field.clone()),
             )
             .children(

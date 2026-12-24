@@ -12,7 +12,7 @@ use gpui::{
 };
 use jolt_actions::Shortcut;
 use jolt_ui::checkbox::{self, CheckBox};
-use jolt_ui::form::FIELD_HEIGHT;
+use jolt_ui::form::field_height;
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActiveTheme as _, FontMetrics, icon};
@@ -135,7 +135,7 @@ impl ShortcutFilteringPanel {
     /// buttons do (`calcHorizontalAlignment`: its left inset less the popup's own insets).
     pub(crate) fn show(this: &Entity<Self>, toolbar: Bounds<Pixels>, parent: &mut Window, cx: &mut App) {
         const POPUP_INSETS: f32 = 8. + 8.;
-        let keyboard = 2. * KEYBOARD_BORDER + FIELD_HEIGHT + GAP + checkbox::HEIGHT;
+        let keyboard = 2. * KEYBOARD_BORDER + field_height(cx) + GAP + checkbox::HEIGHT;
         let title = TitlePanel::new(message("filter.settings.popup.title", cx), true).preferred_width(parent, cx);
         let content = size(
             (Self::field_width(parent, cx) + 2. * KEYBOARD_BORDER).max(title),
@@ -144,7 +144,7 @@ impl ShortcutFilteringPanel {
         let border = jolt_ui::popup_window::default_content_border(cx);
         let inset = 2. * jolt_ui::popup_window::border_inset(border);
         let content = size(content.width + inset, content.height + inset);
-        let left = toolbar.left() + px(jolt_ui::action_toolbar::INSET_X - POPUP_INSETS);
+        let left = toolbar.left() + px(jolt_ui::action_toolbar::insets(cx.theme()).left - POPUP_INSETS);
         let origin = parent.bounds().origin + point(left, toolbar.bottom());
         let origin = jolt_ui::popup_window::fitted(jolt_ui::popup_window::shown_at(origin, border), content, parent, cx);
         let popup = jolt_ui::component_popup::ComponentPopup {

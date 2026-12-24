@@ -573,16 +573,24 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### Recent projects
 
-- **Works:** recorded and listed in the project widget.
-- **Missing:** reopening the last project at startup, the File menu's recent projects, Close
-  Project, Manage Projects, removing entries.
+- **Works:** recorded, listed in the project widget and in File | Recent Projects; Close Project.
+- **Missing:** reopening the last project at startup, Manage Projects.
 
 #### Compact mode
 
-- **Works:** the theme's compact values, the main toolbar's height and the Islands tab offsets.
-- **Missing:** where Jolt lacks the component (update badges, editor notification panels). The smaller font of the main toolbar,
-  tool window titles and editor tabs, the smaller icons in the main toolbar, and the editor's narrower gutter.
-- **Checked:** the tool window bars and the status bar.
+- **Works:** switches at once, without a restart:
+  - The theme's compact values: heights of buttons, fields, combo boxes, toolbars, table and tree rows, popup titles; insets
+    and indents.
+  - Main toolbar (height, icons, font), tool window bars and titles, editor tabs, status bar.
+  - Gutter, Find and Replace bars, banners, parameter info.
+  - Commit window, Git log's rows, the Git dialogs' command fields, Settings.
+- **Missing:** the update badge's sizes, Combined Diff's and the debugger's (Jolt has none of them); the Windows and Linux title bar's.
+- **Differs:** open editors and toolbars take the new gaps at once; IntelliJ's keep the old ones until they are reopened.
+- **Checked:** normal and compact against the reference, dark: main window, Git log, Commit window; Settings | Appearance, Editor
+  Appearance and Keymap; Find and Replace bars; Merge, Rebase, Pull, Push, Reset, Stash, New Tag, Update Project, Remotes; Find in
+  Files; compact only: Search Everywhere, Recent Files, Branches, File Structure. Light, compact: main window, Appearance, Reset,
+  Merge, Replace bar.
+- **Not checked:** themes without islands, a custom font, 1x screens, Windows and Linux.
 
 #### Sync theme with OS
 

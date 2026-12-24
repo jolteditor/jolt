@@ -1217,8 +1217,8 @@ impl ListPopup {
     /// The height of the field that shows the pattern, while there is one.
     fn pattern_height(&self, cx: &App) -> f32 {
         match self.pattern() {
-            Some(_) if self.style.cells.is_some() => crate::form::FIELD_HEIGHT,
-            Some(_) if self.style.chooser => CHOOSER_FIELD_HEIGHT,
+            Some(_) if self.style.cells.is_some() => crate::form::field_height(cx),
+            Some(_) if self.style.chooser => chooser_field_height(cx),
             Some(_) => search_geometry(cx).2,
             None => 0.,
         }
@@ -1642,7 +1642,9 @@ struct SpeedSearch {
 }
 
 /// `ListWithFilter.mySearchField`: the field, and its border below.
-const CHOOSER_FIELD_HEIGHT: f32 = crate::search_field::FIELD_HEIGHT + 1.;
+fn chooser_field_height(cx: &App) -> f32 {
+    crate::search_field::field_height(cx) + 1.
+}
 
 /// The speed search's pattern field (`ListPopupImpl.mySpeedSearchPatternField`, a
 /// `SearchTextField` as `AbstractPopup.customizeSearchFieldLook` shows it): the search icon, the
@@ -1661,8 +1663,8 @@ fn render_pattern_field(
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
     let none = gpui::Edges::<Pixels>::default();
     let (outer, input, height) = match (bordered, chooser) {
-        (true, _) => (gpui::Edges::all(px(crate::form::FIELD_INSETS)), none, crate::form::FIELD_HEIGHT),
-        (false, true) => (none, none, CHOOSER_FIELD_HEIGHT),
+        (true, _) => (gpui::Edges::all(px(crate::form::FIELD_INSETS)), none, crate::form::field_height(cx)),
+        (false, true) => (none, none, chooser_field_height(cx)),
         (false, false) => search_geometry(cx),
     };
     let margins = match (bordered, chooser) {
@@ -1670,7 +1672,7 @@ fn render_pattern_field(
         (false, true) => crate::search_field::margins(),
         (false, false) => none,
     };
-    let field_height = if chooser { crate::search_field::FIELD_HEIGHT } else { metrics.height as f32 };
+    let field_height = if chooser { crate::search_field::field_height(cx) } else { metrics.height as f32 };
     // `SideBorder`'s `JBColor.border()`.
     let separator = if chooser { theme.color_or("Borders.color", 0x33353B) } else { theme.color_or("Popup.separatorColor", 0x33353B) };
     // `ListWithFilter.noHits`: `LightColors.RED`.

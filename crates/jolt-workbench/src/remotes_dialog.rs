@@ -590,12 +590,13 @@ impl DefineRemoteDialog {
         origin: &Rc<StdCell<Point<Pixels>>>,
         outline: Option<Outline>,
         width: f32,
-    ) -> impl IntoElement {
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let origin = origin.clone();
         div()
             .relative()
             .w(px(width))
-            .h(px(jolt_ui::form::FIELD_HEIGHT))
+            .h(px(jolt_ui::form::field_height(cx)))
             .child(BorderedField::new(field.clone(), width).outline(outline))
             .child(canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
     }
@@ -613,8 +614,8 @@ impl DefineRemoteDialog {
             .ok();
         });
         vec![
-            Row::labeled("Name:", vec![Cell::field(self.field(&self.name, &self.name_origin, outline(&name_error), width), width)]),
-            Row::labeled("URL:", vec![Cell::field(self.field(&self.url, &self.url_origin, outline(&url_error), width), width)]),
+            Row::labeled("Name:", vec![Cell::field(self.field(&self.name, &self.name_origin, outline(&name_error), width, cx), width)]),
+            Row::labeled("URL:", vec![Cell::field(self.field(&self.url, &self.url_origin, outline(&url_error), width, cx), width)]),
             Row::new(vec![Cell::checkbox(fetch, CheckBox::width(FETCH, window, cx))]),
         ]
     }

@@ -19,6 +19,16 @@ pub fn radius(arc: i32) -> Pixels {
     px(arc as f32 / 2.0)
 }
 
+/// A button's corners (`DarculaUIUtil.BUTTON_ARC`), which `IdeaActionButtonLook` gives the toolbars' buttons too.
+pub fn button_radius(t: &Theme) -> Pixels {
+    radius(t.int("Button.arc", 6))
+}
+
+/// The corners of a field, a combo box or a scroll pane (`DarculaUIUtil.COMPONENT_ARC`).
+pub fn component_radius(t: &Theme) -> Pixels {
+    radius(t.int("Component.arc", 5))
+}
+
 pub mod popup {
     use super::*;
 
@@ -119,6 +129,16 @@ pub mod main_toolbar {
         px(if t.is_compact() { HEADER_HEIGHT_COMPACT } else { HEADER_HEIGHT_NORMAL })
     }
 
+    /// `JBUI.CurrentTheme.Toolbar.experimentalToolbarFont`.
+    pub fn font_size(t: &Theme) -> Pixels {
+        t.font_size_with_offset("MainToolbar.fontSizeOffset")
+    }
+
+    /// `experimentalToolbarButtonIconSize`, also the project icon's (`recentProjectAvatarIconSize`).
+    pub fn icon_size(t: &Theme) -> i32 {
+        t.int("MainToolbar.Button.iconSize", 20)
+    }
+
     /// `MainToolbar.Button.size`.
     pub fn button_size(t: &Theme) -> Pixels {
         t.size("MainToolbar.Button.size", Size::new(30, 30)).height
@@ -169,6 +189,11 @@ pub mod run_widget {
     /// The stroke color of the other run widget buttons (`RunWidget.iconColor`).
     pub fn icon_color(t: &Theme) -> Hsla {
         t.color_or("RunWidget.iconColor", 0xFFFFFF)
+    }
+
+    /// `JBUI.CurrentTheme.RunWidget.configurationSelectorFont`.
+    pub fn selector_font_size(t: &Theme) -> Pixels {
+        t.font_size_with_offset("RunWidget.configurationSelectorFontSizeOffset")
     }
 
     /// The least size of a run widget button: `RunWidget.actionButtonWidth` by
@@ -231,6 +256,11 @@ pub mod tool_window {
     /// `JBUI.CurrentTheme.ToolWindow.headerHeight` (`defaultHeaderHeight` is 41).
     pub fn header_height(t: &Theme) -> Pixels {
         t.px("ToolWindow.Header.height", 41)
+    }
+
+    /// `BaseLabel.getLabelFont` and `TabsUtil.getLabelFont`: the header's font, which a custom font replaces.
+    pub fn header_font_size(t: &Theme) -> Pixels {
+        if t.has_custom_font() { t.ui_font_size } else { t.font_size_with_offset("ToolWindow.Header.fontSizeOffset") }
     }
 
     pub fn header_foreground(t: &Theme) -> Hsla {
@@ -339,6 +369,11 @@ pub mod editor_tabs {
     /// `editorTabRowHeight()`: the tool window header height, which the tab labels fill.
     pub fn row_height(t: &Theme) -> Pixels {
         super::tool_window::header_height(t)
+    }
+
+    /// `JBUI.CurrentTheme.EditorTabs.font`.
+    pub fn font_size(t: &Theme) -> Pixels {
+        t.font_size_with_offset("EditorTabs.fontSizeOffset")
     }
 
     /// `TabTheme.topBorderThickness`: the tabs border above the labels, also the

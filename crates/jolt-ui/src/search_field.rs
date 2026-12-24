@@ -19,14 +19,19 @@ use crate::text_metrics::FontMetrics;
 
 /// The component's border insets (`DarculaTextBorder.getBorderInsets`): the box is drawn this far in.
 pub const BORDER_INSET: f32 = 3.;
-/// `SearchTextField`'s height in the New UI.
-pub const FIELD_HEIGHT: f32 = 28.;
+/// `SearchTextField`'s height in the New UI: `TextField.minimumSize`'s, without insets.
+pub fn field_height(cx: &App) -> f32 {
+    cx.theme().size("TextField.minimumSize", crate::Size::new(49, 24)).height.into()
+}
 /// The content panel's insets, 1 around (`verticalContentInset` and the sides), where the box's
 /// border runs.
 pub const CONTENT_INSET: f32 = 1.;
 /// The whole component's height: the box (the field and its content insets) and the border insets
 /// around it.
-pub const HEIGHT: f32 = FIELD_HEIGHT + 2. * CONTENT_INSET + 2. * BORDER_INSET;
+pub fn height(cx: &App) -> f32 {
+    field_height(cx) + 2. * CONTENT_INSET + 2. * BORDER_INSET
+}
+
 /// `SearchTextField`'s columns (`setColumns(15)`).
 const COLUMNS: f32 = 15.;
 
@@ -69,7 +74,7 @@ pub struct SearchFieldWithExtension {
     on_clear: Option<ClearHandler>,
     background: Option<gpui::Hsla>,
     /// The text field's height (`SearchTextField`'s 28 unless set).
-    field_height: f32,
+    field_height: Option<f32>,
     /// The field's extensions in their order (`setExtensions`), in place of the search icon and
     /// the clear button of a `SearchTextField`.
     extensions: Option<Vec<Extension>>,
@@ -93,7 +98,7 @@ impl SearchFieldWithExtension {
             extension: Vec::new(),
             editor: None,
             background: None,
-            field_height: FIELD_HEIGHT,
+            field_height: None,
             extensions: None,
             tooltip: None,
         }
@@ -101,7 +106,7 @@ impl SearchFieldWithExtension {
 
     /// A text field `height` tall (an `ExtendableSearchTextField` is at least 29).
     pub fn field_height(mut self, height: f32) -> Self {
-        self.field_height = height;
+        self.field_height = Some(height);
         self
     }
 
@@ -149,9 +154,10 @@ impl RenderOnce for SearchFieldWithExtension {
         // `SearchFieldWithExtension.hasFocus`: the text field's focus.
         let focused = self.editor.as_ref().is_some_and(|editor| editor.read(cx).has_focus(window));
         let metrics = FontMetrics::new(&cx.theme().ui_font_family, cx.theme().ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let field_height = self.field_height.unwrap_or_else(|| field_height(cx));
         // `FieldView.adjustAllocation`: the text's line centered in the text area, half the room above
         // it as an integer.
-        let text_area = (self.field_height - f32::from(margins().top + margins().bottom)) as i32;
+        let text_area = (field_height - f32::from(margins().top + margins().bottom)) as i32;
         let baseline = Some((text_area - metrics.height) / 2 + metrics.ascent);
         if let Some(editor) = self.editor.as_ref().filter(|editor| editor.read(cx).baseline() != baseline) {
             editor.update(cx, |editor, _| editor.set_baseline(baseline));
@@ -176,7 +182,6 @@ impl RenderOnce for SearchFieldWithExtension {
                 }
             })
         });
-        let field_height = self.field_height;
         // Laid out for a field 0 wide: an extension after the text is that far from the right edge.
         let own = self.extensions.clone();
         let extensions: Vec<Extension> = own.clone().unwrap_or_else(|| std::iter::once(search.clone()).chain(clear.clone()).collect());

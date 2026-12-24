@@ -7,17 +7,9 @@
 //! The New UI gutter of a text editor: which areas it has, how wide each is, and where the
 //! annotations, the line numbers and the separator line go.
 
-/// `JBUI.CurrentTheme.Editor.Gutter.emptyAnnotationAreaWidth`.
-const EMPTY_ANNOTATION_AREA_WIDTH: f32 = 4.;
-/// `gapAfterVcsMarkersWidth`, used before the line numbers.
-const GAP_BEFORE_LINE_NUMBERS: f32 = 4.;
-/// `GAP_AFTER_LINE_NUMBERS_WIDTH`.
-const GAP_AFTER_LINE_NUMBERS: f32 = 4.;
 /// `EditorGutterLayout.getInitialGutterWidth()` (`START_ICON_AREA_WIDTH`), which text editors set as
 /// the initial icon area width (`setInitialIconAreaWidth`); other editors start the New UI's at 0.
 pub const ICONS_AREA_WIDTH: f32 = 17.;
-/// `GAP_AFTER_ICONS_WIDTH`, which only a file's editor keeps (`getGapAfterIconsArea`).
-const GAP_AFTER_ICONS: f32 = 4.;
 /// `GAP_BETWEEN_ICONS`.
 pub const GAP_BETWEEN_ICONS: f32 = 3.;
 /// `AllIcons.Gutter.Fold` is 9x9; the folding area adds 2 while the folding outline is shown.
@@ -37,16 +29,44 @@ const GAP_WITHOUT_LINE_MARKERS: f32 = 12.;
 /// `GAP_BETWEEN_AREAS`: the gap the layout keeps with text annotations that use a margin.
 const GAP_BETWEEN_AREAS: f32 = 5.;
 
-/// How much larger the gutter's parts are than usual (`EditorImpl.getScale`), and the screen's scale.
+/// The gaps of `JBUI.CurrentTheme.Editor.Gutter`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GutterGaps {
+    /// `emptyAnnotationAreaWidth`.
+    empty_annotations: f32,
+    /// `gapAfterVcsMarkersWidth`, used before the line numbers.
+    before_line_numbers: f32,
+    /// `gapAfterLineNumbersWidth`.
+    after_line_numbers: f32,
+    /// `gapAfterIconsWidth`, which only a file's editor keeps (`getGapAfterIconsArea`).
+    after_icons: f32,
+}
+
+impl GutterGaps {
+    const DEFAULT: Self = Self { empty_annotations: 4., before_line_numbers: 4., after_line_numbers: 4., after_icons: 4. };
+
+    pub fn of(theme: &jolt_ui::Theme) -> Self {
+        let gap = |name: &str| theme.int(&format!("Editor.Gutter.{name}"), 4) as f32;
+        Self {
+            empty_annotations: gap("emptyAnnotationAreaWidth"),
+            before_line_numbers: gap("gapAfterVcsMarkersWidth"),
+            after_line_numbers: gap("gapAfterLineNumbersWidth"),
+            after_icons: gap("gapAfterIconsWidth"),
+        }
+    }
+}
+
+/// How much larger the gutter's parts are than usual (`EditorImpl.getScale`), the screen's scale, and the theme's gaps.
 #[derive(Clone, Copy, Debug)]
 pub struct GutterScale {
     pub editor: f32,
     pub device: f32,
+    pub gaps: GutterGaps,
 }
 
 impl GutterScale {
     /// The usual size.
-    pub const ONE: Self = Self { editor: 1., device: 2. };
+    pub const ONE: Self = Self { editor: 1., device: 2., gaps: GutterGaps::DEFAULT };
 
     /// `EditorUIUtil.getEditorScaleFactor`: how much icons are scaled, only if it shows.
     fn icons(self) -> f32 {
@@ -83,12 +103,12 @@ pub struct Annotations {
 }
 
 impl Annotations {
-    /// The area's width in the layout (`createNewUILayout`): the empty area's 4 pixels without
+    /// The area's width in the layout (`createNewUILayout`): the empty area without
     /// annotations, else the gap and the columns. The gap is listed before the columns, though
     /// the columns paint from the gutter's left edge (`getAnnotationsAreaOffset` finds the empty
     /// area's place), so it shows after them.
-    fn area_width(self) -> f32 {
-        if self.width > 0. { (if self.gap { GAP_BETWEEN_AREAS } else { 0. }) + self.width } else { EMPTY_ANNOTATION_AREA_WIDTH }
+    fn area_width(self, gaps: GutterGaps) -> f32 {
+        if self.width > 0. { (if self.gap { GAP_BETWEEN_AREAS } else { 0. }) + self.width } else { gaps.empty_annotations }
     }
 }
 
@@ -132,10 +152,10 @@ impl GutterLayout {
         scale: GutterScale,
     ) -> Self {
         let (folding_width, extra_right_width) = right_areas(scale);
-        let line_numbers_x = annotations.area_width() + GAP_BEFORE_LINE_NUMBERS;
+        let line_numbers_x = annotations.area_width(scale.gaps) + scale.gaps.before_line_numbers;
         let line_numbers_width = scale.icon_width(BREAKPOINT_ICON_WIDTH).max(max_line_number_width);
-        let icons_x = line_numbers_x + line_numbers_width + GAP_AFTER_LINE_NUMBERS;
-        let gap = if file_editor { scale.width(GAP_AFTER_ICONS) } else { 0. };
+        let icons_x = line_numbers_x + line_numbers_width + scale.gaps.after_line_numbers;
+        let gap = if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
         let width = icons_x + icons_width + gap + folding_width + extra_right_width + LAST_GAP;
         Self {
             annotations_width: annotations.width,
@@ -180,7 +200,7 @@ impl GutterLayout {
 
     /// The layout with the gutter icons off (`areGutterIconsShown`), whose area then has no least width.
     pub fn without_icons(self, file_editor: bool, scale: GutterScale) -> Self {
-        let hidden = self.icons_width + if file_editor { scale.width(GAP_AFTER_ICONS) } else { 0. };
+        let hidden = self.icons_width + if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
         Self { width: self.width - hidden, separator_x: self.separator_x - hidden, icons_width: 0., ..self }
     }
 
@@ -192,11 +212,11 @@ impl GutterLayout {
 
     /// The layout without the line marker area (`isLineMarkerAreaShown` off) or the folding area, in
     /// an editor not a file's: the line numbers with a gap on either side.
-    pub fn without_line_markers(self) -> Self {
-        let width = GAP_BEFORE_LINE_NUMBERS + self.line_numbers_width + GAP_WITHOUT_LINE_MARKERS;
+    pub fn without_line_markers(self, gaps: GutterGaps) -> Self {
+        let width = gaps.before_line_numbers + self.line_numbers_width + GAP_WITHOUT_LINE_MARKERS;
         Self {
             annotations_width: 0.,
-            line_numbers_x: GAP_BEFORE_LINE_NUMBERS,
+            line_numbers_x: gaps.before_line_numbers,
             width,
             separator_x: width - SEPARATOR_INSET,
             icons_x: width,
@@ -224,8 +244,8 @@ impl GutterLayout {
     /// area and the gap after them are left out.
     pub fn without_line_numbers(annotations: Annotations, icons_width: f32, file_editor: bool, scale: GutterScale) -> Self {
         let (folding_width, extra_right_width) = right_areas(scale);
-        let area = annotations.area_width();
-        let gap = if file_editor { scale.width(GAP_AFTER_ICONS) } else { 0. };
+        let area = annotations.area_width(scale.gaps);
+        let gap = if file_editor { scale.width(scale.gaps.after_icons) } else { 0. };
         let width = area + icons_width + gap + folding_width + extra_right_width + LAST_GAP;
         Self {
             annotations_width: annotations.width,
@@ -262,7 +282,8 @@ mod tests {
 
     #[test]
     fn a_gutter_without_line_markers_matches_intellij() {
-        let layout = GutterLayout::with_icons_area(14., Annotations::default(), 0., false, GutterScale::ONE).without_line_markers();
+        let layout = GutterLayout::with_icons_area(14., Annotations::default(), 0., false, GutterScale::ONE)
+            .without_line_markers(GutterGaps::DEFAULT);
         assert_eq!((layout.line_numbers_x, layout.separator_x, layout.width), (4., 27., 30.));
     }
 

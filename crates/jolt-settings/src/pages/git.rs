@@ -337,7 +337,7 @@ impl GitPage {
     /// default gap), and the project override check box under the field. It fills the row.
     fn executable_panel(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> Cell {
         const HGAP: f32 = 10.;
-        const FIELD_HEIGHT: f32 = 34.;
+        let field_height = jolt_ui::form::field_height(cx);
         let label = message(VCS, "executable.select.label", cx).replace("{0}", "Git");
         let test = message(VCS, "executable.test", cx);
         let check_text = message(VCS, "executable.project.override", cx);
@@ -358,13 +358,13 @@ impl GitPage {
         );
         let label_cell = Cell::label(label.clone(), window, cx);
         // The check box's row, then the error line's 4 pixel inset.
-        let height = FIELD_HEIGHT + check.height + 4.;
+        let height = field_height + check.height + 4.;
         let element = div()
             .relative()
             .w(px(width))
             .h(px(height))
             // `GridBagConstraints.WEST`: the label centered in the field's row.
-            .child(div().absolute().left_0().top(px(((FIELD_HEIGHT - label_height) / 2.).floor())).child(label_cell.element))
+            .child(div().absolute().left_0().top(px(((field_height - label_height) / 2.).floor())).child(label_cell.element))
             .child(
                 div()
                     .absolute()
@@ -373,7 +373,7 @@ impl GitPage {
                     .child(BorderedField::new(self.executable.clone(), field_width).extension("expui/inline/browse.svg")),
             )
             .child(div().absolute().left(px(width - test_width)).top_0().child(Button::new("git-test", test.clone()).unported()))
-            .child(div().absolute().left(px(field_x)).top(px(FIELD_HEIGHT)).child(check.element));
+            .child(div().absolute().left(px(field_x)).top(px(field_height)).child(check.element));
         let mut cell = Cell::new(element, width, height, Padding::default(), None);
         cell.is_panel = true;
         cell.align_top = true;

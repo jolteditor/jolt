@@ -19,7 +19,7 @@ use jolt_ui::button::Button;
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::checkbox_tree::{CheckboxTreePopup, PopupClosed, PopupSize};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
-use jolt_ui::form::{BorderedField, FIELD_HEIGHT, field_width, text_at};
+use jolt_ui::form::{BorderedField, field_height, field_width, text_at};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -221,7 +221,7 @@ impl TemplateForm {
 
     fn options_height(boxes: usize, cx: &App) -> f32 {
         let (top, _, bottom) = TitledSeparator::border_insets(cx);
-        top + FIELD_HEIGHT + boxes as f32 * checkbox::HEIGHT + FILLER + bottom
+        top + field_height(cx) + boxes as f32 * checkbox::HEIGHT + FILLER + bottom
     }
 
     /// The label and the link under it.
@@ -232,9 +232,9 @@ impl TemplateForm {
 
     /// The form's least height with `boxes` in its options.
     pub fn least_height(boxes: usize, cx: &App) -> f32 {
-        let options = Self::options_height(boxes, cx) + FIELD_HEIGHT + 4. * INSET;
+        let options = Self::options_height(boxes, cx) + field_height(cx) + 4. * INSET;
         let editor = EDITOR_HEIGHT + Self::context_height(cx) + 4. * INSET;
-        FIELD_HEIGHT + 2. * INSET + options.max(editor)
+        field_height(cx) + 2. * INSET + options.max(editor)
     }
 
     pub fn minimum_height(&self, cx: &App) -> f32 {
@@ -316,7 +316,7 @@ impl TemplateForm {
         let preferred = [field_width(KEY_COLUMNS, window, cx), field_width(DESCRIPTION_COLUMNS, window, cx)];
         let fields = shared_out(self.width - taken, preferred);
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
-        let baseline = metrics(cx).label_baseline(INSET as i32, FIELD_HEIGHT as i32);
+        let baseline = metrics(cx).label_baseline(INSET as i32, field_height(cx) as i32);
         let font_size = cx.theme().ui_font_size;
         let key_x = 3. * INSET + widths[0];
         let description_x = key_x + fields[0] + 2. * INSET;
@@ -327,7 +327,7 @@ impl TemplateForm {
         div()
             .relative()
             .flex_none()
-            .h(px(FIELD_HEIGHT + 2. * INSET))
+            .h(px(field_height(cx) + 2. * INSET))
             .child(text_at(labels[0].clone(), INSET, baseline, font_size, color, cx))
             .child(placed(key_x, &self.key, fields[0]))
             .child(text_at(labels[1].clone(), description_x, baseline, font_size, color, cx))
@@ -359,11 +359,11 @@ impl TemplateForm {
             });
             let check = CheckBox::new(("template-option", index), text, *flag.of(template))
                 .on_toggle(move |checked, window, cx| toggle(&checked, window, cx));
-            let y = top + FIELD_HEIGHT + index as f32 * checkbox::HEIGHT;
+            let y = top + field_height(cx) + index as f32 * checkbox::HEIGHT;
             boxes.push(div().absolute().left(px(left + OPTION_GAP)).top(px(y)).child(check));
         }
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
-        let baseline = metrics(cx).label_baseline(top as i32, FIELD_HEIGHT as i32);
+        let baseline = metrics(cx).label_baseline(top as i32, field_height(cx) as i32);
         let title = TitledSeparator::new(message(BUNDLE, "dialog.edit.template.options.title", cx));
         let combo = div().absolute().left(px(left + label_width + OPTION_GAP)).top(px(top)).child(self.expand.clone());
         let panel = div()

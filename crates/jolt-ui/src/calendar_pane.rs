@@ -144,7 +144,7 @@ impl Metrics {
             font_height: metrics.height as f32,
             button: Button::width("", window, cx),
             // `nextButton.setPreferredSize(psz.height, psz.height)`: square.
-            small_button: crate::form::FIELD_HEIGHT,
+            small_button: crate::form::field_height(cx),
             today_width: Button::width(&today_text(chrono::Local::now().date_naive()), window, cx),
             none_width: Button::width(NONE, window, cx),
         }
@@ -155,7 +155,7 @@ impl Metrics {
     }
 
     fn classic_height(&self) -> f32 {
-        crate::form::FIELD_HEIGHT + CLASSIC_BOTTOM
+        self.small_button + CLASSIC_BOTTOM
     }
 
     fn header_height(&self) -> f32 {
@@ -171,7 +171,7 @@ impl Metrics {
     }
 
     fn aux_height(&self) -> f32 {
-        crate::form::FIELD_HEIGHT
+        self.small_button
     }
 }
 
@@ -377,8 +377,8 @@ impl Render for CalendarPane {
             .flex()
             .child(nav("calendar-back-fast", 0, -12, false))
             .child(nav("calendar-back", 1, -1, true))
-            .child(div().relative().w(px(label_cell)).h(px(crate::form::FIELD_HEIGHT)).child(
-                div().absolute().left(px(LABEL_SIDE)).top(px(((crate::form::FIELD_HEIGHT - m.font_height) / 2.).floor())).child(
+            .child(div().relative().w(px(label_cell)).h(px(crate::form::field_height(cx))).child(
+                div().absolute().left(px(LABEL_SIDE)).top(px(((crate::form::field_height(cx) - m.font_height) / 2.).floor())).child(
                     div().relative().w(px(label_cell - 2. * LABEL_SIDE)).h(px(m.font_height)).child(centered(
                         month,
                         &bold,

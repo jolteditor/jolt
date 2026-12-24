@@ -92,7 +92,7 @@ impl ToolWindowInfo {
 
     /// Its 16 pixel icon, which lists show.
     pub fn small_icon(&self) -> SharedString {
-        icon_of_size(self.icon, 16)
+        jolt_ui::icon_of_size(self.icon, 16)
     }
 
     fn visible(mut self) -> Self {
@@ -104,12 +104,6 @@ impl ToolWindowInfo {
         self.empty_text = text.into();
         self
     }
-}
-
-/// `loadIconCustomVersionOrScale`: `icon`, a 20 pixel one, for a place `size` pixels large. Its 16 pixel version is the plain one,
-/// which other sizes are scaled from.
-pub fn icon_of_size(icon: &'static str, size: i32) -> SharedString {
-    if size == 20 { icon.into() } else { icon.replace("@20x20", "").into() }
 }
 
 pub const PROJECT: &str = "Project";

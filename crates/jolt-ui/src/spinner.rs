@@ -15,7 +15,7 @@ use gpui::{
     ScrollEvent, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, fill, point, px, size,
 };
 
-use crate::form::{BorderedField, FIELD_HEIGHT, FIELD_INSETS};
+use crate::form::{BorderedField, FIELD_INSETS, field_height};
 use crate::text_field::TextField;
 use crate::wheel::{SCROLL_AMOUNT, Wheel};
 use crate::{ActiveTheme as _, FontMetrics};
@@ -191,12 +191,12 @@ impl RenderOnce for Spinner {
         let width = Self::width(numbers.max as i64, window, cx);
         let arrows = Self::arrows_width(cx);
         let x = width - arrows;
-        let half = (FIELD_HEIGHT / 2.).floor();
+        let half = (field_height(cx) / 2.).floor();
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         // `layout`: the editor is in the middle of what the margins leave of the field, rounded down the page.
         let line = metrics.ascent + metrics.descent;
-        let left_over = (FIELD_HEIGHT - 2. * FIELD_INSETS) as i32 - 2 * EDITOR_TOP - (line + 2 * LINE_MARGIN);
+        let left_over = (field_height(cx) - 2. * FIELD_INSETS) as i32 - 2 * EDITOR_TOP - (line + 2 * LINE_MARGIN);
         let baseline = EDITOR_TOP + (left_over + 1).div_euclid(2) + LINE_MARGIN + metrics.ascent;
         field.update(cx, |field, cx| {
             field.set_enabled(enabled, cx);
@@ -246,13 +246,13 @@ impl RenderOnce for Spinner {
             }
         };
         let key_field = field.clone();
-        let arrow_buttons = [arrow("spinner-up", 1., half, 1.), arrow("spinner-down", half, FIELD_HEIGHT - half, -1.)];
+        let arrow_buttons = [arrow("spinner-up", 1., half, 1.), arrow("spinner-down", half, field_height(cx) - half, -1.)];
         div()
             .id(id)
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(FIELD_HEIGHT))
+            .h(px(field_height(cx)))
             // `Spinner.ancestorInputMap`: on macOS the text field takes these keys itself.
             .when(!cfg!(target_os = "macos") && enabled, |spinner| {
                 spinner.on_key_down(move |event, _, cx| {
@@ -289,13 +289,14 @@ fn paint_arrows(x: f32, arrows: f32, enabled: bool, cx: &App) -> impl IntoElemen
         let arrow = theme.color_or("ComboBox.ArrowButton.disabledIconColor", 0x5A5D63);
         (theme.color_or("Component.disabledBorderColor", 0x393B40), arrow)
     };
+    let height = field_height(cx);
     let paint = move |bounds: Bounds<Pixels>, window: &mut Window| {
         let origin = bounds.origin;
         let (bw, lw) = (2., 1.);
-        let half = (FIELD_HEIGHT / 2.).floor();
+        let half = (height / 2.).floor();
         // From the border's inside at the top to its inside at the bottom.
         let top = 1. + bw + lw;
-        let bottom = half + (FIELD_HEIGHT - half - 1.) - (bw + lw);
+        let bottom = half + (height - half - 1.) - (bw + lw);
         window.paint_quad(fill(Bounds::new(point(origin.x + px(x), origin.y + px(top)), size(px(lw), px(bottom - top))), outline));
         let arrow_x = ((arrows - FIELD_INSETS - ARROW_WIDTH) / 2.).floor();
         let mut triangle = |base_y: f32, apex_y: f32| {

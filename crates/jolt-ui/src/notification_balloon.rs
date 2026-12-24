@@ -355,7 +355,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
     let item_sizes: Vec<(f32, f32)> = items
         .iter()
         .map(|item| match item {
-            ActionItem::Button(index) => (button_width(*index), crate::button::HEIGHT),
+            ActionItem::Button(index) => (button_width(*index), crate::button::height(cx)),
             ActionItem::Link(index) => link_size(&notification.actions[*index].text, false),
             ActionItem::More(_) => link_size(more_text, true),
         })
@@ -896,6 +896,7 @@ impl NotificationBalloons {
             .into_any_element(),
         );
         let hover = theme.color_opt("Notification.iconHoverBackground").unwrap_or_else(|| rgba(0xFFFFFF17).into());
+        let button_radius = crate::current_theme::button_radius(theme);
         let button = |name: &'static str, icon: &'static str, (x, y, w, h): (f32, f32, f32, f32)| {
             let group = SharedString::from(format!("{name}-{id}"));
             div()
@@ -913,7 +914,7 @@ impl NotificationBalloons {
                         .left(px(HOVER_BOUNDS.0 - 2.))
                         .top(px(HOVER_BOUNDS.1 - 2.))
                         .size(px(ICON_SIZE + 4.))
-                        .rounded(px(4.))
+                        .rounded(button_radius)
                         .bg(hover)
                         .opacity(0.)
                         .group_hover(group, |style| style.opacity(1.)),

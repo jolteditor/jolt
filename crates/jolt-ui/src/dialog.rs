@@ -351,10 +351,10 @@ impl DialogWrapper {
         // `pack`: the content pane's preferred size, under the title bar. Without the content
         // pane's border the south panel keeps the same insets of its own (`VcsPushDialog`'s
         // `createSouthPanel`, `JBUI.Borders.empty(8, 12)`).
-        let window_size = window_size_for(content_size, options.content_border, south_width);
+        let window_size = window_size_for(content_size, options.content_border, south_width, cx);
         // The dialog's least size: its content pane's minimum (`BorderLayout.minimumLayoutSize`),
         // the content's minimum or the south panel's, whichever is wider.
-        let min_size = options.content_min_size.map_or(window_size, |min| window_size_for(min, options.content_border, south_width));
+        let min_size = options.content_min_size.map_or(window_size, |min| window_size_for(min, options.content_border, south_width, cx));
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
         // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
         let parent_bounds = parent.bounds();
@@ -585,10 +585,10 @@ pub fn show_native_title(window: &Window) {
 }
 
 /// A dialog window's size around content of a size, no narrower than its south panel.
-fn window_size_for(content: Size<f32>, border: bool, south_width: f32) -> Size<Pixels> {
+fn window_size_for(content: Size<f32>, border: bool, south_width: f32, cx: &App) -> Size<Pixels> {
     let (inset_x, inset_y) = if border { (INSET_X, INSET_Y) } else { (0., 0.) };
     let width = (content.width + 2. * inset_x).max(south_width + 2. * INSET_X);
-    let height = TITLE_BAR_HEIGHT + inset_y + content.height + SOUTH_TOP + button::HEIGHT + INSET_Y;
+    let height = TITLE_BAR_HEIGHT + inset_y + content.height + SOUTH_TOP + button::height(cx) + INSET_Y;
     size(px(width.ceil()), px(height.ceil()))
 }
 
@@ -643,7 +643,7 @@ impl Render for DialogWrapper {
             if self.min_content != Some(min) {
                 self.min_content = Some(min);
                 let south_width = f32::from(self.min_width) - 2. * INSET_X;
-                let min = window_size_for(min, self.content_border, south_width);
+                let min = window_size_for(min, self.content_border, south_width, cx);
                 let size = window.viewport_size().max(&min);
                 self.size = size;
                 window.defer(cx, move |window, _| {
@@ -669,9 +669,9 @@ impl Render for DialogWrapper {
             // Without its border's insets, the icon is centered in the row and the text on it.
             div()
                 .flex_none()
-                .h(px(button::HEIGHT))
+                .h(px(button::height(cx)))
                 .pr(px(SOUTH_GROUP_GAP))
-                .pt(px(((button::HEIGHT - crate::checkbox::ICON_SIZE) / 2.).floor()))
+                .pt(px(((button::height(cx) - crate::checkbox::ICON_SIZE) / 2.).floor()))
                 .child(crate::checkbox::CheckBox::new("dialog-do-not-ask", option.text.clone(), option.checked.get()).on_toggle(
                     move |value, _, cx| {
                         checked.set(value);
@@ -774,7 +774,9 @@ impl Render for DialogWrapper {
                     .pb(px(INSET_Y))
                     .px(px(INSET_X))
                     .children(self.help.then(|| {
-                        div().pt(px((button::HEIGHT - HELP_WIDTH) / 2.)).child(crate::unported::wrap(HelpButton::new("dialog-help"), true))
+                        div()
+                            .pt(px((button::height(cx) - HELP_WIDTH) / 2.))
+                            .child(crate::unported::wrap(HelpButton::new("dialog-help"), true))
                     }))
                     .children(do_not_ask)
                     .children(south_additional)

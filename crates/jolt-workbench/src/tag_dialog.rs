@@ -146,13 +146,13 @@ impl TagDialog {
     /// with their sizes.
     fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
         let label = |row: usize, anchor: i32, text: &str| label_item(row, anchor, text, window, cx);
-        let field_height = jolt_ui::form::FIELD_HEIGHT as i32;
+        let field_height = jolt_ui::form::field_height(cx) as i32;
         // `JTextField`: the field's minimum, 49 wide (`TextField.minimumSize` and its insets).
         let field = jolt_ui::Size::new(49, field_height);
         let combo = jolt_ui::Size::new(self.root.read(cx).preferred_width(window, cx) as i32, field_height);
         let branch = label_size(&self.current_branch, window, cx);
         let force = jolt_ui::Size::new(CheckBox::width(FORCE, window, cx) as i32, jolt_ui::checkbox::HEIGHT as i32);
-        let validate = jolt_ui::Size::new(Button::width(VALIDATE, window, cx) as i32, jolt_ui::button::HEIGHT as i32);
+        let validate = jolt_ui::Size::new(Button::width(VALIDATE, window, cx) as i32, jolt_ui::button::height(cx) as i32);
         let metrics = {
             let theme = cx.theme();
             FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx)
@@ -224,6 +224,7 @@ impl Render for TagDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.layout(window, cx);
         let border = cx.theme().color_or("Component.borderColor", 0x40434A);
+        let radius = jolt_ui::current_theme::component_radius(cx.theme());
         let b = |index: usize| bounds(&layout, index);
         let width = |index: usize| b(index).map_or(0., |bounds| bounds.width as f32);
         let exists = self.exists(cx);
@@ -252,7 +253,7 @@ impl Render for TagDialog {
             div()
                 .relative()
                 .size_full()
-                .child(div().absolute().inset(px(2.)).rounded(px(4.)).border_1().border_color(border))
+                .child(div().absolute().inset(px(2.)).rounded(radius).border_1().border_color(border))
                 .child(div().absolute().inset(px(SCROLL_INSET)).child(self.message.clone())),
         );
         div()

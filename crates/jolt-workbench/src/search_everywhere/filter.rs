@@ -157,11 +157,11 @@ struct FilterPopup {
 fn preferred_size(window: &Window, cx: &App) -> gpui::Size<f32> {
     let buttons: f32 = button_labels(cx).iter().map(|label| Button::width(label, window, cx) + BUTTON_GAP).sum();
     let table = elements_chooser::PREFERRED_SIZE;
-    size((buttons + BUTTON_GAP).max(table.width), table.height + buttons_height())
+    size((buttons + BUTTON_GAP).max(table.width), table.height + buttons_height(cx))
 }
 
-fn buttons_height() -> f32 {
-    button::HEIGHT + 2. * BUTTON_GAP
+fn buttons_height(cx: &App) -> f32 {
+    button::height(cx) + 2. * BUTTON_GAP
 }
 
 fn button_labels(cx: &App) -> [String; 3] {
@@ -251,8 +251,8 @@ impl Render for FilterPopup {
         let height = f32::from(window.viewport_size().height);
         // `BoxLayout`: both parts can grow, the table without a limit, so it takes all the extra
         // room but the pixel its share is rounded down by.
-        let extra = (height - elements_chooser::PREFERRED_SIZE.height - buttons_height()).max(0.);
-        let table_height = (height - extra).max(buttons_height()) - buttons_height() + (extra - 1.).max(0.);
+        let extra = (height - elements_chooser::PREFERRED_SIZE.height - buttons_height(cx)).max(0.);
+        let table_height = (height - extra).max(buttons_height(cx)) - buttons_height(cx) + (extra - 1.).max(0.);
         // `FlowLayout.moveComponents`: the buttons of the first row centered, half a pixel dropped.
         let row_width = f32::from(window.viewport_size().width) - 2. * BUTTON_GAP;
         let widths = button_labels(cx).map(|label| Button::width(&label, window, cx));
@@ -278,7 +278,7 @@ impl Render for FilterPopup {
             .child(
                 div()
                     .w_full()
-                    .h(px(buttons_height()))
+                    .h(px(buttons_height(cx)))
                     .overflow_hidden()
                     // `FlowLayout`: the buttons without room go to a row below, which is cut off.
                     .pt(px(BUTTON_GAP))

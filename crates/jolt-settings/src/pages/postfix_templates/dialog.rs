@@ -20,7 +20,7 @@ use jolt_editor::{Document, Editor, EditorKind};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
-use jolt_ui::form::{BorderedField, FIELD_HEIGHT, FIELD_INSETS, Outline, text_at};
+use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, field_height, text_at};
 use jolt_ui::jb_list::{JbList, ListSelectionChanged, selection_foreground};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
@@ -206,7 +206,7 @@ impl TemplateForm {
         let label = text("label.template.key", cx);
         let key = width(&label, window, cx) + LABEL_GAP + MIN_FIELD;
         let Some(body) = &self.body else {
-            let height = FIELD_HEIGHT + EDITOR_GAP + NO_EDITOR;
+            let height = field_height(cx) + EDITOR_GAP + NO_EDITOR;
             return (size(key, height), size(key, height));
         };
         let line = metrics(cx).height as f32;
@@ -220,7 +220,7 @@ impl TemplateForm {
         let (list, _) = body.list.read(cx).preferred_viewport_size(0., cx);
         let least = CheckBox::width(&topmost, window, cx).max(key).max(types);
         let preferred = least.max(SIDE + comment).max(SIDE + ToolbarDecorator::preferred_size(size(list, 0.)).width);
-        let rows = FIELD_HEIGHT + EDITOR_GAP + 2. * ROW_GAP + line + 2. * CHECKBOX_GAP + checkbox::HEIGHT;
+        let rows = field_height(cx) + EDITOR_GAP + 2. * ROW_GAP + line + 2. * CHECKBOX_GAP + checkbox::HEIGHT;
         let rows = rows + ROW_GAP + comment_height + BOTTOM_GAP;
         let list = JbList::scroll_pane_minimum_size();
         let least_types = ToolbarDecorator::minimum_size(size(list.0, list.1)).height;
@@ -280,7 +280,7 @@ impl TemplateForm {
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
         // `GridBagLayout` centers the label in its cell.
         let metrics = metrics(cx);
-        let baseline = metrics.label_baseline((FIELD_HEIGHT as i32 - metrics.height) / 2, metrics.height);
+        let baseline = metrics.label_baseline((field_height(cx) as i32 - metrics.height) / 2, metrics.height);
         let label = text_at(label, 0., baseline, cx.theme().ui_font_size, color, cx);
         let (key, origin) = (self.key.clone(), self.key_origin.clone());
         let outline = is_wrong.then_some(Outline::Error);
@@ -289,7 +289,7 @@ impl TemplateForm {
         });
         let record = canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full();
         let field = div().absolute().left(px(x)).right_0().top_0().bottom_0().child(record).child(field);
-        div().relative().flex_none().h(px(FIELD_HEIGHT)).child(label).child(field)
+        div().relative().flex_none().h(px(field_height(cx))).child(label).child(field)
     }
 
     /// The list of types, with its toolbar.

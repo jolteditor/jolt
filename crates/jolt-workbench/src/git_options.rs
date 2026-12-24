@@ -28,7 +28,9 @@ use jolt_ui::{ActiveTheme, FontMetrics};
 /// (`PlatformDefaults`).
 pub(crate) const GAP: f32 = 7.;
 /// The field's row: a flat combo box's height.
-pub(crate) const ROW_HEIGHT: f32 = 28. + 2. + 2.;
+pub(crate) fn row_height(cx: &App) -> f32 {
+    LAST_FIELD.height(cx)
+}
 /// `CmdLabel`'s gap before its text.
 const CMD_TEXT_X: f32 = 6.;
 /// `TagButton`: its close button 16 wide, 9 from the right, a pixel below center; the text
@@ -254,7 +256,7 @@ impl<T: GitOption> Options<T> {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let text_width = f32::from(java_string_width(LINK_TEXT, &font, theme.ui_font_size, window));
-        let height = jolt_ui::button::HEIGHT;
+        let height = jolt_ui::button::height(cx);
         let link = theme.color_or("Link.activeForeground", 0x71A1FE);
         let measured = self.link_bounds.clone();
         let owner = cx.weak_entity();
@@ -302,7 +304,7 @@ impl<T: GitOption> Options<T> {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let fill = theme.color_or("Tag.background", 0x26282C);
         let foreground = theme.color_or("Button.foreground", 0xD1D3D9);
-        let height = jolt_ui::button::HEIGHT;
+        let height = jolt_ui::button::height(cx);
         let insets = jolt_ui::button::INSETS;
         let mut x = 0.;
         let mut tags = div().absolute().left_0().top(px(top)).h(px(height)).w_full();
@@ -364,8 +366,8 @@ impl<T: GitOption> Options<T> {
     }
 
     /// The tags' row's room under the field, while options are chosen.
-    pub fn tags_height(&self) -> f32 {
-        if self.chosen.iter().any(|option| option.tagged()) { GAP + jolt_ui::button::HEIGHT } else { 0. }
+    pub fn tags_height(&self, cx: &App) -> f32 {
+        if self.chosen.iter().any(|option| option.tagged()) { GAP + jolt_ui::button::height(cx) } else { 0. }
     }
 }
 
@@ -380,7 +382,7 @@ pub(crate) fn command_label(text: &'static str, x: f32, width: f32, cx: &App) ->
     let theme = cx.theme();
     let border = theme.color_or("Component.borderColor", 0x40434A);
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-    let height = ROW_HEIGHT;
+    let height = row_height(cx);
     let label_height = metrics.height;
     let label_top = (height as i32 - label_height) / 2;
     div()

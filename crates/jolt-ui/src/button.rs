@@ -4,7 +4,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaButtonPainter.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaButtonBorder.kt
 
-//! A push button (`DarculaButtonUI`): three pixels of focus room around a 28 pixel body with an
+//! A push button (`DarculaButtonUI`): three pixels of focus room around a body with an
 //! arc of 8, at least 72 wide. A regular button is an outline; the default button is filled; a
 //! disabled one has a dimmer outline and text. An enabled button takes the focus, as a `JButton`
 //! does: Tab reaches it, a press focuses it (`BasicButtonListener`), Space presses it (the
@@ -21,9 +21,13 @@ use crate::{ActiveTheme, FontMetrics, Theme};
 
 /// The focus room around the body (`DarculaButtonPainter.getBorderInsets`).
 pub const INSETS: f32 = 3.;
-/// `Button.minimumSize` 72x28 plus the insets.
+/// `Button.minimumSize`'s width plus the insets.
 pub const MIN_WIDTH: f32 = 78.;
-pub const HEIGHT: f32 = 34.;
+
+/// A button's height: `Button.minimumSize`'s with the focus room.
+pub fn height(cx: &App) -> f32 {
+    f32::from(cx.theme().size("Button.minimumSize", crate::Size::new(72, 24)).height) + 2. * INSETS
+}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -40,6 +44,8 @@ pub struct Button {
     image: Option<std::sync::Arc<gpui::RenderImage>>,
     /// A width the button grows to, as a preferred size set on it.
     min_width: f32,
+    /// As wide as it is tall (`FixedSizeButton`).
+    square: bool,
     /// A width set on the button (`setPreferredSize`), smaller than its least too.
     fixed_width: Option<f32>,
     default: bool,
@@ -69,6 +75,7 @@ impl Button {
             icon: None,
             image: None,
             min_width: 0.,
+            square: false,
             fixed_width: None,
             default: false,
             enabled: true,
@@ -95,7 +102,7 @@ impl Button {
     /// A browse button (`FixedSizeButton`): its `General.Ellipsis` icon is painted as the text
     /// "..." (`DarculaButtonUI.paintContents`).
     pub fn browse(id: impl Into<ElementId>) -> Self {
-        Self { fixed_width: Some(HEIGHT), ..Self::new(id, "...") }
+        Self { square: true, ..Self::new(id, "...") }
     }
 
     /// A square button with an icon (`FixedSizeButton`).
@@ -190,7 +197,7 @@ impl Button {
         let focus = take_focus(&self.id, self.focus.clone(), self.focusable && self.enabled, window, cx);
         let width = match self.fixed_width {
             Some(width) => width,
-            None if self.icon.is_some() => HEIGHT,
+            None if self.icon.is_some() || self.square => height(cx),
             None => Self::width(&self.label, window, cx).max(self.min_width),
         };
         let theme = cx.theme();
@@ -202,12 +209,13 @@ impl Button {
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         let text_width = f32::from(java_string_width(&self.label, &font, size, window));
-        // `BasicButtonUI` lays the text out centered in the body (72x28 at 3,3), halving each
+        // `BasicButtonUI` lays the text out centered in the body (3 in from the sides), halving each
         // width as an int.
         let body_width = width - 2. * INSETS;
         let text_x = INSETS + ((body_width as i32) / 2 - (text_width as i32) / 2) as f32;
         // ...and its height the same way (`layoutCompoundLabel`).
-        let baseline = metrics.label_baseline(INSETS as i32, 28);
+        let body_height = (height(cx) - 2. * INSETS) as i32;
+        let baseline = metrics.label_baseline(INSETS as i32, body_height);
 
         let ring = focus_ring(focus.as_ref(), self.default, window, cx);
         let border = match ring {
@@ -220,17 +228,17 @@ impl Button {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(HEIGHT))
+            .h(px(height(cx)))
             .children(body)
             .children(self.icon.clone().map(|icon| {
                 // `BasicButtonUI` centers the icon in the body.
-                let offset = INSETS + ((28 - 16) / 2) as f32;
+                let offset = INSETS + ((body_height - 16) / 2) as f32;
                 div().absolute().left(px(offset)).top(px(offset)).child(crate::icon(icon).disabled(!self.enabled))
             }))
             .children(self.image.clone().map(|image| {
                 // `BasicButtonUI` centers the icon in the body, halving each size as an int.
                 let left = INSETS + ((body_width as i32) / 2 - 16 / 2) as f32;
-                let top = INSETS + ((28 - 16) / 2) as f32;
+                let top = INSETS + ((body_height - 16) / 2) as f32;
                 gpui::img(gpui::ImageSource::Render(image)).absolute().left(px(left)).top(px(top)).w(px(16.)).h(px(16.))
             }))
             .child(
@@ -316,7 +324,7 @@ fn body_layers(
     let mut layers = Vec::new();
     let arc = cx.theme().int("Button.arc", 6) as f32;
     if let Some(fill) = fill {
-        let body = div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width)).h(px(28.)).rounded(px(arc / 2.));
+        let body = div().absolute().left(px(INSETS)).top(px(INSETS)).w(px(width)).h(px(height(cx) - 2. * INSETS)).rounded(px(arc / 2.));
         layers.push(body.bg(fill).into_any_element());
     }
     if let Some((default, arc, color)) = ring {
@@ -503,7 +511,7 @@ impl RenderOnce for OptionButton {
         let text_width = f32::from(java_string_width(&self.label, &font, size, window));
         // The main part lays its text out as a button of its own.
         let text_x = INSETS + (((main_width - 2. * INSETS) as i32) / 2 - (text_width as i32) / 2) as f32;
-        let baseline = metrics.label_baseline(INSETS as i32, 28);
+        let baseline = metrics.label_baseline(INSETS as i32, (height(cx) - 2. * INSETS) as i32);
         // `separatorColor`: the default button's own, else the option button's or the border's.
         let separator = if self.default && self.enabled {
             theme.color_or("Button.Split.default.separatorColor", 0x83ACFC)
@@ -516,7 +524,7 @@ impl RenderOnce for OptionButton {
         // focus width; the chevron centered in it, stroked over a default button.
         let arrow_x = main_width;
         let (rect_x, rect_y) = (arrow_x, 1. + FOCUS_WIDTH);
-        let (rect_width, rect_height) = (arrow_width - 1. - FOCUS_WIDTH, crate::button::HEIGHT - 2. * (1. + FOCUS_WIDTH));
+        let (rect_width, rect_height) = (arrow_width - 1. - FOCUS_WIDTH, crate::button::height(cx) - 2. * (1. + FOCUS_WIDTH));
         let chevron = {
             let icon = crate::icon("expui/general/chevronDown.svg");
             if !self.enabled {
@@ -537,14 +545,14 @@ impl RenderOnce for OptionButton {
         let body = body_layers(width - 2. * INSETS, colors.fill, border, ring, cx);
         let id = self.id;
         let mut main =
-            div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(HEIGHT));
+            div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(height(cx)));
         let mut arrow = div()
             .id(gpui::ElementId::Name(format!("{id:?}-arrow").into()))
             .absolute()
             .left(px(arrow_x))
             .top_0()
             .w(px(arrow_width))
-            .h(px(HEIGHT));
+            .h(px(height(cx)));
         // The keyboard presses the main part (Space) and opens the options (Down).
         let mut keyboard_click: Option<ClickHandler> = None;
         let mut on_down: Option<DownHandler> = None;
@@ -570,7 +578,7 @@ impl RenderOnce for OptionButton {
                     .on_click(move |_, window, cx| handler(bounds.get(), window, cx));
             }
         }
-        let mut button = div().id(id).relative().flex_none().w(px(width)).h(px(HEIGHT));
+        let mut button = div().id(id).relative().flex_none().w(px(width)).h(px(height(cx)));
         button = match focus {
             Some(focus) => with_focus(button, focus, on_down),
             None => button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()),
@@ -599,7 +607,7 @@ impl RenderOnce for OptionButton {
                     .left(px(main_width))
                     .top(px(separator_inset))
                     .w(px(LINE_WIDTH))
-                    .h(px(HEIGHT - 2. * separator_inset))
+                    .h(px(height(cx) - 2. * separator_inset))
                     .bg(separator),
             )
             .child(

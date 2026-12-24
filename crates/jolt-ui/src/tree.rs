@@ -156,9 +156,23 @@ impl TreeLayout {
         extra.min((viewport - self.default_row_height).max(0.))
     }
 
-    /// The theme's tree with other insets (a component's own border), the same at both sides.
-    pub fn with_insets(cx: &App, left: f32, top: f32, bottom: f32) -> Self {
-        Self { inset_left: left, inset_right: left, inset_top: top, inset_bottom: bottom, ..Self::from_theme(cx) }
+    /// This layout after the theme changed from `old` to `new`: what it took from the theme is the new one's.
+    fn updated(self, old: &Self, new: &Self) -> Self {
+        let float = |own: f32, old: f32, new: f32| if own == old { new } else { own };
+        let int = |own: i32, old: i32, new: i32| if own == old { new } else { own };
+        let own_insets = (self.inset_left, self.inset_top, self.inset_bottom) != (old.inset_left, old.inset_top, old.inset_bottom);
+        let inset = |own: f32, new: f32| if own_insets { own } else { new };
+        Self {
+            inset_left: inset(self.inset_left, new.inset_left),
+            inset_right: inset(self.inset_right, new.inset_right),
+            inset_top: inset(self.inset_top, new.inset_top),
+            inset_bottom: inset(self.inset_bottom, new.inset_bottom),
+            left_indent: int(self.left_indent, old.left_indent, new.left_indent),
+            right_indent: int(self.right_indent, old.right_indent, new.right_indent),
+            row_height: float(self.row_height, old.row_height, new.row_height),
+            additional_rows: self.additional_rows,
+            default_row_height: new.default_row_height,
+        }
     }
 
     fn indents(&self) -> (i32, i32) {
@@ -471,6 +485,17 @@ impl<T: TreeId> Tree<T> {
                 })
             })
         };
+        // A tree's delegate reads the theme again when it changes (compact mode has lower rows).
+        let mut themed = TreeLayout::from_theme(cx);
+        cx.observe_global::<crate::Theme>(move |this: &mut Self, cx| {
+            let new = TreeLayout::from_theme(cx);
+            if new != themed {
+                let layout = this.layout.updated(&themed, &new);
+                themed = new;
+                this.set_layout(layout, cx);
+            }
+        })
+        .detach();
         Self {
             appearance: TreeAppearance::default(),
             roots: Vec::new(),

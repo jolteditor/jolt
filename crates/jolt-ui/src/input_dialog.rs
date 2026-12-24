@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Context, Entity, Focusable, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 
 use crate::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
-use crate::form::{BorderedField, FIELD_HEIGHT, field_width};
+use crate::form::{BorderedField, field_height, field_width};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics};
@@ -127,7 +127,7 @@ impl InputDialogOptions {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let message_width = f32::from(java_string_width(&message, &font, theme.ui_font_size, parent)) + MESSAGE_RIGHT;
-        let mut height = metrics(cx).height as f32 + MESSAGE_BOTTOM + FIELD_HEIGHT;
+        let mut height = metrics(cx).height as f32 + MESSAGE_BOTTOM + field_height(cx);
         let mut width = message_width.max(field_width(COLUMNS, parent, cx));
         if let Some(comment) = &comment {
             let line = f32::from(java_string_width(comment, &font, theme.ui_font_size - px(1.), parent));

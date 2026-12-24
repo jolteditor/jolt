@@ -330,7 +330,7 @@ impl AlertDialog {
             + lines.len() as f32 * message.height as f32
             + TEXT_GAP
             + below_text
-            + button::HEIGHT
+            + button::height(cx)
             + BOTTOM;
         let window_size = size(px(width), px(height));
         let AlertOptions { title, options, default, icon, help, .. } = options;
@@ -422,7 +422,7 @@ impl Render for AlertDialog {
             not_draggable(div())
                 .absolute()
                 .left(px(LEFT + (ICON_SIZE - help_size) / 2.))
-                .top(px(buttons_top + ((button::HEIGHT - help_size) / 2.).trunc()))
+                .top(px(buttons_top + ((button::height(cx) - help_size) / 2.).trunc()))
                 .child(crate::unported::wrap(crate::button::HelpButton::new("alert-help"), true))
         });
         // `sortActionsOnMac` reverses the options; the buttons sit at the right.

@@ -45,12 +45,23 @@ use crate::log_filters;
 use crate::log_graph::{self, GraphElement, Row as GraphRow};
 use crate::stage_tree::{self, NodeId};
 
-/// `VcsLogGraphTable`'s row height for the 13 pixel font, and the graph's unaligned lane width
-/// and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
+/// `VcsLogGraphTable`'s row height (`GraphCommitCellRenderer.calculateHeight`). The labels, 3 pixels taller than the text, never
+/// need more.
+fn row_height(cx: &App) -> f32 {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let padding = theme.int("VersionControl.Log.Commit.verticalPadding", 7);
+    (metrics.height + padding).max(theme.int("VersionControl.Log.Commit.rowHeight", 26)) as f32
+}
+
+/// The graph's unaligned lane width and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
 /// sizes).
-const ROW_HEIGHT: f32 = 26.;
-const ELEMENT_WIDTH: f32 = 16. * ROW_HEIGHT / 22.;
-const GRAPH_TEXT_GAP: f32 = 2. * ROW_HEIGHT / 22.;
+fn element_width(row_height: f32) -> f32 {
+    16. * row_height / 22.
+}
+fn graph_text_gap(row_height: f32) -> f32 {
+    2. * row_height / 22.
+}
 /// The text inset of a cell: `SimpleColoredComponent`'s 1 pixel border and 2 pixel ipad.
 const CELL_INSET: f32 = 3.;
 /// `VcsLogUiUtil.getHorizontalTextPadding`: those on both sides.
@@ -91,8 +102,6 @@ const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
 /// `DateFormatUtil`'s times take the narrow no-break space that the locale data puts before the
 /// day period ("10:51\u{202F}am").
 pub(crate) const TIME_FORMAT: &str = "%-I:%M\u{202F}%P";
-/// The branches panel's toolbar strip: a vertical toolbar's width.
-const STRIP_WIDTH: f32 = jolt_ui::action_toolbar::VERTICAL_WIDTH;
 /// The splitters' default proportions: the branches beside the log
 /// (`BranchesInGitLogUiFactoryProvider`, "vcs.branch.view.splitter.proportion"), the table beside
 /// the details and the changes over the commit details (`MainFrame`, `CHANGES_SPLITTER_PROPORTION`
@@ -101,7 +110,6 @@ const BRANCHES_PROPORTION: f32 = 0.3;
 const CHANGES_PROPORTION: f32 = 0.7;
 const DETAILS_PROPORTION: f32 = 0.7;
 /// The log toolbar's row, under which the table's 1 pixel border runs.
-const TOOLBAR_ROW_HEIGHT: f32 = search_field::HEIGHT;
 /// `Vcs.Log.TextFilterSettings`: regex and case matching, as buttons in the field.
 /// The text filter's options: their buttons, icons and actions (`Vcs.Log.TextFilterSettings`).
 const TEXT_FILTER_OPTIONS: [(&str, &str, &str); 2] = [
@@ -146,9 +154,6 @@ pub const FILTER_POPUP_ACTIONS: [&str; 1] = ["$Delete"];
 /// `UserLogSpeedSearchPopup` and `BranchLogSpeedSearchPopup`'s least widths.
 const USER_POPUP_MIN_WIDTH: f32 = 200.;
 const BRANCH_POPUP_MIN_WIDTH: f32 = 250.;
-/// `AutoLayoutStrategy.calcMinimumSize`: the expand icon inside the toolbar's insets.
-const MIN_TOOLBAR_WIDTH: f32 = 16. + 2. * jolt_ui::action_toolbar::INSET_X;
-
 /// A commit's reference label (`GitRefManager.groupForTable` in the default compact view, tag
 /// names hidden): the group's name, empty for tags, and the colors of its tags, one per type of
 /// reference, twice for a type with several (`SimpleRefGroup.getColors`).
@@ -198,11 +203,11 @@ const TOOLTIP_ICON_TEXT_GAP: f32 = 2.;
 /// A line of the labels' tooltip: its tags (their type and how many), and its text.
 type TooltipLine = (Option<(RefColor, usize)>, String);
 
-fn graph_width(row: &GraphRow, recommended: usize) -> f32 {
+fn graph_width(row: &GraphRow, recommended: usize, row_height: f32) -> f32 {
     const MAX_GRAPH_WIDTH: usize = 6;
     let furthest = row.edges.iter().map(|edge| (edge.from as f64).max((edge.from + edge.to) as f64 / 2.)).fold(row.node as f64, f64::max);
     let index = (furthest + 1.).max(recommended.min(MAX_GRAPH_WIDTH) as f64);
-    (index * ELEMENT_WIDTH as f64) as i32 as f32 + GRAPH_TEXT_GAP as i32 as f32
+    (index * element_width(row_height) as f64) as i32 as f32 + graph_text_gap(row_height) as i32 as f32
 }
 
 /// The commits table's key context, where the keymap's actions that need the table focused
@@ -416,8 +421,7 @@ impl GitLogView {
             .map(Path::to_path_buf)
             .unwrap_or_default();
         let view = cx.weak_entity();
-        // The branches panel's tree, a pixel below its search field.
-        let branches_layout = TreeLayout::with_insets(cx, 12., 5., 4.);
+        let branches_layout = TreeLayout::from_theme(cx);
         let branches_tree = cx.new(|cx| {
             let view = view.clone();
             let renderer = move |row: &TreeRow<String>, state: CellState, _: &mut Window, cx: &mut App| {
@@ -918,13 +922,13 @@ impl GitLogView {
             self.measured_filters = filters;
             self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Date]);
         }
-        let snapshot = self.scroll_snapshot();
+        let snapshot = self.scroll_snapshot(cx);
         let old = std::mem::replace(&mut self.commits, commits);
         self.highlight = highlight;
         self.build_graph();
         self.carry_selection(&old, cx);
         if scroll {
-            self.restore_scroll(snapshot, permanent_changed);
+            self.restore_scroll(snapshot, permanent_changed, cx);
         }
         cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
@@ -1385,27 +1389,27 @@ impl GitLogView {
     /// `SelectionSnapshot`'s scrolling: whether the table is at its top, and the commit to keep in
     /// place (the first selected row in view, else the first row in view) with its distance from
     /// the view's top.
-    fn scroll_snapshot(&self) -> (bool, Option<(String, f32)>) {
-        let viewport = self.table_viewport();
+    fn scroll_snapshot(&self, cx: &App) -> (bool, Option<(String, f32)>) {
+        let viewport = self.table_viewport(cx);
         let Some((first, last)) = viewport.visible_rows().filter(|_| viewport.height > 0.) else { return (false, None) };
         let row = self.selection.rows().find(|row| (first..=last).contains(row)).unwrap_or(first);
-        let target = self.commits.get(row).map(|commit| (commit.hash.clone(), row as f32 * ROW_HEIGHT - viewport.offset));
+        let target = self.commits.get(row).map(|commit| (commit.hash.clone(), row as f32 * row_height(cx) - viewport.offset));
         (first == 0, target)
     }
 
     /// `SelectionSnapshot.restore` with scrolling: to the top when the log was read again while
     /// at its top, else the kept commit back at its distance from the view's top
     /// (`scrollRectToVisible` of a view's height from there), if it is still shown.
-    fn restore_scroll(&self, (on_top, target): (bool, Option<(String, f32)>), permanent_changed: bool) {
+    fn restore_scroll(&self, (on_top, target): (bool, Option<(String, f32)>), permanent_changed: bool, cx: &App) {
         if on_top && permanent_changed {
             self.set_table_offset(0.);
             return;
         }
         let Some((hash, gap)) = target else { return };
         let Some(row) = self.commits.iter().position(|commit| commit.hash == hash) else { return };
-        let viewport = self.table_viewport();
-        let bottom = (self.commits.len() as f32 * ROW_HEIGHT - viewport.height).max(0.);
-        self.set_table_offset((row as f32 * ROW_HEIGHT - gap).max(0.).min(bottom));
+        let viewport = self.table_viewport(cx);
+        let bottom = (self.commits.len() as f32 * row_height(cx) - viewport.height).max(0.);
+        self.set_table_offset((row as f32 * row_height(cx) - gap).max(0.).min(bottom));
     }
 
     /// The selection carried from `old` into the shown commits: each selected row, the anchor and
@@ -1417,10 +1421,10 @@ impl GitLogView {
     }
 
     /// The selection as the debug port reports it.
-    pub(crate) fn describe_selection(&self) -> String {
-        let viewport = self.table_viewport();
-        let first = (viewport.offset / ROW_HEIGHT).floor() as usize;
-        let last = ((viewport.offset + viewport.height - 1.) / ROW_HEIGHT).floor() as usize;
+    pub(crate) fn describe_selection(&self, cx: &App) -> String {
+        let viewport = self.table_viewport(cx);
+        let first = (viewport.offset / row_height(cx)).floor() as usize;
+        let last = ((viewport.offset + viewport.height - 1.) / row_height(cx)).floor() as usize;
         let rows: Vec<String> = self.selection.rows().map(|row| row.to_string()).collect();
         let index = |row: Option<usize>| row.map_or(-1, |row| row as isize);
         let bounds = self.table_scroll.0.borrow().base_handle.bounds();
@@ -1499,7 +1503,7 @@ impl GitLogView {
             self.commits.iter().rposition(|c| c.parents.iter().any(|p| *p == commit.hash))
         };
         if let Some(row) = target {
-            self.scroll_to_row(row);
+            self.scroll_to_row(row, cx);
             self.set_selection(ListSelection::single(row), cx);
         }
     }
@@ -1507,8 +1511,8 @@ impl GitLogView {
     /// `VcsLogGraphTable.scrollToRowIndex` with `vcs.log.table.show.centered`: a view's worth of
     /// rows around the row brought into view, so that it shows in the middle, or the view at the
     /// table's end.
-    fn scroll_to_row(&self, row: usize) {
-        let mut viewport = self.table_viewport();
+    fn scroll_to_row(&self, row: usize, cx: &App) {
+        let mut viewport = self.table_viewport(cx);
         let visible = viewport.visible_row_count();
         if visible <= 0 {
             viewport.scroll_rows_to_visible(row as isize, row as isize);
@@ -1525,12 +1529,12 @@ impl GitLogView {
     }
 
     /// The commits table's rows in its viewport.
-    fn table_viewport(&self) -> list_selection::Viewport {
+    fn table_viewport(&self, cx: &App) -> list_selection::Viewport {
         let handle = &self.table_scroll.0.borrow().base_handle;
         list_selection::Viewport {
             offset: -f32::from(handle.offset().y),
             height: f32::from(handle.bounds().size.height),
-            row_height: ROW_HEIGHT,
+            row_height: row_height(cx),
             rows: self.commits.len(),
             inset: 0.,
             ends: None,
@@ -1546,7 +1550,7 @@ impl GitLogView {
     /// A table action (`list_selection::perform`): a move, a page or an extension of the
     /// selection, with the view following.
     fn perform_table_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
-        let mut viewport = self.table_viewport();
+        let mut viewport = self.table_viewport(cx);
         let mut selection = self.selection.clone();
         if !list_selection::perform(action, &mut selection, &mut viewport) {
             return false;
@@ -1559,7 +1563,7 @@ impl GitLogView {
     /// The selection as a click on `row` changes it (`JTable.changeSelection`), the row brought
     /// into view.
     fn change_selection(&mut self, row: usize, toggle: bool, extend: bool, cx: &mut Context<Self>) {
-        let mut viewport = self.table_viewport();
+        let mut viewport = self.table_viewport(cx);
         let mut selection = self.selection.clone();
         list_selection::change_selection(&mut selection, &mut viewport, row, toggle, extend);
         self.set_table_offset(viewport.offset);
@@ -1939,7 +1943,7 @@ impl GitLogView {
             _ => None,
         };
         let Some(row) = target.and_then(|hash| self.commits.iter().position(|commit| commit.hash == hash)) else { return };
-        self.scroll_to_row(row);
+        self.scroll_to_row(row, cx);
         self.set_selection(ListSelection::single(row), cx);
     }
 
@@ -2042,7 +2046,14 @@ impl GitLogView {
                     .disabled(!has_rows)
                     .on_click(cx.listener(|this, _, _, cx| this.branches_tree.update(cx, |tree, cx| tree.collapse_all(cx)))),
             );
-        div().flex_none().w(px(STRIP_WIDTH)).h_full().flex().flex_col().child(toolbar).into_any_element()
+        div()
+            .flex_none()
+            .w(px(jolt_ui::action_toolbar::vertical_width(cx.theme())))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .into_any_element()
     }
 
     /// The branches tree's structure (`BranchesTreeModel`): the current branch's node, then the
@@ -2225,7 +2236,7 @@ impl GitLogView {
                 div()
                     .relative()
                     .flex_none()
-                    .h(px(search_field::HEIGHT))
+                    .h(px(search_field::height(cx)))
                     .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.branch_search_key(event, window, cx)))
                     .child(
                         SearchFieldWithExtension::new("Branch or tag")
@@ -2233,7 +2244,8 @@ impl GitLogView {
                             .when(self.branch_no_hits, |field| field.background(no_hits)),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(self.branches_tree.clone()))
+            // The branches panel's tree, a pixel below its search field.
+            .child(div().flex_1().min_h_0().pt(px(1.)).child(self.branches_tree.clone()))
             .into_any_element()
     }
 
@@ -2262,7 +2274,7 @@ impl GitLogView {
                 + 2. * search_field::CONTENT_INSET
                 + TEXT_FILTER_MIN_WIDTH
                 + jolt_ui::action_toolbar::EXPAND_ICON_SIZE))
-            .h(px(TOOLBAR_ROW_HEIGHT))
+            .h(px(search_field::height(cx)))
             // `textEditor.addActionListener`: Enter applies the text.
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
                 if action.id.as_ref() == "EditorEnter" && this.text_filter.read(cx).is_focused(window) {
@@ -2321,7 +2333,8 @@ impl GitLogView {
         // pixels and the icon, 4 around. The toolbar is as tall as its tallest item, a filter, and
         // its insets.
         let filter_height = jolt_ui::filter_component::FilterComponent::preferred_height(cx);
-        let main_height = filter_height.max(jolt_ui::action_toolbar::BUTTON_HEIGHT) + 2. * jolt_ui::action_toolbar::INSET_Y;
+        let toolbar_insets = jolt_ui::action_toolbar::insets(cx.theme());
+        let main_height = filter_height.max(jolt_ui::action_toolbar::BUTTON_HEIGHT) + toolbar_insets.top + toolbar_insets.bottom;
         let mut toolbar = ActionToolbar::new("log-filters").height(main_height);
         let mut items_width = 0.;
         for kind in FilterKind::ALL {
@@ -2342,7 +2355,7 @@ impl GitLogView {
                     .into_any_element()
             });
         }
-        let main_width = 2. * jolt_ui::action_toolbar::INSET_X + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;
+        let main_width = toolbar_insets.left + toolbar_insets.right + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
         // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
         // log toolbar group after it (`Vcs.Log.Toolbar.Internal`) show nothing in a tool window.
@@ -2381,7 +2394,7 @@ impl GitLogView {
 
         div()
             .flex_none()
-            .h(px(TOOLBAR_ROW_HEIGHT))
+            .h(px(search_field::height(cx)))
             .flex()
             .overflow_hidden()
             // `MigLayout`'s "center": each part centered in the row's height, a half pixel rounded
@@ -2389,18 +2402,18 @@ impl GitLogView {
             .child(text_filter)
             .child(
                 div()
-                    .mt(px(mig_center(TOOLBAR_ROW_HEIGHT, main_height)))
+                    .mt(px(mig_center(search_field::height(cx), main_height)))
                     .flex_shrink(1. / main_width)
                     .flex_basis(px(main_width))
-                    .min_w(px(MIN_TOOLBAR_WIDTH))
+                    .min_w(px(jolt_ui::action_toolbar::EXPAND_ICON_SIZE + toolbar_insets.left + toolbar_insets.right))
                     .child(toolbar),
             )
             .child(div().flex_1())
             .child(
                 div()
-                    .mt(px(mig_center(TOOLBAR_ROW_HEIGHT, jolt_ui::action_toolbar::HEIGHT)))
+                    .mt(px(mig_center(search_field::height(cx), jolt_ui::action_toolbar::height(cx.theme()))))
                     .flex_none()
-                    .w(px(corner.preferred_width()))
+                    .w(px(corner.preferred_width(cx.theme())))
                     .child(corner),
             )
             .into_any_element()
@@ -2603,7 +2616,7 @@ impl GitLogView {
         let right = if view + 1 == self.columns.len() { ADDITIONAL_GAP } else { 0. };
         let content = match column {
             LogColumn::Commit => {
-                let graph = self.graph.get(index).map_or(0., |graph| graph_width(graph, self.recommended_width));
+                let graph = self.graph.get(index).map_or(0., |graph| graph_width(graph, self.recommended_width, row_height(cx)));
                 let labels = self.ref_label(&commit.hash).map_or(0., |label| label_width(&label, window, cx));
                 // `SimpleColoredComponent.getPreferredSize` counts its ipad and its border at both
                 // sides, though the graph's padding places the text.
@@ -2799,21 +2812,21 @@ impl GitLogView {
         let widths = self.view_widths(self.table_width(cx), window, cx);
         let left: f32 = widths[..view].iter().sum();
         let x = f32::from(position.x - origin.x).floor() - left;
-        let y = f32::from(position.y - origin.y).floor() + self.table_viewport().offset;
+        let y = f32::from(position.y - origin.y).floor() + self.table_viewport(cx).offset;
         if x < 0. || x >= widths[view] || y < 0. {
             return None;
         }
-        let row = (y / ROW_HEIGHT) as usize;
+        let row = (y / row_height(cx)) as usize;
         if row >= self.commits.len() {
             return None;
         }
         let gap = if view == 0 { ADDITIONAL_GAP } else { 0. };
-        Some((row, x - gap, y - row as f32 * ROW_HEIGHT))
+        Some((row, x - gap, y - row as f32 * row_height(cx)))
     }
 
     /// `GraphCommitCellController.findPrintElement`: the graph's element under the point.
-    fn graph_element_at(&self, row: usize, x: f32, y: f32, window: &Window) -> Option<GraphElement> {
-        graph_element_at(self.graph.get(row)?, row, x, y, &GraphMetrics::new(window.scale_factor()))
+    fn graph_element_at(&self, row: usize, x: f32, y: f32, window: &Window, cx: &App) -> Option<GraphElement> {
+        graph_element_at(self.graph.get(row)?, row, x, y, &GraphMetrics::new(window.scale_factor(), row_height(cx)))
     }
 
     /// The commits filtered by branches alone (`VisiblePackBuilder` matches no commits), so the
@@ -2866,7 +2879,7 @@ impl GitLogView {
         };
         // `performMouseMove` with no graph element there: the labels' tooltip when the point is
         // on them and no cell shows expanded, else the tooltip may hide.
-        if self.graph_element_at(row, x, y, window).is_none() {
+        if self.graph_element_at(row, x, y, window, cx).is_none() {
             if self.expandable.expanded().is_none() && self.on_labels(row, x, window, cx) {
                 let size = self.refs_tooltip_size(row, window, cx);
                 // `showTooltip`: the expandable items handler goes off, its hint with it, so the
@@ -2877,7 +2890,7 @@ impl GitLogView {
                 self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
             }
         }
-        let element = self.graph_element_at(row, x, y, window).filter(|_| self.collapsible());
+        let element = self.graph_element_at(row, x, y, window, cx).filter(|_| self.collapsible());
         let (selection, hand) = match element {
             Some(element) => {
                 if let Some((up, down)) = self.collapse_edge(element) {
@@ -2907,7 +2920,7 @@ impl GitLogView {
             return;
         }
         let Some((row, x, y)) = self.point_in_commit_cell(position, window, cx) else { return };
-        let Some(element) = self.graph_element_at(row, x, y, window) else { return };
+        let Some(element) = self.graph_element_at(row, x, y, window, cx) else { return };
         if let Some((up, down)) = self.collapse_edge(element) {
             let (up_hash, down_hash) = (self.commits[up].hash.clone(), self.commits[down].hash.clone());
             let all_rows: HashMap<&str, usize> =
@@ -3009,7 +3022,7 @@ impl GitLogView {
             let edges = graph.edges.iter().map(|edge| selected.contains(&edge.nodes.0) && selected.contains(&edge.nodes.1)).collect();
             (selected.contains(&index), edges)
         });
-        let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.recommended_width));
+        let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.recommended_width, row_height(cx)));
         CellData {
             view,
             count: self.columns.len(),
@@ -3053,7 +3066,7 @@ fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &Window, cx:
     {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
+        let baseline = metrics.colored_component_baseline(row_height(cx) as i32);
         let foreground = tree::foreground(theme);
         let merge_foreground = theme.color_or("VersionControl.Log.Commit.unmatchedForeground", 0x606060);
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
@@ -3095,14 +3108,26 @@ fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &Window, cx:
                 .children(graph.clone().map(|graph| {
                     canvas(
                         |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            paint_graph_row(&graph, is_head, &graph_selected, mark, bounds, row_background, saturation, brightness, window)
+                        move |bounds, _, window, cx| {
+                            let m = GraphMetrics::new(window.scale_factor(), row_height(cx));
+                            paint_graph_row(
+                                &graph,
+                                is_head,
+                                &graph_selected,
+                                mark,
+                                bounds,
+                                row_background,
+                                saturation,
+                                brightness,
+                                &m,
+                                window,
+                            )
                         },
                     )
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(px(ELEMENT_WIDTH * 8.))
+                    .w(px(element_width(row_height(cx)) * 8.))
                     .h_full()
                 }))
                 .child(match subject_matches.clone() {
@@ -3129,7 +3154,7 @@ fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &Window, cx:
                             .top_0()
                             .bottom_0()
                             .overflow_hidden()
-                            .child(ColoredCell::new(ROW_HEIGHT).ipad(0., 0.).append_all(fragments))
+                            .child(ColoredCell::new(row_height(cx)).ipad(0., 0.).append_all(fragments))
                             .into_any_element()
                     }
                     None => div()
@@ -3212,7 +3237,7 @@ impl GitLogView {
                         }
                     }))
                     .relative()
-                    .h(px(ROW_HEIGHT))
+                    .h(px(row_height(cx)))
                     .w_full()
                     .flex()
                     .when_some(background, |row, color| row.bg(color))
@@ -3304,7 +3329,7 @@ impl GitLogView {
                         // A press on the graph's elements leaves the selection for the click
                         // (`shouldChangeSelect`, `GraphCommitCellController.shouldSelectCell`).
                         if let Some((row, x, y)) = this.point_in_commit_cell(event.position, window, cx)
-                            && this.graph_element_at(row, x, y, window).is_some()
+                            && this.graph_element_at(row, x, y, window, cx).is_some()
                         {
                             this.selecting = None;
                             return;
@@ -3396,7 +3421,7 @@ impl GitLogView {
         // `VcsLogFilterUiEx.setCustomEmptyText`'s text with Reset Filters below it
         // (`appendResetFiltersActionToEmptyText`).
         let empty = self.commits.is_empty().then(|| {
-            let owner = gpui::size(table_width, self.table_viewport().height);
+            let owner = gpui::size(table_width, self.table_viewport(cx).height);
             let lines = if self.loading {
                 vec![jolt_ui::status_text::StatusLine::text("Loading commits\u{2026}", cx)]
             } else if !self.has_filters() {
@@ -3877,8 +3902,8 @@ fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) ->
     let width = LEFT_PADDING + icon_width + text_width + RIGHT_PADDING;
     let colors: Vec<Hsla> = label.colors.iter().map(|color| color.color(theme)).collect();
     let foreground = theme.color_or("VersionControl.Log.Commit.Reference.foreground", 0x909090);
-    let baseline = metrics.colored_component_baseline(ROW_HEIGHT as i32);
-    let icon_y = ((ROW_HEIGHT - icon_size) / 2.).floor();
+    let baseline = metrics.colored_component_baseline(row_height(cx) as i32);
+    let icon_y = ((row_height(cx) - icon_size) / 2.).floor();
     div()
         .absolute()
         .top_0()
@@ -4004,6 +4029,7 @@ fn paint_tag(
 /// height, aligned to whole device pixels (`PaintUtil.alignToInt`, rounding down, odd where the
 /// painter asks for it).
 struct GraphMetrics {
+    row_height: f32,
     element_width: f32,
     element_center: f32,
     row_center: f32,
@@ -4023,7 +4049,7 @@ struct GraphMetrics {
 }
 
 impl GraphMetrics {
-    fn new(scale: f32) -> Self {
+    fn new(scale: f32, row_height: f32) -> Self {
         let align = |value: f32, odd: bool| {
             let mut device = (value * scale).floor();
             if odd && device % 2. == 0. {
@@ -4031,7 +4057,7 @@ impl GraphMetrics {
             }
             device / scale
         };
-        let scaled = |value: f32| value * ROW_HEIGHT / 22.;
+        let scaled = |value: f32| value * row_height / 22.;
         let circle_diameter = align(2. * scaled(4.), true);
         let head_diameter = align(2. * scaled(4. + 2.), true);
         let line = align(scaled(1.5), true).max(1. / scale);
@@ -4040,9 +4066,10 @@ impl GraphMetrics {
         let selected_circle_diameter = circle_diameter + selected_line - line;
         let selected_head_diameter = head_diameter + selected_line - line;
         Self {
+            row_height,
             element_width: align(scaled(16.), true),
             element_center: align(scaled(16.) / 2., false),
-            row_center: align(ROW_HEIGHT / 2., true),
+            row_center: align(row_height / 2., true),
             line,
             circle_diameter,
             circle_radius: align(circle_diameter / 2., false),
@@ -4061,9 +4088,9 @@ impl GraphMetrics {
 /// The stretches of a dotted line `length` long that Java2D strokes (`getDashedStroke` with
 /// `getDashLength` for an edge `edge_length` long): the dash array of the dash and a space of half
 /// the row's height less 2, from half a dash in (the dash phase).
-fn dashes(length: f32, edge_length: f32) -> Vec<(f32, f32)> {
-    let space = ROW_HEIGHT / 2. - 2.;
-    let count = (edge_length / ROW_HEIGHT).floor().max(1.);
+fn dashes(length: f32, edge_length: f32, row_height: f32) -> Vec<(f32, f32)> {
+    let space = row_height / 2. - 2.;
+    let count = (edge_length / row_height).floor().max(1.);
     let dash = edge_length / count - space;
     let mut stretches = Vec::new();
     let mut start = -dash / 2.;
@@ -4089,7 +4116,7 @@ fn graph_element_at(row: &GraphRow, index: usize, x: f32, y: f32, m: &GraphMetri
     row.edges.iter().find_map(|edge| {
         let (x1, y1) = (center(edge.from), row_center);
         let x2 = center(edge.to);
-        let y2 = if edge.down { f64::from(ROW_HEIGHT) + row_center } else { row_center - f64::from(ROW_HEIGHT) };
+        let y2 = if edge.down { f64::from(m.row_height) + row_center } else { row_center - f64::from(m.row_height) };
         let over = (x1 - x).hypot(y1 - y) + (x2 - x).hypot(y2 - y) < (x1 - x2).hypot(y1 - y2) + f64::from(m.line);
         over.then_some(GraphElement::Edge(edge.nodes.0, edge.nodes.1, edge.dotted))
     })
@@ -4109,10 +4136,10 @@ fn paint_graph_row(
     background: Hsla,
     saturation: f32,
     brightness: f32,
+    m: &GraphMetrics,
     window: &mut Window,
 ) {
     let scale = window.scale_factor();
-    let m = GraphMetrics::new(scale);
     // Java2D's stroke normalization (Marlin's `NormMode.ON_WITH_AA`, `NearestPixelCenter`): each
     // point of the path, across and down, moves to the center of its device pixel before the
     // path is dashed and stroked.
@@ -4128,10 +4155,10 @@ fn paint_graph_row(
     let paint_edge = |edge: &log_graph::EdgeHalf, color: Hsla, highlighted: bool, window: &mut Window| {
         let (x1, y1) = (x(edge.from), center);
         let (x2, y2) = if edge.from == edge.to {
-            (x1, if edge.down { top + ROW_HEIGHT } else { top })
+            (x1, if edge.down { top + m.row_height } else { top })
         } else {
             // Slanted halves reach the other row's center, clipped by the row.
-            (x(edge.to), if edge.down { center + ROW_HEIGHT } else { center - ROW_HEIGHT })
+            (x(edge.to), if edge.down { center + m.row_height } else { center - m.row_height })
         };
         let (x1, y1, x2, y2) = (normalize(x1), normalize(y1), normalize(x2), normalize(y2));
         // `getOrdinaryStroke` and `getDashedStroke` (`selectedStroke`, `getSelectedDashedStroke`
@@ -4147,7 +4174,7 @@ fn paint_graph_row(
             // Dashes starting half a dash in, sized by `getDashLength` so that a whole number of
             // them spans the edge (a vertical half counts the row's height).
             let length = (x2 - x1).hypot(y2 - y1);
-            for (a, b) in dashes(length, if edge.from == edge.to { ROW_HEIGHT } else { length }) {
+            for (a, b) in dashes(length, if edge.from == edge.to { m.row_height } else { length }, m.row_height) {
                 let at = |t: f32| point(px(x1 + (x2 - x1) * t / length), px(y1 + (y2 - y1) * t / length));
                 path.move_to(at(a));
                 path.line_to(at(b));

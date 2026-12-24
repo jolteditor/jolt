@@ -31,9 +31,6 @@ pub(crate) const MAC_WINDOW_BUTTONS_GAP: f32 = if cfg!(target_os = "macos") { 78
 /// it shares among its toolbars.
 const LAYOUT_GAP: i32 = 10;
 
-/// `ide.project.icon.size`.
-const PROJECT_ICON_SIZE: f32 = 20.;
-
 pub struct MainToolbarModel {
     pub project_name: SharedString,
     pub branch: Option<SharedString>,
@@ -114,6 +111,7 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
         // With Islands the frame gradient shows through the toolbar.
         .when(!theme.is_islands(), |d| d.bg(main_toolbar::background(theme, active)))
         .text_color(main_toolbar::foreground(theme))
+        .text_size(main_toolbar::font_size(theme))
         .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
             if event.click_count == 2 {
                 window.titlebar_double_click();
@@ -128,14 +126,22 @@ pub fn render(model: &MainToolbarModel, on_click: WidgetClick, window: &Window, 
             combo_cell(
                 "project-widget",
                 theme,
-                Some(project_avatar(&model.project_name, model.color_index(), window, cx).into_any_element()),
+                Some(
+                    project_avatar(&model.project_name, model.color_index(), main_toolbar::icon_size(theme), window, cx).into_any_element(),
+                ),
                 texts.project.clone(),
+                window,
+                cx,
             ),
             ToolbarWidget::Project,
             &on_click,
         ))
         .children(texts.branch.clone().map(|branch| {
-            clickable(combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch), ToolbarWidget::Vcs, &on_click)
+            clickable(
+                combo_cell("vcs-widget", theme, Some(icon(general::VCS).into_any_element()), branch, window, cx),
+                ToolbarWidget::Vcs,
+                &on_click,
+            )
         }))
         .child(div().flex_1())
         // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
@@ -216,7 +222,7 @@ fn search_everywhere_tooltip(cx: &App) -> HelpTooltip {
 /// `WidgetPositionListeners.updatePosition` takes the widget's x, its margin and half the project
 /// icon, leaving out the widget's border, so the peak is that far left of the icon's center.
 pub fn project_icon_center(theme: &Theme) -> Pixels {
-    px(MAC_WINDOW_BUTTONS_GAP) + main_toolbar::dropdown::border_insets(theme).left + px(PROJECT_ICON_SIZE / 2.)
+    px(MAC_WINDOW_BUTTONS_GAP) + main_toolbar::dropdown::border_insets(theme).left + px(main_toolbar::icon_size(theme) as f32 / 2.)
 }
 
 /// The Islands frame gradient (`IslandsGradientPainter.doGradientPaint`): behind the toolbar and
@@ -273,13 +279,15 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
     const CHEVRON: i32 = 16;
     let theme = cx.theme();
     let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-    let measure =
-        |text: &str| -> i32 { f32::from(jolt_ui::text_metrics::java_string_width(text, &font, theme.ui_font_size, window)) as i32 };
+    let measure = |text: &str| -> i32 {
+        f32::from(jolt_ui::text_metrics::java_string_width(text, &font, main_toolbar::font_size(theme), window)) as i32
+    };
     // The run configuration selector lays its text out with `GraphicsUtil.fontMetrics`, whose
     // metrics are fractional.
     let fractional_font = jolt_ui::fonts::fractional_ui_font(&theme.ui_font_family);
     let fractional = |text: &str| -> i32 {
-        f32::from(jolt_ui::text_metrics::fractional_string_width(text, &fractional_font, theme.ui_font_size, window)) as i32
+        f32::from(jolt_ui::text_metrics::fractional_string_width(text, &fractional_font, run_widget::selector_font_size(theme), window))
+            as i32
     };
     let px_i = |p: Pixels| f32::from(p) as i32;
     let icon_insets = main_toolbar::icon_insets(theme);
@@ -295,7 +303,8 @@ fn compressed_texts(model: &MainToolbarModel, window: &Window, cx: &App) -> Comp
         + CHEVRON;
 
     // (text, width without the text)
-    let mut combos: Vec<(String, i32)> = vec![(model.project_name.to_string(), combo_frame + PROJECT_ICON_SIZE as i32 + ICON_TEXT_GAP)];
+    let mut combos: Vec<(String, i32)> =
+        vec![(model.project_name.to_string(), combo_frame + main_toolbar::icon_size(theme) + ICON_TEXT_GAP)];
     if let Some(branch) = &model.branch {
         combos.push((branch.to_string(), combo_frame + 16 + ICON_TEXT_GAP));
     }
@@ -466,25 +475,14 @@ fn cell(border: Edges<Pixels>, inner: impl IntoElement) -> Div {
 /// reads the theme value again, so the sides stay. Inside, the margin is
 /// `MainToolbar.Dropdown.margin`, then the left icon, the text `iconTextGap` (6) after it and the
 /// chevron `BEFORE_CHEVRON_GAP` (2) after the text.
-fn combo_cell(id: &'static str, theme: &Theme, left_icon: Option<AnyElement>, text: SharedString) -> Div {
-    combo_cell_with(id, theme, left_icon, text, |combo| combo)
-}
-
-/// [`combo_cell`], the combo configured by `configure` (its click).
-fn combo_cell_with(
-    id: &'static str,
-    theme: &Theme,
-    left_icon: Option<AnyElement>,
-    text: SharedString,
-    configure: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
-) -> Div {
+fn combo_cell(id: &'static str, theme: &Theme, left_icon: Option<AnyElement>, text: SharedString, window: &Window, cx: &App) -> Div {
     const ICON_TEXT_GAP: f32 = 6.;
     let margin = main_toolbar::dropdown::border_insets(theme);
     let mut combo = dropdown(id, theme, margin, main_toolbar::button_size(theme));
     if let Some(left_icon) = left_icon {
         combo = combo.child(left_icon).child(div().w(px(ICON_TEXT_GAP)).flex_none());
     }
-    cell(main_toolbar::icon_insets(theme), configure(with_chevron(combo, text)))
+    cell(main_toolbar::icon_insets(theme), with_chevron(combo, text, window, cx))
 }
 
 /// `AbstractPopup.calcHorizontalAlignment` for a toolbar combo: a popup under it lines its content
@@ -504,7 +502,7 @@ pub fn popup_x_offset(theme: &Theme) -> Pixels {
 fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32, cx: &App) -> Div {
     const BEFORE_CHEVRON_GAP: f32 = TEXT_ARROW_SPACE as f32;
     let height = run_widget::button_size(theme).height;
-    let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+    let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, run_widget::selector_font_size(theme), FontWeight::NORMAL, cx);
     let baseline = metrics.label_baseline(0, f32::from(height) as i32);
     let combo = dropdown("run-configuration", theme, run_widget::selector_margins(theme), height)
         // The empty fallback icon's gap.
@@ -517,6 +515,7 @@ fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
                     .font(jolt_ui::fonts::painter_font(&theme.ui_font_family))
+                    .text_size(run_widget::selector_font_size(theme))
                     .child(text),
             ),
         )
@@ -535,9 +534,24 @@ fn run_configuration_selector(theme: &Theme, text: SharedString, text_width: i32
     cell(run_widget::button_insets(theme), combo)
 }
 
-fn with_chevron(combo: Stateful<Div>, text: SharedString) -> Stateful<Div> {
+fn with_chevron(combo: Stateful<Div>, text: SharedString, window: &Window, cx: &App) -> Stateful<Div> {
     const BEFORE_CHEVRON_GAP: f32 = 2.;
-    combo.child(div().whitespace_nowrap().child(text)).child(div().w(px(BEFORE_CHEVRON_GAP)).flex_none()).child(icon(general::CHEVRON_DOWN))
+    let theme = cx.theme();
+    let (font, size) = (jolt_ui::fonts::ui_font(&theme.ui_font_family), main_toolbar::font_size(theme));
+    let (height, insets) = (main_toolbar::button_size(theme), main_toolbar::icon_insets(theme));
+    // `AbstractToolbarComboUI.drawText`: the text's room is measured by the component, its place in the middle by the graphics,
+    // which has integer metrics. The baseline is a label's in the whole component.
+    let width = jolt_ui::text_metrics::java_string_width(&text, &font, size, window);
+    let drawn = jolt_ui::text_metrics::integer_string_width(&text, &font, size, window);
+    let x = ((width - drawn) / 2.).max(px(0.)).floor();
+    let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+    let baseline = metrics.label_baseline(0, f32::from(height + insets.top + insets.bottom) as i32) - f32::from(insets.top) as i32;
+    let text =
+        div().absolute().left(x).top(metrics.top_for_baseline(baseline)).line_height(metrics.line_height()).whitespace_nowrap().child(text);
+    combo
+        .child(div().relative().flex_none().w(width).h(height).child(text))
+        .child(div().w(px(BEFORE_CHEVRON_GAP)).flex_none())
+        .child(icon(general::CHEVRON_DOWN))
 }
 
 /// The inner area of a combo widget: rounded hover background, `margin` padding. Clicks on it do
@@ -570,12 +584,13 @@ fn run_widget_button(id: &'static str, path: &'static str, theme: &Theme, config
 }
 
 /// A main toolbar button (`MyActionToolbarImpl`): the toolbar's minimum button size inside
-/// `MainToolbar.Icon.insets`, with a 20px icon (`HeaderToolbarButtonLook`).
+/// `MainToolbar.Icon.insets`, with the toolbar's icon size (`HeaderToolbarButtonLook`).
 fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme, help: HelpTooltip) -> Div {
-    let button = ActionButton::new(id, path)
+    let icon_size = main_toolbar::icon_size(theme);
+    let button = ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
         .help(help)
         .size(main_toolbar::button_size(theme))
-        .icon_size(px(20.))
+        .icon_size(px(icon_size as f32))
         .radius(main_toolbar::button_radius(theme))
         .hover_background(main_toolbar::icon_hover_background(theme))
         .pressed_background(main_toolbar::icon_pressed_background(theme));
@@ -585,11 +600,11 @@ fn main_toolbar_button(id: &'static str, path: &'static str, theme: &Theme, help
 /// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its
 /// size, a diagonal gradient from the bottom left (the palette's end color) to the top right (its
 /// start color), and the initials in white monospace at 13/20 of the size.
-pub(crate) fn project_avatar(name: &str, color: usize, window: &Window, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn project_avatar(name: &str, color: usize, size: i32, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xCE443C);
     let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE77E41);
-    let size = PROJECT_ICON_SIZE;
+    let size = size as f32;
     // `AvatarUtils.generateColoredAvatar`: JetBrains Mono at 13/20 of the size (`getNewUiFont`),
     // with fractional metrics (`applyQualityRenderingHints`), placed by
     // `UIUtil.drawCenteredString`: its width less a pixel centered, the baseline two fifths of the

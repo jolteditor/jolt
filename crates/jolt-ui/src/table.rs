@@ -553,7 +553,7 @@ impl Table {
         if let Some(height) = self.look.row_height {
             return height;
         }
-        if self.editable { crate::form::FIELD_HEIGHT + 1. } else { Self::row_height(cx) }
+        if self.editable { crate::form::field_height(cx) + 1. } else { Self::row_height(cx) }
     }
 
     /// The header's height, none when the table shows no header.

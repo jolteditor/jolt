@@ -26,7 +26,12 @@ pub const MEDIUM_ROW_GAP: f32 = 20.;
 /// `verticalCommentBottomGap`.
 pub const COMMENT_BOTTOM_GAP: f32 = 2.;
 /// A text field's, an editable combo box's or a button's baseline.
-pub const FIELD_BASELINE: i32 = 21;
+pub fn field_baseline(cx: &App) -> i32 {
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+    let height = crate::form::field_height(cx) as i32;
+    (height - metrics.height) / 2 + metrics.ascent
+}
 /// `buttonGroupHeaderBottomGap`.
 pub const BUTTON_GROUP_HEADER_BOTTOM_GAP: f32 = 2.;
 
@@ -68,6 +73,14 @@ pub struct Cell {
     /// The texts the settings search's spotlight looks for in it: a label's or a check box's
     /// text, a button's, or a combo box's items.
     pub search: Vec<SharedString>,
+    /// A control whose height and baseline are the theme's, set as the rows are laid out.
+    control: Option<Control>,
+}
+
+#[derive(Clone, Copy)]
+enum Control {
+    Field,
+    Combo,
 }
 
 impl Cell {
@@ -86,6 +99,7 @@ impl Cell {
             resizable: false,
             no_bottom_gap: false,
             search: Vec::new(),
+            control: None,
         }
     }
 
@@ -146,9 +160,23 @@ impl Cell {
         cell
     }
 
-    /// A combo box, text field or button: 3 pixels of focus room, baseline 21.
+    /// A combo box, text field or button, with 3 pixels of focus room.
     pub fn field(element: impl IntoElement, width: f32) -> Self {
-        Self::new(element, width, 34., Padding::all(3.), Some(FIELD_BASELINE))
+        Self { control: Some(Control::Field), ..Self::new(element, width, 0., Padding::all(3.), None) }
+    }
+
+    /// Gives a combo box, text field or button its height and baseline.
+    fn sized(mut self, cx: &App) -> Self {
+        let Some(control) = self.control else { return self };
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        self.height = crate::form::field_height(cx);
+        let baseline = match control {
+            Control::Field => field_baseline(cx),
+            Control::Combo => metrics.label_baseline(4, self.height as i32 - 8),
+        };
+        self.baseline = Some(baseline);
+        self
     }
 
     /// A combo box with a plain text renderer: its baseline is a pixel lower than a text field's,
@@ -213,7 +241,7 @@ impl Cell {
     }
 
     pub fn combo(element: impl IntoElement, width: f32) -> Self {
-        Self::new(element, width, 34., Padding::all(3.), Some(22))
+        Self { control: Some(Control::Combo), ..Self::new(element, width, 0., Padding::all(3.), None) }
     }
 
     /// An icon such as the context help, centered in its row.
@@ -228,11 +256,13 @@ impl Cell {
 
     /// A one-button toolbar (`ActionToolbarImpl`): the button inside the toolbar's border
     /// (`ToolBar.horizontalToolbarInsets`), which the grid takes as the cell's visual padding.
-    pub fn toolbar(button: crate::ActionButton) -> Self {
-        use crate::action_toolbar::{BUTTON_HEIGHT, BUTTON_WIDTH, INSET_X, INSET_Y};
-        let (width, height) = (INSET_X + BUTTON_WIDTH + INSET_X, INSET_Y + BUTTON_HEIGHT + INSET_Y);
-        let element = div().w(px(width)).h(px(height)).pl(px(INSET_X)).pt(px(INSET_Y)).child(button);
-        Self::new(element, width, height, Padding { top: INSET_Y, left: INSET_X, bottom: INSET_Y, right: INSET_X }, None)
+    pub fn toolbar(button: crate::ActionButton, cx: &App) -> Self {
+        use crate::ActiveTheme as _;
+        use crate::action_toolbar::{BUTTON_HEIGHT, BUTTON_WIDTH};
+        let gpui::Edges { top, right, bottom, left } = crate::action_toolbar::insets(cx.theme());
+        let (width, height) = (left + BUTTON_WIDTH + right, top + BUTTON_HEIGHT + bottom);
+        let element = div().w(px(width)).h(px(height)).pl(px(left)).pt(px(top)).child(button);
+        Self::new(element, width, height, Padding { top, left, bottom, right }, None)
     }
 
     pub fn gap(mut self, gap: f32) -> Self {
@@ -341,6 +371,25 @@ impl Row {
         Self::comment_at(text, if under_toggle { INDENT } else { 0. })
     }
 
+    /// [`Row::comment`] with a `maxLineLength`: a longer text wraps where `columns` zeros end (`DslLabel.getSupposedWidth`).
+    pub fn comment_wrapped(text: &str, columns: usize, under_toggle: bool, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size - px(1.));
+        let width = |text: &str| java_string_width(text, &font, size, window);
+        let limit = width("0") * columns as f32;
+        let mut lines: Vec<String> = Vec::new();
+        for word in text.split(' ') {
+            match lines.last_mut() {
+                Some(line) if text.chars().count() <= columns || width(&format!("{line} {word}")) <= limit => {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                _ => lines.push(word.to_owned()),
+            }
+        }
+        Self::comment(lines.join("\n"), under_toggle)
+    }
+
     /// A comment `offset` pixels in, such as under a labeled row's component.
     pub fn comment_at(text: impl Into<SharedString>, offset: f32) -> Self {
         Self { comment: Some((text.into(), offset)), ..Self::new(Vec::new()) }
@@ -405,6 +454,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
     let mut rows: Vec<(Row, Option<Cell>)> = rows
         .into_iter()
         .map(|mut row| {
+            row.cells = row.cells.into_iter().map(|cell| cell.sized(cx)).collect();
             let label = row.label.take().map(|text| Cell::label_enabled(text, row.label_enabled, window, cx));
             (row, label)
         })

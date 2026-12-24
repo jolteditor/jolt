@@ -117,7 +117,8 @@ impl RenderOnce for ContentTab {
         let icons = if self.on_close.is_some() { ICON_SIZE + ICONS_GAP } else { 0. };
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let available = MAX_WIDTH - icons - f32::from(insets.left + insets.right);
-        let title: SharedString = crate::text_metrics::clip_string(&self.title, available, &font, theme.ui_font_size, window).into();
+        let title: SharedString =
+            crate::text_metrics::clip_string(&self.title, available, &font, tool_window::header_font_size(theme), window).into();
         let cut = title != self.title;
         let close = self.on_close.map(|on_close| {
             // The icon after the text, from 4 pixels into the right inset; a pixel under the middle
@@ -163,6 +164,7 @@ impl RenderOnce for ContentTab {
             .relative()
             .flex_none()
             .h(height)
+            .text_size(tool_window::header_font_size(theme))
             .flex()
             .items_center()
             .pl(insets.left + px(border))

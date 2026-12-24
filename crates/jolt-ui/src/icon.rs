@@ -29,6 +29,12 @@ use jolt_theme::Color;
 
 use crate::{ActiveTheme, Theme};
 
+/// `loadIconCustomVersionOrScale`: `icon`, a 20 pixel one, for a place `size` pixels large. Its 16 pixel version is the plain one,
+/// which other sizes are scaled from.
+pub fn icon_of_size(icon: &'static str, size: i32) -> SharedString {
+    if size == 20 { icon.into() } else { icon.replace("@20x20", "").into() }
+}
+
 /// How an icon is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct Style {

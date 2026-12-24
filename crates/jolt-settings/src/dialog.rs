@@ -54,13 +54,13 @@ const PROPORTION: f32 = 0.2;
 const SEARCH_PANEL_TOP: f32 = 7.;
 const SEARCH_PANEL_SIDE: f32 = 5.;
 const SEARCH_PANEL_BOTTOM: f32 = 6.;
-const SEARCH_STRIP: f32 = SEARCH_PANEL_TOP + jolt_ui::form::FIELD_HEIGHT + SEARCH_PANEL_BOTTOM;
-/// The banner (`empty(5, 6, 6, 10)` around 23 pixel breadcrumbs) and its toolbar of three 26x24
-/// buttons inside (5, 7) insets.
+fn search_strip(cx: &App) -> f32 {
+    SEARCH_PANEL_TOP + jolt_ui::form::field_height(cx) + SEARCH_PANEL_BOTTOM
+}
+/// The banner (`empty(5, 6, 6, 10)` around 23 pixel breadcrumbs), at least as tall as its toolbar of three buttons.
 const BANNER_HEIGHT: f32 = 34.;
-const TOOLBAR_WIDTH: f32 = 92.;
-/// The button panel: a one pixel line, then `empty(8, 12)` around 34 pixel buttons.
-const BUTTON_PANEL: f32 = 51.;
+/// The button panel's border (`empty(8, 12)`), around the buttons under a one pixel line.
+const BUTTON_PANEL_Y: f32 = 8.;
 /// A page's border (`ConfigurableCardPanel`): (11, 16, 16, 16).
 const PAGE_TOP: f32 = 11.;
 const PAGE_SIDE: f32 = 16.;
@@ -858,7 +858,7 @@ impl SettingsDialog {
                 // The search field (`SettingsSearch`: a `SearchTextField` with history, its border
                 // a `DarculaTextBorder`): the magnifier before the text and, with text, the clear
                 // button after it.
-                div().h(px(SEARCH_STRIP)).flex_none().pt(px(SEARCH_PANEL_TOP)).px(px(SEARCH_PANEL_SIDE)).child(
+                div().h(px(search_strip(cx))).flex_none().pt(px(SEARCH_PANEL_TOP)).px(px(SEARCH_PANEL_SIDE)).child(
                     BorderedField::new(self.search.clone(), left_width - 2. * SEARCH_PANEL_SIDE)
                         .background(field_background)
                         .with_extension(Extension::search(true))
@@ -1023,15 +1023,18 @@ impl SettingsDialog {
         // The toolbar: Back, Forward and the pin, which shows the window floats.
         let hover = theme.color_or("ActionButton.hoverBackground", 0x393B40);
         let pressed = theme.color_or("ActionButton.pressedBackground", 0x43454A);
+        let button_radius = jolt_ui::current_theme::button_radius(theme);
+        let insets = jolt_ui::action_toolbar::insets(theme);
+        let toolbar_width = insets.left + 3. * jolt_ui::action_toolbar::BUTTON_WIDTH + insets.right;
         let buttons: [(&str, &str, bool, Option<bool>); 3] = [
             ("back", "expui/general/left.svg", self.can_go(true), Some(true)),
             ("forward", "expui/general/right.svg", self.can_go(false), Some(false)),
             ("pin", "expui/general/pin.svg", true, None),
         ];
-        let mut toolbar = div().absolute().right_0().top_0().w(px(TOOLBAR_WIDTH)).h(px(BANNER_HEIGHT));
+        let mut toolbar = div().absolute().right_0().top_0().w(px(toolbar_width)).h(px(BANNER_HEIGHT));
         for (index, (id, path, enabled, back)) in buttons.into_iter().enumerate() {
             let selected = back.is_none();
-            let mut look = div().absolute().left(px(2.)).top(px(1.)).size(px(22.)).rounded(px(4.));
+            let mut look = div().absolute().left(px(2.)).top(px(1.)).size(px(22.)).rounded(button_radius);
             if selected {
                 look = look.bg(pressed);
             } else if enabled {
@@ -1041,7 +1044,7 @@ impl SettingsDialog {
                 .id(id)
                 .group(id)
                 .absolute()
-                .left(px(7. + 26. * index as f32))
+                .left(px(insets.left + 26. * index as f32))
                 .top(px(5.))
                 .w(px(26.))
                 .h(px(24.))
@@ -1113,7 +1116,7 @@ impl SettingsDialog {
     /// The help button at the left; Cancel, Apply and OK at the right, 6 pixels apart.
     fn render_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .h(px(BUTTON_PANEL - 1.))
+            .h(px(jolt_ui::button::height(cx) + 2. * BUTTON_PANEL_Y))
             .w_full()
             .flex_none()
             .flex()

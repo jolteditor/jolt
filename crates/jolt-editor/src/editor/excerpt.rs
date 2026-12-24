@@ -28,15 +28,16 @@ pub struct Excerpt {
 
 impl Excerpt {
     pub(super) fn gutter(&self, cx: &App) -> GutterLayout {
+        let gaps = crate::gutter::GutterGaps::of(cx.theme());
         match self.first_line {
             Some(_) => GutterLayout::with_icons_area(
                 line_number_width(self.largest_number, cx.theme().editor_font_size, cx),
                 Annotations::default(),
                 0.,
                 false,
-                crate::gutter::GutterScale { editor: Editor::editor_metrics(cx).scale, ..crate::gutter::GutterScale::ONE },
+                crate::gutter::GutterScale { editor: Editor::editor_metrics(cx).scale, gaps, ..crate::gutter::GutterScale::ONE },
             )
-            .without_line_markers(),
+            .without_line_markers(gaps),
             None => GutterLayout::none(),
         }
     }

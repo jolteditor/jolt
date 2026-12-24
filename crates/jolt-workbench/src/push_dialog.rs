@@ -60,9 +60,6 @@ const REPOSITORY_IPAD: f32 = 10.;
 /// The commits a repository row shows before its "..." row
 /// (`PushController.DEFAULT_CHILDREN_PRESENTATION_NUMBER`).
 const VISIBLE_COMMITS: usize = 20;
-/// The changes browser's toolbar row (`TreeActionsToolbarPanel`): 24 pixel buttons inside the
-/// toolbar's insets of 5.
-const TOOLBAR_HEIGHT: f32 = 34.;
 /// `createSouthOptionsPanel`'s insets (`ins 0 20 0 0`).
 const OPTIONS_LEFT: f32 = 20.;
 /// `GitPushOptionsPanel.calcStrutWidth(8, myPushTags, myPushTagsMode)`: 8 less the combo's left
@@ -675,7 +672,7 @@ impl PushDialog {
         let this = cx.weak_entity();
         div()
             .flex_none()
-            .h(px(jolt_ui::button::HEIGHT))
+            .h(px(jolt_ui::button::height(cx)))
             .pl(px(OPTIONS_LEFT))
             .flex()
             .items_center()
@@ -707,7 +704,6 @@ impl PushDialog {
         let collapse = cx.weak_entity();
         let toggle = cx.weak_entity();
         let toolbar = ActionToolbar::new("push-changes-toolbar")
-            .height(TOOLBAR_HEIGHT)
             .button(
                 ActionButton::new("push-diff", "expui/vcs/diff.svg")
                     .action("Diff.ShowDiff", None)

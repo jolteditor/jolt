@@ -268,10 +268,10 @@ impl UnstashDialog {
 
     /// The form's grid (`GridLayoutManager(5, 3)`).
     fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
-        let field_height = jolt_ui::form::FIELD_HEIGHT as i32;
+        let field_height = jolt_ui::form::field_height(cx) as i32;
         let root = jolt_ui::Size::new(self.root.read(cx).preferred_width(window, cx) as i32, field_height);
         let branch = label_size(&self.current_branch, window, cx);
-        let button = |text: &str| jolt_ui::Size::new(Button::width(text, window, cx) as i32, jolt_ui::button::HEIGHT as i32);
+        let button = |text: &str| jolt_ui::Size::new(Button::width(text, window, cx) as i32, jolt_ui::button::height(cx) as i32);
         let check = |text: &str| jolt_ui::Size::new(CheckBox::width(text, window, cx) as i32, CheckBox::height(1, cx) as i32);
         let field = jolt_ui::Size::new(49, field_height);
         let list = self.list_size(window, cx);

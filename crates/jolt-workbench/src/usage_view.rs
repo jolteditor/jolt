@@ -47,9 +47,6 @@ use model::{Group, NodeId, Target, Usage, UsageModel};
 pub(crate) use search::UsageSearch;
 pub(crate) use settings::ViewSettings;
 
-/// `Tree`'s insets in a tool window in the New UI (`UsageViewImpl`'s `MyTree`, `JBUI.Borders.empty(4, 12)`).
-const TREE_INSET_X: f32 = 12.;
-const TREE_INSET_Y: f32 = 4.;
 /// The preview's `OnePixelSplitter(false, 0.5f, 0.1f, 0.9f)`.
 const PREVIEW_PROPORTIONS: (f32, f32) = (0.1, 0.9);
 /// `ide.find.result.count.warning.limit`: more results are asked about.
@@ -150,7 +147,7 @@ fn find_message(key: &str, args: &[&str], cx: &App) -> SharedString {
 impl UsageView {
     pub fn new(root: PathBuf, search: UsageSearch, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.weak_entity();
-        let layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
+        let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
             let (width_view, text_view) = (view.clone(), view.clone());
             let renderer = move |row: &TreeRow<NodeId>, state: CellState, _: &mut Window, cx: &mut App| match view.upgrade() {

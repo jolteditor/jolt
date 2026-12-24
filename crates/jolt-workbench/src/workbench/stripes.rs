@@ -705,7 +705,7 @@ pub(super) fn balloon_target(id: &'static str, bounds: &super::StripeBounds, but
 
 /// `SquareStripeButton.scaleIcon`: a 20 pixel icon as the bars show it.
 pub(super) fn bar_icon(icon: &'static str, theme: &Theme) -> SharedString {
-    crate::tool_window::icon_of_size(icon, f32::from(stripe::icon_size(theme)) as i32)
+    jolt_ui::icon_of_size(icon, f32::from(stripe::icon_size(theme)) as i32)
 }
 
 /// `ToolWindowShowNamesAction` in the bars' menus.

@@ -121,16 +121,16 @@ impl RenameDialog {
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let label = f32::from(java_string_width(&self.label, &font, theme.ui_font_size, window));
         let boxes = CheckBox::width(SEARCH_FOR_REFERENCES, window, cx).max(CheckBox::width(SEARCH_IN_COMMENTS, window, cx));
-        let scope = SCOPE_WIDTH + jolt_ui::button::HEIGHT;
+        let scope = SCOPE_WIDTH + jolt_ui::button::height(cx);
         let width = label.max(boxes).max(scope);
         let height = Self::label_metrics(cx).height as f32
             + SMALL_GAP
             + SMALL_GAP
-            + combo_box::HEIGHT
+            + combo_box::height(cx)
             + LARGE_GAP
             + 2. * (checkbox::HEIGHT + SMALL_GAP)
             + TitledSeparator::height(cx)
-            + combo_box::HEIGHT
+            + combo_box::height(cx)
             + LARGE_GAP;
         size(width, height)
     }
@@ -170,7 +170,7 @@ impl Render for RenameDialog {
         let metrics = Self::label_metrics(cx);
         let label_height = metrics.height as f32;
         let name_top = label_height + SMALL_GAP + SMALL_GAP;
-        let references_top = name_top + combo_box::HEIGHT + LARGE_GAP;
+        let references_top = name_top + combo_box::height(cx) + LARGE_GAP;
         let comments_top = references_top + checkbox::HEIGHT + SMALL_GAP;
         let scope_top = comments_top + checkbox::HEIGHT + SMALL_GAP;
         let scope_combo_top = scope_top + TitledSeparator::height(cx);

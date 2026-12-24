@@ -17,7 +17,7 @@ use jolt_actions::{ActionSystem, Shortcut, ShortcutRestrictions};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, Follow};
-use jolt_ui::form::FIELD_HEIGHT;
+use jolt_ui::form::field_height;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActiveTheme as _, FontMetrics, icon};
@@ -199,8 +199,8 @@ impl ShortcutContent {
 
     /// The north panel's height: the action, the first stroke and the second one.
     fn north_height(&self, cx: &App) -> f32 {
-        let second = if self.allow_second { SECOND_TOP + FIELD_HEIGHT } else { 0. };
-        ACTION_TOP + action_height(cx) + ACTION_BOTTOM + FIELD_HEIGHT + second
+        let second = if self.allow_second { SECOND_TOP + field_height(cx) } else { 0. };
+        ACTION_TOP + action_height(cx) + ACTION_BOTTOM + field_height(cx) + second
     }
 
     /// The height with the conflicts panel while it shows, the preferred and the least one.
@@ -255,9 +255,9 @@ impl ShortcutContent {
 
 /// How far down a check box stretched to a field's height draws (`SwingUtilities.layoutCompoundLabel`):
 /// the middle of the height inside its insets, rounded down, less the same of its own height.
-fn check_top() -> f32 {
+fn check_top(cx: &App) -> f32 {
     let middle = |height: f32| ((height - 2. * CHECK_INSET) / 2.).floor();
-    middle(FIELD_HEIGHT) - middle(checkbox::HEIGHT)
+    middle(field_height(cx)) - middle(checkbox::HEIGHT)
 }
 
 /// The action's height inside its ipad.
@@ -284,7 +284,7 @@ impl Render for ShortcutContent {
             div()
                 .flex()
                 .pt(px(SECOND_TOP))
-                .child(div().pt(px(check_top())).child(CheckBox::new("shortcut-second-stroke", label, self.second_enabled).on_toggle(
+                .child(div().pt(px(check_top(cx))).child(CheckBox::new("shortcut-second-stroke", label, self.second_enabled).on_toggle(
                     move |enabled, _, cx| {
                         this.update(cx, |this, cx| this.toggle_second(enabled, cx)).ok();
                     },

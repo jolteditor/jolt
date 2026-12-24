@@ -46,27 +46,43 @@ use crate::changes_comparator::compare_paths;
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, Kind, NodeId, Operation, files_count};
 
-/// The tree's insets (`ChangesTree`: `JBUI.Borders.empty(4, 12)`), under the 1 pixel inset of its
-/// panel in the changes view.
-const TREE_INSET_X: f32 = 12.;
-const TREE_INSET_Y: f32 = 4.;
-/// The inclusion check box's width in a row (`ThreeStateCheckBox`).
 /// `ChangesViewCommitPanelSplitter`: the changes take this much of the height.
 const PROPORTION: f32 = 0.6;
 /// The staging area's splitter (`git.stage.tree.message.splitter`, vertical).
 const STAGE_PROPORTION: f32 = 0.7;
-/// The width of the amend option's toolbar left of the commit legend (`CommitStatusPanel`): its
-/// insets, the amend panel and the history button.
-const STATUS_TOOLBAR_WIDTH: f32 = 7. + 170. + 26. + 7.;
+/// The amend option's panel and the history button in the toolbar left of the commit legend (`CommitStatusPanel`).
+const STATUS_TOOLBAR_CONTENT: f32 = 170. + jolt_ui::action_toolbar::BUTTON_WIDTH;
 /// The hover button's cell at a row's right end (`HoverChangesTree.getComponentWidth`): the icon
 /// and 2 pixels, the tree having no transparent scroll bar.
 const HOVER_ICON_WIDTH: f32 = 16. + 2.;
-/// The commit panel's parts: the status row with the amend option, the message's insets, and
-/// the actions row (`CommitActionsPanel`, `JBUI.Borders.empty(3, 9, 3, 12)`).
-const STATUS_HEIGHT: f32 = 34.;
-const MESSAGE_INSET_Y: f32 = 6.;
-const MESSAGE_INSET_X: f32 = 14.;
-const ACTIONS_HEIGHT: f32 = 40.;
+/// The commit panel's insets (`NonModalCommitPanel`'s `UISpec`).
+struct CommitPanelInsets {
+    /// `BASE_LEFT_RIGHT_INSET`.
+    base: f32,
+    /// `COMMIT_MESSAGE_LEFT_RIGHT_GAP` and `COMMIT_MESSAGE_TOP_BOTTOM_GAP`, with the message's own border.
+    message_x: f32,
+    message_y: f32,
+    /// `statusPanelBorder`'s left inset.
+    status_left: f32,
+}
+
+impl CommitPanelInsets {
+    fn of(theme: &jolt_ui::Theme) -> Self {
+        let base = if theme.is_compact() { 6. } else { 12. };
+        let check_box = theme.defaults().insets("CheckBox.borderInsets").map_or(0, |insets| insets.left) as f32;
+        let toolbar = jolt_ui::action_toolbar::insets(theme).left;
+        Self {
+            base,
+            message_x: base + 2.,
+            message_y: if theme.is_compact() { 4. } else { 6. },
+            status_left: (base - toolbar - check_box).max(0.),
+        }
+    }
+}
+
+/// `actionPanelBorder`: above and below the buttons, and how much nearer to the side they start for the buttons' own inset.
+const ACTIONS_INSET_Y: f32 = 3.;
+const ACTIONS_BUTTON_INSET: f32 = 3.;
 /// `NonModalCommitPanel`: `mainPanel.withMinimumHeight(120)`, which the splitter keeps.
 const COMMIT_PANEL_MINIMUM_HEIGHT: f32 = 120.;
 /// The changes' minimum height, which the splitter keeps too: the toolbar's
@@ -74,8 +90,8 @@ const COMMIT_PANEL_MINIMUM_HEIGHT: f32 = 120.;
 /// scroll pane's (`ScrollPaneLayout.minimumLayoutSize`): the viewport's 4 (`ViewportLayout`), at
 /// least the vertical scroll bar's 5 (`JScrollBar.getMinimumSize`), and the horizontal scroll bar's
 /// thickness.
-fn changes_minimum_height() -> f32 {
-    jolt_ui::action_toolbar::MINIMUM_HEIGHT + 1. + 5. + f32::from(jolt_ui::scrollbar::THICKNESS)
+fn changes_minimum_height(theme: &jolt_ui::Theme) -> f32 {
+    jolt_ui::action_toolbar::minimum_height(theme) + 1. + 5. + f32::from(jolt_ui::scrollbar::THICKNESS)
 }
 
 /// What a refresh read: the changes, or the staging area's records.
@@ -210,7 +226,7 @@ impl CommitView {
         let view = cx.weak_entity();
         let repository_root = Repository::locate(&root).map_or_else(|| root.clone(), |repository| repository.root().to_path_buf());
         let stage = Stage::default();
-        let changes_layout = TreeLayout::with_insets(cx, TREE_INSET_X, 1. + TREE_INSET_Y, TREE_INSET_Y);
+        let changes_layout = TreeLayout::from_theme(cx);
         let changes_tree = cx.new(|cx| {
             let width_view = view.clone();
             let view = view.clone();
@@ -245,7 +261,7 @@ impl CommitView {
             _ => {}
         })
         .detach();
-        let stage_layout = TreeLayout::with_insets(cx, TREE_INSET_X, TREE_INSET_Y, TREE_INSET_Y);
+        let stage_layout = TreeLayout::from_theme(cx);
         let stage_tree = cx.new(|cx| {
             let width_view = view.clone();
             let view = view.clone();
@@ -1002,23 +1018,26 @@ impl CommitView {
         let theme = cx.theme();
         let (added, modified, deleted, unversioned) = self.legend_counts();
         let counts = crate::changes_ui::LegendCounts { added, modified, deleted, unversioned };
-        let available = self.width - 1. - 12. - STATUS_TOOLBAR_WIDTH;
+        let insets = CommitPanelInsets::of(theme);
+        let toolbar_insets = jolt_ui::action_toolbar::insets(theme);
+        let toolbar_width = insets.status_left + toolbar_insets.left + STATUS_TOOLBAR_CONTENT + toolbar_insets.right;
+        let available = self.width - insets.base - toolbar_width;
         let texts = crate::changes_ui::legend_fragments(counts, Some(available), window, cx);
         if texts.is_empty() {
             return None;
         }
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let baseline = metrics.colored_component_baseline(STATUS_HEIGHT as i32);
+        let baseline = metrics.colored_component_baseline(jolt_ui::action_toolbar::height(theme) as i32);
         let width = jolt_ui::colored_text::fragments_width(&texts, window, cx);
-        // Right-aligned in the space the amend toolbar leaves, inside the panel's 12 pixel inset
+        // Right-aligned in the space the amend toolbar leaves, inside the panel's inset
         // and the component's 1 pixel border; clipped by that space when it is too narrow.
         Some(
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(1. + STATUS_TOOLBAR_WIDTH))
-                .right(px(12.))
+                .left(px(toolbar_width))
+                .right(px(insets.base))
                 .overflow_hidden()
                 .child(
                     fragments(texts, window, cx)
@@ -1036,6 +1055,7 @@ impl CommitView {
     fn render_commit_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let legend = self.render_legend(window, cx);
         let theme = cx.theme();
+        let (insets, toolbar_insets) = (CommitPanelInsets::of(theme), jolt_ui::action_toolbar::insets(theme));
         let font = gpui::font(theme.ui_font_family.clone());
         let link_width = f32::from(jolt_ui::text_metrics::java_string_width(AMEND_LINK, &font, theme.ui_font_size, window));
         let link_metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
@@ -1056,11 +1076,10 @@ impl CommitView {
                 div()
                     .relative()
                     .flex_none()
-                    .h(px(STATUS_HEIGHT))
-                    // `CommitStatusPanel`'s 1 pixel inset, then the toolbar's insets (5, 7): its
-                    // components, each 24 pixels tall, 5 down.
-                    .pl(px(1. + jolt_ui::action_toolbar::INSET_X))
-                    .pt(px(jolt_ui::action_toolbar::INSET_Y))
+                    .h(px(jolt_ui::action_toolbar::height(theme)))
+                    // `CommitStatusPanel`'s inset, then the toolbar's: its components are each 24 pixels tall.
+                    .pl(px(insets.status_left + toolbar_insets.left))
+                    .pt(px(toolbar_insets.top))
                     .flex()
                     .items_start()
                     // The check box (its icon at its top) and the link, each with a 4 pixel right
@@ -1113,7 +1132,7 @@ impl CommitView {
             .child(
                 // The editor fills the insets, with its 6 pixel left inset (`EditorImpl`'s scroll
                 // pane); the rounded border is 2 pixels outside it.
-                div().flex_1().min_h_0().px(px(MESSAGE_INSET_X)).py(px(MESSAGE_INSET_Y)).child(
+                div().flex_1().min_h_0().px(px(insets.message_x)).py(px(insets.message_y)).child(
                     div()
                         .relative()
                         .size_full()
@@ -1135,10 +1154,10 @@ impl CommitView {
             .child(
                 div()
                     .flex_none()
-                    .h(px(ACTIONS_HEIGHT))
-                    .pl(px(9.))
-                    .pr(px(12.))
-                    .pt(px(3.))
+                    .h(px(jolt_ui::button::height(cx) + 2. * ACTIONS_INSET_Y))
+                    .pl(px(insets.base - ACTIONS_BUTTON_INSET))
+                    .pr(px(insets.base))
+                    .pt(px(ACTIONS_INSET_Y))
                     .flex()
                     .overflow_hidden()
                     // `MigLayout("[left]0[left, fill]push[pref:pref, right]")`: the commit button,
@@ -1157,7 +1176,7 @@ impl CommitView {
                     .child(
                         div()
                             .flex_none()
-                            .mt(px(5.))
+                            .mt(px((jolt_ui::button::height(cx) - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.))
                             .w(px(jolt_ui::action_toolbar::BUTTON_WIDTH))
                             .h(px(jolt_ui::action_toolbar::BUTTON_HEIGHT))
                             .flex()
@@ -1179,7 +1198,8 @@ impl Render for CommitView {
         let commit_panel = self.render_commit_panel(window, cx);
         let toolbar = if self.staging { self.render_stage_toolbar(cx) } else { self.render_toolbar(cx) };
         let tree = if self.staging { self.stage_tree.clone().into_any_element() } else { self.changes_tree.clone().into_any_element() };
-        let changes = div().id("changes-tree").flex_1().min_h_0().child(tree);
+        // The changes view's panel keeps a pixel above its tree.
+        let changes = div().id("changes-tree").flex_1().min_h_0().when(!self.staging, |changes| changes.pt(px(1.))).child(tree);
         let proportion = if self.staging { STAGE_PROPORTION } else { PROPORTION };
         let this = cx.weak_entity();
         div()
@@ -1219,7 +1239,7 @@ impl Render for CommitView {
                     div().size_full().flex().flex_col().child(toolbar).child(changes),
                     div().size_full().child(commit_panel),
                 )
-                .minimum_sizes(changes_minimum_height(), COMMIT_PANEL_MINIMUM_HEIGHT),
+                .minimum_sizes(changes_minimum_height(cx.theme()), COMMIT_PANEL_MINIMUM_HEIGHT),
             )
     }
 }

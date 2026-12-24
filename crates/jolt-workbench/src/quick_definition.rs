@@ -637,12 +637,12 @@ impl Render for QuickDefinition {
         self.update_viewer(window, cx);
         let border = popup_window::default_content_border(cx);
         let toolbar = self.toolbar(window, cx);
-        let toolbar_width = toolbar.preferred_width();
+        let toolbar_width = toolbar.preferred_width(cx.theme());
         let width = f32::from(window.viewport_size().width) - documentation_popup::frame_width(cx) - 2. * TOOLBAR_INSET - toolbar_width;
         let name = match &self.chooser {
             Some(chooser) => {
                 chooser.update(cx, |chooser, _| chooser.set_width(width.max(0.)));
-                div().h(px(combo_box::HEIGHT)).child(chooser.clone())
+                div().h(px(combo_box::height(cx))).child(chooser.clone())
             }
             None => self.render_name(cx),
         };

@@ -1971,7 +1971,8 @@ struct TabGeometry {
 impl TabGeometry {
     fn new(name: &SharedString, kind: TabKind, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+        let font_size = editor_tabs::font_size(theme);
+        let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
         let options = TabOptions::get(cx);
         let drop = matches!(kind, TabKind::Drop);
         let insets = if drop && options.vertical() { editor_tabs::vertical_tab_insets(theme) } else { editor_tabs::tab_insets(theme) };
@@ -2001,7 +2002,7 @@ impl TabGeometry {
         if matches!(kind, TabKind::Strip { preview: true, .. }) {
             font.style = gpui::FontStyle::Italic;
         }
-        let text_width = jolt_ui::text_metrics::java_string_width(name, &font, theme.ui_font_size, window);
+        let text_width = jolt_ui::text_metrics::java_string_width(name, &font, font_size, window);
 
         // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,
         // which `label.border = null` leaves alone) adds a pixel on each side of the text.
@@ -2060,6 +2061,7 @@ impl TabGeometry {
                     .left(self.text_x)
                     .top(self.text_top)
                     .when(matches!(self.kind, TabKind::Strip { preview: true, .. }), |d| d.italic())
+                    .text_size(editor_tabs::font_size(theme))
                     .line_height(self.text_line_height)
                     .whitespace_nowrap()
                     .text_color(color)

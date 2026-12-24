@@ -81,12 +81,12 @@ impl ResetDialog {
 
     /// The form's grid (`GridLayoutManager(5, 2)`, the type's and the commit's rows `(1, 2)`).
     fn grid(&self, window: &Window, cx: &App) -> (GridLayoutManager, Vec<Item>) {
-        let field_height = jolt_ui::form::FIELD_HEIGHT as i32;
+        let field_height = jolt_ui::form::field_height(cx) as i32;
         let field = jolt_ui::Size::new(49, field_height);
         let root = jolt_ui::Size::new(self.root.read(cx).preferred_width(window, cx) as i32, field_height);
         let mode = jolt_ui::Size::new(self.mode.read(cx).preferred_width(window, cx) as i32, field_height);
         let branch = label_size(&self.current_branch, window, cx);
-        let validate = jolt_ui::Size::new(Button::width(VALIDATE, window, cx) as i32, jolt_ui::button::HEIGHT as i32);
+        let validate = jolt_ui::Size::new(Button::width(VALIDATE, window, cx) as i32, jolt_ui::button::height(cx) as i32);
         let both = C::SIZEPOLICY_CAN_SHRINK | C::SIZEPOLICY_CAN_GROW;
         let type_row = GridPanel {
             layout: GridLayoutManager::with_margin_and_gaps(1, 2, Insets::all(0), -1, -1),

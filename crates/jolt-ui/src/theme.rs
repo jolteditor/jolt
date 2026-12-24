@@ -203,6 +203,16 @@ impl Theme {
         keys.iter().find_map(|key| self.color_opt(key)).unwrap_or_else(|| hsla(Color::from_rgb(fallback)))
     }
 
+    /// `UISettings.overrideLafFonts`: whether the interface has another font than the theme's.
+    pub fn has_custom_font(&self) -> bool {
+        self.ui_font_family.as_ref() != crate::fonts::UI_FONT_FAMILY || self.ui_font_size != px(13.)
+    }
+
+    /// `JBUI.getFontWithSizeOffset`: the label font's size and what the theme adds to it.
+    pub(crate) fn font_size_with_offset(&self, key: &str) -> Pixels {
+        self.ui_font_size + self.px(key, 0)
+    }
+
     /// `JBUI.getInt(key, default)` in pixels.
     pub fn px(&self, key: &str, default: i32) -> Pixels {
         px(self.defaults.int(key).unwrap_or(default) as f32)

@@ -12,17 +12,29 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Render, RenderOnce, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, point, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Edges, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, RenderOnce, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px,
 };
 
-use crate::ActiveTheme;
 use crate::action_button::ActionButton;
+use crate::{ActiveTheme, Theme};
 
-/// `ToolBar.horizontalToolbarInsets` and `verticalToolbarInsets` in the New UI.
-pub const INSET_X: f32 = 7.;
-pub const INSET_Y: f32 = 5.;
+/// A horizontal toolbar's border (`JBUI.CurrentTheme.Toolbar.horizontalToolbarInsets`).
+pub fn insets(theme: &Theme) -> Edges<f32> {
+    toolbar_insets("ToolBar.horizontalToolbarInsets", theme)
+}
+
+/// A vertical toolbar's border (`verticalToolbarInsets`).
+pub fn vertical_insets(theme: &Theme) -> Edges<f32> {
+    toolbar_insets("ToolBar.verticalToolbarInsets", theme)
+}
+
+fn toolbar_insets(key: &str, theme: &Theme) -> Edges<f32> {
+    let insets = theme.insets(key, crate::Insets::new(5, 7, 5, 7));
+    Edges { top: insets.top.into(), right: insets.right.into(), bottom: insets.bottom.into(), left: insets.left.into() }
+}
+
 /// A button's cell: `DEFAULT_MINIMUM_BUTTON_SIZE` (22) with the button's insets, 2 along the
 /// toolbar and 1 across it (`ActionToolbarImpl.getToolbarButtonInsets`): 26 along, 24 across.
 pub const BUTTON_INSET_X: f32 = 2.;
@@ -35,11 +47,23 @@ pub const MINIMUM_BUTTON_SIZE: f32 = 22.;
 pub const EXPAND_ICON_SIZE: f32 = 16.;
 /// A horizontal toolbar's minimum height (`AutoLayoutStrategy.calcMinimumSize`): the expand icon or
 /// a minimum button, the larger, in the insets.
-pub const MINIMUM_HEIGHT: f32 = if EXPAND_ICON_SIZE > MINIMUM_BUTTON_SIZE { EXPAND_ICON_SIZE } else { MINIMUM_BUTTON_SIZE } + 2. * INSET_Y;
+pub fn minimum_height(theme: &Theme) -> f32 {
+    let insets = insets(theme);
+    EXPAND_ICON_SIZE.max(MINIMUM_BUTTON_SIZE) + insets.top + insets.bottom
+}
+
 /// A vertical toolbar's preferred width.
-pub const VERTICAL_WIDTH: f32 = BUTTON_HEIGHT + 2. * INSET_X;
+pub fn vertical_width(theme: &Theme) -> f32 {
+    let insets = vertical_insets(theme);
+    BUTTON_HEIGHT + insets.left + insets.right
+}
+
 /// The toolbar's preferred height.
-pub const HEIGHT: f32 = BUTTON_HEIGHT + 2. * INSET_Y;
+pub fn height(theme: &Theme) -> f32 {
+    let insets = insets(theme);
+    BUTTON_HEIGHT + insets.top + insets.bottom
+}
+
 /// `MySeparator`'s preferred width (its length along the toolbar), and where its line goes: a gap
 /// in from the button's edges, at the center of the width.
 const SEPARATOR_WIDTH: f32 = 7.;
@@ -233,10 +257,12 @@ impl Render for PopupToolbar {
             .map(|item| item.render(false, window, cx))
             .collect();
         let background = cx.theme().color_or("Panel.background", 0x191A1C);
+        let insets = insets(cx.theme());
         let content = div()
             .id("toolbar-popup")
             .size_full()
-            .px(px(INSET_X))
+            .pl(px(insets.left))
+            .pr(px(insets.right))
             .flex()
             .items_center()
             .children(items)
@@ -267,7 +293,8 @@ impl Render for PopupToolbar {
 pub struct ActionToolbar {
     id: ElementId,
     items: Vec<Item>,
-    height: f32,
+    /// The height it is laid out at, when not its preferred one.
+    height: Option<f32>,
     vertical: bool,
     /// The left and right insets, where the owner sets the toolbar's border.
     insets_x: Option<(f32, f32)>,
@@ -275,7 +302,7 @@ pub struct ActionToolbar {
 
 impl ActionToolbar {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), items: Vec::new(), height: HEIGHT, vertical: false, insets_x: None }
+        Self { id: id.into(), items: Vec::new(), height: None, vertical: false, insets_x: None }
     }
 
     /// A horizontal toolbar whose owner sets its border (`component.border`), in place of the
@@ -286,8 +313,9 @@ impl ActionToolbar {
     }
 
     /// The width the items take with the insets, laid out in full.
-    pub fn preferred_width(&self) -> f32 {
-        let (left, right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
+    pub fn preferred_width(&self, theme: &Theme) -> f32 {
+        let insets = insets(theme);
+        let (left, right) = self.insets_x.unwrap_or((insets.left, insets.right));
         left + right + self.items.iter().map(Item::length).sum::<f32>()
     }
 
@@ -299,7 +327,7 @@ impl ActionToolbar {
 
     /// The height the toolbar is laid out at, when its panel makes it taller than it needs.
     pub fn height(mut self, height: f32) -> Self {
-        self.height = height;
+        self.height = Some(height);
         self
     }
 
@@ -352,15 +380,19 @@ impl RenderOnce for ActionToolbar {
         });
         let vertical = self.vertical;
         let container = div().flex_none();
+        let theme = cx.theme();
+        let (popup_insets, popup_height) = (insets(theme), height(theme));
+        let own_insets = if vertical { vertical_insets(theme) } else { popup_insets };
+        let height = self.height.unwrap_or(popup_height);
         let container =
-            if vertical { container.w(px(VERTICAL_WIDTH)).h_full().min_h_0() } else { container.w_full().min_w_0().h(px(self.height)) };
+            if vertical { container.w(px(vertical_width(theme))).h_full().min_h_0() } else { container.w_full().min_w_0().h(px(height)) };
         container.child(crate::size_aware::with_allocation(move |bounds, window, cx| {
             let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
             let (left, right) = self.items.split_at(split);
             let right_length: f32 = right.iter().map(Item::length).sum();
-            let (inset_left, inset_right) = self.insets_x.unwrap_or((INSET_X, INSET_X));
+            let (inset_left, inset_right) = self.insets_x.unwrap_or((own_insets.left, own_insets.right));
             let length = if vertical {
-                f32::from(bounds.size.height) - 2. * INSET_Y
+                f32::from(bounds.size.height) - own_insets.top - own_insets.bottom
             } else {
                 f32::from(bounds.size.width) - inset_left - inset_right
             };
@@ -376,8 +408,8 @@ impl RenderOnce for ActionToolbar {
             } else {
                 self.items.iter().filter(|item| !matches!(item, Item::Spacer)).cloned().collect()
             };
-            let popup_size =
-                gpui::size(px(shown.iter().map(Item::length).sum::<f32>() + 2. * INSET_X), px(if vertical { HEIGHT } else { self.height }));
+            let popup_width = shown.iter().map(Item::length).sum::<f32>() + popup_insets.left + popup_insets.right;
+            let popup_size = gpui::size(px(popup_width), px(if vertical { popup_height } else { height }));
             let popup_origin = if vertical { point(on_screen.left(), on_screen.bottom() - popup_size.height) } else { on_screen.origin };
             // It closes as the toolbar moves, changes size or fits, and as its window is left.
             let gone = state
@@ -440,22 +472,25 @@ impl RenderOnce for ActionToolbar {
             row.extend(right);
             let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
             let moved = state.clone();
-            toolbar.when(vertical, |d| d.py(px(INSET_Y)).flex_col()).children(row).when(popup.is_some(), |toolbar| {
-                // The mouse anywhere else in the window (`setCancelOnMouseOutCallback`).
-                toolbar.child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| {
-                            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, cx| {
-                                let pointer = window.bounds().origin + event.position;
-                                moved.update(cx, |state, cx| state.mouse_moved(pointer, cx));
-                            });
-                        },
+            toolbar.when(vertical, |d| d.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col()).children(row).when(
+                popup.is_some(),
+                |toolbar| {
+                    // The mouse anywhere else in the window (`setCancelOnMouseOutCallback`).
+                    toolbar.child(
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, cx| {
+                                    let pointer = window.bounds().origin + event.position;
+                                    moved.update(cx, |state, cx| state.mouse_moved(pointer, cx));
+                                });
+                            },
+                        )
+                        .absolute()
+                        .size_0(),
                     )
-                    .absolute()
-                    .size_0(),
-                )
-            })
+                },
+            )
         }))
     }
 }

@@ -93,7 +93,7 @@ impl DateFilterContent {
 
     /// The panel's preferred size: the columns, and the row as tall as a picker's field.
     pub(crate) fn preferred_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
-        size(self.columns(window, cx).iter().sum(), jolt_ui::form::FIELD_HEIGHT)
+        size(self.columns(window, cx).iter().sum(), jolt_ui::form::field_height(cx))
     }
 
     /// `updatePair`: a box enables its picker, and checking it focuses the picker's field.
@@ -120,7 +120,7 @@ impl Render for DateFilterContent {
         let (after_picker, before_picker) = self.pickers(window, cx);
         let columns = self.columns(window, cx);
         let lefts: Vec<f32> = columns.iter().scan(0., |x, width| Some(std::mem::replace(x, *x + width))).collect();
-        let height = jolt_ui::form::FIELD_HEIGHT;
+        let height = jolt_ui::form::field_height(cx);
         // "center:d:grow": the check boxes centered in the row.
         let box_top = ((height - checkbox::HEIGHT) / 2.).floor();
         let view = cx.entity().downgrade();

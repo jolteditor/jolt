@@ -24,9 +24,8 @@ use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction};
 
-/// `EditableSchemesCombo.COMBO_WIDTH`, and the combo box's and the field's height.
+/// `EditableSchemesCombo.COMBO_WIDTH`.
 const COMBO_WIDTH: f32 = 200.;
-const HEIGHT: f32 = 34.;
 /// `createSchemeDescriptionLabel`'s border, before the help icon.
 const HELP_LEFT: f32 = 6.;
 /// `createControlsPanel`'s gaps before and after the toolbar.
@@ -307,7 +306,7 @@ impl Render for SchemesPanel {
         );
         div()
             .track_focus(&self.focus)
-            .h(px(HEIGHT))
+            .h(px(jolt_ui::combo_box::height(cx)))
             .flex()
             .items_center()
             .child(if naming {
@@ -328,7 +327,7 @@ impl Render for SchemesPanel {
                 // `BoxLayout`: the label's middle, rounded down, on the row's.
                 let theme = cx.theme();
                 let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-                let top = HEIGHT as i32 / 2 - metrics.height / 2;
+                let top = jolt_ui::combo_box::height(cx) as i32 / 2 - metrics.height / 2;
                 let baseline = metrics.label_baseline(top, metrics.height);
                 let text = jolt_ui::form::text_at(message, 0., baseline, theme.ui_font_size, color, cx);
                 div().relative().flex_1().h_full().child(text)

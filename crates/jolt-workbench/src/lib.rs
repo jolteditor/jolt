@@ -365,7 +365,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
 /// the rows in view and the view's offset, as the reference's `tablesel` reports a table's.
 pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
-    Some(workbench.read(cx).log_view().read(cx).describe_selection())
+    Some(workbench.read(cx).log_view().read(cx).describe_selection(cx))
 }
 
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {

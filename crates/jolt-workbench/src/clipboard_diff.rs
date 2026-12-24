@@ -255,10 +255,10 @@ impl ClipboardDiff {
     /// toolbar at the left, then at the right the status, the tool chooser and the right toolbar,
     /// `HEADER_GAP` apart between their visual bounds.
     fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use jolt_ui::action_toolbar::{HEIGHT as TOOLBAR_HEIGHT, INSET_X, INSET_Y};
         use jolt_ui::help_tooltip::HelpTooltip;
         use jolt_ui::segmented_button::{Segment, SegmentedButton};
         let theme = cx.theme();
+        let insets = jolt_ui::action_toolbar::insets(theme);
         let islands = theme.defaults().string("Diff.HeaderToolbarPanelUI").is_some_and(|ui| ui.ends_with("DiffToolbarIslandPanelUI"));
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let ui_size = theme.ui_font_size;
@@ -342,14 +342,14 @@ impl ClipboardDiff {
         toolbar = toolbar.button(
             ActionButton::new("collapse-unchanged", collapse).help(HelpTooltip::new(text("collapse.unchanged.fragments"))).unported(),
         );
-        let toolbar_width = toolbar.preferred_width();
+        let toolbar_width = toolbar.preferred_width(cx.theme());
 
         // The right toolbar: the editor settings group (`SetEditorSettingsActionGroup`), a popup
         // group, so its button carries the drop-down mark.
         let gear = jolt_icons::action_icon("AllIcons.General.GearPlain").unwrap_or("expui/general/settings.svg");
         let right_toolbar = ActionToolbar::new("diff-settings")
             .button(ActionButton::new("diff-settings", gear).dropdown(true).help(HelpTooltip::new(text("editor.settings"))).unported());
-        let right_width = right_toolbar.preferred_width();
+        let right_width = right_toolbar.preferred_width(cx.theme());
 
         // The tool chooser (`DiffToolChooser.createComponent`): the side-by-side viewer, and the
         // unified one, which isn't ported.
@@ -381,15 +381,15 @@ impl ClipboardDiff {
         // `VISUAL_PADDINGS` are left out of their visual bounds. The grid's outside gaps
         // (`GridImpl.calculateOutsideGaps`, then `getOutsideGaps` with the panel's insets
         // `empty(0, 1)`) are how far the cells reach past the row, centered in its preferred height.
-        let toolbar_visual = TOOLBAR_HEIGHT - 2. * INSET_Y;
+        let toolbar_visual = jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let chooser_visual = chooser_height - 2. * chooser_padding;
         let row_preferred = toolbar_visual.max(chooser_visual).max(status_height);
         let centered = |visual: f32, row: f32| ((row - visual) / 2.).floor();
-        let outside_top = (INSET_Y - centered(toolbar_visual, row_preferred))
+        let outside_top = (insets.top - centered(toolbar_visual, row_preferred))
             .max(chooser_padding - centered(chooser_visual, row_preferred))
             .max(-centered(status_height, row_preferred))
             .max(0.);
-        let outside_x = INSET_X.max(chooser_padding).max(1.);
+        let outside_x = insets.left.max(chooser_padding).max(1.);
         let panel_height = if islands { ISLAND_HEIGHT } else { row_preferred + 2. * outside_top };
         let (panel_top, panel_side) = if islands { ISLAND_INSETS } else { (0., 0.) };
         // The row takes the panel's height (`resizableRow`); each cell is centered in it.
@@ -397,10 +397,10 @@ impl ClipboardDiff {
         let top = |visual: f32, padding: f32| panel_top + outside_top + centered(visual, row_height) - padding;
         // From the panel's right edge: the right toolbar, then the chooser and the status, each
         // `HEADER_GAP` from the next one's visual bounds.
-        let right_visual_left = outside_x + (right_width - 2. * INSET_X);
+        let right_visual_left = outside_x + (right_width - insets.left - insets.right);
         let chooser_right = right_visual_left + HEADER_GAP - chooser_padding;
         let status_right = chooser_right + chooser_width - chooser_padding + HEADER_GAP;
-        let left = panel_side + outside_x - INSET_X;
+        let left = panel_side + outside_x - insets.left;
 
         let island = islands.then(|| {
             let fill = theme.color_or("Editor.SearchField.background", 0x2B2D30);
@@ -436,12 +436,12 @@ impl ClipboardDiff {
                 div()
                     .absolute()
                     .left(px(left))
-                    .top(px(top(toolbar_visual, INSET_Y)))
+                    .top(px(top(toolbar_visual, insets.top)))
                     // Its preferred width while there's room; less, down to the status, hides its
                     // last actions behind the expand icon (`AutoLayoutStrategy`).
                     .max_w(px(toolbar_width))
                     // `HEADER_GAP` from the status's visual bounds to its own, inside its insets.
-                    .right(px(panel_side + status_right + status_width + HEADER_GAP - INSET_X))
+                    .right(px(panel_side + status_right + status_width + HEADER_GAP - insets.right))
                     .overflow_hidden()
                     .child(toolbar),
             )
@@ -459,7 +459,7 @@ impl ClipboardDiff {
                     .child(status)
             }))
             .child(div().absolute().right(px(panel_side + chooser_right)).top(px(top(chooser_visual, chooser_padding))).child(chooser))
-            .child(div().absolute().right(px(panel_side)).top(px(top(toolbar_visual, INSET_Y))).w(px(right_width)).child(right_toolbar))
+            .child(div().absolute().right(px(panel_side)).top(px(top(toolbar_visual, insets.top))).w(px(right_width)).child(right_toolbar))
             .into_any_element()
     }
 }

@@ -19,7 +19,7 @@ use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::validation_popup::ValidationTooltip;
 
-use crate::git_options::{GitOption, LAST_FIELD, MIDDLE_FIELD, Options, ROW_HEIGHT, render_command};
+use crate::git_options::{GitOption, LAST_FIELD, MIDDLE_FIELD, Options, render_command, row_height};
 
 /// `CmdLabel`'s width for "git pull" (`JBDimension(85, …)`).
 const CMD_WIDTH: f32 = 85.;
@@ -196,11 +196,11 @@ impl PullDialog {
 
     /// The command row, and the tags' row under it while options are chosen.
     pub fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
-        size(CMD_WIDTH + self.remote_width(window, cx) + BRANCH_MIN_WIDTH, self.preferred_height())
+        size(CMD_WIDTH + self.remote_width(window, cx) + BRANCH_MIN_WIDTH, self.preferred_height(cx))
     }
 
-    pub fn preferred_height(&self) -> f32 {
-        ROW_HEIGHT + self.options.tags_height()
+    pub fn preferred_height(&self, cx: &App) -> f32 {
+        row_height(cx) + self.options.tags_height(cx)
     }
 
     /// The branch field fills the row's rest (`growX`).
@@ -212,6 +212,11 @@ impl PullDialog {
     /// `doValidateAll`: the branch must be one of the remote's.
     fn validation(&self, cx: &App) -> Option<String> {
         validate_branch(&self.branch, "The branch to pull from should be selected.", cx)
+    }
+
+    /// `DialogWrapper.updateErrorInfo`: the OK button is disabled while errors are tracked and there is one.
+    pub fn ok_enabled(&self, cx: &App) -> bool {
+        !self.validating || self.validation(cx).is_none()
     }
 
     /// Pull pressed: valid, or the branch's error shown from now on.
@@ -246,7 +251,7 @@ impl Render for PullDialog {
         let error = self.validating.then(|| self.validation(cx)).flatten();
         show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
         let tags = (!self.options.chosen.is_empty())
-            .then(|| self.options.render_tags(|this: &mut Self| &mut this.options, ROW_HEIGHT + crate::git_options::GAP, window, cx));
+            .then(|| self.options.render_tags(|this: &mut Self| &mut this.options, row_height(cx) + crate::git_options::GAP, window, cx));
         div()
             .size_full()
             .relative()

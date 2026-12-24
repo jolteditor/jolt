@@ -47,7 +47,21 @@ use jolt_ui::list_popup::{ListEntry, ListItem};
 
 /// The fields' border in Islands (`updateTextComponentBorder`): (2, 3) plus the empty insets
 /// (`SEARCH_FIELD_EMPTY_INSETS`, 3), its ring painted on those (`paintComponentBorder`).
-const FIELD_FRAME: search_text_area::Frame = search_text_area::Frame { top: 5., left: 6., bottom: 5., right: 6. };
+/// Compact mode leaves out the 2.
+fn field_frame(theme: &Theme) -> search_text_area::Frame {
+    let y = if theme.is_compact() { 3. } else { 5. };
+    search_text_area::Frame { top: y, left: 6., bottom: y, right: 6. }
+}
+
+/// The find toolbar's insets (`ActionToolbarImpl`'s, and `getSearchToolbarBorder`'s in compact mode).
+fn toolbar_insets(theme: &Theme) -> gpui::Edges<f32> {
+    let wrapper = if theme.is_compact() { 1. } else { 0. };
+    let insets = jolt_ui::action_toolbar::insets(theme);
+    gpui::Edges { top: insets.top + wrapper, bottom: insets.bottom + wrapper, ..insets }
+}
+
+/// `getReplaceToolbarBorder`.
+const REPLACE_TOOLBAR_Y: f32 = 2.;
 /// `SearchReplaceComponent` turns islands on (`updateFieldsIslandsEnabled`); the icons panel has
 /// been laid out again by the time the bar shows, so it keeps no room for the hidden clear button.
 const FIELD_STYLE: search_text_area::Style =
@@ -337,7 +351,7 @@ impl SearchBar {
     }
 
     fn row_height(&self, index: usize, cx: &App) -> f32 {
-        SearchTextArea::height_with_rows(FIELD_FRAME, FIELD_STYLE, self.rows(index, cx))
+        SearchTextArea::height_with_rows(field_frame(cx.theme()), FIELD_STYLE, self.rows(index, cx))
     }
 
     /// Has the editor make room for the bar's new height, once it is free.
@@ -915,6 +929,7 @@ impl Render for SearchBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = Colors::new(theme);
+        let (frame, insets) = (field_frame(theme), toolbar_insets(theme));
         let ui_size = theme.ui_font_size;
         // `ActionToolbarImpl.tweakActionComponentUI`.
         let small_size = jolt_ui::fonts::relative_size(ui_size, theme.int("Toolbar.Component.fontSizeOffset", -2) as i32);
@@ -928,13 +943,13 @@ impl Render for SearchBar {
         let not_found = status_error;
 
         // The toolbars' preferred widths: the status label sized for "9888 results" in the
-        // label font, four buttons and the close button inside (5, 7, 5, 7); the replace buttons.
+        // label font, four buttons and the close button inside its insets; the replace buttons.
         let label_width = text_width("9888 results", ui_size, window, cx);
         // Past the match limit, the link that highlights them all: `ActionLink` in the toolbar's small font, a pixel for
         // its focus frame on either side.
         let highlight_all = self.too_many_matches(cx).then(|| find_message("link.click.to.highlight", cx));
         let link_width = highlight_all.as_ref().map_or(0., |text| text_width(text, small_size, window, cx) + 2.);
-        let find_toolbar = 7. + label_width + 26. * 5. + link_width + 7.;
+        let find_toolbar = insets.left + label_width + 26. * 5. + link_width + insets.right;
         let button_width = |text: &str| (text_width(text, small_size, window, cx) + 30.).max(74.);
         let buttons_enabled = self.replace_buttons_enabled(cx);
         let has_matches = buttons_enabled[0];
@@ -960,7 +975,7 @@ impl Render for SearchBar {
         let row_heights = [self.row_height(0, cx), self.row_height(1, cx)];
         let text_box = |index: usize| columns.max(text_widths[index]).min(cap) + rows[index].bar_width();
         let field_pref = |index: usize, text: &str, extras| {
-            SearchTextArea::preferred_width(FIELD_FRAME, FIELD_STYLE, text_box(index), !text.is_empty(), extras)
+            SearchTextArea::preferred_width(frame, FIELD_STYLE, text_box(index), !text.is_empty(), extras)
         };
         let search_pref = field_pref(0, &search_text, 3);
         let replace_pref = field_pref(1, &replace_text, 1);
@@ -1079,7 +1094,7 @@ impl Render for SearchBar {
             let mut area = SearchTextArea::new(
                 SharedString::from(format!("search-field-{index}")),
                 field.clone(),
-                FIELD_FRAME,
+                frame,
                 FIELD_STYLE,
                 history,
                 new_line,
@@ -1127,9 +1142,9 @@ impl Render for SearchBar {
         // (`RightActionsAdjusterStrategyWrapper`).
         let mut right = placed(toolbar_x, TOP, toolbar_width, height - 2. * TOP).overflow_hidden();
         let metrics = FontMetrics::new(&family, small_size, FontWeight::NORMAL, cx);
-        let label_x = 7.;
+        let label_x = insets.left;
         // Items that would reach the close button are left out.
-        let room = toolbar_width - 7. - 26.;
+        let room = toolbar_width - insets.right - 26.;
         let status_text_width = text_width(&status, small_size, window, cx);
         let baseline = metrics.string_y(22);
         right = right.when(label_x + label_width <= room, |right| {
@@ -1137,7 +1152,7 @@ impl Render for SearchBar {
                 div()
                     .absolute()
                     .left(px(label_x + swing_center(0., label_width, status_text_width)))
-                    .top(px(6.) + metrics.top_for_baseline(baseline))
+                    .top(px(insets.top + 1.) + metrics.top_for_baseline(baseline))
                     .h(metrics.line_height())
                     .line_height(metrics.line_height())
                     .font(jolt_ui::fonts::ui_font(&family))
@@ -1169,7 +1184,7 @@ impl Render for SearchBar {
             };
             // `ShowFilterPopupGroup.enableLiveIndicator`.
             let badge = (id == "filter" && (self.options.context != SearchContext::Any || self.in_selection(cx))).then_some(colors.live);
-            let mut button = help.install_on(toolbar_button(id, x, 5., path, enabled, badge, &colors), id, window, cx);
+            let mut button = help.install_on(toolbar_button(id, x, insets.top, path, enabled, badge, &colors), id, window, cx);
             if forward.is_none() {
                 let filter = id == "filter";
                 let bounds = if filter { self.filter_button.clone() } else { self.more_button.clone() };
@@ -1193,7 +1208,7 @@ impl Render for SearchBar {
             && x + link_width <= room
         {
             // Centered in the toolbar's row of buttons, as high as its font.
-            let y = 5. + ((24 - metrics.height as i32) / 2) as f32;
+            let y = insets.top + ((24 - metrics.height as i32) / 2) as f32;
             // `ActionToolbarImpl.tweakActionComponentUI`.
             let link = LinkLabel::new("highlight-all", text).font_size(small_size).color(colors.button_text).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -1206,7 +1221,7 @@ impl Render for SearchBar {
         // `SearchReplaceComponent.CloseAction`: Escape's shortcuts.
         let close_help = HelpTooltip::new(find_message("find.close.button.name", cx)).shortcut(ActionShortcuts::text("EditorEscape", cx));
         let close = close_help.install_on(
-            toolbar_button("close", toolbar_width - 7. - 26., 5., "expui/general/close.svg", true, None, &colors),
+            toolbar_button("close", room, insets.top, "expui/general/close.svg", true, None, &colors),
             "close",
             window,
             cx,
@@ -1217,8 +1232,8 @@ impl Render for SearchBar {
         // dimmed text.
         if self.replace_mode {
             let mut x = 0.;
-            // Below the find toolbar, which is as high as a field with one row, however many rows the fields have.
-            let y = SearchTextArea::height(FIELD_FRAME, FIELD_STYLE) + 2.;
+            // Below the find toolbar, however many rows the fields have.
+            let y = insets.top + jolt_ui::action_toolbar::BUTTON_HEIGHT + insets.bottom + REPLACE_TOOLBAR_Y;
             for (index, (text, button_width)) in replace_buttons.into_iter().enumerate() {
                 let text_w = text_width(text, small_size, window, cx);
                 let baseline = metrics.string_y(30);
@@ -1253,7 +1268,7 @@ impl Render for SearchBar {
                         .absolute()
                         .size_full()
                     }))
-                    .child(placed(3., 3., button_width - 6., 24.).rounded(px(4.)).border_1().border_color(border))
+                    .child(placed(3., 3., button_width - 6., 24.).rounded(px(colors.button_arc / 2.)).border_1().border_color(border))
                     .child(
                         div()
                             .absolute()
@@ -1302,7 +1317,7 @@ fn toolbar_button(
     let id = id.into();
     let group: SharedString = format!("toolbar-button-{id}").into();
     let (hover, pressed) = (colors.hover, colors.pressed);
-    let mut look = placed(2., 1., 22., 22.).rounded(px(4.)).id("look");
+    let mut look = placed(2., 1., 22., 22.).rounded(px(colors.button_arc / 2.)).id("look");
     if enabled {
         look = look.group_hover(group.clone(), move |style| style.bg(hover)).group_active(group.clone(), move |style| style.bg(pressed));
     }
@@ -1328,7 +1343,7 @@ fn field_button(id: impl Into<gpui::ElementId>, path: &'static str, selected: bo
         .relative()
         .size(px(search_text_area::BUTTON))
         .flex_none()
-        .rounded(px(4.))
+        .rounded(px(colors.button_arc / 2.))
         .flex()
         .items_center()
         .justify_center()

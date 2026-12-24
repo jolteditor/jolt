@@ -23,7 +23,7 @@ use jolt_ui::combo_box::ComboBox;
 use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
-use crate::git_options::{GAP, GitOption, Options, ROW_HEIGHT, render_command};
+use crate::git_options::{GAP, GitOption, Options, render_command, row_height};
 use crate::pull_dialog::{branch_cell, branch_field, matching_item, observe_field, show_branch_error, validate_branch};
 
 /// `CmdLabel`'s width for "git merge" (`JBDimension(100, …)`).
@@ -201,7 +201,7 @@ impl MergeDialog {
         } else {
             0.
         };
-        ROW_HEIGHT + self.options.tags_height() + message
+        row_height(cx) + self.options.tags_height(cx) + message
     }
 
     pub fn fill(&self, width: f32, cx: &mut App) {
@@ -219,6 +219,11 @@ impl MergeDialog {
             Some(unmerged) if !unmerged.contains(&branch) => Some(format!("Branch '{branch}' is already merged")),
             _ => None,
         }
+    }
+
+    /// `DialogWrapper.updateErrorInfo`: the OK button is disabled while errors are tracked and there is one.
+    pub fn ok_enabled(&self, cx: &App) -> bool {
+        !self.validating || self.validation(cx).is_none()
     }
 
     pub fn try_accept(&mut self, cx: &mut Context<Self>) -> bool {
@@ -272,7 +277,14 @@ impl MergeDialog {
                     .right_0()
                     .top(px(label_height + GAP))
                     .h(px(MESSAGE_MIN_HEIGHT))
-                    .child(div().absolute().inset(px(MESSAGE_BORDER)).rounded(px(4.)).border_1().border_color(border))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset(px(MESSAGE_BORDER))
+                            .rounded(jolt_ui::current_theme::component_radius(theme))
+                            .border_1()
+                            .border_color(border),
+                    )
                     .child(div().absolute().inset(px(MESSAGE_INSET)).child(self.message.clone())),
             )
             .into_any_element()
@@ -283,13 +295,13 @@ impl Render for MergeDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.validating.then(|| self.validation(cx)).flatten();
         show_branch_error(&self.branch, error, &self.tooltip, self.branch_origin.get(), window, cx);
-        let tags_top = ROW_HEIGHT + GAP;
+        let tags_top = row_height(cx) + GAP;
         let tags =
             (!self.options.chosen.is_empty()).then(|| self.options.render_tags(|this: &mut Self| &mut this.options, tags_top, window, cx));
         let message = self
             .options
             .contains(MergeOption::CommitMessage)
-            .then(|| self.render_message(ROW_HEIGHT + self.options.tags_height() + GAP, cx));
+            .then(|| self.render_message(row_height(cx) + self.options.tags_height(cx) + GAP, cx));
         div()
             .size_full()
             .relative()

@@ -7,15 +7,17 @@
 //! centered between the header's side insets as a `JLabel` centers it, under its top inset, and the
 //! button at its right, if it has one (`CaptionPanel.setButtonComponent`).
 
-use gpui::{AnyElement, App, Div, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, Div, Edges, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
 use crate::text_metrics::{java_string_width, java_text_width};
 use crate::{ActiveTheme, FontMetrics};
 
-/// `Popup.Header.insets`.
-const TOP: i32 = 12;
-const BOTTOM: i32 = 10;
-const SIDE: i32 = 10;
+/// The label's border: `Popup.Header.insets`.
+fn insets(cx: &App) -> Edges<i32> {
+    let insets = cx.theme().insets("Popup.Header.insets", crate::Insets::new(12, 10, 10, 10));
+    let int = |inset: gpui::Pixels| f32::from(inset) as i32;
+    Edges { top: int(insets.top), right: int(insets.right), bottom: int(insets.bottom), left: int(insets.left) }
+}
 /// The label's gap after an icon, which `JLabel` keeps even for an empty one.
 const ICON_GAP: i32 = 4;
 /// The button's panel: its border, and before the 16 pixel icon a label of one space.
@@ -71,7 +73,8 @@ impl TitlePanel {
 
     /// The header's height: the label's insets around a line of the bold font.
     pub fn height(cx: &App) -> f32 {
-        (TOP + Self::bold(cx).1.height + BOTTOM) as f32
+        let insets = insets(cx);
+        (insets.top + Self::bold(cx).1.height + insets.bottom) as f32
     }
 
     fn label_width(&self, window: &Window, cx: &App) -> i32 {
@@ -87,19 +90,22 @@ impl TitlePanel {
 
     /// The width the title asks of its popup.
     pub fn preferred_width(&self, window: &Window, cx: &App) -> f32 {
-        (2 * SIDE + self.label_width(window, cx)) as f32 + if self.button.is_some() { Self::button_width(window, cx) } else { 0. }
+        let insets = insets(cx);
+        (insets.left + self.label_width(window, cx) + insets.right) as f32
+            + if self.button.is_some() { Self::button_width(window, cx) } else { 0. }
     }
 
     /// The header, `width` wide.
     pub fn render(self, width: f32, window: &Window, cx: &App) -> Div {
         let (_, metrics) = Self::bold(cx);
-        let height = TOP + metrics.height + BOTTOM;
+        let insets = insets(cx);
+        let height = insets.top + metrics.height + insets.bottom;
         // `SwingUtilities.layoutCompoundLabel`: the icon and text, as one, centered in the view,
         // each half taken as an integer.
         let button_width = if self.button.is_some() { Self::button_width(window, cx) } else { 0. };
-        let view = (width - button_width) as i32 - 2 * SIDE;
+        let view = (width - button_width) as i32 - insets.left - insets.right;
         let gap = if self.empty_icon { ICON_GAP } else { 0 };
-        let x = SIDE + gap + view / 2 - self.label_width(window, cx) / 2;
+        let x = insets.left + gap + view / 2 - self.label_width(window, cx) / 2;
         // `JBUI.CurrentTheme.Popup.headerForeground`.
         let color = if self.active {
             cx.theme().color_chain(&["Popup.Header.activeForeground", "Label.foreground"], 0xD1D3D9)
@@ -114,7 +120,7 @@ impl TitlePanel {
                 div()
                     .absolute()
                     .left(px(x as f32))
-                    .top(metrics.top_for_baseline(metrics.label_baseline(TOP, metrics.height)))
+                    .top(metrics.top_for_baseline(metrics.label_baseline(insets.top, metrics.height)))
                     .line_height(metrics.line_height())
                     .whitespace_nowrap()
                     .font_weight(FontWeight::BOLD)
@@ -123,7 +129,7 @@ impl TitlePanel {
             )
             .children(self.button.map(|button| {
                 // As high as the title but for its panel's border; its icon is in the middle (`CenteredIcon`).
-                let right = (SIDE + BUTTON_BORDER) as f32;
+                let right = (insets.right + BUTTON_BORDER) as f32;
                 div().absolute().right(px(right)).top(px(BUTTON_BORDER as f32)).h(px((height - 2 * BUTTON_BORDER) as f32)).child(button)
             }))
     }

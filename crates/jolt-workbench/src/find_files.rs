@@ -2176,7 +2176,8 @@ impl FindFiles {
     /// `FindPopupDirectoryChooser`'s row: the combo box, which takes the room left, its browse
     /// button and the toolbar with the Recursive toggle, in `width`.
     fn directory_card(&self, width: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
-        self.directory.update(cx, |combo, _| combo.set_width(width - FIXED_SIZE_BUTTON - RECURSIVE_TOOLBAR));
+        let button = jolt_ui::combo_box::height(cx);
+        self.directory.update(cx, |combo, _| combo.set_width(width - button - RECURSIVE_TOOLBAR));
         let theme = cx.theme();
         let selected = jolt_ui::current_theme::action_button::pressed_background(theme);
         let shortcut = if cfg!(target_os = "macos") {
@@ -2400,7 +2401,7 @@ impl FindFiles {
                 held(div())
                     .absolute()
                     .left(px(mask_x))
-                    .top(px(baseline - jolt_ui::form_layout::FIELD_BASELINE as f32))
+                    .top(px(baseline - jolt_ui::form_layout::field_baseline(cx) as f32))
                     .w(px(mask_width))
                     .child(self.mask.clone())
                     .child(track(&self.validator.mask)),
@@ -2471,7 +2472,6 @@ const SEARCH_COLUMNS: f32 = 25.;
 /// The scope chooser's browse button and the directory chooser's (`FixedSizeButton`, as tall as
 /// its combo box, square), and the directory chooser's Recursive toolbar (a 26 by 24 button in
 /// the toolbar's 3 pixel insets).
-const FIXED_SIZE_BUTTON: f32 = jolt_ui::combo_box::HEIGHT;
 const RECURSIVE_TOOLBAR: f32 = 26. + 2. * TOOLBAR_INSETS;
 const TOOLBAR_INSETS: f32 = 3.;
 /// `showUI`: the room for the header's hidden loading icon, and the popup's place from the
@@ -2556,11 +2556,10 @@ impl FindFiles {
             2. * wrap_y + jolt_ui::search_text_area::SearchTextArea::height_with_rows(frame, style, rows)
         };
         let scopes = scopes_insets(cx);
-        let cards = (DIRECTORY_COMBO_WIDTH + FIXED_SIZE_BUTTON + RECURSIVE_TOOLBAR)
-            .max(SCOPE_COMBO_WIDTH)
-            .max(SCOPE_COMBO_WIDTH + FIXED_SIZE_BUTTON);
+        let button = jolt_ui::combo_box::height(cx);
+        let cards = (DIRECTORY_COMBO_WIDTH + button + RECURSIVE_TOOLBAR).max(SCOPE_COMBO_WIDTH).max(SCOPE_COMBO_WIDTH + button);
         let scopes_width = f32::from(scopes.left + scopes.right) + toolbar + SCOPES_GAP + cards;
-        let scopes_height = f32::from(scopes.top + scopes.bottom) + jolt_ui::combo_box::HEIGHT;
+        let scopes_height = f32::from(scopes.top + scopes.bottom) + jolt_ui::combo_box::height(cx);
         let bottom = bottom_insets(cx);
         let gap = (BUTTON_GAP_LEFT - 2. * jolt_ui::button::INSETS).max(0.);
         let mut bottom_width = f32::from(bottom.left + bottom.right)
@@ -2571,7 +2570,7 @@ impl FindFiles {
         if self.replace {
             bottom_width += gap + Button::width("Replace All", window, cx) + gap + Button::width(&replace_selected_text(0), window, cx);
         }
-        let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::HEIGHT;
+        let bottom_height = f32::from(bottom.top + bottom.bottom) + jolt_ui::button::height(cx);
         let mut results = results_minimum(rows, cx);
         if previewed {
             // `Splitter.getMinimumSize`: and the divider and the preview.
@@ -2744,7 +2743,7 @@ impl Render for FindFiles {
         // The scopes panel (`RowBuilder`: the toolbar, 26, the details' card).
         let scope_insets = scopes_insets(cx);
         let toolbar_height = jolt_ui::ActionButtonWithText::toggle_size("", &Self::scope_toggle(false, cx), window, cx).1;
-        let toolbar_top = ((jolt_ui::combo_box::HEIGHT - toolbar_height) / 2.).floor();
+        let toolbar_top = ((jolt_ui::combo_box::height(cx) - toolbar_height) / 2.).floor();
         let toggles = Scope::ALL.into_iter().enumerate().map(|(i, (scope, label))| {
             let mnemonic = label.find('&');
             let text = label.replace('&', "");
@@ -2778,7 +2777,7 @@ impl Render for FindFiles {
             .pb(scope_insets.bottom)
             .pl(scope_insets.left)
             .pr(scope_insets.right)
-            .h(px(f32::from(scope_insets.top + scope_insets.bottom) + jolt_ui::combo_box::HEIGHT))
+            .h(px(f32::from(scope_insets.top + scope_insets.bottom) + jolt_ui::combo_box::height(cx)))
             // `RowBuilder`'s cells are `VerticalAlign.CENTER` in a `GridLayout`: offset by half the
             // room left, in whole pixels.
             .child(held(div()).flex().flex_none().self_start().mt(px(toolbar_top)).children(toggles))
@@ -2791,7 +2790,7 @@ impl Render for FindFiles {
         let disabled = theme.color_or("Label.disabledForeground", 0x6F737A);
         // MigLayout centers a component in its row by its whole-pixel offset, rounded
         // (`Math.round`); the row is as tall as the buttons.
-        let row = jolt_ui::button::HEIGHT;
+        let row = jolt_ui::button::height(cx);
         let offset = |height: f32| ((row - height) / 2. + 0.5).floor();
         // The OK hint is a `JBLabel` as tall as its font, its text on the label's baseline.
         let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);

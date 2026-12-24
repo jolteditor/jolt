@@ -22,7 +22,7 @@ use jolt_ui::combo_box::{ComboBox, Flat};
 use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, icon};
 
-use crate::git_options::{CMD_COMPONENT_GAP, GitOption, MIDDLE_FIELD, Options, ROW_HEIGHT, command_label};
+use crate::git_options::{CMD_COMPONENT_GAP, GitOption, MIDDLE_FIELD, Options, command_label, row_height};
 
 /// `CmdLabel`s' widths: "git rebase" 85, "--onto" 80.
 const CMD_WIDTH: f32 = 85.;
@@ -224,7 +224,7 @@ impl RebaseDialog {
 
     /// The panel's preferred size: the command's row and the base's under it with `--onto`, each
     /// with its gap, then the tags.
-    pub fn preferred_size(&self) -> Size<f32> {
+    pub fn preferred_size(&self, cx: &App) -> Size<f32> {
         let width = if self.show_onto() {
             CMD_WIDTH + ONTO_WIDTH + LONG_FIELD
         } else if self.switch_branch() {
@@ -232,14 +232,14 @@ impl RebaseDialog {
         } else {
             CMD_WIDTH + UPSTREAM_FIELD
         };
-        let tags = if self.has_tags() { jolt_ui::button::HEIGHT } else { 0. };
-        size(width, self.rows_height() + tags)
+        let tags = if self.has_tags() { jolt_ui::button::height(cx) } else { 0. };
+        size(width, self.rows_height(cx) + tags)
     }
 
     /// The fields' rows with their gaps, which run between visual bounds: the second row's
     /// fields start and end their outer insets into the gaps around it.
-    fn rows_height(&self) -> f32 {
-        if self.show_onto() { 2. * (ROW_HEIGHT + ROW_GAP) - 2. * FIELD_INSET } else { ROW_HEIGHT + ROW_GAP }
+    fn rows_height(&self, cx: &App) -> f32 {
+        if self.show_onto() { 2. * (row_height(cx) + ROW_GAP) - 2. * FIELD_INSET } else { row_height(cx) + ROW_GAP }
     }
 
     /// `GitOptionsPanel` shows while a flag is chosen, right under the rows (no gaps of its own).
@@ -374,7 +374,7 @@ impl RebaseDialog {
 
     /// A field at `x`, `width` wide or filling the row to the panel's right edge (`AlignX.FILL`).
     fn field_cell(&self, field: &Entity<ComboBox>, index: usize, x: f32, top: f32, width: Option<f32>, cx: &mut App) -> AnyElement {
-        let width = width.unwrap_or(self.preferred_size().width - x);
+        let width = width.unwrap_or(self.preferred_size(cx).width - x);
         field.update(cx, |combo, _| combo.set_width(width));
         let origin = self.origins[index].clone();
         div()
@@ -415,7 +415,7 @@ impl Render for RebaseDialog {
         }
         let origin = shown.as_ref().map_or(Point::default(), |(_, origin)| *origin);
         self.tooltip.show(shown.map(|(message, _)| (message, false)), origin, FIELD_INSET, window, cx);
-        let tags_top = self.rows_height();
+        let tags_top = self.rows_height(cx);
         let tags = self.has_tags().then(|| self.options.render_tags(|this: &mut Self| &mut this.options, tags_top, window, cx));
         let mut root = div().size_full().relative().child(command_label("git rebase", 0., CMD_WIDTH, cx));
         if onto {
@@ -425,14 +425,14 @@ impl Render for RebaseDialog {
             let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
             let text_width = f32::from(jolt_ui::text_metrics::java_string_width("--onto", &font, theme.ui_font_size, window));
             let help_x = CMD_COMPONENT_GAP + text_width + CMD_COMPONENT_GAP;
-            let help_y = ((ROW_HEIGHT - HELP_SIZE) / 2.).floor();
+            let help_y = ((row_height(cx) - HELP_SIZE) / 2.).floor();
             root = root
                 .child(
                     command_label("--onto", CMD_WIDTH, ONTO_WIDTH, cx)
                         .child(div().absolute().left(px(help_x)).top(px(help_y)).child(icon("expui/general/questionMark.svg"))),
                 )
                 .child(self.field_cell(&self.onto, 1, CMD_WIDTH + ONTO_WIDTH, 0., None, cx));
-            let bottom = ROW_HEIGHT + ROW_GAP - FIELD_INSET;
+            let bottom = row_height(cx) + ROW_GAP - FIELD_INSET;
             if switch {
                 root = root.child(self.field_cell(&self.upstream, 0, 0., bottom, Some(SHORT_FIELD), cx)).child(self.field_cell(
                     &self.branch,

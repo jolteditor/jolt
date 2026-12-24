@@ -256,11 +256,7 @@ struct CustomFont {
 impl CustomFont {
     fn current(theme: &Theme) -> Self {
         let size = f32::from(theme.ui_font_size).to_string().into();
-        Self {
-            enabled: theme.ui_font_family.as_ref() != jolt_ui::fonts::UI_FONT_FAMILY || theme.ui_font_size != px(13.),
-            family: theme.ui_font_family.clone(),
-            size,
-        }
+        Self { enabled: theme.has_custom_font(), family: theme.ui_font_family.clone(), size }
     }
 }
 
@@ -323,8 +319,6 @@ impl AppearancePage {
         let family_index = families.iter().position(|family| *family == custom.family).unwrap_or(0);
         let font_family = cx.new(|cx| {
             let mut combo = ComboBox::new(families.clone(), family_index, cx);
-            // `FontComboBox`: eight times its height wide.
-            combo.set_width(272.);
             combo.set_enabled(custom.enabled, cx);
             combo
         });
@@ -333,7 +327,6 @@ impl AppearancePage {
         let font_size = cx.new(|cx| {
             let mut combo =
                 ComboBox::editable(FONT_SIZES.iter().map(|size| SharedString::from(*size)).collect(), FONT_SIZES[size_index], cx);
-            combo.set_width(92.);
             combo.set_enabled(custom.enabled, cx);
             combo
         });
@@ -492,6 +485,12 @@ impl Render for AppearancePage {
         let sync = message(IDE, "preferred.theme.autodetect.selector", cx);
         let sync_width = CheckBox::width(&sync, window, cx);
         let theme_width = self.theme.read(cx).preferred_width(window, cx);
+        // `FontComboBox`: eight times its height wide.
+        let family_width = 8. * jolt_ui::combo_box::height(cx);
+        self.font_family.update(cx, |combo, _| combo.set_width(family_width));
+        // The size's, as every editable combo box's here, is the least a combo box has.
+        let size_width = jolt_ui::combo_box::minimum_width(cx);
+        self.font_size.update(cx, |combo, _| combo.set_width(size_width));
         // While syncing, the theme follows the system and its combo is disabled.
         let syncing = self.sync;
         self.theme.update(cx, |combo, cx| combo.set_enabled(!syncing, cx));
@@ -515,6 +514,7 @@ impl Render for AppearancePage {
                         .unported()
                         .dropdown(true)
                         .disabled(!crate::theme_sync::ThemeSync::get(cx).enabled),
+                    cx,
                 ),
             ],
         );
@@ -533,21 +533,23 @@ impl Render for AppearancePage {
         let combo_x = scheme_label.width + LABEL_GAP;
         let toolbar_x = combo_x + SCHEMES_COMBO_WIDTH + TOOLBAR_GAP;
         let button_height = jolt_ui::action_toolbar::BUTTON_HEIGHT;
+        let height = jolt_ui::combo_box::height(cx);
+        let label_top = ((height - scheme_label.height) / 2.).ceil();
         let schemes_width = toolbar_x + jolt_ui::action_toolbar::BUTTON_WIDTH + AFTER_TOOLBAR;
         let schemes = div()
             .relative()
             .w(px(schemes_width))
-            .h(px(34.))
-            .child(div().absolute().left_0().top(px(9.)).child(scheme_label.element))
+            .h(px(height))
+            .child(div().absolute().left_0().top(px(label_top)).child(scheme_label.element))
             .child(div().absolute().left(px(combo_x)).top_0().child(self.scheme.clone()))
             .child(
                 div()
                     .absolute()
                     .left(px(toolbar_x))
-                    .top(px(((34. - button_height) / 2.).floor()))
+                    .top(px(((height - button_height) / 2.).floor()))
                     .child(jolt_ui::ActionButton::new("scheme-actions", "expui/general/settings.svg").dropdown(true).unported()),
             );
-        let mut schemes_cell = Cell::new(schemes, schemes_width, 34., crate::form::Padding::default(), None);
+        let mut schemes_cell = Cell::new(schemes, schemes_width, height, crate::form::Padding::default(), None);
         schemes_cell.is_panel = true;
         schemes_cell.align_top = true;
 
@@ -585,7 +587,7 @@ impl Render for AppearancePage {
                     window,
                     cx,
                 )]),
-                Row::comment("Distinguish projects with different\ntoolbar colors at a glance.", true),
+                Row::comment_wrapped(&message(IDE, "text.use.solution.colors.in.main.toolbar", cx), 30, true, window, cx),
                 Row::new(vec![self.checkbox(
                     "keep-popups",
                     "checkbox.keep.popups.for.toggles",
@@ -748,9 +750,9 @@ impl Render for AppearancePage {
             Row::comment(message(IDE, "different.toolwindow.background.comment", cx), true).indent(1),
             Row::new(vec![
                 Cell::checkbox(custom, custom_width).gap(SMALL_GAP).searchable(custom_text),
-                Cell::combo(self.font_family.clone(), 272.).searchable_items(items(&self.font_family, cx)),
+                Cell::combo(self.font_family.clone(), family_width).searchable_items(items(&self.font_family, cx)),
                 Cell::label_enabled(message(IDE, "label.font.size", cx), self.custom_font, window, cx),
-                Cell::field(self.font_size.clone(), 92.).searchable_items(items(&self.font_size, cx)),
+                Cell::field(self.font_size.clone(), size_width).searchable_items(items(&self.font_size, cx)),
             ])
             .top_gap(SMALL_ROW_GAP),
             Row::group(message(IDE, "group.ui.options", cx)),

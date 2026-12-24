@@ -720,7 +720,7 @@ impl BranchesPopup {
         // inset, and half a row more where the tree, laid out before it expands, has another
         // count of rows.
         let extra = if root_count != rows { (row_height / 2.).floor() } else { 0. };
-        let header = DRAG_AREA_HEIGHT + 2. * DRAG_AREA_BORDER + search_field::HEIGHT;
+        let header = DRAG_AREA_HEIGHT + 2. * DRAG_AREA_BORDER + search_field::height(cx);
         let height = MIN_HEIGHT.max(header + TREE_TOP + rows as f32 * row_height + extra);
         let bounds = window.bounds();
         // `showCenteredInCurrentWindow`, unless placed.
@@ -1314,7 +1314,7 @@ impl BranchesPopup {
         let button_x = toolbar_x + TOOLBAR_LEFT + jolt_ui::action_toolbar::BUTTON_WIDTH;
         let button_bottom = DRAG_AREA_HEIGHT
             + 2. * DRAG_AREA_BORDER
-            + ((search_field::HEIGHT - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.).floor()
+            + ((search_field::height(cx) - jolt_ui::action_toolbar::BUTTON_HEIGHT) / 2.).floor()
             + jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let origin = bounds.origin + point(px(button_x + 2.), px(button_bottom));
         let options = gpui::WindowOptions {
@@ -1424,7 +1424,7 @@ impl Render for BranchesPopup {
         let placeholder = "Search for branches and actions";
         let toolbar = ActionToolbar::new("branches-popup-toolbar")
             .insets_x(TOOLBAR_LEFT, 0.)
-            .height(search_field::HEIGHT)
+            .height(search_field::height(cx))
             .button(
                 ActionButton::new("branches-fetch", "expui/vcs/fetch.svg")
                     .action("Git.Fetch", None)
@@ -1446,7 +1446,7 @@ impl Render for BranchesPopup {
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
             );
-        let toolbar_width = toolbar.preferred_width();
+        let toolbar_width = toolbar.preferred_width(cx.theme());
         div()
             .track_focus(&self.focus_handle)
             .key_context("BranchesPopup")
@@ -1474,7 +1474,7 @@ impl Render for BranchesPopup {
             .child(
                 div()
                     .flex_none()
-                    .h(px(search_field::HEIGHT))
+                    .h(px(search_field::height(cx)))
                     .flex()
                     .pl(px(SEARCH_LEFT))
                     .pr(px(SEARCH_RIGHT))
