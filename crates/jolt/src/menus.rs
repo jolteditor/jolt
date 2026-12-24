@@ -479,7 +479,10 @@ fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
     }
 }
 
-fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> {
+/// The items of a group. In a `compact` one those that are disabled hide (`ActionUpdater`'s `hideDisabled`), as do submenus
+/// without items; what isn't ported yet stays.
+fn menu_items(entries: &[MenuEntry], theme_id: &str, compact: bool, cx: &App) -> Vec<MenuItem> {
+    use jolt_workbench::main_menu;
     let mut items = Vec::new();
     for entry in entries {
         match entry {
@@ -490,34 +493,37 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
                 }
                 let action = PerformAction { id: id.clone().into() };
                 // The workbench's actions present themselves for the active project.
-                match jolt_workbench::main_menu::present_main_menu(id, text, cx) {
+                match main_menu::present_main_menu(id, text, cx) {
                     Some(presentation) if !presentation.visible || presentation.text.is_empty() => {}
+                    Some(presentation) if compact && !presentation.enabled && !presentation.unported => {}
                     Some(presentation) => items.push(
                         MenuItem::action(label(presentation.text, presentation.unported), action)
                             .checked(presentation.checked)
                             .disabled(!presentation.enabled),
                     ),
-                    // An action that names itself when it shows, not ported.
-                    None if text.is_empty() => {}
                     None => {
+                        let text = main_menu::own_text(id, cx).unwrap_or_else(|| text.clone());
+                        // An action that names itself when it shows, not ported.
+                        if text.is_empty() {
+                            continue;
+                        }
                         let implemented = IMPLEMENTED.contains(&id.as_str());
-                        items.push(
-                            MenuItem::action(label(text.clone(), !implemented), action).checked(is_on(id, cx)).disabled(!implemented),
-                        );
+                        items.push(MenuItem::action(label(text, !implemented), action).checked(is_on(id, cx)).disabled(!implemented));
                     }
                 }
             }
-            MenuEntry::Submenu { id, text, children } if children.is_empty() => {
-                // A group that computes its children when it shows; one that isn't ported is left out.
-                if let Some(entries) = jolt_workbench::main_menu::group_entries(id, cx) {
-                    let text = if text.is_empty() { jolt_workbench::main_menu::group_text(id, cx) } else { text.clone() };
-                    let disabled = entries.is_empty();
-                    items.push(MenuItem::submenu(Menu::new(text).items(computed_items(&entries)).disabled(disabled)));
-                }
-            }
             MenuEntry::Submenu { id, text, children } => {
-                let computed = jolt_workbench::main_menu::group_entries(id, cx);
-                let mut submenu = computed.map_or_else(|| menu_items(children, theme_id, cx), |entries| computed_items(&entries));
+                if let Some(item) = main_menu::performing_group(id, text, cx) {
+                    items.extend(item.map(|item| computed_items(&[item])).into_iter().flatten());
+                    continue;
+                }
+                let computed = main_menu::group_entries(id, cx).map(|entries| computed_items(&entries));
+                // A group that computes its children when it shows; one that isn't ported is left out.
+                if children.is_empty() && computed.is_none() {
+                    continue;
+                }
+                let compact = compact || is_compact(id, cx);
+                let mut submenu = computed.unwrap_or_else(|| menu_items(children, theme_id, compact, cx));
                 // A submenu whose items all hide shows disabled (`Utils.expandActionGroup`,
                 // `Presentation.isDisableGroupIfEmpty`).
                 let empty = submenu.is_empty();
@@ -525,8 +531,11 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, cx: &App) -> Vec<MenuItem> 
                 if id == "ViewAppearanceGroup" {
                     submenu.insert(0, theme_menu(theme_id));
                     submenu.insert(1, MenuItem::separator());
+                } else if empty && compact {
+                    continue;
                 }
-                items.push(MenuItem::submenu(Menu::new(text.clone()).items(submenu).disabled(empty)));
+                let text = if text.is_empty() { main_menu::group_text(id, cx) } else { text.clone() };
+                items.push(MenuItem::submenu(Menu::new(text).items(submenu).disabled(empty)));
             }
         }
     }
@@ -566,6 +575,11 @@ fn computed_items(entries: &[jolt_ui::popup_menu::MenuEntry]) -> Vec<MenuItem> {
         .collect()
 }
 
+/// Whether a group hides its disabled items (`ActionGroup`'s `compact`).
+fn is_compact(id: &str, cx: &App) -> bool {
+    cx.global::<Actions>().0.registry.is_compact(id)
+}
+
 fn theme_menu(theme_id: &str) -> MenuItem {
     MenuItem::submenu(Menu::new("Theme").items([
         MenuItem::action("Islands Dark", UseIslandsDark).checked(theme_id == ISLANDS_DARK_ID),
@@ -576,7 +590,8 @@ fn theme_menu(theme_id: &str) -> MenuItem {
 fn set_menus(cx: &mut App) {
     let theme_id = cx.theme().id().to_owned();
     // `ActionPlaces.MAIN_MENU`: the texts actions override there.
-    let main_menu = cx.global::<Actions>().0.registry.menu_at(MAIN_MENU, Some("MainMenu"));
+    let shows = |id: &str| jolt_workbench::main_menu::shows_group(id, cx);
+    let main_menu = cx.global::<Actions>().0.registry.menu_showing(MAIN_MENU, Some("MainMenu"), &shows);
 
     let mut menus = vec![
         Menu::new("Jolt").items([
@@ -598,9 +613,19 @@ fn set_menus(cx: &mut App) {
         ]),
     ];
     for entry in &main_menu {
-        if let MenuEntry::Submenu { text, children, .. } = entry {
-            menus.push(Menu::new(text.clone()).items(menu_items(children, &theme_id, cx)));
-        }
+        let MenuEntry::Submenu { id, text, children } = entry else { continue };
+        let mut items = menu_items(children, &theme_id, is_compact(id, cx), cx);
+        let text = match id.as_str() {
+            "VcsGroups" => jolt_workbench::main_menu::vcs_menu_text(cx),
+            // The open projects are the last of its groups (`OpenProjectWindows`).
+            "WindowMenu" => {
+                items.push(MenuItem::separator());
+                items.extend(computed_items(&jolt_workbench::main_menu::project_windows(cx)));
+                text.clone()
+            }
+            _ => text.clone(),
+        };
+        menus.push(Menu::new(text).items(items));
     }
     cx.set_menus(menus);
 }

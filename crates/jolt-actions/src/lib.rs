@@ -46,6 +46,8 @@ const CORE_DESCRIPTORS: &[&str] = &[
     "platform/platform-api/resources/intellij.platform.ide.actions.xml",
     "platform/platform-impl/resources/intellij.platform.ide.impl.actions.xml",
     "platform/lang-impl/resources/intellij.platform.lang.impl.actions.xml",
+    // Before Local History's (`intellij.platform.lvcs.impl`).
+    "platform/recentFiles/frontend/resources/intellij.platform.recentFiles.frontend.xml",
 ];
 
 /// The plugin each bundled descriptor belongs to, by scripts/plugin-descriptors.py; the others are

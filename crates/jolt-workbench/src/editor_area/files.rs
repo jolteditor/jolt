@@ -494,6 +494,75 @@ impl EditorArea {
 }
 
 impl EditorArea {
+    /// The format of an open file.
+    pub(crate) fn format_of(&self, path: &Path) -> Option<jolt_editor::document::FileFormat> {
+        self.entry(path)?.file.as_ref().map(|state| state.format)
+    }
+
+    /// Whether an open file is read-only.
+    pub(crate) fn is_read_only(&self, path: &Path) -> Option<bool> {
+        self.entry(path)?.stamp.map(|stamp| stamp.readonly)
+    }
+
+    /// Gives a file another line separator or encoding (`LoadTextUtil.changeLineSeparators`, `VirtualFile.setBinaryContent`):
+    /// an open one is saved with it. Gives the file's format, or none for a file that isn't text or can't be written.
+    pub(crate) fn change_format(
+        &mut self,
+        path: &Path,
+        change: impl Fn(jolt_editor::document::FileFormat) -> jolt_editor::document::FileFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<jolt_editor::document::FileFormat> {
+        let dir = self.recovery_dir.clone();
+        if let Some(tab) = self.entry_mut(path) {
+            let state = tab.file.as_mut()?;
+            let format = change(state.format);
+            if format == state.format {
+                return Some(format);
+            }
+            state.format = format;
+            tab.preview = false;
+            tab.record(dir.as_deref(), cx);
+            if let SaveOutcome::Failed(path, error) = self.save_document(path, window, cx) {
+                self.show_save_failures(vec![(path, error)], window, cx);
+            }
+            cx.notify();
+            return Some(format);
+        }
+        if std::fs::metadata(path).ok()?.permissions().readonly() {
+            return None;
+        }
+        let bytes = storage::read(path).ok().flatten()?;
+        let document = jolt_editor::document::decode(&bytes)?;
+        let format = change(document.format);
+        if format != document.format
+            && let Err(error) = storage::write(path, Some(&bytes), &format.encode(&document))
+        {
+            log::error!("cannot write {}: {error:?}", path.display());
+            return None;
+        }
+        Some(format)
+    }
+
+    /// `ToggleReadOnlyAttributeAction`: after saving everything, each file writable or read-only, the other way round. Gives
+    /// the error of the first that can't be, at which it stops.
+    pub(crate) fn toggle_read_only_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        if !self.save_all(SaveReason::Asked, window, cx) {
+            return None;
+        }
+        for path in paths {
+            let result = storage::toggle_read_only(path);
+            if let Some(tab) = self.entry_mut(path) {
+                tab.stamp = stamp(path);
+            }
+            if let Err(error) = result {
+                return Some(error.to_string());
+            }
+        }
+        cx.notify();
+        None
+    }
+
     pub(crate) fn format_menu(&mut self, lines: bool, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use jolt_editor::document::{Encoding, Endings, FileFormat};
         use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
@@ -535,13 +604,7 @@ impl EditorArea {
             style,
             move |this, id, window, cx| {
                 let Some((_, new)) = options.iter().find(|(label, _)| *label == id.as_ref()) else { return };
-                let Some(tab) = this.tabs.get_mut(index).filter(|t| t.path == path) else { return };
-                let Some(state) = &mut tab.file else { return };
-                state.format = *new;
-                tab.preview = false;
-                tab.record(this.recovery_dir.as_deref(), cx);
-                this.save_one(index, window, cx);
-                cx.notify();
+                this.change_format(&path, |_| *new, window, cx);
             },
             window,
             cx,

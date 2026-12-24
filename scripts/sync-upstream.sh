@@ -72,19 +72,22 @@ grep -v -e '^#' -e '^\s*$' "$root/crates/jolt-icons/icons.txt" | while read -r p
 done
 
 # Action descriptors: every file with an <actions> section in the platform and in the Git plugin
-# (git4idea, whose features Jolt ports), the message bundles that hold their texts, and the keymaps.
+# (git4idea, whose features Jolt ports), those of IntelliJ IDEA's own customization of the platform,
+# the message bundles that hold their texts, and the keymaps.
 # Copied under crates/jolt-actions/upstream/ at their upstream paths.
 actions_dst="$root/crates/jolt-actions/upstream"
 action_roots="platform plugins/git4idea"
 clear_copies "$actions_dst"
 descriptors="$(git -C "$upstream" grep -l '<actions' HEAD -- 'platform/*.xml' 'plugins/git4idea/*.xml' | sed 's/^HEAD://' \
-  | grep -v -E '/(test|tests|testData|testSrc|testResources|jewel|build)/|Test')"
+  | grep -v -E '/(test|tests|testData|testSrc|testResources|jewel|build)/|Test')
+idea/customization/min/resources/intellij.platform.customization.min.xml"
 for path in $descriptors; do
   copy "$path" "$actions_dst/$path"
 done
 # UIBundle, IdeBundle, ExecutionBundle, CodeStyleBundle, DvcsBundle, FindBundle, ApplicationBundle,
-# DiffBundle, InspectionsBundle, KeyMapBundle, LspBundle, ProblemsViewBundle and ProjectConceptBundle hold texts the UI's code sets (tooltips, widget names) beside the descriptors' own bundles.
-bundles="ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle DvcsBundle FindBundle ApplicationBundle DiffBundle InspectionsBundle KeyMapBundle LspBundle ProblemsViewBundle ProjectConceptBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
+# DiffBundle, InspectionsBundle, KeyMapBundle, LspBundle, ProblemsViewBundle, ProjectConceptBundle, BookmarkBundle and
+# SmRunnerBundle hold texts the UI's code sets (tooltips, widget names) beside the descriptors' own bundles.
+bundles="BookmarkBundle SmRunnerBundle ActionsBundle UIBundle IdeBundle ExecutionBundle CodeStyleBundle DvcsBundle FindBundle ApplicationBundle DiffBundle InspectionsBundle KeyMapBundle LspBundle ProblemsViewBundle ProjectConceptBundle $(for path in $descriptors; do git -C "$upstream" show "HEAD:$path"; done \
   | grep -o 'resource-bundle="messages\.[A-Za-z0-9_]*"' | sed 's/.*messages\.\(.*\)"/\1/' | sort -u)"
 bundles="$(tr ' ' '\n' <<< "$bundles" | sort -u | tr '\n' ' ')"
 all_files="$(git -C "$upstream" ls-tree -r HEAD --name-only -- $action_roots)"

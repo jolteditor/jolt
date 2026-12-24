@@ -9,10 +9,27 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/ShowContentAction.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ToggleFullScreenAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/MaximizeToolWindowAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/TogglePresentationModeAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/ToggleDistractionFreeModeAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/ToggleZenModeAction.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/ShowLogAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectsActionBase.kt
+// - platform/platform-impl/src/com/intellij/ide/RecentProjectListActionProvider.kt
+// - platform/lang-impl/src/com/intellij/ide/actions/GotoClassAction.java
+// - platform/lang-impl/src/com/intellij/openapi/wm/impl/ProjectWindowActionGroup.kt
+// - platform/bookmarks/src/com/intellij/ide/bookmark/actions/ShowLineBookmarksAction.kt
+// - platform/smRunner/src/com/intellij/execution/testframework/sm/runner/history/actions/ImportTestsFromFileAction.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/VcsGroupsActionGroup.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/VcsMainMenuActionGroup.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/VcsShowLogAction.kt
+// - plugins/git4idea/backend/src/actions/GitMainMenuActionGroup.kt
+// - plugins/git4idea/backend/src/actions/GitRepositoryStateActionGroup.kt
 
 //! The main menu's presentation of the workbench's actions (`AnAction.update` with the main
 //! menu's data context): what the active project's repository allows, read when a project window
 //! becomes active or its repository changes, after which the app rebuilds its menu bar.
+
+mod files;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -21,6 +38,12 @@ use gpui::{App, AppContext as _, Global};
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use crate::context_menus::FileContext;
+pub(crate) use files::{FileState, TabsState, separator_of};
+
+/// A message without its mnemonic.
+fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> String {
+    jolt_actions::strip_mnemonic(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default())
+}
 
 /// The active project's root and what the menu's actions see there.
 #[derive(Default)]
@@ -28,6 +51,10 @@ struct MainMenuContext {
     editor: Option<jolt_editor::EditMenuState>,
     root: Option<PathBuf>,
     context: Option<Rc<FileContext>>,
+    /// The state of the first of the current files, once it is read.
+    file: Option<Rc<FileContext>>,
+    /// The other projects opened before: the text of each and where it is.
+    recent_projects: Vec<(String, PathBuf)>,
     places: PlacesState,
     window: WindowState,
     /// What Search Everywhere's actions see, for the window it is shown over.
@@ -77,6 +104,10 @@ pub(crate) struct WindowState {
     pub active: Option<ActiveToolWindow>,
     /// View | Tool Windows.
     pub tool_windows: Vec<MenuEntry>,
+    /// Whether a tool window with occurrences to go to is open (`OccurenceNavigator`).
+    pub occurrences: bool,
+    pub files: FileState,
+    pub tabs: TabsState,
 }
 
 /// What `HideAllToolWindowsAction` does.
@@ -108,11 +139,8 @@ pub(crate) struct ActiveToolWindow {
 impl WindowState {
     fn present(&self, id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
         let active = self.active.as_ref();
-        let message = |bundle: &str, key: &str| -> String {
-            let text = ActionTexts::message(bundle, key, &[], cx).unwrap_or_default();
-            jolt_actions::strip_mnemonic(&text)
-        };
-        let item = |enabled: bool| MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false };
+        let message = |bundle: &str, key: &str| message(bundle, key, &[], cx);
+        let item = |enabled: bool| MenuPresentation::new(text, enabled);
         let shown = |visible: bool| MenuPresentation { visible, ..item(visible) };
         Some(match id {
             "HideActiveWindow" => item(self.hide_active),
@@ -171,21 +199,166 @@ impl WindowState {
             "MoveWindowBuiltinDisplayAction" if cx.displays().len() < 2 => shown(false),
             // `MacWindowActionBase` and `MacEmojiAndSymbolsInputAction`.
             "MinimizeCurrentWindow" | "ZoomCurrentWindow" | "EmojiAndSymbols" => shown(cfg!(target_os = "macos")),
-            _ => return None,
+            // `SplitAction` and `TabListAction`: for the tabs around an editor (`EditorWindow.DATA_KEY`).
+            "SplitVertically" | "SplitHorizontally" | "MoveTabRight" | "MoveTabDown" | "TabList" if active.is_some() => {
+                MenuPresentation::hidden()
+            }
+            // `OccurenceNavigatorActionBase.update`.
+            "NextOccurence" | "PreviousOccurence" => shown(self.occurrences),
+            _ => return self.files.present(id, text, cx).or_else(|| self.tabs.present(id, text, cx)),
         })
     }
+}
+
+/// Actions that show only where they apply (`Presentation.setEnabledAndVisible` in their `update`, or a compact menu's when
+/// they are disabled), which is nowhere in Jolt.
+const NEVER_APPLY: &[&str] = &[
+    // While IntelliJ is to ask where a project opens, or can't attach one.
+    "AttachProject",
+    // For template languages.
+    "ChangeTemplateDataLanguage",
+    // For their shortcuts only.
+    "CopyPaths",
+    // In a comparison's search.
+    "Vcs.Diff.ToggleSearchInChanges",
+    // On a line with a bookmark.
+    "AddAnotherBookmark",
+    "EditBookmark",
+    "DeleteMnemonicFromBookmark",
+    // Where there are pages or sources to show.
+    "ExternalJavaDoc",
+    "ViewSource",
+    // The old Recent Files, and the options of an open one.
+    "RecentFilesFallback",
+    "RecentChangedFilesFallback",
+    "SwitcherIterateItems",
+    "SwitcherIterateItemsFallback",
+    "SwitcherRecentEditedChangedToggleCheckBox",
+    "SwitcherRecentEditedChangedToggleCheckBoxFallback",
+    // While something runs or is debugged.
+    "UpdateRunningApplication",
+    "Pause",
+    "Debugger.RestoreBreakpoint",
+    // Linux with `xdg-desktop-menu`.
+    "CreateDesktopEntry",
+    // Shallow clones, which Jolt doesn't look for.
+    "Git.Unshallow",
+    "Git.RevertResolved",
+    // In a comparison, or the welcome screen's files.
+    "WelcomeSaveFileAction",
+    "WelcomeFileChangeLanguage",
+    "StartNewUsersOnboarding",
+    // The pages and services of a product (`ExternalProductResourceUrls`), which Jolt has none of.
+    "TechnicalSupport",
+    "WhatsNewAction",
+    "OnlineDocAction",
+    "Help.JetBrainsTV",
+    "Help.KeymapReference",
+    "ReportProblem",
+    "SendFeedback",
+    // Windows.
+    "ResetWindowsDefenderNotification",
+    // In the application's menu instead (`ActionPlaces.isMacSystemMenuAction`).
+    "CheckForUpdate",
+];
+
+/// Actions that hide without an editor.
+const EDITOR_ONLY: [&str; 2] = ["EditorToggleColumnMode", "GotoLine"];
+
+/// Actions that name themselves in their code when they show: the bundle and key of the text.
+const NAMED: [(&str, &str, &str); 7] = [
+    ("TogglePresentationMode", "messages.ActionsBundle", "action.TogglePresentationMode.enter"),
+    ("ToggleDistractionFreeMode", "messages.ActionsBundle", "action.ToggleDistractionFreeMode.enter"),
+    ("ToggleZenMode", "messages.ActionsBundle", "action.ToggleZenMode.enter"),
+    ("ShowBookmarks", "messages.BookmarkBundle", "show.line.bookmarks.action.text"),
+    ("ToggleBookmarkWithMnemonic", "messages.BookmarkBundle", "mnemonic.chooser.bookmark.create.action.text"),
+    ("ToggleFindInSelection", "messages.FindBundle", "find.selection.only"),
+    ("ImportTestsFromFile", "messages.SmRunnerBundle", "sm.test.runner.import.test"),
+];
+
+/// The text of an action that names itself in its code.
+pub fn own_text(id: &str, cx: &App) -> Option<String> {
+    if let Some((_, bundle, key)) = NAMED.iter().find(|(named, ..)| *named == id) {
+        return Some(message(bundle, key, &[], cx));
+    }
+    Some(match id {
+        // `addTextOverride(ActionPlaces.MAIN_MENU)`: `GotoClassPresentationUpdater.getActionTitle`.
+        "GotoClass" => {
+            let kind = message("messages.IdeBundle", "go.to.class.kind.text", &[], cx);
+            let mut letters = kind.chars();
+            let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}...", letters.as_str())
+        }
+        // `SwitchIdeScaleAction.update`, of the scale that Jolt can't change yet.
+        "SwitchIdeScaleAction" => message("messages.UIBundle", "switch.ide.scale.action.format", &["100"], cx),
+        "Vcs.Show.Log" => message("messages.VcsLogBundle", "action.Vcs.Show.Log.text.template", &["Git"], cx),
+        "ShowLog" => message("messages.ActionsBundle", "show.log.in.action.text", &[crate::context_menus::file_manager_name()], cx),
+        _ => return None,
+    })
 }
 
 impl Global for MainMenuContext {}
 
 /// The text of a group that names itself in its code.
 pub fn group_text(id: &str, cx: &App) -> String {
-    let key = match id {
-        "TW.MoveToGroup" => "tool.window.move.to.action.group.name",
-        _ => return String::new(),
-    };
-    ActionTexts::message("messages.UIBundle", key, &[], cx).unwrap_or_default().to_string()
+    match id {
+        "TW.MoveToGroup" => message("messages.UIBundle", "tool.window.move.to.action.group.name", &[], cx),
+        "Git.MainMenu.FileActions" => {
+            cx.try_global::<MainMenuContext>().map(|state| state.window.files.git_group_text(cx)).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
 }
+
+/// Whether a group shows (`ActionGroup.update`).
+pub fn shows_group(id: &str, cx: &App) -> bool {
+    let vcs = cx.try_global::<MainMenuContext>().and_then(|state| state.context.as_ref()).and_then(|context| context.vcs.as_ref());
+    match id {
+        // `VcsGroupsActionGroup.update`: in a trusted project.
+        "VcsGroups" => cx
+            .try_global::<MainMenuContext>()
+            .and_then(|state| state.root.as_ref())
+            .is_some_and(|root| jolt_settings::trusted_projects::is_trusted(root)),
+        // Git has a menu of its own (`VcsPresentation.isWithCustomMenu`).
+        "Vcs.MainMenu" => vcs.is_none(),
+        "Git.MainMenu" => vcs.is_some(),
+        "Git.MainMenu.MergeActions" => vcs.is_some_and(|vcs| vcs.state == jolt_git::RepositoryState::Merging),
+        "Git.MainMenu.RebaseActions" => vcs.is_some_and(|vcs| vcs.state == jolt_git::RepositoryState::Rebasing),
+        _ => true,
+    }
+}
+
+/// `VcsGroupsActionGroup.update`: the version control's name, or what they are called without one.
+pub fn vcs_menu_text(cx: &App) -> String {
+    let in_git = shows_group("Git.MainMenu", cx);
+    if in_git { "Git".into() } else { message("messages.VcsBundle", "vcs.generic.name.with.mnemonic", &[], cx) }
+}
+
+/// The item of a group that shows as one; none for another. It is missing where the group hides.
+pub fn performing_group(id: &str, text: &str, cx: &App) -> Option<Option<MenuEntry>> {
+    cx.try_global::<MainMenuContext>()?.performing_group(id, text, cx)
+}
+
+/// `ProjectWindowActionGroup`: the open projects by name, the active window's checked, those of one name by their folders.
+pub fn project_windows(cx: &App) -> Vec<MenuEntry> {
+    let root = cx.try_global::<MainMenuContext>().and_then(|state| state.root.clone());
+    let mut projects: Vec<_> = cx.try_global::<crate::OpenProjects>().map(|open| open.0.iter().collect()).unwrap_or_default();
+    projects.sort_by_key(|project| project.name.to_lowercase());
+    let several = |name: &str| projects.iter().filter(|project| project.name.as_ref() == name).count() > 1;
+    projects
+        .iter()
+        .map(|project| {
+            let folder = || crate::project_widget::path_to_display(&project.root);
+            let text = if several(&project.name) { folder() } else { project.name.to_string() };
+            let icon = if root.as_ref() == Some(&project.root) { MenuIcon::Checked } else { MenuIcon::None };
+            MenuEntry::Item(MenuItem { icon, ..MenuItem::new(format!("{PROJECT_ACTION}{}", project.root.display()), text) })
+        })
+        .collect()
+}
+
+/// The id of the action that opens a project or brings its window to the front, before the project's folder
+/// (`ReopenProjectAction`, `ProjectWindowAction`).
+pub const PROJECT_ACTION: &str = "project:";
 
 /// The entries of a group that computes them when it shows (`ActionGroup.getChildren`); none for one that
 /// isn't known. Without entries it shows disabled.
@@ -197,6 +370,20 @@ pub fn group_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
         "TW.ViewModeGroup" => Some(active.map(|tool| tool.view_modes.clone()).unwrap_or_default()),
         "TW.MoveToGroup" => Some(active.map(|tool| tool.places.clone()).unwrap_or_default()),
         crate::workbench::WIDGETS_GROUP => Some(crate::workbench::widgets_menu(cx)),
+        "NewElementInMenuGroup" => Some(crate::context_menus::new_menu(cx)),
+        // `RecentProjectsGroup`, without the project of the window.
+        "$LRU" => {
+            let project = |(text, path): &(String, PathBuf)| {
+                MenuEntry::Item(MenuItem::new(format!("{PROJECT_ACTION}{}", path.display()), text.clone()))
+            };
+            let mut entries: Vec<_> = state.recent_projects.iter().map(project).collect();
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            let manage = ActionTexts::text("ManageRecentProjects", None, cx).unwrap_or_default();
+            entries.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new("ManageRecentProjects", manage) }));
+            Some(entries)
+        }
         _ => None,
     }
 }
@@ -216,10 +403,24 @@ pub struct MenuPresentation {
     pub unported: bool,
 }
 
+impl MenuPresentation {
+    fn new(text: impl Into<String>, enabled: bool) -> Self {
+        Self { checked: false, visible: true, enabled, text: text.into(), unported: false }
+    }
+
+    fn hidden() -> Self {
+        Self { visible: false, ..Self::new("", false) }
+    }
+}
+
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
 pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
     let state = cx.try_global::<MainMenuContext>()?;
-    present_action(id, text, state.editor, state, cx)
+    if NEVER_APPLY.contains(&id) {
+        return Some(MenuPresentation::hidden());
+    }
+    let own = own_text(id, cx);
+    present_action(id, own.as_deref().unwrap_or(text), state.editor, state, cx)
 }
 
 /// The same for Search Everywhere's list of actions, in the window it is shown over.
@@ -264,13 +465,37 @@ fn present_action(
     if let Some(enabled) = state.places.enabled(id) {
         return Some(MenuPresentation { checked: false, visible: true, enabled, text: text.to_owned(), unported: false });
     }
-    if let Some(item) = state.window.present(id, text, cx) {
+    if let Some(item) = state.window.present(id, text, cx).or_else(|| state.present_git_file_action(id, text)) {
         return Some(item);
     }
-    if let Some(editor) = editor
-        && let Some(item) = present_edit_menu(id, text, editor)
-    {
+    // `CloseAllUnmodifiedEditorsAction.isActionEnabled`: with version control only.
+    if id == "CloseAllUnmodifiedEditors" && !shows_group("Git.MainMenu", cx) {
+        return Some(MenuPresentation::new(text, false));
+    }
+    let projects = cx.try_global::<crate::OpenProjects>().map_or(0, |projects| projects.0.len());
+    match id {
+        "CloseProject" => return Some(MenuPresentation::new(text, projects > 0)),
+        "CloseAllProjects" | "CloseOtherProjects" => {
+            return Some(MenuPresentation { visible: projects > 1, ..MenuPresentation::new(text, projects > 1) });
+        }
+        "NextProjectWindow" | "PreviousProjectWindow" => return Some(MenuPresentation::new(text, projects > 1)),
+        // `StartUseVcsAction` and `GitInit`: without a repository.
+        "Start.Use.Vcs" | "Git.Init" if state.context.as_ref().is_some_and(|context| context.vcs.is_some()) => {
+            return Some(MenuPresentation::hidden());
+        }
+        _ => {}
+    }
+    if let Some(item) = editor.and_then(|editor| present_edit_menu(id, text, editor)) {
         return Some(item);
+    }
+    // Without an editor its actions are disabled, and some hide.
+    if editor.is_none()
+        && let Some(item) = present_edit_menu(id, text, jolt_editor::EditMenuState::default())
+    {
+        let visible = item.visible && !EDITOR_ONLY.contains(&id);
+        // `DuplicateAction.update`.
+        let text = if id == "EditorDuplicate" { text.to_owned() } else { item.text };
+        return Some(MenuPresentation { visible, checked: false, enabled: false, text, unported: false });
     }
     let context = state.context.as_ref()?;
     let mut item = MenuItem {
@@ -310,7 +535,6 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "EditorCodeBlockStartWithSelection"
         | "EditorCodeBlockEndWithSelection"
         | "EditorSplitLine"
-        | "EditorIndentSelection"
         | "EditorUnindentSelection"
         | "EditorIndentLineOrSelection"
         | "EditorTranspose"
@@ -318,15 +542,20 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         | "ConvertIndentsToTabs"
         | "HippieCompletion"
         | "HippieBackwardCompletion"
+        | "CodeCompletion"
         | "EditorIncreaseFontSize"
         | "EditorDecreaseFontSize"
         | "EditorIncreaseFontSizeGlobal"
         | "EditorDecreaseFontSizeGlobal"
         | "EditorResetFontSize"
         | "EditorResetFontSizeGlobal" => {}
+        "ParameterInfo" => item.enabled = editor.parameters,
+        // `IndentSelectionAction.Handler.isEnabledForCaret`.
+        "EditorIndentSelection" => item.enabled = editor.selection,
         "FillParagraph" => item.enabled = editor.can_fill,
         "MoveElementLeft" | "MoveElementRight" => item.enabled = editor.can_move_element,
-        "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" | "ShowErrorDescription" => {}
+        "PasteMultiple" | "GotoLine" | "GotoNextError" | "GotoPreviousError" => {}
+        "ShowErrorDescription" => item.enabled = editor.problem,
         "GotoNextElementUnderCaretUsage" | "GotoPrevElementUnderCaretUsage" | "HighlightUsagesInFile" => {}
         "CommentByLineComment" => item.enabled = editor.comments.0,
         "CommentByBlockComment" => item.enabled = editor.comments.1,
@@ -422,9 +651,87 @@ pub(crate) fn set_places(places: PlacesState, cx: &mut App) {
 pub(crate) fn set_window(window: WindowState, cx: &mut App) {
     let state = cx.default_global::<MainMenuContext>();
     if state.window != window {
+        let (was, is) = (&state.window.files, &window.files);
+        let other_file = was.paths.first() != is.paths.first() || was.annotated != is.annotated;
         state.window = window;
+        if other_file {
+            state.file = None;
+            read_file(cx);
+        }
         rebuild(cx);
     }
+}
+
+/// The current files as they were last presented, unless they changed since (`forget_files`).
+pub(crate) fn last_files(cx: &App) -> Option<&FileState> {
+    cx.try_global::<MainMenuContext>().map(|state| &state.window.files)
+}
+
+/// Has the current files looked at again: whether they can be written has changed.
+pub(crate) fn forget_files(cx: &mut App) {
+    cx.default_global::<MainMenuContext>().window.files = FileState::default();
+}
+
+/// Reads the state of the first of the current files in its repository, in the background.
+fn read_file(cx: &mut App) {
+    let staging = crate::VcsSettings::get(cx).staging_area;
+    let state = cx.default_global::<MainMenuContext>();
+    let Some(path) = state.window.files.paths.first().cloned() else { return };
+    // Its repository is read first.
+    let Some(known) = state.context.as_ref().and_then(|context| context.known()) else { return };
+    let annotated = state.window.files.annotated;
+    let read = {
+        let path = path.clone();
+        cx.background_spawn(async move { FileContext::read_in(&path, annotated, staging, Some(&known)) })
+    };
+    cx.spawn(async move |cx| {
+        let file = read.await;
+        cx.update(|cx| {
+            let state = cx.default_global::<MainMenuContext>();
+            if state.window.files.paths.first() == Some(&path) {
+                state.file = Some(Rc::new(file));
+                rebuild(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Reads the names of the other recent projects, with their branches, in the background
+/// (`RecentProjectListActionProvider.getActionsWithoutGroups`).
+pub(crate) fn refresh_recent_projects(cx: &mut App) {
+    let root = cx.default_global::<MainMenuContext>().root.clone();
+    let read = cx.background_spawn(async move {
+        let paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
+        let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let is_distinct = |project: &PathBuf| paths.iter().filter(|path| name(path) == name(project)).count() == 1;
+        let others = paths.iter().filter(|path| Some(*path) != root.as_ref());
+        others
+            .map(|path| {
+                let branch = jolt_git::Repository::locate(path).and_then(|repository| repository.current_branch());
+                let shown = if is_distinct(path) { name(path) } else { crate::project_widget::path_to_display(path) };
+                (shown, branch, path.clone())
+            })
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |cx| {
+        let projects = read.await;
+        cx.update(|cx| {
+            let named = |(name, branch, path): (String, Option<String>, PathBuf)| match branch {
+                Some(branch) => {
+                    (message("messages.IdeBundle", "action.reopen.project.display.name.with.branch", &[&name, &branch], cx), path)
+                }
+                None => (name, path),
+            };
+            let projects: Vec<_> = projects.into_iter().map(named).collect();
+            let state = cx.default_global::<MainMenuContext>();
+            if state.recent_projects != projects {
+                state.recent_projects = projects;
+                rebuild(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Sets what Search Everywhere's actions see.
@@ -444,9 +751,11 @@ pub(crate) fn rebuild(cx: &mut App) {
     }
 }
 
-/// Reads the project's repository state in the background, then has the menu bar rebuilt.
+/// Reads the project's repository state in the background, then has the menu bar rebuilt, the current file and the recent projects
+/// read too.
 pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
     let staging = crate::VcsSettings::get(cx).staging_area;
+    forget_files(cx);
     let read = {
         let root = root.clone();
         cx.background_spawn(async move { FileContext::read(&root, false, staging) })
@@ -457,6 +766,8 @@ pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
             let state = cx.default_global::<MainMenuContext>();
             state.root = Some(root);
             state.context = Some(Rc::new(context));
+            read_file(cx);
+            refresh_recent_projects(cx);
             rebuild(cx);
         });
     })
@@ -493,6 +804,8 @@ mod tests {
             documentation: false,
             comments: (true, false),
             in_search_field: false,
+            problem: false,
+            parameters: false,
         };
         let item = |id, state| present_edit_menu(id, "", state).unwrap();
         assert_eq!(item("EditorDuplicate", state).text, "Duplicate Line");
@@ -503,7 +816,7 @@ mod tests {
         );
         assert!(!item("VcsShowNextChangeMarker", state).enabled && item("VcsShowPrevChangeMarker", state).enabled);
         assert!(item("EditorToggleShowLineNumbers", state).checked && !item("EditorToggleShowWhitespaces", state).checked);
-        assert!(!item("CollapseSelection", state).enabled);
+        assert!(!item("CollapseSelection", state).enabled && !item("ShowErrorDescription", state).enabled);
         state.soft_wraps = true;
         assert!(item("EditorToggleUseSoftWraps", state).checked);
         assert!(item("$Cut", state).enabled);

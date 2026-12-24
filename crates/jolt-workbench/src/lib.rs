@@ -211,6 +211,65 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
     open_project(root, true, |_, _, _| {}, cx);
 }
 
+/// The windows of the open projects, in the order they were opened in.
+pub(crate) fn project_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
+    let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
+    let windows = cx.windows();
+    projects.iter().filter_map(|project| windows.iter().find(|window| window.window_id() == project.window).copied()).collect()
+}
+
+/// `CloseProjectsActionBase`: closes the projects of `windows`, each once its files are saved. Without any project left the
+/// app quits, where IntelliJ shows its welcome screen.
+pub(crate) fn close_projects(windows: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
+    cx.defer(move |cx| {
+        for handle in windows {
+            let closed = handle.update(cx, |_, window, cx| {
+                let Some(workbench) = window.root::<Workbench>().flatten() else { return };
+                if workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)) {
+                    window.remove_window();
+                }
+            });
+            if let Err(error) = closed {
+                log::error!("cannot close a project's window: {error}");
+            }
+        }
+    });
+}
+
+/// `ReopenProjectAction`: opens a recent project, or says over `frame` that its folder is gone and offers to forget it.
+pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &mut App) {
+    cx.defer(move |cx| {
+        if path.exists() {
+            return open_or_activate(path, cx);
+        }
+        let message = |key: &str, args: &[&str], cx: &App| {
+            jolt_ui::popup_menu::ActionTexts::message("messages.IdeBundle", key, args, cx).unwrap_or_default()
+        };
+        let options = jolt_ui::alert_dialog::AlertOptions {
+            title: message("dialog.title.reopen.project", &[], cx),
+            message: message("message.the.path.0.does.not.exist.maybe.on.remote", &[&path.display().to_string()], cx),
+            options: vec!["OK".into(), message("button.remove.from.list", &[], cx)],
+            default: 0,
+            icon: jolt_ui::alert_dialog::AlertIcon::Error,
+            do_not_ask: None,
+            help: false,
+        };
+        let removed = path.clone();
+        let shown = frame.update(cx, |_, window, cx| {
+            let chosen = move |choice, cx: &mut App| {
+                if choice == Some(1) {
+                    jolt_settings::recent_projects::remove(&removed);
+                    main_menu::refresh_recent_projects(cx);
+                }
+            };
+            jolt_ui::alert_dialog::AlertDialog::show(options, window, chosen, cx)
+        });
+        if let Err(error) = shown {
+            log::error!("cannot tell that {} is gone: {error}", path.display());
+        }
+    });
+}
+
 /// Where the window buttons go in a title bar row of `height`: centered in it vertically.
 pub(crate) fn traffic_light_position(height: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
     point(px(14.), (height - px(14.)) / 2.)

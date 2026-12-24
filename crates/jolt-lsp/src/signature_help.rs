@@ -41,6 +41,11 @@ pub(crate) fn capabilities() -> SignatureHelpClientCapabilities {
 }
 
 impl Client {
+    /// Whether it tells what calls take.
+    pub fn has_signature_help(&self) -> bool {
+        self.capabilities().signature_help_provider.is_some()
+    }
+
     /// Whether typing `character` asks what a call takes (`getSignatureHelpTriggerCharacters`).
     pub fn signature_help_after(&self, character: char) -> bool {
         self.capabilities()

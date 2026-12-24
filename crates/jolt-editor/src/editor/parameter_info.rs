@@ -20,6 +20,8 @@ const UPDATE_DELAY: Duration = Duration::from_millis(200);
 pub trait ParameterInfoProvider {
     /// What the call at an offset takes, if there is anyone to ask.
     fn parameters(&self, offset: usize, cx: &mut App) -> Option<gpui::Task<Option<ParameterInfo>>>;
+    /// Whether there is anyone to ask.
+    fn is_available(&self, cx: &App) -> bool;
     /// Whether typing a character asks.
     fn asks_after(&self, character: char, cx: &App) -> bool;
 }
@@ -49,6 +51,11 @@ impl Editor {
     }
 
     /// What shows now, for the debug port.
+    /// Whether there is anyone to ask what a call takes.
+    pub(super) fn has_parameter_info(&self, cx: &App) -> bool {
+        !self.viewer && self.parameters.provider.as_ref().is_some_and(|provider| provider.is_available(cx))
+    }
+
     pub fn parameter_info(&self) -> Option<&ParameterInfo> {
         self.parameters.shown.as_ref().map(|shown| &shown.info)
     }

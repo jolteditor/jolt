@@ -1,0 +1,294 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/actions/ToggleReadOnlyAttributeAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/CloseEditorsActionBase.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AddBomAction.java
+// - platform/lang-impl/src/com/intellij/refactoring/actions/RenameFileAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/RemoveBomAction.java
+// - platform/editor-ui-ex/src/com/intellij/codeStyle/AbstractConvertLineSeparatorsAction.java
+// - platform/diff-impl/src/com/intellij/diff/actions/CompareFilesAction.java
+// - platform/diff-impl/src/com/intellij/diff/actions/CompareFileWithEditorAction.java
+// - plugins/git4idea/backend/src/actions/GitFileActionGroup.kt
+
+//! The main menu's actions on files and on the editor's tabs.
+
+use std::path::PathBuf;
+
+use gpui::App;
+use jolt_editor::document::{Encoding, Endings, FileFormat};
+use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
+
+use super::{MainMenuContext, MenuPresentation, message};
+
+/// What the actions on files see: the files selected in the Project view while it has the focus, else the selected
+/// editor's (`VIRTUAL_FILE_ARRAY`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FileState {
+    pub paths: Vec<PathBuf>,
+    /// How many of them are folders, and read-only.
+    pub folders: usize,
+    pub read_only: usize,
+    pub in_editor: bool,
+    /// A single file's, once it is open.
+    pub format: Option<FileFormat>,
+    /// The selected editor's file.
+    pub editor: Option<PathBuf>,
+    pub annotated: bool,
+    /// Whether the editor's file has bookmarks, and any file.
+    pub bookmarks: bool,
+    pub any_bookmarks: bool,
+    /// Whether files were copied or cut (`CopyPasteManager`'s contents for the Project view).
+    pub can_paste: bool,
+}
+
+/// What the actions on the selected editor tab see.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TabsState {
+    pub index: usize,
+    /// The tabs beside it, itself included.
+    pub count: usize,
+    /// Whether some of them that aren't pinned have no changes in version control, and are read-only.
+    pub unmodified: bool,
+    pub read_only: bool,
+    /// Whether a closed tab can open again.
+    pub has_closed: bool,
+    pub preview: bool,
+    pub pinned: bool,
+    pub split: bool,
+    pub has_pins: bool,
+}
+
+impl TabsState {
+    /// Whether an action on tabs is enabled; none for another.
+    pub fn enabled(&self, id: &str) -> Option<bool> {
+        Some(match id {
+            "CloseContent" | "CloseAllEditors" | "SplitVertically" | "SplitHorizontally" | "PinActiveEditorTab" => self.count > 0,
+            // `CloseAllEditorsButActiveAction`.
+            "CloseAllEditorsButActive" | "MoveTabRight" | "MoveTabDown" => self.count > 1,
+            "CloseAllUnmodifiedEditors" => self.unmodified,
+            "CloseAllUnpinnedEditors" => self.has_pins,
+            "CloseAllToTheLeft" => self.index > 0,
+            "CloseAllToTheRight" => self.index + 1 < self.count,
+            "CloseAllReadonly" => self.read_only,
+            "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
+                self.split
+            }
+            "KeepTabOpen" => self.preview,
+            "ReopenClosedTab" => self.has_closed,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn present(&self, id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
+        let mut item = MenuPresentation::new(text, self.enabled(id)?);
+        match id {
+            "ReopenClosedTab" => item.visible = item.enabled,
+            // `PinActiveTabAction`.
+            "PinActiveEditorTab" => {
+                (item.visible, item.checked) = (item.enabled, self.pinned);
+                item.text = message("messages.IdeBundle", if self.pinned { "action.unpin.tab" } else { "action.pin.tab" }, &[], cx);
+            }
+            "CloseAllReadonly" => {
+                let group = if self.split { "action.close.all.readonly.editors.in.tab.group" } else { "action.close.all.readonly.editors" };
+                item.text = message("messages.IdeBundle", group, &[], cx);
+            }
+            // They are for more than one group of tabs only.
+            "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" => item.visible = item.enabled,
+            _ => {}
+        }
+        Some(item)
+    }
+}
+
+/// The line separators' actions.
+pub(crate) fn separator_of(id: &str) -> Option<Endings> {
+    Some(match id {
+        "ConvertToWindowsLineSeparators" => Endings::Crlf,
+        "ConvertToUnixLineSeparators" => Endings::Lf,
+        "ConvertToMacLineSeparators" => Endings::Cr,
+        _ => return None,
+    })
+}
+
+impl FileState {
+    fn files(&self) -> usize {
+        self.paths.len() - self.folders
+    }
+
+    pub(super) fn present(&self, id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
+        let count = self.paths.len();
+        if let Some(separator) = separator_of(id) {
+            // `ApplicationBundle.combobox.crlf…` after `LineSeparator.toString`.
+            let key = match separator {
+                Endings::Crlf => "combobox.crlf.windows",
+                Endings::Cr => "combobox.crlf.mac",
+                _ => "combobox.crlf.unix",
+            };
+            let name = message("messages.ApplicationBundle", key, &[], cx);
+            let other = count > 1 || count == 1 && self.format.is_none_or(|format| format.endings != separator);
+            return Some(MenuPresentation::new(format!("{} - {name}", separator.label()), other));
+        }
+        let mut item = MenuPresentation::new(text, true);
+        match id {
+            "ToggleReadOnlyAttribute" => {
+                item.enabled = count > 0;
+                item.visible = item.enabled;
+                let key = match (self.files(), self.folders) {
+                    _ if self.read_only > 0 && self.read_only < count => "action.ToggleReadOnlyAttribute.text",
+                    (_, 0) => "action.ToggleReadOnlyAttribute.files",
+                    (0, _) => "action.ToggleReadOnlyAttribute.dirs",
+                    _ => "action.ToggleReadOnlyAttribute.mixed",
+                };
+                let [read_only, writable, files, folders] =
+                    [self.read_only, count - self.read_only, self.files(), self.folders].map(|count| count.to_string());
+                item.text = message("messages.ActionsBundle", key, &[&read_only, &writable, &files, &folders], cx);
+            }
+            "AddBom" => {
+                item.enabled = count == 1 && self.folders == 0 && self.format.is_none_or(|format| format.encoding == Encoding::Utf8);
+            }
+            "RemoveBom" => item.enabled = self.folders > 0 || self.format.is_some_and(|format| format.encoding != Encoding::Utf8),
+            // `RenameFileAction`: for a file that can be written.
+            "RenameFile" => {
+                item.enabled = self.files() == 1 && self.folders == 0 && self.read_only == 0;
+                item.visible = item.enabled;
+            }
+            // For files chosen in a view of files only.
+            "OpenInRightSplit" => {
+                item.enabled = !self.in_editor && self.files() == 1 && self.folders == 0;
+                item.visible = item.enabled;
+            }
+            "CompareFileWithEditor" => {
+                let file = self.paths.first().filter(|_| !self.in_editor && self.files() == 1 && self.folders == 0);
+                item.visible = file.is_some() && self.editor.is_some() && file != self.editor.as_ref();
+                (item.enabled, item.unported) = (false, true);
+            }
+            "CompareTwoFiles" => {
+                let key = match (count, self.folders) {
+                    (1, _) => "action.compare.with.text",
+                    (2 | 3, 0) => "action.compare.files.text",
+                    (2 | 3, folders) if folders == count => "action.CompareDirs.text",
+                    (2 | 3, _) => "action.compare.text",
+                    _ => "action.compare.files.text",
+                };
+                item.text = message("messages.ActionsBundle", key, &[], cx);
+                item.enabled = !self.in_editor && count == 1;
+                item.unported = !item.enabled;
+            }
+            // `CopyAction` and others with the Project view's providers (`CopyPasteDelegator`, `DeleteProvider`).
+            "$Copy" | "$Cut" | "$Delete" if !self.in_editor && count > 0 => {}
+            "$Paste" if !self.in_editor && count > 0 => item.enabled = self.can_paste,
+            // `RenameElementAction`, `MoveAction` and `CopyElementAction` on a file or a folder.
+            "RenameElement" if !self.in_editor && count > 0 => item.enabled = count == 1,
+            "Move" | "CopyElement" if !self.in_editor && count > 0 => {
+                item.enabled = count == 1;
+                if let Some(name) = crate::refactor_this::file_action_text(id).filter(|_| self.folders == 0) {
+                    item.text = name.into();
+                }
+            }
+            // `FindInPathAction`: in any project.
+            "FindInPath" | "ReplaceInPath" => {}
+            "GotoNextBookmark" | "GotoPreviousBookmark" => item.enabled = self.any_bookmarks,
+            "GotoNextBookmarkInEditor" | "GotoPreviousBookmarkInEditor" => item.enabled = self.bookmarks,
+            _ => return None,
+        }
+        Some(item)
+    }
+
+    /// The text of the group of Git's actions on the files.
+    pub(super) fn git_group_text(&self, cx: &App) -> String {
+        const BUNDLE: &str = "messages.GitBundle";
+        let count = self.paths.len().min(2).to_string();
+        match self.paths.first() {
+            Some(first) if !self.in_editor => {
+                let key = if first.is_dir() { "action.selected.directory.text" } else { "action.selected.file.text" };
+                message(BUNDLE, key, &[&count], cx)
+            }
+            _ => message("messages.VcsBundle", "group.mainmenu.vcs.current.file.text", &[], cx),
+        }
+    }
+}
+
+/// Git's actions on the current file, which the workbench runs for the main menu.
+const GIT_FILE_ACTIONS: [&str; 10] = [
+    "CheckinFiles",
+    "Git.Add",
+    "Git.RemoveFromVcs",
+    "Annotate",
+    "Compare.SameVersion",
+    "Compare.Selected",
+    "Git.CompareWithBranch",
+    "Vcs.ShowTabbedFileHistory",
+    "Vcs.ShowHistoryForBlock",
+    "ChangesView.Revert",
+];
+
+impl MainMenuContext {
+    /// One of Git's actions on the current file.
+    pub(super) fn present_git_file_action(&self, id: &str, text: &str) -> Option<MenuPresentation> {
+        if !GIT_FILE_ACTIONS.contains(&id) {
+            return None;
+        }
+        let Some(file) = &self.file else {
+            // Before the file's state is known, or without a file.
+            return Some(MenuPresentation {
+                visible: !matches!(id, "Annotate" | "Git.RemoveFromVcs"),
+                ..MenuPresentation::new(text, false)
+            });
+        };
+        let mut item = MenuItem { enabled: false, unported: true, ..MenuItem::new(id.to_owned(), text.to_owned()) };
+        let visible = match id {
+            // `SelectedBlockHistoryAction`: for an editor's lines.
+            "Vcs.ShowHistoryForBlock" => true,
+            _ => crate::context_menus::present_main_menu_file(&mut item, file),
+        };
+        Some(MenuPresentation {
+            checked: item.icon == MenuIcon::Checked,
+            visible,
+            enabled: item.enabled,
+            text: item.text.to_string(),
+            unported: item.unported && !item.enabled,
+        })
+    }
+
+    /// A group that shows as an item of its own, with or without a submenu (`Presentation.isPerformGroup`); none for another.
+    /// Its item is missing where the group hides.
+    pub(super) fn performing_group(&self, id: &str, text: &str, cx: &App) -> Option<Option<MenuEntry>> {
+        Some(match id {
+            "CopyReferencePopupGroup" => {
+                let text = if text.is_empty() {
+                    message("messages.ActionsBundle", "group.CopyReferencePopupGroup.text", &[], cx)
+                } else {
+                    text.to_owned()
+                };
+                let enabled = !self.window.files.paths.is_empty();
+                Some(MenuEntry::Item(MenuItem { enabled, ..MenuItem::new(id.to_owned(), text) }))
+            }
+            // `GitIgnoreFileActionGroup`.
+            "Git.Ignore.File" => {
+                let mut item = MenuItem::new(id.to_owned(), text.to_owned());
+                let file = self.file.as_ref()?;
+                crate::context_menus::present_main_menu_file(&mut item, file).then_some(MenuEntry::Item(item))
+            }
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_actions_follow_the_tabs_around() {
+        let one = TabsState { count: 1, ..Default::default() };
+        assert_eq!(one.enabled("CloseContent"), Some(true));
+        assert_eq!(one.enabled("CloseAllEditorsButActive"), Some(false));
+        assert_eq!(one.enabled("CloseAllToTheRight"), Some(false));
+        let first = TabsState { count: 2, ..Default::default() };
+        assert_eq!(first.enabled("CloseAllToTheLeft"), Some(false));
+        assert_eq!(first.enabled("CloseAllToTheRight"), Some(true));
+        assert_eq!(first.enabled("Unsplit"), Some(false));
+        assert_eq!(first.enabled("SaveAll"), None);
+        assert_eq!(TabsState::default().enabled("CloseContent"), Some(false));
+    }
+}

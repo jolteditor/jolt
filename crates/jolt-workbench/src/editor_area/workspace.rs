@@ -160,6 +160,15 @@ impl EditorArea {
             });
         }
     }
+    pub(crate) fn has_any_bookmarks(&self) -> bool {
+        !self.history.bookmarks.is_empty()
+    }
+
+    /// Whether the file has bookmarks.
+    pub(crate) fn has_bookmarks(&self, path: &Path) -> bool {
+        self.history.bookmarks.iter().any(|(marked, _)| marked == path)
+    }
+
     pub(super) fn toggle_bookmark(&mut self, loc: Location, cx: &mut Context<Self>) {
         let marks = &mut self.history.bookmarks;
         if let Some(i) = marks.iter().position(|x| x == &loc) {

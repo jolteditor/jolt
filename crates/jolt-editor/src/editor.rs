@@ -351,7 +351,7 @@ pub struct Position {
 
 /// The parts of the focused editor's state used by Edit menu presentations. A caret
 /// blink or a move within a selection must not rebuild the native menu bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EditMenuState {
     /// Whether there is a change after the caret and one before it, in a file whose changes are known.
     pub changes: Option<(bool, bool)>,
@@ -385,6 +385,10 @@ pub struct EditMenuState {
     /// Whether there is anyone to ask for documentation.
     pub documentation: bool,
     pub in_search_field: bool,
+    /// Whether there is a problem at the caret (`ShowErrorDescriptionHandler.findInfoUnderCaret`).
+    pub problem: bool,
+    /// Whether there is anyone to ask what a call takes.
+    pub parameters: bool,
 }
 
 /// What an editor tells its owner.
@@ -2470,6 +2474,7 @@ impl Editor {
         }
         let selection = self.selection();
         Some(EditMenuState {
+            problem: self.problem_at(self.caret_offset(), cx).is_some(),
             changes: self.line_status.as_ref().map(|ranges| {
                 let line = self.caret.line;
                 (crate::line_status::next_range(ranges, line).is_some(), crate::line_status::previous_range(ranges, line).is_some())
@@ -2496,6 +2501,7 @@ impl Editor {
             structure: self.navigation.has_structure(cx),
             hierarchies: self.navigation.hierarchies(cx),
             documentation: self.documentation_provider().is_some(),
+            parameters: self.has_parameter_info(cx),
         })
     }
 

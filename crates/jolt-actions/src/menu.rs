@@ -22,11 +22,19 @@ impl ActionRegistry {
     /// texts the actions override there.
     pub fn menu_at(&self, group_id: &str, place: Option<&str>) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
-        self.expand(group_id, place, &mut entries, 0);
+        self.expand(group_id, place, None, &mut entries, 0);
         tidy_separators(entries)
     }
 
-    fn expand(&self, group_id: &str, place: Option<&str>, out: &mut Vec<MenuEntry>, depth: usize) {
+    /// The same without the groups that hide (`ActionGroup.update`), and with those that name themselves when they show, their
+    /// text empty.
+    pub fn menu_showing(&self, group_id: &str, place: Option<&str>, shows: &dyn Fn(&str) -> bool) -> Vec<MenuEntry> {
+        let mut entries = Vec::new();
+        self.expand(group_id, place, Some(shows), &mut entries, 0);
+        tidy_separators(entries)
+    }
+
+    fn expand(&self, group_id: &str, place: Option<&str>, shows: Option<&dyn Fn(&str) -> bool>, out: &mut Vec<MenuEntry>, depth: usize) {
         let Some(ActionKind::Group { children, .. }) = self.get(group_id).map(|def| &def.kind) else { return };
         if depth > 16 {
             return;
@@ -52,10 +60,11 @@ impl ActionRegistry {
                 ActionKind::Action => {
                     out.push(MenuEntry::Action { id: id.clone(), text: def.text_at(place).map(strip_mnemonic).unwrap_or_default() });
                 }
-                ActionKind::Group { popup, children } => {
+                ActionKind::Group { .. } if shows.is_some_and(|shows| !shows(id)) => {}
+                ActionKind::Group { popup, children, .. } => {
                     if *popup {
                         let mut children = Vec::new();
-                        self.expand(id, place, &mut children, depth + 1);
+                        self.expand(id, place, shows, &mut children, depth + 1);
                         let children = tidy_separators(children);
                         match (def.text_at(place), children.is_empty()) {
                             (Some(text), false) => {
@@ -64,7 +73,7 @@ impl ActionRegistry {
                             // A group with its own class computes its children (and maybe its text)
                             // when it shows (`ActionGroup.getChildren`): it stays for whoever
                             // presents the menu to fill.
-                            (text, true) if def.class.is_some() => out.push(MenuEntry::Submenu {
+                            (text, empty) if def.class.is_some() && (empty || shows.is_some()) => out.push(MenuEntry::Submenu {
                                 id: id.clone(),
                                 text: text.map(strip_mnemonic).unwrap_or_default(),
                                 children,
@@ -81,7 +90,7 @@ impl ActionRegistry {
                             children: Vec::new(),
                         });
                     } else {
-                        self.expand(id, place, out, depth + 1);
+                        self.expand(id, place, shows, out, depth + 1);
                     }
                 }
             }

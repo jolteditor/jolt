@@ -211,6 +211,7 @@ impl EditorArea {
                         |this| &mut this.context_menu,
                         std::slice::from_ref(&context.file.path),
                         area.root.clone(),
+                        None,
                         position,
                         window,
                         cx,

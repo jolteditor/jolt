@@ -11,7 +11,7 @@
 use super::*;
 
 /// What an editor shows besides its text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decorations {
     pub whitespaces: bool,
     pub line_numbers: bool,

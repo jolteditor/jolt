@@ -63,6 +63,7 @@ use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
 mod content_tabs;
 mod docking;
+mod file_actions;
 mod frame_options;
 mod hierarchy;
 mod navigation_bar;
@@ -238,16 +239,7 @@ impl Workbench {
             async {}
         })
         .detach();
-        window.on_window_should_close(cx, move |window, cx| {
-            weak.update(cx, |this, cx| {
-                let ok = this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx));
-                if ok {
-                    this.save_workspace(cx);
-                }
-                ok
-            })
-            .unwrap_or(true)
-        });
+        window.on_window_should_close(cx, move |window, cx| weak.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true));
         cx.defer_in(window, move |this, window, cx| this.editors.update(cx, |ed, cx| ed.recover(window, cx)));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
@@ -859,6 +851,15 @@ impl Workbench {
         }
     }
 
+    /// Saves the files and the workspace before the project closes; false when something stays unsaved.
+    pub(crate) fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let saved = self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
+        if saved {
+            self.save_workspace(cx);
+        }
+        saved
+    }
+
     /// `ProjectToolbarWidgetAction`'s popup under the widget, its content lined up with the
     /// widget's (`showUnderneathOf` with the combo's alignment).
     fn show_project_widget(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,6 +869,7 @@ impl Workbench {
             .unwrap_or_default();
         let entries = crate::project_widget::entries(&open, window, cx);
         let origin = window.bounds().origin + gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
+        let frame = window.window_handle();
         let popup = jolt_ui::list_popup::PopupWindow::open(
             None,
             entries,
@@ -878,7 +880,7 @@ impl Workbench {
                 if id.as_ref() == "OpenFile" {
                     crate::open_project_with_chooser(cx);
                 } else if let Some(path) = id.strip_prefix(crate::project_widget::PROJECT_ROW) {
-                    crate::open_or_activate(PathBuf::from(path), cx);
+                    crate::reopen_project(PathBuf::from(path), frame, cx);
                 }
             },
             cx,
@@ -2611,10 +2613,9 @@ impl Workbench {
         if self.editors.update(cx, |area, cx| area.tab_action(id, index, window, cx)) {
             return;
         }
-        let changed = context.changed.clone();
         // The other close actions run in `EditorArea::tab_action` above.
         self.editors.update(cx, |editors, cx| match id {
-            "CloseAllUnmodifiedEditors" => editors.close_where(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx),
+            "CloseAllUnmodifiedEditors" => editors.close_unmodified(Some(side), window, cx),
             "ReopenClosedTab" => editors.reopen_closed(window, cx),
             _ => {}
         });
@@ -3662,7 +3663,7 @@ impl Workbench {
     /// `CopyReferencePopup`: the list of what to copy for a file, at `position`.
     fn show_copy_reference(&mut self, context: &FileContext, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let files = if context.selection.is_empty() { std::slice::from_ref(&context.path) } else { &context.selection };
-        context_menus::show_copy_reference(self, |this| &mut this.context_menu, files, self.root.clone(), position, window, cx);
+        context_menus::show_copy_reference(self, |this| &mut this.context_menu, files, self.root.clone(), None, position, window, cx);
     }
 
     /// Opens `path` in the editor area.
@@ -4853,7 +4854,6 @@ impl Render for Workbench {
                     .left_0()
                     .size_full(),
             );
-        let gap = islands::margin(cx.theme());
         let left_divider = left.is_some().then(|| divider(Anchor::Left));
         let right_divider = right.is_some().then(|| divider(Anchor::Right));
         let bottom_divider = bottom.is_some().then(|| divider(Anchor::Bottom));
@@ -4994,6 +4994,7 @@ impl Render for Workbench {
                             .editors
                             .update(cx, |area, cx| area.navigation_action(id, window, cx) || area.active_tab_action(id, window, cx))
                             && !this.perform_vcs_action(id, window, cx)
+                            && !this.perform_file_action(id, window, cx)
                         {
                             cx.propagate();
                         }

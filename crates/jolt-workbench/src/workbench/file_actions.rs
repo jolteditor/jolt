@@ -1,0 +1,199 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/ide/actions/ToggleReadOnlyAttributeAction.java
+// - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectsActionBase.kt
+// - platform/platform-impl/src/com/intellij/ide/actions/CloseProjectAction.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/AddBomAction.java
+// - platform/platform-impl/src/com/intellij/openapi/editor/actions/RemoveBomAction.java
+// - platform/editor-ui-ex/src/com/intellij/codeStyle/AbstractConvertLineSeparatorsAction.java
+// - platform/lang-impl/src/com/intellij/openapi/wm/impl/ProjectWindowActionGroup.kt
+
+//! The main menu's actions on the current file and on projects.
+
+use super::*;
+use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
+use jolt_editor::document::{Encoding, FileFormat};
+use jolt_ui::notification_balloon::NotificationType;
+
+/// The actions that run on the current file as they do from its popup menu.
+const FILE_ACTIONS: [&str; 9] = [
+    "RenameFile",
+    "NewFile",
+    "NewDir",
+    "NewScratchFile",
+    "OpenInRightSplit",
+    "Git.Add",
+    "Annotate",
+    "Compare.SameVersion",
+    "ChangesView.Revert",
+];
+
+impl Workbench {
+    /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
+    /// Project view or the navigation bar while it has the focus, else the selected editor's.
+    fn current_files(&self, window: &Window, cx: &App) -> (Vec<PathBuf>, bool) {
+        if self.project_view.focus_handle(cx).contains_focused(window, cx) {
+            return (self.project_view.read(cx).selection(cx), false);
+        }
+        if let Some(path) = self.nav_bar_selection(window, cx) {
+            return (vec![path], false);
+        }
+        let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
+        let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
+        (editor.into_iter().collect(), !in_tool_window)
+    }
+
+    /// What the main menu's actions on files see.
+    pub(super) fn file_state(&self, window: &Window, cx: &App) -> FileState {
+        let editors = self.editors.read(cx);
+        let (paths, in_editor) = self.current_files(window, cx);
+        let editor = editors.active_path().map(|path| self.root.join(path));
+        let is_read_only = |path: &&PathBuf| {
+            editors.is_read_only(path).unwrap_or_else(|| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()))
+        };
+        let single = match paths.as_slice() {
+            [path] => Some(path),
+            _ => None,
+        };
+        // Many files aren't asked about at each frame.
+        let known = crate::main_menu::last_files(cx).filter(|last| paths.len() > 1 && last.paths == paths);
+        let counts = known.map(|last| (last.folders, last.read_only));
+        let (folders, read_only) = counts.unwrap_or_else(|| {
+            let folders = if in_editor { 0 } else { paths.iter().filter(|path| path.is_dir()).count() };
+            (folders, paths.iter().filter(is_read_only).count())
+        });
+        FileState {
+            folders,
+            read_only,
+            in_editor,
+            format: single.and_then(|path| editors.format_of(path)),
+            annotated: single.is_some_and(|path| editors.is_annotated(path, cx)),
+            bookmarks: editor.as_ref().is_some_and(|path| editors.has_bookmarks(path)),
+            any_bookmarks: editors.has_any_bookmarks(),
+            can_paste: self.file_clipboard.is_some(),
+            editor,
+            paths,
+        }
+    }
+
+    /// Runs one of the main menu's actions on the current file or on projects; false for another.
+    pub(super) fn perform_file_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(path) = id.strip_prefix(PROJECT_ACTION) {
+            crate::reopen_project(PathBuf::from(path), window.window_handle(), cx);
+            return true;
+        }
+        let (paths, in_editor) = self.current_files(window, cx);
+        if let Some(separator) = separator_of(id) {
+            self.change_formats(paths, |format| FileFormat { endings: separator, ..format }, window, cx);
+            return true;
+        }
+        match id {
+            "ToggleReadOnlyAttribute" => {
+                let failed = self.editors.update(cx, |editors, cx| editors.toggle_read_only_files(&paths, window, cx));
+                crate::main_menu::forget_files(cx);
+                if let Some(error) = failed {
+                    notify(window, Notification::new("System Messages", "Error", error, NotificationType::Error), cx);
+                }
+            }
+            "AddBom" => self.change_formats(
+                paths,
+                |format| if format.encoding == Encoding::Utf8 { FileFormat { encoding: Encoding::Utf8Bom, ..format } } else { format },
+                window,
+                cx,
+            ),
+            "RemoveBom" => self.remove_boms(paths, window, cx),
+            "CopyReferencePopupGroup" => {
+                let editors = self.editors.read(cx);
+                let editor = paths.first().filter(|_| in_editor).and_then(|path| editors.cached_editor(path));
+                let (position, line) = match editor {
+                    Some(editor) => (editor.read(cx).popup_position(cx), Some(editor.read(cx).caret().line + 1)),
+                    None => (self.project_view.read(cx).popup_location(cx).unwrap_or_default(), None),
+                };
+                let root = self.root.clone();
+                context_menus::show_copy_reference(self, |this| &mut this.context_menu, &paths, root, line, position, window, cx);
+            }
+            "CloseAllUnmodifiedEditors" => self.editors.update(cx, |editors, cx| editors.close_unmodified(None, window, cx)),
+            "CloseProject" => crate::close_projects(vec![window.window_handle()], cx),
+            "CloseAllProjects" => crate::close_projects(crate::project_windows(cx), cx),
+            "CloseOtherProjects" => {
+                let this = window.window_handle();
+                crate::close_projects(crate::project_windows(cx).into_iter().filter(|other| *other != this).collect(), cx);
+            }
+            "NextProjectWindow" | "PreviousProjectWindow" => {
+                let windows = crate::project_windows(cx);
+                let this = windows.iter().position(|other| *other == window.window_handle()).unwrap_or_default();
+                let step = if id == "NextProjectWindow" { 1 } else { windows.len().saturating_sub(1) };
+                let Some(next) = windows.get((this + step) % windows.len().max(1)).copied().filter(|_| windows.len() > 1) else {
+                    return false;
+                };
+                cx.defer(move |cx| _ = next.update(cx, |_, window, _| window.activate_window()));
+            }
+            id if FILE_ACTIONS.contains(&id) => {
+                let path = paths.into_iter().next().unwrap_or_else(|| self.root.clone());
+                let context = self.file_context(path, cx);
+                self.perform_on_file(id, &context, window, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `AbstractConvertLineSeparatorsAction` and `AddBomAction`: the files, and those in the folders, with another format.
+    /// Read-only and binary files, ignored folders and the project's own `.idea` stay as they are.
+    fn change_formats(
+        &mut self,
+        paths: Vec<PathBuf>,
+        change: impl Fn(FileFormat) -> FileFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in self.files_under(paths) {
+            self.editors.update(cx, |editors, cx| editors.change_format(&path, &change, window, cx));
+        }
+    }
+
+    /// `RemoveBomAction`. Files in UTF-16 need theirs (`CharsetToolkit.getMandatoryBom`).
+    fn remove_boms(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut mandatory = Vec::new();
+        for path in self.files_under(paths) {
+            let format = self.editors.update(cx, |editors, cx| {
+                let plain = |format: FileFormat| match format.encoding {
+                    Encoding::Utf8Bom => FileFormat { encoding: Encoding::Utf8, ..format },
+                    _ => format,
+                };
+                editors.change_format(&path, plain, window, cx)
+            });
+            if format.is_some_and(|format| matches!(format.encoding, Encoding::Utf16Le | Encoding::Utf16Be)) {
+                mandatory.push(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            }
+        }
+        if !mandatory.is_empty() {
+            let count = mandatory.len().to_string();
+            let text = |key: &str, args: &[&str]| {
+                jolt_ui::popup_menu::ActionTexts::message("messages.IdeBundle", key, args, cx).unwrap_or_default()
+            };
+            let title = text("notification.title.was.unable.to.remove.bom.in", &[&count]);
+            let content = text("notification.content.mandatory.bom.br", &[&count, &mandatory.join("<br/>    ")]);
+            notify(window, Notification::new("Failed to remove BOM", title, content, NotificationType::Error), cx);
+        }
+    }
+
+    /// The files of `paths` and those in its folders, without what is ignored.
+    fn files_under(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let settings = self.root.join(".idea");
+        let is_skipped = |path: &Path| {
+            *path == settings || path.file_name().is_some_and(|name| crate::project_view::is_ignored(&name.to_string_lossy()))
+        };
+        let mut files = Vec::new();
+        let mut left = paths;
+        while let Some(path) = left.pop() {
+            if !path.is_dir() {
+                files.push(path);
+            } else if !path.is_symlink() {
+                let children = std::fs::read_dir(&path).into_iter().flatten().flatten().map(|entry| entry.path());
+                left.extend(children.filter(|child| !is_skipped(child)));
+            }
+        }
+        files
+    }
+}

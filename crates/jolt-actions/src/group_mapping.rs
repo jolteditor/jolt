@@ -41,7 +41,7 @@ impl ActionSystem {
     /// `collectActions`.
     fn collect_actions(&self, group: &str, path: &str, non_popups: bool, names: &mut HashMap<String, String>, depth: usize) {
         let Some(def) = self.registry.get(group) else { return };
-        let ActionKind::Group { children, popup } = &def.kind else { return };
+        let ActionKind::Group { children, popup, .. } = &def.kind else { return };
         if depth > 16 {
             return;
         }

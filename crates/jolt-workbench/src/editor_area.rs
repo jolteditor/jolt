@@ -1442,17 +1442,39 @@ impl EditorArea {
     }
 
     pub(crate) fn tab_context(&self, index: usize, cx: &App) -> Option<crate::context_menus::TabContext> {
-        let (local, tabs, has_pins) = self.group_tabs(index)?;
-        let has_closed = self.has_closed();
-        let path = tabs.get(local)?;
+        let path = &self.tabs.get(index)?.path;
         let annotated = self.is_annotated(path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let mut context = crate::context_menus::TabContext::read(local, tabs, has_closed, annotated, staging);
-        context.preview = self.preview(index);
-        context.pinned = self.pinned(index);
-        context.has_pins = has_pins;
-        context.split = self.split() && self.groups.layout.contains(self.tabs[index].side);
-        Some(context)
+        let file = crate::context_menus::FileContext::read(path, annotated, staging);
+        let mut tabs = self.tabs_state(Some(index), cx);
+        tabs.unmodified &= file.vcs.is_some();
+        Some(crate::context_menus::TabContext { file, tabs })
+    }
+
+    /// What the actions on tab `index`, or on the selected one, see.
+    pub(crate) fn tabs_state(&self, index: Option<usize>, cx: &App) -> crate::main_menu::TabsState {
+        let mut state = crate::main_menu::TabsState { has_closed: self.has_closed(), ..Default::default() };
+        let Some(index) = index.or(self.active) else { return state };
+        let Some((local, tabs, has_pins)) = self.group_tabs(index) else { return state };
+        let side = self.tabs[index].side;
+        // `CloseEditorsActionBase.getFilesToClose`.
+        let closes = |close: &dyn Fn(&EditorTab) -> bool| self.tabs.iter().any(|tab| tab.in_side(side) && !tab.pinned && close(tab));
+        state.index = local;
+        state.count = tabs.len();
+        state.unmodified = closes(&|tab| !is_changed(&tab.path, cx));
+        state.read_only = closes(&|tab| tab.stamp.is_some_and(|stamp| stamp.readonly));
+        state.preview = self.preview(index);
+        state.pinned = self.pinned(index);
+        state.has_pins = has_pins;
+        state.split = self.split() && self.groups.layout.contains(side);
+        state
+    }
+
+    /// `CloseAllUnmodifiedEditorsAction` in the group of the tab in `side`, or of the selected one.
+    pub(crate) fn close_unmodified(&mut self, side: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(side) = side.or_else(|| self.active.map(|index| self.tabs[index].side)) else { return };
+        let changed: Vec<PathBuf> = self.tabs.iter().filter(|tab| is_changed(&tab.path, cx)).map(|tab| tab.path.clone()).collect();
+        self.close_where(side, |_, path| !changed.iter().any(|changed| changed == path), window, cx);
     }
     fn cancel_drag(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape"
@@ -2060,6 +2082,11 @@ struct FileStamp {
 /// property of its own.
 fn content_changed(old: Option<FileStamp>, new: Option<FileStamp>) -> bool {
     old.map(|s| (s.modified, s.len)) != new.map(|s| (s.modified, s.len))
+}
+
+/// `FileEditorManager.isChanged`: neither unchanged in version control nor unversioned.
+fn is_changed(path: &Path, cx: &App) -> bool {
+    matches!(crate::commit_view::FileStatuses::of(path, cx), Some(Some(_)))
 }
 
 fn stamp(path: &Path) -> Option<FileStamp> {

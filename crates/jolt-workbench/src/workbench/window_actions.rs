@@ -107,7 +107,17 @@ impl Workbench {
             full_screen: window.is_fullscreen(),
             active: active.map(|tool| self.active_state(tool, cx)),
             tool_windows,
+            occurrences: self.has_occurrences(cx),
+            files: self.file_state(window, cx),
+            tabs: self.editors.read(cx).tabs_state(None, cx),
         }
+    }
+
+    /// Whether one of the open tool windows steps through occurrences (`OccurenceNavigatorActionBase.getNavigator`).
+    fn has_occurrences(&self, cx: &App) -> bool {
+        let is_open = |id: &str| self.tool_windows.iter().any(|tool| tool.id == id && tool.visible);
+        is_open(layout::FIND) && self.usage_views.read(cx).contents().selected().is_some()
+            || is_open(layout::HIERARCHY) && self.hierarchy_views.read(cx).contents().selected().is_some()
     }
 
     fn active_state(&self, tool: &ToolWindowInfo, cx: &App) -> ActiveToolWindow {

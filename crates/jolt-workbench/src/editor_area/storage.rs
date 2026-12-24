@@ -33,12 +33,9 @@ impl From<io::Error> for Failure {
     }
 }
 
-/// ReadOnlyAttributeUtil.setReadOnlyAttribute for local files.
+/// `ReadOnlyAttributeUtil.setReadOnlyAttribute` for local files and folders.
 pub(super) fn toggle_read_only(path: &Path) -> io::Result<()> {
     let meta = fs::metadata(path)?;
-    if !meta.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected a regular file"));
-    }
     let mut permissions = meta.permissions();
     #[cfg(unix)]
     {
@@ -127,7 +124,7 @@ impl FileState {
     pub fn new(saved: Arc<Document>) -> Self {
         Self {
             original: saved.format,
-            format: saved.wanted_format(),
+            format: saved.wanted_format(saved.format),
             saved,
             dirty: false,
             recovered: false,
@@ -138,7 +135,7 @@ impl FileState {
     }
     pub fn changed(&mut self, doc: &Document) {
         // What a new file is to be isn't a change.
-        let is_usual = [self.original, self.saved.wanted_format()].contains(&self.format);
+        let is_usual = [self.original, self.saved.wanted_format(self.original)].contains(&self.format);
         self.dirty = self.recovered || !is_usual || !self.saved.same_text(doc);
         if !self.dirty {
             self.clear();
@@ -257,6 +254,20 @@ mod tests {
         file.recovery.store(latest, d.path(), &path, file.format, &edit).unwrap();
         drop(file);
         assert!(Journal::load(d.path()).is_empty());
+    }
+
+    #[test]
+    fn going_back_to_the_first_line_separator_is_a_change() {
+        let text = Document::from_text("one\ntwo\n");
+        let mut file = FileState::new(Arc::new(text.clone()));
+        file.format.endings = jolt_editor::document::Endings::Crlf;
+        file.changed(&text);
+        assert!(file.dirty);
+        // Saved so.
+        (file.original, file.dirty) = (file.format, false);
+        file.format.endings = jolt_editor::document::Endings::Lf;
+        file.changed(&text);
+        assert!(file.dirty);
     }
 
     #[test]

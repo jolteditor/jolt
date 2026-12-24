@@ -23,6 +23,8 @@ pub enum ActionKind {
         children: GroupChildren,
         /// Shown as a submenu rather than inline.
         popup: bool,
+        /// Leaves out its disabled actions, and those of the groups in it (`ActionUtil.HIDE_DISABLED_CHILDREN`).
+        compact: bool,
     },
 }
 
@@ -117,6 +119,11 @@ impl ActionRegistry {
         ids.sort_by_key(|id| (self.order.get(*id).copied().unwrap_or(usize::MAX), *id));
     }
 
+    /// Whether the group leaves out its disabled actions.
+    pub fn is_compact(&self, id: &str) -> bool {
+        matches!(self.get(id).map(|def| &def.kind), Some(ActionKind::Group { compact: true, .. }))
+    }
+
     /// Every action and group, in no order.
     pub fn actions(&self) -> impl Iterator<Item = &ActionDef> {
         self.actions.values()
@@ -184,12 +191,17 @@ impl ActionRegistry {
             return false;
         }
         if element.attribute("keep-content") == Some("true") {
-            if let (ActionKind::Group { children: old, popup: old_popup }, ActionKind::Group { children, popup }) =
-                (&existing.kind, &mut def.kind)
+            if let (
+                ActionKind::Group { children: old, popup: old_popup, compact: old_compact },
+                ActionKind::Group { children, popup, compact },
+            ) = (&existing.kind, &mut def.kind)
             {
                 *children = old.clone();
                 if element.attribute("popup").is_none() {
                     *popup = *old_popup;
+                }
+                if element.attribute("compact").is_none() {
+                    *compact = *old_compact;
                 }
             }
             if def.text.is_none() {
@@ -248,11 +260,12 @@ impl ActionRegistry {
             }
         };
         let popup = element.attribute("popup") == Some("true");
+        let compact = element.attribute("compact") == Some("true");
         let def = ActionDef {
             id: id.clone(),
             plugin: self.plugin.clone(),
             class: class.filter(|c| !DEFAULT_GROUP_CLASSES.contains(&c.as_str())),
-            kind: ActionKind::Group { children: GroupChildren::default(), popup },
+            kind: ActionKind::Group { children: GroupChildren::default(), popup, compact },
             text: context.text("group", &id, element.attribute("text")),
             description: context.description("group", &id, element.attribute("description")),
             icon: element.attribute("icon").map(str::to_owned),

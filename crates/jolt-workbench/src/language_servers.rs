@@ -1215,6 +1215,13 @@ impl ParameterInfoProvider for Suggestions {
         })
     }
 
+    fn is_available(&self, cx: &App) -> bool {
+        self.servers.upgrade().is_some_and(|servers| {
+            let mut running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
+            running.any(|running| running.client.has_signature_help())
+        })
+    }
+
     fn asks_after(&self, character: char, cx: &App) -> bool {
         self.servers.upgrade().is_some_and(|servers| {
             let mut running = servers.read(cx).running.iter().filter(|running| running.open.contains(&self.path));
@@ -1229,6 +1236,10 @@ pub struct MadeUpParameters(pub ParameterInfo);
 impl ParameterInfoProvider for MadeUpParameters {
     fn parameters(&self, _: usize, _: &mut App) -> Option<Task<Option<ParameterInfo>>> {
         Some(Task::ready(Some(self.0.clone())))
+    }
+
+    fn is_available(&self, _: &App) -> bool {
+        true
     }
 
     fn asks_after(&self, character: char, _: &App) -> bool {

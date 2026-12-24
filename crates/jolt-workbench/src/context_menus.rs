@@ -82,9 +82,30 @@ pub(crate) struct VcsContext {
     pub has_stashes: bool,
 }
 
+/// What is known already of a repository, so that git needn't be asked for each of its files.
+#[derive(Clone)]
+pub(crate) struct KnownRepository {
+    root: PathBuf,
+    state: RepositoryState,
+    has_changes: bool,
+    has_stashes: bool,
+}
+
 impl FileContext {
+    /// What it says about its repository as a whole.
+    pub fn known(&self) -> Option<KnownRepository> {
+        let vcs = self.vcs.as_ref()?;
+        let root = vcs.repository.root().to_owned();
+        Some(KnownRepository { root, state: vcs.state, has_changes: vcs.has_changes, has_stashes: vcs.has_stashes })
+    }
+
     /// Reads what the menu needs about `path`: its repository and status there.
     pub fn read(path: &Path, annotated: bool, staging: bool) -> Self {
+        Self::read_in(path, annotated, staging, None)
+    }
+
+    /// The same where `known` may be its repository.
+    pub fn read_in(path: &Path, annotated: bool, staging: bool, known: Option<&KnownRepository>) -> Self {
         let is_directory = path.is_dir();
         let vcs = Repository::discover(path).map(|repository| {
             let relative = path.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
@@ -92,19 +113,21 @@ impl FileContext {
                 repository.status_of(if relative.as_os_str().is_empty() { Path::new(".") } else { &relative }).unwrap_or_default();
             let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
             let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
-            let has_changes = repository
-                .status_of(Path::new("."))
-                .is_ok_and(|records| records.iter().any(|record| !record.is_untracked() && !record.is_ignored()));
+            let known = known.filter(|known| known.root == repository.root());
+            let has_changes = known.map(|known| known.has_changes).unwrap_or_else(|| {
+                let records = repository.status_of(Path::new("."));
+                records.is_ok_and(|records| records.iter().any(|record| !record.is_untracked() && !record.is_ignored()))
+            });
             VcsContext {
                 tracked: is_directory || repository.is_tracked(&relative),
                 untracked,
                 statuses,
                 conflicted: records.iter().any(|record| record.is_conflicted()),
-                state: repository.state(),
+                state: known.map_or_else(|| repository.state(), |known| known.state),
                 staging,
                 ignored: !relative.as_os_str().is_empty() && repository.is_ignored(&relative),
                 has_changes,
-                has_stashes: repository.has_stashes(),
+                has_stashes: known.map_or_else(|| repository.has_stashes(), |known| known.has_stashes),
                 repository,
                 relative,
             }
@@ -135,6 +158,31 @@ pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntr
     let git_group = ActionGroups::entries_at("Git.ContextMenu", PROJECT_VIEW_POPUP, cx);
     present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| {
         present_project_view(item, context, &new_group, &git_group)
+    })
+}
+
+/// The main menu's New (`NewActionGroup` with `WeighingNewActionGroup`): what the Project view's has, `ActionPlaces.MAIN_MENU`'s
+/// texts.
+pub(crate) fn new_menu(cx: &App) -> Vec<MenuEntry> {
+    present(ActionGroups::entries_at("NewGroup", "MainMenu", cx), &|item| match item.id.as_ref() {
+        "NewFile" => {
+            item.set_enabled(true);
+            true
+        }
+        // `NewFileAction.updatePresentationTextAndIcon`.
+        "NewScratchFile" => {
+            let text = ActionTexts::message("messages.ActionsBundle", "action.NewScratchFile.text.with.new", &[], cx);
+            item.text = text.unwrap_or_else(|| item.text.clone());
+            item.set_enabled(true);
+            true
+        }
+        // `CreateDirectoryOrPackageAction.update`.
+        "NewDir" => {
+            item.text = "Directory".into();
+            item.set_enabled(true);
+            true
+        }
+        _ => false,
     })
 }
 
@@ -543,39 +591,7 @@ fn present_open_in(item: &mut MenuItem, path_popup: bool) {
 /// around it.
 pub(crate) struct TabContext {
     pub file: FileContext,
-    /// The tab's index and the tabs' files, in order.
-    pub index: usize,
-    pub tabs: Vec<PathBuf>,
-    /// The tabs' files with changes in version control (`FileEditorManager.isChanged`: neither
-    /// unchanged nor unversioned).
-    pub changed: Vec<PathBuf>,
-    /// Whether a closed tab can open again.
-    pub has_closed: bool,
-    pub preview: bool,
-    pub pinned: bool,
-    pub split: bool,
-    pub has_pins: bool,
-}
-
-impl TabContext {
-    /// The context of tab `index` among `tabs`, its file read as `FileContext::read` reads it.
-    pub fn read(index: usize, tabs: Vec<PathBuf>, has_closed: bool, annotated: bool, staging: bool) -> Self {
-        let path = tabs[index].clone();
-        let file = FileContext::read(&path, annotated, staging);
-        let changed = match &file.vcs {
-            Some(vcs) => vcs
-                .repository
-                .status()
-                .map(|status| status.changes.into_iter().map(|change| vcs.repository.root().join(change.path)).collect())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        Self { file, index, tabs, changed, has_closed, preview: false, pinned: false, split: false, has_pins: false }
-    }
-
-    fn is_read_only(path: &Path) -> bool {
-        std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
-    }
+    pub tabs: crate::main_menu::TabsState,
 }
 
 /// An editor tab's popup menu (`IdeActions.GROUP_EDITOR_TAB_POPUP`).
@@ -585,64 +601,24 @@ pub(crate) fn editor_tab_menu(context: &TabContext, cx: &App) -> Vec<MenuEntry> 
 }
 
 fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry]) -> bool {
-    let count = context.tabs.len();
-    // `CloseEditorsActionBase.update`: from a popup menu, shown only while it has tabs to close.
-    let closes = |close: &dyn Fn(usize, &Path) -> bool| context.tabs.iter().enumerate().any(|(index, path)| close(index, path));
+    if let Some(enabled) = context.tabs.enabled(&item.id) {
+        item.set_enabled(enabled);
+        if item.id == "PinActiveEditorTab" {
+            item.text = if context.tabs.pinned { "Unpin Tab" } else { "Pin Tab" }.into();
+        }
+        // `CloseEditorsActionBase.update`: from a popup menu, shown only while it has tabs to close.
+        return enabled || matches!(item.id.as_ref(), "CloseContent" | "CloseAllEditorsButActive" | "CloseAllEditors");
+    }
     match item.id.as_ref() {
         // A tool window's tab moved into the editor.
         "MoveToolWindowTabFromEditorToToolWindowAction" => return false,
-        "CloseContent" => item.set_enabled(true),
-        // `CloseAllEditorsButActiveAction`: shown, enabled with other tabs.
-        "CloseAllEditorsButActive" => item.set_enabled(count > 1),
-        "CloseAllEditors" => item.set_enabled(true),
-        "CloseAllUnmodifiedEditors" => {
-            item.set_enabled(context.file.vcs.is_some() && closes(&|_, path| !context.changed.iter().any(|changed| changed == path)));
-            return item.enabled;
-        }
-        "CloseAllUnpinnedEditors" => {
-            item.set_enabled(context.has_pins);
-            return item.enabled;
-        }
-        "CloseAllToTheLeft" => {
-            item.set_enabled(context.index > 0);
-            return item.enabled;
-        }
-        "CloseAllToTheRight" => {
-            item.set_enabled(context.index + 1 < count);
-            return item.enabled;
-        }
-        "CloseAllReadonly" => {
-            item.set_enabled(closes(&|_, path| TabContext::is_read_only(path)));
-            return item.enabled;
-        }
         // The welcome screen's, a diff editor's and template languages' actions.
         "WelcomeSaveFileAction" | "WelcomeFileChangeLanguage" | "CopyPaths" | "CopyReference" | "ChangeTemplateDataLanguage" => {
             return false;
         }
         id if id.starts_with("Vcs.Diff.") || id.starts_with("Vcs.CombinedDiff.") => return false,
-        "SplitVertically" | "SplitHorizontally" => item.set_enabled(true),
-        "MoveTabRight" | "MoveTabDown" => {
-            item.set_enabled(count > 1);
-            return item.enabled;
-        }
-        "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
-            item.set_enabled(context.split);
-            return item.enabled;
-        }
-        "PinActiveEditorTab" => {
-            item.set_enabled(true);
-            item.text = if context.pinned { "Unpin Tab" } else { "Pin Tab" }.into()
-        }
-        "KeepTabOpen" => {
-            item.set_enabled(context.preview);
-            return context.preview;
-        }
         "ConfigureEditorTabs" => item.set_enabled(true),
         "EditSourceInNewWindow" => item.set_enabled(true),
-        "ReopenClosedTab" => {
-            item.set_enabled(context.has_closed);
-            return item.enabled;
-        }
         // Scratch files and files of unknown types have their own.
         "Scratch.ChangeLanguage" | "AssociateWithFileType" | "ReverteOverrideFileTypeAction" | "OpenInRightSplit" => return false,
         // `RenameFileAction`: the Rename dialog for the file.
@@ -1031,6 +1007,11 @@ pub(crate) fn branches_popup_actions(context: &FileContext, cx: &App) -> (Vec<Me
     )
 }
 
+/// One of Git's actions on a file in the main menu: whether it shows.
+pub(crate) fn present_main_menu_file(item: &mut MenuItem, context: &FileContext) -> bool {
+    present_git(item, context)
+}
+
 /// The main menu's actions that the workbench runs, presented for the project's root (`update`
 /// in the main menu): whether each shows, or none for an action the workbench doesn't run.
 pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> Option<bool> {
@@ -1067,8 +1048,8 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         | "Git.Reset"
         | "Git.Configure.Remotes" => present_git(item, context),
         "Git.Rebase" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => present_git(item, context),
-        // The operations' other actions show only during their operation, disabled until ported.
-        "Git.CherryPick.Continue" => present_git(item, context),
+        // The operations' other actions, and those on conflicts, show only when they apply, disabled until ported.
+        "Git.CherryPick.Continue" | "Git.ResolveConflicts" => present_git(item, context),
         _ => return None,
     })
 }
@@ -1166,10 +1147,16 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) 
 }
 
 /// What a copy action of `CopyReferencePopup` copies for a file (`CopyPathProvider.getPathToElement`).
-/// Copying a line's path, a source root's or a code reference needs what Jolt does not have (an
-/// editor's caret, source roots, PSI).
-fn copy_reference(id: &str, path: &Path, project_root: &Path, repository_root: Option<&Path>) -> Option<String> {
+/// `line` is the caret's in the file's editor, from one, where that has the focus. Copying a source root's path or a code
+/// reference needs what Jolt does not have (source roots, PSI).
+fn copy_reference(id: &str, path: &Path, project_root: &Path, repository_root: Option<&Path>, line: Option<usize>) -> Option<String> {
     match id {
+        // `CopyFileWithLineNumberPathProvider`, and `CopyReferenceAction` without a language's names: `FqnUtil.getVirtualFileFqn`
+        // and the line.
+        "CopyPathWithLineNumber" | "CopyReference" => {
+            let relative = path.strip_prefix(project_root).unwrap_or(path);
+            line.map(|line| format!("{}:{line}", relative.display()))
+        }
         "CopyAbsolutePath" => Some(path.display().to_string()),
         "CopyFileName" => path.file_name().map(|name| name.to_string_lossy().into_owned()),
         // `CopyContentRootPathProvider`: from the project's folder, its one content root.
@@ -1293,12 +1280,14 @@ mod tests {
     fn copies_a_files_paths() {
         let root = Path::new("/work/demo");
         let path = root.join("src/main.rs");
-        let copy = |id: &str, repository: Option<&Path>| copy_reference(id, &path, root, repository);
+        let copy = |id: &str, repository: Option<&Path>| copy_reference(id, &path, root, repository, None);
         assert_eq!(copy("CopyAbsolutePath", None).as_deref(), Some("/work/demo/src/main.rs"));
         assert_eq!(copy("CopyFileName", None).as_deref(), Some("main.rs"));
         assert_eq!(copy("CopyContentRootPath", None).as_deref(), Some("src/main.rs"));
         assert_eq!(copy("CopyPathFromRepositoryRootProvider", Some(Path::new("/work"))).as_deref(), Some("demo/src/main.rs"));
-        // Without a repository there is no path from its root.
+        // Outside an editor there is no line, without a repository no path from its root.
+        assert_eq!(copy("CopyPathWithLineNumber", None), None);
+        assert_eq!(copy_reference("CopyPathWithLineNumber", &path, root, None, Some(3)).as_deref(), Some("src/main.rs:3"));
         assert_eq!(copy("CopyPathFromRepositoryRootProvider", None), None);
     }
 }
@@ -1313,6 +1302,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
     menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
     files: &[PathBuf],
     root: PathBuf,
+    line: Option<usize>,
     position: gpui::Point<gpui::Pixels>,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<V>,
@@ -1328,7 +1318,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
                 let paths: Vec<_> = files
                     .iter()
                     .zip(&repositories)
-                    .filter_map(|(path, repository)| copy_reference(&item.id, path, &root, repository.as_deref()))
+                    .filter_map(|(path, repository)| copy_reference(&item.id, path, &root, repository.as_deref(), line))
                     .filter(|path| !path.trim().is_empty())
                     .collect();
                 if paths.is_empty() {

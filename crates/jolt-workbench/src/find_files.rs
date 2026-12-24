@@ -1931,7 +1931,7 @@ impl FindFiles {
             move |this, _, window, cx| {
                 let position = this.table.update(cx, |table, cx| table.popup_location(cx)).unwrap_or(position);
                 let root = this.root.clone();
-                crate::context_menus::show_copy_reference(this, |this| &mut this.history, &files, root, position, window, cx);
+                crate::context_menus::show_copy_reference(this, |this| &mut this.history, &files, root, None, position, window, cx);
             },
             window,
             cx,

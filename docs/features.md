@@ -127,7 +127,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | Project colors and full path in title | Toolbar tint per project, full path in the window title | Todo (options in Settings, not applied) |
 | Different tool window background | Separate background for tool windows | Todo (option in Settings, not applied) |
 | Zoom IDE | Scaling the whole UI | Todo |
-| Switcher | Ctrl+Tab popup of files and tool windows | Partial (under [Navigation](#recent-files-and-locations)) |
+| Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
 | Zen, distraction-free and presentation modes | Alternative frame layouts | Todo |
 | Welcome screen | Project list before a project is open | Todo |
 
@@ -174,26 +174,34 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 - **Works:**
   - Menus come from IntelliJ's action groups, with per-place texts (`<override-text>`).
-  - Native macOS menu bar.
+  - Native macOS menu bar. Its entries hide, disable and name themselves by the focused editor, tool window, file and
+    repository; compact menus (View, Tools) leave out what is disabled.
+  - Recent Projects, the open projects in the Window menu, Close (All, Other) Projects, Next and Previous Project Window.
+  - File Properties: read-only, BOM and line separators, for the open file or files and folders of the Project view.
   - Copy Path/Reference's popup (`CopyReferencePopup`): each item with its shortcut and what it
     copies, one path to a line for several files, under the selected row or in the middle of the
     tab.
+- **Checked:** the main menu's entries, texts and states with a Java file, a text file and the Project view
+  focused. The Copy popup from the main menu, its place and texts.
 - **Checked:** the Project view, editor, editor tab, gutter, Commit tree, Git log, tool window
   (gear, header, tab) and stripe menus list the reference's entries, apart from plugins Jolt
   replaces (Java's Analyze and Copy Classes, Kotlin Script).
   - The Copy popup's texts, to the pixel. Its place for a tab follows the source, not compared.
 - **Missing:**
-  - The Copy popup's Path with Line Number and code reference, and the status bar's "... has been
-    copied". Its Toolbox URL is left out on purpose.
+  - The status bar's "... has been copied", and paths from a source root. The Copy popup's Copy Reference is
+    the path and line, never a symbol's name. Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
   - Titled separators (Configure Local Changes' "Display as") show as plain lines.
   - Add to .gitignore, Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu: no Recent Projects group and no File > New.
-  - Main menu shows actions IntelliJ hides there (Switcher fallbacks, Copy
-    Paths, Copy as Plain or Rich Text without an editor) and keeps texts `update` would change
-    (Enter Presentation Mode, Zoom IDE's scale).
-  - About 116 of 494 main menu items can be enabled (none in Help, Run, Tools).
-  - Some actions that work by shortcut show disabled in the menu (Rename of a file, Annotate).
+  - Main menu: File > New has no Project…, Get from Version Control… or file templates.
+  - Main menu: 190 of 381 items are enabled with a text file open (none in Help, Run, Tools).
+  - Main menu: actions on files use the Project view's, the navigation bar's or the editor's, not those
+    selected in the Commit tool window or shown in a comparison.
+  - Main menu: Copy in Find, Hierarchy and Problems works by shortcut but shows disabled.
+  - Main menu: bookmark entries that show on a marked line (Edit Bookmark, Delete Mnemonic) are left out.
+  - File Properties: Associate with File Type; line separators skip IntelliJ's ignored files only by name.
+  - Close Project quits after the last one: there is no welcome screen. Merge All Project Windows, grouped
+    recent projects and Manage Projects….
   - No menu button on Linux and Windows.
   - 2 of 10 keymaps bundled; the macOS keymap is used on every OS.
   - The Keymap page's gaps are under [Keymap page](#keymap-page).
@@ -1348,8 +1356,8 @@ What the language servers tell about a declaration, in a row of its own above it
 
 #### Scratch files
 
-- **Works:** the Scratches pane, scratch from selection.
-- **Missing:** New Scratch File, language chooser (always plain text), scratch buffers.
+- **Works:** the Scratches pane, scratch from selection, New Scratch File (plain text).
+- **Missing:** language chooser (always plain text), scratch buffers.
 
 #### Editor context menu
 

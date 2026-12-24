@@ -323,11 +323,11 @@ impl Document {
         self.style.right_margin.unwrap_or(crate::editor::RIGHT_MARGIN)
     }
 
-    /// The format to save it in: the file's own, but for what an empty file or a single line doesn't tell
+    /// The format to save it in: `own`, the file's, but for what an empty file or a single line doesn't tell
     /// (`FileDocumentManagerImpl.getLineSeparator`, `EditorConfigEncodingCache.computeAndCacheEncoding`).
-    pub fn wanted_format(&self) -> FileFormat {
-        let endings = self.style.endings.filter(|_| self.line_count() == 1).unwrap_or(self.format.endings);
-        let encoding = self.style.encoding.filter(|_| self.rope.len_chars() == 0).unwrap_or(self.format.encoding);
+    pub fn wanted_format(&self, own: FileFormat) -> FileFormat {
+        let endings = self.style.endings.filter(|_| self.line_count() == 1).unwrap_or(own.endings);
+        let encoding = self.style.encoding.filter(|_| self.rope.len_chars() == 0).unwrap_or(own.encoding);
         FileFormat { encoding, endings }
     }
 
