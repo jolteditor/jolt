@@ -42,11 +42,12 @@ pub(crate) type Snippet = Vec<Chunk>;
 /// if given, as a selected row's are. Only the colors are the highlighting's
 /// (`TextChunk.getSimpleAttributesIgnoreBackground`, `originalAttrs.setFontType(Font.PLAIN)`).
 pub(crate) fn fragments<'a>(snippet: &'a [Chunk], forced: Option<Hsla>, cx: &'a App) -> impl Iterator<Item = (Fragment, bool)> + 'a {
-    let theme = cx.theme();
-    let plain = jolt_ui::current_theme::editor::foreground(theme);
+    // `UsageTreeColorsScheme`.
+    let scheme = cx.theme().popup_scheme();
+    let plain = jolt_ui::hsla(scheme.default_foreground());
     snippet.iter().map(move |chunk| {
         let color = forced.unwrap_or_else(|| {
-            let attributes = chunk.keys.iter().find_map(|key| theme.scheme_attributes(key));
+            let attributes = chunk.keys.iter().find_map(|key| scheme.attributes(key));
             attributes.and_then(|attributes| attributes.foreground).map_or(plain, jolt_ui::hsla)
         });
         (Fragment::new(chunk.text.clone(), color), chunk.matched)

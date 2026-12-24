@@ -5,10 +5,8 @@ use std::collections::HashSet;
 
 use gpui::{App, Global, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
 use jolt_actions::{ActionSystem, MAIN_MENU, MenuEntry};
-use jolt_theme::{ISLANDS_DARK_ID, ISLANDS_LIGHT_ID};
-use jolt_ui::{ActiveTheme, Theme};
 
-actions!(jolt, [Quit, Hide, HideOthers, ShowAll, UseIslandsDark, UseIslandsLight]);
+actions!(jolt, [Quit, Hide, HideOthers, ShowAll]);
 
 pub use jolt_ui::PerformAction;
 
@@ -89,8 +87,6 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &UseIslandsDark, cx| set_theme(ISLANDS_DARK_ID, cx));
-    cx.on_action(|_: &UseIslandsLight, cx| set_theme(ISLANDS_LIGHT_ID, cx));
     cx.on_action(|action: &PerformAction, cx| perform(&action.id, cx));
 
     let bundled = std::rc::Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
@@ -460,13 +456,6 @@ fn perform(id: &str, cx: &mut App) {
     }
 }
 
-fn set_theme(id: &str, cx: &mut App) {
-    match Theme::set(id, cx) {
-        Ok(()) => set_menus(cx),
-        Err(error) => log::error!("cannot load theme {id:?}: {error}"),
-    }
-}
-
 fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
     for entry in entries {
         match entry {
@@ -481,7 +470,7 @@ fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
 
 /// The items of a group. In a `compact` one those that are disabled hide (`ActionUpdater`'s `hideDisabled`), as do submenus
 /// without items; what isn't ported yet stays.
-fn menu_items(entries: &[MenuEntry], theme_id: &str, compact: bool, cx: &App) -> Vec<MenuItem> {
+fn menu_items(entries: &[MenuEntry], compact: bool, cx: &App) -> Vec<MenuItem> {
     use jolt_workbench::main_menu;
     let mut items = Vec::new();
     for entry in entries {
@@ -527,15 +516,11 @@ fn menu_items(entries: &[MenuEntry], theme_id: &str, compact: bool, cx: &App) ->
                     continue;
                 }
                 let compact = compact || is_compact(id, cx);
-                let mut submenu = computed.unwrap_or_else(|| menu_items(children, theme_id, compact, cx));
+                let submenu = computed.unwrap_or_else(|| menu_items(children, compact, cx));
                 // A submenu whose items all hide shows disabled (`Utils.expandActionGroup`,
                 // `Presentation.isDisableGroupIfEmpty`).
                 let empty = submenu.is_empty();
-                // Until the theme chooser popup is ported, Appearance gets a plain theme list.
-                if id == "ViewAppearanceGroup" {
-                    submenu.insert(0, theme_menu(theme_id));
-                    submenu.insert(1, MenuItem::separator());
-                } else if empty && compact {
+                if empty && compact {
                     continue;
                 }
                 let text = if text.is_empty() { main_menu::group_text(id, cx) } else { text.clone() };
@@ -584,15 +569,7 @@ fn is_compact(id: &str, cx: &App) -> bool {
     cx.global::<Actions>().0.registry.is_compact(id)
 }
 
-fn theme_menu(theme_id: &str) -> MenuItem {
-    MenuItem::submenu(Menu::new("Theme").items([
-        MenuItem::action("Islands Dark", UseIslandsDark).checked(theme_id == ISLANDS_DARK_ID),
-        MenuItem::action("Islands Light", UseIslandsLight).checked(theme_id == ISLANDS_LIGHT_ID),
-    ]))
-}
-
 fn set_menus(cx: &mut App) {
-    let theme_id = cx.theme().id().to_owned();
     // `ActionPlaces.MAIN_MENU`: the texts actions override there.
     let shows = |id: &str| jolt_workbench::main_menu::shows_group(id, cx);
     let main_menu = cx.global::<Actions>().0.registry.menu_showing(MAIN_MENU, Some("MainMenu"), &shows);
@@ -618,7 +595,7 @@ fn set_menus(cx: &mut App) {
     ];
     for entry in &main_menu {
         let MenuEntry::Submenu { id, text, children } = entry else { continue };
-        let mut items = menu_items(children, &theme_id, is_compact(id, cx), cx);
+        let mut items = menu_items(children, is_compact(id, cx), cx);
         let text = match id.as_str() {
             "VcsGroups" => jolt_workbench::main_menu::vcs_menu_text(cx),
             // The open projects are the last of its groups (`OpenProjectWindows`).

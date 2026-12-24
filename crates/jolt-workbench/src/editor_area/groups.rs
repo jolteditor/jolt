@@ -137,6 +137,8 @@ pub(super) struct Groups {
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
     pub selected: BTreeMap<usize, PathBuf>,
+    /// The editors' backgrounds, which the island around them paints.
+    pub fills: crate::island::IslandFills,
 }
 impl Groups {
     fn add(&mut self, side: usize, down: bool, before: bool) -> usize {
@@ -641,7 +643,17 @@ impl EditorArea {
             let t = &self.tabs[i];
             if side == t.side { &t.content } else { &t.mirrors[&side] }
         }) {
-            Some(TabContent::Editor(editor)) => editor.clone().into_any_element(),
+            // `EditorColorsScheme.getDefaultBackground`.
+            Some(TabContent::Editor(editor)) => {
+                let background = editor::background(cx.theme());
+                let pane = div().relative().size_full();
+                match self.groups.floating.contains_key(&side) {
+                    true => pane.bg(background),
+                    false => pane.child(self.groups.fills.area(background)),
+                }
+                .child(editor.clone())
+                .into_any_element()
+            }
             Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
             Some(TabContent::Diff(diff)) => diff.view.clone().into_any_element(),
             None => self.render_empty(cx).into_any_element(),

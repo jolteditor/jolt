@@ -132,7 +132,7 @@ impl Editor {
     pub fn render_snippet(&mut self, look: SnippetLook, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let gutter = self.gutter(cx);
         let mut frame = self.frame(window, cx);
-        let colors = Colors::new(cx.theme());
+        let colors = Colors::new(cx.theme(), cx.theme().editor_scheme());
         frame.thumbnail = true;
         frame.colors.gutter_background = look.background;
         frame.colors.line_number_on_caret_row = colors.line_number_on_caret_row;

@@ -122,7 +122,7 @@ pub use icon::{Icon, IconRow, icon, icon_of_size, icon_row, png_image};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use text_metrics::FontMetrics;
-pub use theme::{ActiveTheme, Theme, edges, editor_font, hsla, styled_editor_font};
+pub use theme::{ActiveTheme, SchemesOfThemes, Theme, edges, editor_font, hsla, styled_editor_font};
 pub use ui_settings::UiSettings;
 
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};

@@ -85,7 +85,7 @@ impl Render for Satellite {
                                 .border_x_1()
                                 .border_color(border)
                                 .bg(jolt_ui::current_theme::window::background(theme))
-                                .child(div().size_full().bg(editor::background(theme)).child(area.pane(side, window, cx)))
+                                .child(div().size_full().bg(editor_tabs::background(theme)).child(area.pane(side, window, cx)))
                                 .on_drag_move(cx.listener(move |area, event: &gpui::DragMoveEvent<groups::DragTab>, window, cx| {
                                     if let Some(image) = &area.groups.image {
                                         let _ = image.update(cx, |image, cx| image.follow(event.event.position, event.bounds, window, cx));

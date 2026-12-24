@@ -63,6 +63,8 @@ const FLAT_INSET: f32 = 8.;
 /// (`ActionsList.mnemonicsInsets`).
 const MNEMONIC_LEFT: f32 = 4.;
 const MNEMONIC_RIGHT: f32 = 8.;
+/// The secondary text's room before it (`mySecondaryTextLabel`'s border).
+const SECONDARY_GAP: f32 = 6.;
 
 /// An entry of the list.
 #[derive(Clone, Debug)]
@@ -130,6 +132,8 @@ pub struct ListItem {
     pub note: Option<SharedString>,
     /// Gray text a gap after the text (a `listCellRenderer`'s second one), in a combo box's list.
     pub comment: Option<SharedString>,
+    /// Gray text at the row's end, before the shortcut (`ActionUtil.SECONDARY_TEXT`).
+    pub secondary: Option<SharedString>,
     /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
     pub selected_icon: Option<SharedString>,
     /// Drawn by its owner rather than as an icon, a text and a shortcut.
@@ -280,6 +284,7 @@ impl ListItem {
             note: None,
             selected_icon: None,
             comment: None,
+            secondary: None,
             custom: None,
             bold: false,
             font: None,
@@ -1768,6 +1773,7 @@ impl ListPopup {
                             + text
                             // `isReserveSpaceForExtraButtons`: the room of one button.
                             + if item.buttons.is_empty() { 0. } else { button_width(cx) }
+                            + item.secondary.as_ref().map_or(0., |secondary| SECONDARY_GAP + width_of(secondary, &font))
                             // `customizeComponent`: the label's text is five spaces, then the shortcut.
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(&format!("     {shortcut}"), &font))
                             + next_step_width(item)
@@ -2084,6 +2090,8 @@ impl Render for ListPopup {
         let column_x = self.column_x(window, cx);
         let selected_foreground = crate::jb_list::selection_foreground(theme, !self.style.unfocused);
         let column_color = theme.color_or("Label.infoForeground", 0x73767C);
+        // `RenderingUtil.isFocused` and `forceFocusedSelectionForeground`.
+        let forced_foreground = !self.style.unfocused && crate::current_theme::tree::forced_selection_foreground(theme).is_some();
         let colored = self.style.colored_renderer.is_some();
         let cells = self.style.cells;
         let selected_foreground = cells.map_or(selected_foreground, |cells| cells.selection_foreground);
@@ -2269,6 +2277,18 @@ impl Render for ListPopup {
                         // counts the padding as the description's width.
                         .children(item.column.clone().zip(column_x).map(|(column, column_x)| {
                             text(column, content_x + column_x, if selected { selected_foreground } else { column_color })
+                        }))
+                        // `mySecondaryTextLabel`.
+                        .children(item.secondary.clone().map(|secondary| {
+                            let own = f32::from(java_string_width(&secondary, &font, font_size, window));
+                            let shortcut = item.shortcut.as_ref().map(|shortcut| format!("     {shortcut}"));
+                            let shortcut = shortcut.map_or(0., |text| f32::from(java_string_width(&text, &font, font_size, window)));
+                            let color = match (item.enabled, selected) {
+                                (false, _) => disabled,
+                                (true, true) if forced_foreground => selected_foreground,
+                                _ => column_color,
+                            };
+                            text(secondary, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut - own, color)
                         }))
                         .children(item.shortcut.clone().map(|shortcut| {
                             let shortcut_width = f32::from(java_string_width(&shortcut, &font, font_size, window));
@@ -2856,6 +2876,48 @@ impl PopupChain {
         let size = popup.read(cx).size_for_window(parent, cx);
         chain.open_window(popup, origin, size, cx);
         chain
+    }
+
+    /// Opens a group's items, whose own groups open as next steps (`ActionGroupPopup`): `entries` gives the items of the group with
+    /// an id, or of the first one, as they are. `perform` performs any other item; the popups stay open for a toggle as the
+    /// option says.
+    pub fn open_groups(
+        entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
+        origin: Point<Pixels>,
+        parent: &Window,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        use gpui::AppContext as _;
+        let (entries, perform) = (std::rc::Rc::new(entries), std::rc::Rc::new(perform));
+        let performed = perform.clone();
+        let step = move |group: Option<SharedString>, cx: &mut App| {
+            let (shown, perform, now) = (entries(group.as_deref(), cx), performed.clone(), entries.clone());
+            cx.new(|cx| {
+                let mut popup = ListPopup::new(None, shown, cx);
+                popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
+                popup
+            })
+        };
+        let first = step(None, cx);
+        let size = first.read(cx).size_for_window(parent, cx);
+        let origin = crate::popup_window::fitted(origin, size, parent, cx);
+        let on_event = move |chain: &Self, level: usize, event: &ListPopupEvent, cx: &mut App| {
+            let ListPopupEvent::Chosen(id) = event else { return };
+            let popup = chain.step(level);
+            let is_group = popup.is_some_and(|popup| {
+                let of = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if item.id == *id && item.submenu);
+                popup.read(cx).entries.iter().any(of)
+            });
+            if is_group {
+                let popup = step(Some(id.clone()), cx);
+                chain.open_step(level, popup, cx);
+            } else {
+                chain.close(cx);
+                perform(id.clone(), cx);
+            }
+        };
+        Self::open(first, origin, parent, on_event, |_| {}, cx)
     }
 
     /// Opens `popup` as the step of the item selected in the step at `level`, closing the steps

@@ -11,7 +11,7 @@ use jolt_ui::words::CaretStopBoundary;
 use std::path::PathBuf;
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
-use jolt_ui::{ActiveTheme, Theme};
+use jolt_ui::{ActiveTheme, SchemesOfThemes, Theme};
 use serde_json::{Map, Value, json};
 
 use jolt_editor::completion_statistics::{Choices, CompletionStatistics};
@@ -139,6 +139,15 @@ pub fn load(cx: &mut App) {
             }
         });
     }
+    if let Some(schemes) = options.get("schemesOfThemes").and_then(|saved| serde_json::from_value(saved.clone()).ok()) {
+        cx.set_global(SchemesOfThemes(schemes));
+    }
+    // The scheme saved is that of the theme saved, which another may stand in for (`JOLT_THEME`).
+    let same_theme = options.get("theme").and_then(Value::as_str) == Some(cx.theme().id());
+    let scheme = options.get("editorScheme").and_then(Value::as_str).filter(|_| same_theme).map(str::to_owned);
+    if let Some(scheme) = scheme.or_else(|| SchemesOfThemes::of(cx.theme().id(), cx)) {
+        Theme::set_editor_scheme(&scheme, cx);
+    }
     if let Some(Value::Object(appearance)) = options.get("appearance") {
         cx.set_global(AppearanceOptions::from_json(appearance));
     }
@@ -153,6 +162,9 @@ pub fn load(cx: &mut App) {
         if let Some(light) = sync.get("preferredLight").and_then(Value::as_str) {
             settings.preferred_light = light.to_owned();
         }
+        let scheme = |key: &str| sync.get(key).and_then(Value::as_str).map(str::to_owned);
+        settings.preferred_dark_scheme = scheme("preferredDarkScheme");
+        settings.preferred_light_scheme = scheme("preferredLightScheme");
         cx.set_global(settings);
     }
     if let Some(Value::Object(editor)) = options.get("editor") {
@@ -582,7 +594,7 @@ fn load_completion_statistics(cx: &mut App) {
 fn remember_font_size_to_reset(cx: &mut App) {
     const SCHEME: &str = "previousColorScheme";
     const SIZE: &str = "fontSizeToResetEditor";
-    let (scheme, size) = (cx.theme().id().to_owned(), f32::from(cx.theme().editor_font_size));
+    let (scheme, size) = (cx.theme().editor_scheme().name.clone(), f32::from(cx.theme().editor_font_size));
     if cx.try_global::<SchemeOfReset>().is_some_and(|last| last.0 == scheme) {
         return;
     }
@@ -652,8 +664,16 @@ pub fn save(cx: &App) {
     let sync = ThemeSync::get(cx);
     options.insert(
         "themeSync".into(),
-        json!({ "enabled": sync.enabled, "preferredDark": sync.preferred_dark, "preferredLight": sync.preferred_light }),
+        json!({
+            "enabled": sync.enabled,
+            "preferredDark": sync.preferred_dark,
+            "preferredLight": sync.preferred_light,
+            "preferredDarkScheme": sync.preferred_dark_scheme,
+            "preferredLightScheme": sync.preferred_light_scheme,
+        }),
     );
+    options.insert("editorScheme".into(), json!(theme.editor_scheme().name));
+    options.insert("schemesOfThemes".into(), json!(cx.try_global::<SchemesOfThemes>().cloned().unwrap_or_default().0));
     options.insert(
         "editorFont".into(),
         json!({

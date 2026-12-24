@@ -20,9 +20,11 @@ use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, ItemStyle};
 use jolt_ui::form::BorderedField;
 use jolt_ui::list_popup::{ListEntry, ListItem};
-use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
+use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction};
+
+use crate::text::text;
 
 /// `EditableSchemesCombo.COMBO_WIDTH`.
 const COMBO_WIDTH: f32 = 200.;
@@ -32,7 +34,7 @@ const HELP_LEFT: f32 = 6.;
 const BEFORE_TOOLBAR: f32 = 4.;
 const AFTER_TOOLBAR: f32 = 9.;
 /// `JBPopup.showUnderneathOf`: the popup's distance from the component's left.
-const UNDERNEATH_X: f32 = 2.;
+pub(crate) const UNDERNEATH_X: f32 = 2.;
 /// `ERROR_MESSAGE_FOREGROUND`: `Color.RED`.
 const ERROR: u32 = 0xFF0000;
 
@@ -89,10 +91,6 @@ pub struct SchemesPanel {
 }
 
 impl EventEmitter<SchemesEvent> for SchemesPanel {}
-
-fn text(bundle: &str, key: &str, args: &[&str], cx: &gpui::App) -> SharedString {
-    ActionTexts::message(bundle, key, args, cx).unwrap_or_default()
-}
 
 /// `SchemeNameGenerator.getUniqueName`.
 fn unique_name(preferred: &str, exists: impl Fn(&str) -> bool) -> String {

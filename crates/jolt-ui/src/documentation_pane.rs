@@ -32,7 +32,7 @@ use crate::scrollbar::{self, Scrollbar};
 use crate::text_metrics::{java_string_width, java_text_width};
 use crate::unported::Unported as _;
 use crate::wrapped_text::{self, ICON, Line, Run};
-use crate::{ActionButton, ActiveTheme, color_util, current_theme};
+use crate::{ActionButton, ActiveTheme, color_util};
 
 /// What to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -418,10 +418,10 @@ impl Style {
             code_size: px((f32::from(size) * correction).floor()),
             text: theme.color_or("EditorPane.foreground", if dark { 0xBFBFBF } else { 0x000000 }),
             link: theme.color_or("Link.activeForeground", 0x548AF7),
-            code_text: current_theme::editor::foreground(theme),
+            code_text: crate::hsla(theme.popup_scheme().default_foreground()),
             code_background: fade(theme.color_or("Code.Inline.backgroundColor", 0x5A5D6B), "Code.Inline.backgroundOpacity", 10),
             block_background: fade(
-                theme.color_opt("Code.Block.backgroundColor").unwrap_or_else(|| current_theme::editor::background(theme)),
+                theme.color_opt("Code.Block.backgroundColor").unwrap_or_else(|| crate::hsla(theme.popup_scheme().default_background())),
                 "Code.Block.backgroundOpacity",
                 100,
             ),
@@ -856,7 +856,8 @@ impl RenderOnce for HtmlText {
 /// The background of documentation on its own (`DocumentationEditorPane.BACKGROUND_COLOR`).
 pub fn background(cx: &App) -> Hsla {
     let theme = cx.theme();
-    theme.scheme_color("DOCUMENTATION_COLOR").unwrap_or_else(|| current_theme::editor::background(theme))
+    let scheme = theme.popup_scheme();
+    crate::hsla(scheme.color("DOCUMENTATION_COLOR").unwrap_or_else(|| scheme.default_background()))
 }
 
 impl DocumentationPane {

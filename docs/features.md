@@ -120,7 +120,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
 | [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
 | UI font | Custom UI font and size | Ported |
-| [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Partial |
+| [Editor color scheme](#editor-color-scheme) | Editor colors apart from the theme's | Partial |
+| [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Works |
+| [Quick Switch Scheme](#quick-switch-scheme) | Popups that change the theme, colors, keymap, view and layout (⌃`) | Partial |
 | Tree indent guides and smaller indents | Tree appearance options | Ported |
 | Tool window layouts | Side by side, widescreen, sizes; named layouts | Ported (see [Tool windows](#tool-windows)) |
 | Tool window names | Names under stripe icons, bars resized by dragging | Ported (see [Tool windows](#tool-windows)) |
@@ -571,7 +573,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   tooltips, the balloon on each bar and without one.
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; Windows and Linux.
 - **Missing:**
-  - The lists of tabs other than the Project view's (Show List of Tabs). Layouts in Quick Switch Scheme (⌃`).
+  - The lists of tabs other than the Project view's (Show List of Tabs).
   - Marked: Dock Unpinned, Undock, Window, Speed Search, Help,
     Show on Double-Click, Configure Local Changes.
   - Header gap for window buttons is IntelliJ's fallback 78 (the reference's runtime reports 84), so
@@ -691,9 +693,39 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   Merge, Replace bar, a context menu, the Copy dialog with its lists.
 - **Not checked:** themes without islands, a custom font, 1x screens, Windows and Linux.
 
+#### Editor color scheme
+
+- **Works:**
+  - Any of the seven schemes with any theme: chosen in Settings | Appearance (on Apply) or Quick Switch Scheme, kept over restarts.
+  - Each theme remembers the scheme last used with it; "Theme default" marks its own.
+  - What keeps the theme's own colors, as in IntelliJ: tabs, file status colors, trees, one-line fields. Popups over the editor
+    (completion, documentation, usages) use the scheme only where it is as dark or light as the theme.
+- **Missing:** the Color Scheme settings pages with editable copies; exporting and importing (the gear's menu, marked).
+- **Checked:** pixels with the reference: a dark scheme in the light theme with one editor, two splits, a Java file and the
+  completion list; a light scheme in the dark theme on the settings page. By eye: a light scheme in the dark theme, a detached window.
+- **Differs:** a scheme's name is blue in IntelliJ once it was changed; Jolt's can't be changed yet.
+- **Not checked:** documentation and usages popups in a scheme of the other darkness, themes without islands, Windows and Linux.
+
 #### Sync theme with OS
 
-- **Missing:** choosing the preferred light and dark themes.
+- **Works:** the preferred theme and editor color scheme for a dark and a light system, from the button beside Sync with OS.
+- **Missing:** Get More Themes… (marked).
+- **Checked:** the button's tooltip and four menus against the reference, dark: places, sizes, pixels.
+- **Not checked:** the system changing while a menu is open; Linux and Windows.
+
+#### Quick Switch Scheme
+
+- **Works:**
+  - Switch (⌃`) and its popups: Editor Color Scheme, Theme, Keymap, View Mode, Tool Window Layout; also from View | Quick Switch
+    Scheme…, View | Appearance and the settings button's menu.
+  - The question whether to change the theme as well, when the scheme's darkness is the other one.
+  - Compact Mode as a toggle in View Mode and the View menu.
+- **Missing (greyed out and marked):** Code Style Scheme; Zoom; Presentation, Distraction Free and Zen modes;
+  Presentation Assistant; Install Keymap…; Get More Themes….
+- **Checked:** against the reference, dark: places and sizes of all; pixels of Switch, Editor Color Scheme, Keymap, View Mode; the
+  question. Answers Yes, No and Escape.
+- **Differs:** "Classic" for the keymap named after the product, so it sorts second.
+- **Not checked:** the Theme popup's pixels, the light theme, Windows and Linux.
 
 ### Editor
 
@@ -2667,8 +2699,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
   - Appearance: smooth scrolling and the two mnemonics options are saved but not applied; zoom and antialiasing not saved, zoom's
-    messages for wrong values left out; Background Image and the color scheme gear do nothing; Editor color scheme lists only the
-    theme's own.
+    messages for wrong values left out; Background Image and the color scheme gear's entries do nothing.
   - Font: the banner that says the color scheme sets the font; `<Font missing: …>` for a font that isn't installed; letter
     spacing.
   - Git: the button that widens the protected branches field (`ExpandableTextField`).

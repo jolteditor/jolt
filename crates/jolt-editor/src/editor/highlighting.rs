@@ -91,10 +91,10 @@ pub fn code_spans(language: Option<&str>, code: &str, cx: &App) -> Vec<CodeSpan>
     if !syntax.parse(&rope, None) {
         return Vec::new();
     }
-    let theme = cx.theme();
-    let plain = jolt_ui::current_theme::editor::foreground(theme);
+    let scheme = cx.theme().popup_scheme();
+    let plain = hsla(scheme.default_foreground());
     let look = |span: jolt_syntax::Span| {
-        let attributes = span.keys.iter().find_map(|key| theme.scheme_attributes(key).or_else(|| default_attributes(key)))?;
+        let attributes = span.keys.iter().find_map(|key| scheme.attributes(key).or_else(|| default_attributes(key)))?;
         Some(CodeSpan {
             range: span.range,
             // Text in the editor's own color is as if not highlighted.
@@ -183,7 +183,7 @@ impl Editor {
 
 impl Frame {
     /// The attributes of the lines `lines`, in the text's order.
-    pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels, cx: &App) -> Vec<Styled> {
+    pub(super) fn syntax_styles(&self, lines: Range<usize>, width: Pixels) -> Vec<Styled> {
         let source = self.projection.as_ref().map_or(&self.document, |projection| &projection.source);
         let version = source.syntax().map(jolt_syntax::Syntax::version);
         if version.is_none() && self.names.is_empty() && !source.is_template() {
@@ -223,10 +223,9 @@ impl Frame {
                 spans
             }
         };
-        let theme = cx.theme();
         let mut styles = Vec::new();
         for span in spans.iter() {
-            let Some(attributes) = span.keys.iter().find_map(|key| theme.scheme_attributes(key).or_else(|| default_attributes(key))) else {
+            let Some(attributes) = span.keys.iter().find_map(|key| self.scheme.attributes(key).or_else(|| default_attributes(key))) else {
                 continue;
             };
             let color = attributes.foreground.map(hsla);

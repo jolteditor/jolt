@@ -815,38 +815,35 @@ struct Colors {
 }
 
 impl Colors {
-    fn new(theme: &Theme) -> Self {
-        let text = jolt_ui::current_theme::editor::foreground(theme);
+    fn new(theme: &Theme, scheme: &jolt_theme::EditorColorsScheme) -> Self {
+        let text = hsla(scheme.default_foreground());
+        let color = |key: &str| scheme.color(key).map(hsla);
         Self {
             text,
-            caret: theme.scheme_color("CARET_COLOR").unwrap_or(text),
-            caret_row: theme.scheme_color("CARET_ROW_COLOR"),
-            line_numbers: theme.scheme_color("LINE_NUMBERS_COLOR").unwrap_or(text),
-            gutter_background: jolt_ui::current_theme::editor::background(theme),
-            diff_line_numbers: theme
-                .scheme_color("DIFF_LINE_NUMBERS_COLOR")
-                .filter(|color| Some(*color) != theme.scheme_color("LINE_NUMBERS_COLOR")),
-            line_number_on_caret_row: theme.scheme_color("LINE_NUMBER_ON_CARET_ROW_COLOR"),
-            separator: theme.scheme_color("INDENT_GUIDE"),
-            right_margin: theme.scheme_color("RIGHT_MARGIN_COLOR"),
+            caret: color("CARET_COLOR").unwrap_or(text),
+            caret_row: color("CARET_ROW_COLOR"),
+            line_numbers: color("LINE_NUMBERS_COLOR").unwrap_or(text),
+            gutter_background: hsla(scheme.default_background()),
+            diff_line_numbers: color("DIFF_LINE_NUMBERS_COLOR").filter(|own| Some(*own) != color("LINE_NUMBERS_COLOR")),
+            line_number_on_caret_row: color("LINE_NUMBER_ON_CARET_ROW_COLOR"),
+            separator: color("INDENT_GUIDE"),
+            right_margin: color("RIGHT_MARGIN_COLOR"),
             placeholder: theme.color_or("Component.infoForeground", 0x6F737A),
             // `SelectionModelImpl.getTextAttributes`: the inactive color while unfocused.
-            selection: theme.scheme_color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
-            selection_inactive: theme.scheme_color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
-            search_result: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.background).map(hsla),
-            search_result_text: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.foreground).map(hsla),
+            selection: color("SELECTION_BACKGROUND").unwrap_or(gpui::hsla(0.6, 0.6, 0.32, 1.)),
+            selection_inactive: color("SELECTION_BACKGROUND_INACTIVE").unwrap_or(gpui::hsla(0.6, 0.06, 0.32, 1.)),
+            search_result: scheme.attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.background).map(hsla),
+            search_result_text: scheme.attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.foreground).map(hsla),
             templates: ["LIVE_TEMPLATE_ATTRIBUTES", "LIVE_TEMPLATE_INACTIVE_SEGMENT"]
-                .map(|key| theme.scheme_attributes(key).and_then(|attributes| attributes.effect_color).map(hsla)),
-            blinking: theme.scheme_attributes("BLINKING_HIGHLIGHTS_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
-            search_result_frame: theme.scheme_attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
+                .map(|key| scheme.attributes(key).and_then(|attributes| attributes.effect_color).map(hsla)),
+            blinking: scheme.attributes("BLINKING_HIGHLIGHTS_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
+            search_result_frame: scheme.attributes("TEXT_SEARCH_RESULT_ATTRIBUTES").and_then(|a| a.effect_color).map(hsla),
             // `JBColor.WHITE`: the list's background in a dark theme.
             selected_match_frame: if theme.is_dark() { theme.color_or("List.background", 0x2B2D30) } else { gpui::white() },
-            current_match_frame: theme.scheme_color("CARET_COLOR").unwrap_or(gpui::hsla(0., 0., 0.81, 1.)),
-            status_hover: theme
-                .scheme_color("ActionButton.hoverBackground")
+            current_match_frame: color("CARET_COLOR").unwrap_or(gpui::hsla(0., 0., 0.81, 1.)),
+            status_hover: color("ActionButton.hoverBackground")
                 .unwrap_or_else(|| jolt_ui::current_theme::action_button::hover_background(theme)),
-            status_pressed: theme
-                .scheme_color("ActionButton.pressedBackground")
+            status_pressed: color("ActionButton.pressedBackground")
                 .unwrap_or_else(|| jolt_ui::current_theme::action_button::pressed_background(theme)),
             status_button_radius: jolt_ui::current_theme::radius(theme.int("Button.arc", 6)),
         }
@@ -906,6 +903,8 @@ struct Frame {
     /// How many of the hints at the caret's place are before it.
     caret_past_hints: usize,
     secondary: Vec<Span>,
+    /// The colors' scheme.
+    scheme: Arc<jolt_theme::EditorColorsScheme>,
     embedded: Option<SharedString>,
     document: Arc<Document>,
     scroll: Point<Pixels>,
@@ -3872,7 +3871,13 @@ impl Editor {
             }),
             _ => Vec::new(),
         };
-        let mut colors = Colors::new(theme);
+        // `EditorTextField.initOneLineMode`, `CommitMessage.getCommitMessageColorScheme`: a field has the theme's own scheme, one
+        // with several lines only if the editors' doesn't suit the theme.
+        let scheme = match self.embedded.is_some() && (self.one_line || !theme.scheme_suits_theme()) {
+            true => theme.ui_scheme().clone(),
+            false => theme.editor_scheme().clone(),
+        };
+        let mut colors = Colors::new(theme, &scheme);
         if self.excerpt.is_some() {
             (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
         }
@@ -3900,6 +3905,7 @@ impl Editor {
             lenses: self.shown_lenses(cx),
             caret_past_hints: if self.drop_caret.is_some() { 0 } else { self.past_hints() },
             embedded: self.embedded.clone(),
+            scheme,
             document: projection.as_ref().map_or_else(|| self.document.clone(), |p| p.doc.clone()),
             scroll: self.scroll,
             caret: match self.drop_caret {
@@ -4759,7 +4765,7 @@ impl Frame {
                         .paint_quad(fill(Bounds::new(point(left, line_top(start)), size(px(1.), line_top(end) - line_top(start))), color));
                 }
             }
-            let styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width, cx), first..last, false);
+            let styles = self.with_diagnostic_colors(self.syntax_styles(first..last, text_area.size.width), first..last, false);
             let styles = self.with_diagnostic_colors(self.with_placeholders(styles, first..last, cx), first..last, true);
             let (mut styles, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
             if let Some(color) = self.colors.search_result_text {
@@ -4987,7 +4993,7 @@ impl Frame {
                     let top = bounds.top() + line_height * row as f32;
                     window.paint_quad(fill(Bounds::new(point(bounds.left(), top), size(bounds.size.width, line_height)), bg));
                     let display = self.display_line(line, text_area.size.width);
-                    let (styles, ..) = self.wrap_signs(self.syntax_styles(line..line + 1, text_area.size.width, cx), line..line + 1, cx);
+                    let (styles, ..) = self.wrap_signs(self.syntax_styles(line..line + 1, text_area.size.width), line..line + 1, cx);
                     let styles = self.with_placeholders(styles, line..line + 1, cx);
                     let shaped = self.shape_line(line, &display, &styles, window);
                     let base = f32::from(top) as i32 + self.metrics.ascent;

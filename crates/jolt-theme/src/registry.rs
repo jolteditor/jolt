@@ -3,6 +3,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/UiThemeProviderListManager.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/ThemeListProviderImpl.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/LegacyThemes.kt
+// - platform/platform-impl/src/com/intellij/openapi/editor/colors/impl/EditorColorSchemesSorterImpl.kt
 // - platform/platform-impl/resources/intellij.platform.ide.impl.xml (the theme providers)
 
 use crate::bean::{ThemeBean, import_from_parent_theme, read_theme};
@@ -62,11 +63,12 @@ pub const BUNDLED_THEMES: &[BundledTheme] = &[
     BundledTheme { id: ISLANDS_DARCULA_ID, json: include_str!("../themes/ManyIslandsDarcula.theme.json"), target_ui: TargetUi::Islands },
 ];
 
-/// A theme the theme lists show: its id and name.
+/// A theme the theme lists show: its id, its name and whether it is dark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownTheme {
     pub id: &'static str,
     pub name: String,
+    pub dark: bool,
 }
 
 /// The themes the theme lists show, in groups (`ThemeListProviderImpl.getShownThemes` in the New
@@ -74,8 +76,9 @@ pub struct ShownTheme {
 /// Darcula. `ide.show.legacy.themes` is on by default, so the legacy themes show.
 pub fn shown_themes(os: Os) -> Vec<Vec<ShownTheme>> {
     let shown = |theme: &BundledTheme| {
-        let name = read_theme(theme.json, os).ok().and_then(|bean| bean.name).unwrap_or_else(|| theme.id.to_owned());
-        ShownTheme { id: theme.id, name }
+        let bean = read_theme(theme.json, os).ok();
+        let dark = bean.as_ref().is_some_and(|bean| bean.dark);
+        ShownTheme { id: theme.id, name: bean.and_then(|bean| bean.name).unwrap_or_else(|| theme.id.to_owned()), dark }
     };
     let of = |target: TargetUi| BUNDLED_THEMES.iter().filter(move |theme| theme.target_ui == target);
     let mut new_ui: Vec<ShownTheme> = of(TargetUi::New).map(shown).collect();
@@ -103,6 +106,30 @@ pub fn shown_themes(os: Os) -> Vec<Vec<ShownTheme>> {
         }
     }
     [islands, new_ui, classic].into_iter().filter(|group| !group.is_empty()).collect()
+}
+
+/// The editor color schemes the lists show, by name and as shown, in groups (`EditorColorSchemesSorterImpl.getOrderedSchemes` in
+/// the New UI): those of the first group of themes in its order, then the others by the name shown.
+pub fn shown_editor_schemes(os: Os) -> Vec<Vec<(&'static str, &'static str)>> {
+    const DARCULA_FAMILY: [&str; 2] = ["Darcula", "Darcula Contrast"];
+    let mut others = crate::EDITOR_SCHEMES.to_vec();
+    let mut first = Vec::new();
+    let mut take = |name: &str| {
+        if let Some(index) = others.iter().position(|(other, _)| *other == name) {
+            first.push(others.remove(index));
+        }
+    };
+    for theme in shown_themes(os).into_iter().next().unwrap_or_default() {
+        let Ok(theme) = load_theme(theme.id, os) else { continue };
+        let name = theme.editor_scheme_or_default();
+        if DARCULA_FAMILY.contains(&name) {
+            DARCULA_FAMILY.into_iter().for_each(&mut take);
+        } else {
+            take(name);
+        }
+    }
+    others.sort_by_key(|(_, shown)| *shown);
+    [first, others].into_iter().filter(|group| !group.is_empty()).collect()
 }
 
 pub fn find_bundled_theme(id: &str) -> Option<&'static BundledTheme> {
@@ -181,6 +208,13 @@ mod tests {
                 vec!["Dark", "Light", "Light with Light Header", "Darcula"],
             ]
         );
+    }
+
+    #[test]
+    fn editor_schemes_are_listed_as_the_themes_are() {
+        let groups = shown_editor_schemes(Os::Mac);
+        let names: Vec<Vec<&str>> = groups.iter().map(|group| group.iter().map(|(_, shown)| *shown).collect()).collect();
+        assert_eq!(names, [vec!["Islands Dark", "Light", "Darcula", "Darcula Contrast", "High contrast"], vec!["Classic Light", "Dark"]]);
     }
 
     #[test]

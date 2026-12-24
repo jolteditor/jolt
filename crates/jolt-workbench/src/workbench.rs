@@ -73,7 +73,9 @@ mod window_layout;
 pub(crate) use custom_layouts::{is_factory_default_active, layouts_menu};
 pub(crate) use frame_options::{COLUMN_MODE, WIDGETS_GROUP, is_widget_on, status_bar_height, widgets_menu};
 pub use frame_options::{choose_frame_option, frame_option};
+pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled};
 mod problems;
+mod quick_switch;
 mod stripe_drag;
 mod stripes;
 mod transfers;
@@ -1268,14 +1270,12 @@ impl Workbench {
         );
         for entry in &mut entries {
             if let MenuEntry::Item(item) = entry {
-                // `QuickChangeLookAndFeel.isEnabled`: not while the theme follows the OS.
                 item.set_enabled(match item.id.as_ref() {
                     "ShowSettings" => true,
-                    "ChangeLaf" => !jolt_settings::ThemeSync::get(cx).enabled,
-                    _ => false,
+                    id => quick_switch::is_enabled(id, cx).unwrap_or(false),
                 });
-                // The rest (Keymap, View Mode, Plugins, Run Anything and the others) aren't ported.
-                item.unported = !matches!(item.id.as_ref(), "ShowSettings" | "ChangeLaf");
+                // The rest (Plugins, Run Anything and the others) aren't ported.
+                item.unported = item.id != "ShowSettings" && quick_switch::is_enabled(&item.id, cx).is_none();
             }
         }
         let entries = jolt_ui::list_popup::trim_separators(jolt_ui::list_popup::from_menu(entries));
@@ -1290,13 +1290,12 @@ impl Workbench {
             window,
             move |id, cx| match id.as_ref() {
                 "ShowSettings" => jolt_settings::open(Some(project), cx),
-                "ChangeLaf" => {
+                id => {
                     cx.update_window(handle, |_, window, cx| {
-                        workbench.update(cx, |this, cx| this.show_theme_switcher(window, cx)).ok();
+                        workbench.update(cx, |this, cx| this.perform_quick_switch(id, window, cx)).ok();
                     })
                     .ok();
                 }
-                _ => {}
             },
             cx,
         );
@@ -1346,78 +1345,6 @@ impl Workbench {
             Self::under_button(bounds, window),
             window,
             |_, _| {},
-            cx,
-        );
-        self.toolbar_popup = Some(popup);
-    }
-
-    /// `QuickChangeLookAndFeel`: the shown themes in their groups, numbered, the current one
-    /// selected, centered in the window (`showCenteredInCurrentWindow`). Moving the selection
-    /// switches to its theme half a second later (`ide.instant.theme.switch`); choosing keeps it,
-    /// and closing the popup otherwise goes back to the theme it opened with.
-    fn show_theme_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
-        /// `QuickChangeLookAndFeelService.switchAlarm`'s delay.
-        const SWITCH_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
-        let initial = cx.theme().id().to_owned();
-        let mut entries = Vec::new();
-        for group in jolt_theme::shown_themes(jolt_theme::Os::current()) {
-            if !entries.is_empty() {
-                entries.push(ListEntry::Separator);
-            }
-            entries.extend(group.into_iter().map(|theme| ListEntry::Item(ListItem::new(theme.id, theme.name))));
-        }
-        // `ShowPluginsWithSearchOptionAction` ("laf.action.install.theme"): no plugins to get yet.
-        entries.push(ListEntry::Separator);
-        entries.push(ListEntry::Item(ListItem {
-            enabled: false,
-            unported: true,
-            ..ListItem::new("InstallTheme", "Get More Themes\u{2026}")
-        }));
-        let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
-        let pending = generation.clone();
-        let popup = cx.new(|cx| {
-            ListPopup::new(Some("Theme".into()), entries, cx)
-                .with_style(ListStyle { numbering: true, ..Default::default() })
-                .with_selected(&initial)
-                .with_on_select(move |id, cx| {
-                    let id = id.to_string();
-                    let ticket = pending.get() + 1;
-                    pending.set(ticket);
-                    let pending = pending.clone();
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(SWITCH_DELAY).await;
-                        cx.update(|cx| {
-                            if pending.get() == ticket && cx.theme().id() != id {
-                                switch_theme(&id, cx);
-                            }
-                        })
-                    })
-                    .detach();
-                })
-        });
-        // `AbstractPopup.getCenterOf` with `getPreferredContentSize`: the content measured with the
-        // popup's border, which the platform's rounded frame replaces once it shows, centered in
-        // whole pixels (`StartupUiUtil.getCenterPoint`).
-        let size = popup.read(cx).size_for_window(window, cx);
-        // `PopupBorder`: `JBUI.CurrentTheme.Popup.borderWidth`.
-        let border = cx.theme().int("Popup.borderWidth", 1) as f32;
-        let frame = window.bounds();
-        let center = |frame: f32, content: f32| ((frame as i32 - (content + 2. * border) as i32) / 2) as f32;
-        let origin = frame.origin
-            + gpui::point(px(center(f32::from(frame.size.width), size.width)), px(center(f32::from(frame.size.height), size.height)));
-        let popup = PopupWindow::open_popup(
-            popup,
-            origin,
-            window,
-            move |chosen, cx| {
-                // No switch still waiting goes ahead.
-                generation.set(generation.get() + 1);
-                let theme = chosen.map_or(initial, |id| id.to_string());
-                if cx.theme().id() != theme {
-                    switch_theme(&theme, cx);
-                }
-            },
             cx,
         );
         self.toolbar_popup = Some(popup);
@@ -4516,16 +4443,21 @@ impl Render for Workbench {
         // Stretched by its row: a full height plus the island's margins would overflow the row and
         // push the bottom corners under the status bar.
         let record = self.island_bounds.clone();
-        let editor = editor_island(cx.theme(), jolt_ui::current_theme::editor_tabs::background(cx.theme()), self.editors.clone())
-            .flex_1()
-            .min_w_0()
-            .child(
-                gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(stripe_drag::EDITOR, bounds), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-            );
+        let editor = editor_island(
+            cx.theme(),
+            jolt_ui::current_theme::editor_tabs::background(cx.theme()),
+            self.editors.read(cx).fills(),
+            self.editors.clone(),
+        )
+        .flex_1()
+        .min_w_0()
+        .child(
+            gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(stripe_drag::EDITOR, bounds), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        );
         let left_divider = left.is_some().then(|| docked_areas::area_divider(Anchor::Left));
         let right_divider = right.is_some().then(|| docked_areas::area_divider(Anchor::Right));
         let bottom_divider = bottom.is_some().then(|| docked_areas::area_divider(Anchor::Bottom));
@@ -5102,17 +5034,6 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
         );
     })
     .ok();
-}
-
-/// `QuickChangeLookAndFeelService.switchLafAndUpdateUI`: the theme set, saved, and every window
-/// drawn again in it.
-fn switch_theme(id: &str, cx: &mut App) {
-    if let Err(error) = jolt_ui::Theme::set(id, cx) {
-        log::error!("cannot load theme {id:?}: {error}");
-        return;
-    }
-    jolt_settings::save(cx);
-    cx.refresh_windows();
 }
 
 pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) {

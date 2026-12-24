@@ -1839,6 +1839,13 @@ impl EditorArea {
     }
 }
 
+impl EditorArea {
+    /// What the island around the editors fills for them.
+    pub(crate) fn fills(&self) -> crate::island::IslandFills {
+        self.groups.fills.clone()
+    }
+}
+
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vertical = TabOptions::get(cx).vertical();

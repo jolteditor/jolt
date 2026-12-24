@@ -256,7 +256,8 @@ impl Workbench {
                 let Some(tool) = active else { return false };
                 self.tool_option_chosen(tool, &id[TOOL_OPTION.len()..], window, cx);
             }
-            _ if self.perform_layout_action(id, window, cx) => {}
+            _ if self.perform_layout_action(id, window, cx) || self.perform_quick_switch(id, window, cx) => {}
+            "ToggleCompactMode" => super::quick_switch::toggle_compact_mode(cx),
             // `frame.toggleFullScreen`, and the two actions of `MacWindowActionBase`.
             "ToggleFullScreen" => window.toggle_fullscreen(),
             "MinimizeCurrentWindow" if cfg!(target_os = "macos") => window.minimize_window(),

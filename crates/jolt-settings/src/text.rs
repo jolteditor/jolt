@@ -2,6 +2,7 @@
 
 use gpui::{App, Global, SharedString};
 use jolt_actions::Bundles;
+use jolt_ui::popup_menu::ActionTexts;
 
 struct Messages(Bundles);
 
@@ -20,4 +21,8 @@ pub fn message(bundle: &str, key: &str, cx: &mut App) -> SharedString {
             SharedString::from(key.to_owned())
         }
     }
+}
+
+pub fn text(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
+    ActionTexts::message(bundle, key, args, cx).unwrap_or_default()
 }

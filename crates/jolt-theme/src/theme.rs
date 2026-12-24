@@ -43,6 +43,11 @@ impl UiTheme {
         self.bean.editor_scheme.as_deref()
     }
 
+    /// The editor color scheme it comes with (`defaultSchemeName`): the one it names, or the usual one for its brightness.
+    pub fn editor_scheme_or_default(&self) -> &str {
+        self.editor_scheme().unwrap_or(if self.is_dark() { "Darcula" } else { "Default" })
+    }
+
     pub fn bean(&self) -> &ThemeBean {
         &self.bean
     }

@@ -1,8 +1,13 @@
+// Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/ide/ui/laf/LafManagerImpl.kt (the
+// editor schemes used with the themes).
+
 //! The active theme as a gpui global.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gpui::{App, Edges, Global, Hsla, Pixels, Rgba, SharedString, px};
+use gpui::{App, BorrowAppContext as _, Edges, Global, Hsla, Pixels, Rgba, SharedString, px};
 use jolt_theme::{Color, EditorColorsScheme, Insets, Os, Size, TextAttributes, ThemeError, UiDefaults, UiTheme};
 
 /// The theme the application paints with, plus the user's appearance settings.
@@ -12,8 +17,11 @@ pub struct Theme {
     icon_palette: Arc<[(Color, Color)]>,
     /// The check box icons' colors by palette key (`UiThemePaletteCheckBoxScope`).
     checkbox_palette: Arc<std::collections::HashMap<String, Color>>,
-    /// The editor color scheme the theme names (`editorScheme`).
+    /// The editor color scheme (`EditorColorsManager.getGlobalScheme`): the theme's own, or another chosen.
     editor_scheme: Arc<EditorColorsScheme>,
+    /// The theme's own scheme, and the one for the UI around the editors: the same one while the user chose no other.
+    ui_scheme: Arc<EditorColorsScheme>,
+    popup_scheme: Arc<EditorColorsScheme>,
     compact: bool,
     /// The tool windows have a background of their own.
     alternative: bool,
@@ -39,23 +47,54 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// The editor color schemes used last with the themes, by theme id, where they aren't the theme's own
+/// (`LafManagerImpl.lafToPreviousScheme`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SchemesOfThemes(pub BTreeMap<String, String>);
+
+impl Global for SchemesOfThemes {}
+
+impl SchemesOfThemes {
+    /// `getPreviousSchemeForLaf`.
+    pub fn of(theme: &str, cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?.0.get(theme).cloned()
+    }
+
+    /// `rememberSchemeForLaf`: `scheme` as the one to use with the theme in use.
+    pub fn remember(scheme: &str, cx: &mut App) {
+        let Some(theme) = cx.try_global::<Theme>() else { return };
+        let id = theme.id().to_owned();
+        let own = theme.theme.editor_scheme_or_default() == scheme;
+        let mut schemes = cx.try_global::<Self>().cloned().unwrap_or_default();
+        if own {
+            schemes.0.remove(&id);
+        } else {
+            schemes.0.insert(id, scheme.to_owned());
+        }
+        cx.set_global(schemes);
+    }
+}
+
 impl Theme {
     pub fn load(id: &str, compact: bool) -> Result<Self, ThemeError> {
         let theme = jolt_theme::load_theme(id, Os::current())?;
-        Ok(Self::new(theme, compact, false, 0))
+        Ok(Self::new(theme, None, compact, false, 0))
     }
 
-    fn new(theme: UiTheme, compact: bool, alternative: bool, generation: u64) -> Self {
+    /// With the editor scheme named, or the theme's own.
+    fn new(theme: UiTheme, scheme: Option<&str>, compact: bool, alternative: bool, generation: u64) -> Self {
         let defaults = UiDefaults::from_theme(&theme, compact, alternative);
         let icon_palette = theme.icon_color_palette().into();
         let checkbox_palette = Arc::new(theme.checkbox_palette(jolt_icons::checkbox::PALETTE_NAMES));
-        let editor_scheme = Arc::new(load_editor_scheme(&theme));
+        let [editor_scheme, ui_scheme, popup_scheme] = load_editor_schemes(&theme, scheme);
         Self {
             theme: Arc::new(theme),
             defaults,
             icon_palette,
             checkbox_palette,
             editor_scheme,
+            ui_scheme,
+            popup_scheme,
             compact,
             alternative,
             generation,
@@ -74,10 +113,34 @@ impl Theme {
         }
     }
 
-    /// Loads the theme with `id` and makes it the active one.
+    /// Loads the theme with `id` and makes it the active one, with the editor scheme used with it last. The scheme in use is kept
+    /// for the theme it was used with (`setLookAndFeelImpl`).
     pub fn set(id: &str, cx: &mut App) -> Result<(), ThemeError> {
-        let (compact, alternative) = cx.try_global::<Theme>().map_or((false, false), |current| (current.compact, current.alternative));
-        Self::set_with(id, compact, alternative, cx)
+        if let Some(scheme) = cx.try_global::<Theme>().map(|theme| theme.editor_scheme.name.clone()) {
+            SchemesOfThemes::remember(&scheme, cx);
+        }
+        let scheme = SchemesOfThemes::of(id, cx);
+        Self::set_with(id, scheme.as_deref(), cx)
+    }
+
+    /// Makes the theme with `id` the active one and keeps the editor scheme (`lockEditorScheme`).
+    pub fn set_keeping_scheme(id: &str, cx: &mut App) -> Result<(), ThemeError> {
+        let scheme = cx.try_global::<Theme>().map(|theme| theme.editor_scheme.name.clone());
+        Self::set_with(id, scheme.as_deref(), cx)
+    }
+
+    /// `EditorColorsManager.setGlobalScheme`.
+    pub fn set_editor_scheme(name: &str, cx: &mut App) {
+        let Some(current) = cx.try_global::<Theme>() else { return };
+        if current.editor_scheme.name == name {
+            return;
+        }
+        let schemes = load_editor_schemes(&current.theme, Some(name));
+        cx.update_global::<Theme, _>(|theme, _| {
+            [theme.editor_scheme, theme.ui_scheme, theme.popup_scheme] = schemes;
+            theme.generation += 1;
+        });
+        cx.refresh_windows();
     }
 
     /// Uses the theme's values for compact mode (`UISettings.compactMode`), with the metrics that depend on
@@ -85,16 +148,21 @@ impl Theme {
     /// (`UISettings.differentToolwindowBackground`), or not.
     pub fn set_variant(compact: bool, alternative: bool, cx: &mut App) {
         let current = cx.try_global::<Theme>().filter(|current| (current.compact, current.alternative) != (compact, alternative));
-        let Some(id) = current.map(|current| current.id().to_owned()) else { return };
-        if let Err(error) = Self::set_with(&id, compact, alternative, cx) {
+        let Some((id, scheme)) = current.map(|current| (current.id().to_owned(), current.editor_scheme.name.clone())) else { return };
+        if let Err(error) = Self::set_variant_with(&id, Some(&scheme), compact, alternative, cx) {
             log::error!("cannot reload theme {id:?}: {error}");
         }
     }
 
-    fn set_with(id: &str, compact: bool, alternative: bool, cx: &mut App) -> Result<(), ThemeError> {
+    fn set_with(id: &str, scheme: Option<&str>, cx: &mut App) -> Result<(), ThemeError> {
+        let (compact, alternative) = cx.try_global::<Theme>().map_or((false, false), |current| (current.compact, current.alternative));
+        Self::set_variant_with(id, scheme, compact, alternative, cx)
+    }
+
+    fn set_variant_with(id: &str, scheme: Option<&str>, compact: bool, alternative: bool, cx: &mut App) -> Result<(), ThemeError> {
         let theme = jolt_theme::load_theme(id, Os::current())?;
         let generation = cx.try_global::<Theme>().map_or(0, |current| current.generation + 1);
-        let mut next = Self::new(theme, compact, alternative, generation);
+        let mut next = Self::new(theme, scheme, compact, alternative, generation);
         if let Some(current) = cx.try_global::<Theme>() {
             next.ui_font_family = current.ui_font_family.clone();
             next.ui_font_size = current.ui_font_size;
@@ -171,8 +239,30 @@ impl Theme {
         self.defaults.int("Islands") == Some(1)
     }
 
+    /// The name of the editor scheme the theme comes with (`isDefaultForTheme`).
+    pub fn own_editor_scheme(&self) -> &str {
+        self.theme.editor_scheme_or_default()
+    }
+
     pub fn editor_scheme(&self) -> &Arc<EditorColorsScheme> {
         &self.editor_scheme
+    }
+
+    /// The scheme that comes with the theme, whichever the editors have (`EditorColorsManager.getSchemeForCurrentUITheme`): the
+    /// colors of files' names by their status, one-line fields.
+    pub fn ui_scheme(&self) -> &Arc<EditorColorsScheme> {
+        &self.ui_scheme
+    }
+
+    /// The scheme for what shows code outside the editors, such as documentation (`EditorColorsUtil.getGlobalOrDefaultColorScheme`):
+    /// the editors' where it is as dark or as light as the theme.
+    pub fn popup_scheme(&self) -> &Arc<EditorColorsScheme> {
+        &self.popup_scheme
+    }
+
+    /// Whether the editors' scheme is as dark or as light as the theme.
+    pub fn scheme_suits_theme(&self) -> bool {
+        is_dark(&self.editor_scheme) == self.is_dark()
     }
 
     /// A color of the editor color scheme, such as `CARET_ROW_COLOR`.
@@ -243,12 +333,27 @@ impl Theme {
     }
 }
 
-/// Converts a theme color to gpui's color type.
-/// The scheme a theme names, else the bundled default for its brightness (`EditorColorsManagerImpl`
+/// `ColorUtil.isDark` of a scheme's background.
+fn is_dark(scheme: &EditorColorsScheme) -> bool {
+    crate::color_util::is_dark(hsla(scheme.default_background()))
+}
+
+/// The editors' scheme, the theme's own and the one for the UI around the editors ([`Theme::popup_scheme`]).
+fn load_editor_schemes(theme: &UiTheme, name: Option<&str>) -> [Arc<EditorColorsScheme>; 3] {
+    let chosen = Arc::new(load_editor_scheme(theme, name));
+    let own = if chosen.name == theme.editor_scheme_or_default() { chosen.clone() } else { Arc::new(load_editor_scheme(theme, None)) };
+    let popup = match is_dark(&chosen) == theme.is_dark() {
+        true => chosen.clone(),
+        false => Arc::new(load_editor_scheme(theme, Some(if theme.is_dark() { "Darcula" } else { "Default" }))),
+    };
+    [chosen, own, popup]
+}
+
+/// The scheme named, or the one the theme names, else the bundled default for its brightness (`EditorColorsManagerImpl`
 /// falls back to Darcula for dark themes and Default for light ones).
-fn load_editor_scheme(theme: &UiTheme) -> EditorColorsScheme {
+fn load_editor_scheme(theme: &UiTheme, name: Option<&str>) -> EditorColorsScheme {
     let fallback = if theme.is_dark() { "Darcula" } else { "Default" };
-    let name = theme.editor_scheme().unwrap_or(fallback);
+    let name = name.unwrap_or(theme.editor_scheme_or_default());
     jolt_theme::load_editor_scheme(name, Os::current())
         .or_else(|error| {
             log::warn!("cannot load editor scheme {name:?}: {error}");
@@ -257,6 +362,7 @@ fn load_editor_scheme(theme: &UiTheme) -> EditorColorsScheme {
         .unwrap_or_default()
 }
 
+/// Converts a theme color to gpui's color type.
 pub fn hsla(color: Color) -> Hsla {
     Rgba { r: color.r as f32 / 255.0, g: color.g as f32 / 255.0, b: color.b as f32 / 255.0, a: color.a as f32 / 255.0 }.into()
 }

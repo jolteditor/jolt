@@ -496,6 +496,12 @@ fn present_action(
     let projects = cx.try_global::<crate::OpenProjects>().map_or(0, |projects| projects.0.len());
     match id {
         "CloseProject" => return Some(MenuPresentation::new(text, projects > 0)),
+        "ToggleCompactMode" => {
+            return Some(MenuPresentation { checked: crate::workbench::is_compact(cx), ..MenuPresentation::new(text, true) });
+        }
+        _ if let Some(enabled) = crate::workbench::is_quick_switch_enabled(id, cx) => {
+            return Some(MenuPresentation::new(text, enabled && projects > 0));
+        }
         // In the main menu these two are in the active layout's submenu.
         "RestoreDefaultLayout" | "StoreDefaultLayout" => return Some(MenuPresentation::hidden()),
         "RestoreFactoryDefaultLayout" => {

@@ -1274,7 +1274,7 @@ impl FileStatuses {
 /// `FileStatus.getColor`: the scheme's `FILESTATUS_*` colors; unversioned files are `UNKNOWN`.
 pub(crate) fn status_color(status: Option<FileStatus>, theme: &jolt_ui::Theme) -> Hsla {
     let (key, fallback) = status_color_key(status);
-    theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into())
+    theme.ui_scheme().color(key).map_or_else(|| gpui::rgb(fallback).into(), jolt_ui::hsla)
 }
 
 /// The color in the scheme "Dark", for a dark toolbar in a light theme.

@@ -1710,3 +1710,18 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   are cut off in its list.
 - **Jolt:** the same (`ComboBox::set_prototype`).
 - **Fork:** a width from the longest branch, up to a limit.
+
+### Choosing a color scheme asks about the theme only in Quick Switch
+
+- **IntelliJ:** a scheme of the other darkness asks whether to change the theme too when it is chosen in Quick Switch Scheme
+  (`QuickChangeColorSchemeAction`), and says nothing on the Appearance page. Yes takes the theme the scheme comes with, else the usual dark or
+  light one, not the preferred one.
+- **Jolt:** the same (`crates/jolt-workbench/src/workbench/quick_switch.rs`, `crates/jolt-settings/src/pages/appearance.rs`).
+- **Fork:** one way to choose a scheme, with the preferred theme.
+
+### The Appearance page applies half of itself at once
+
+- **IntelliJ:** the theme and Sync with OS take effect when they are chosen, and Cancel doesn't take them back; everything else on the
+  page waits for Apply (`AppearanceConfigurable`).
+- **Jolt:** the same (`crates/jolt-settings/src/pages/appearance.rs`).
+- **Fork:** show the theme at once, and restore the old one on Cancel.

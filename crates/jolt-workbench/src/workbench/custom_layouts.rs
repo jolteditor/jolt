@@ -20,7 +20,7 @@ use super::window_layout::WindowLayout;
 use super::*;
 use crate::main_menu::message;
 
-const APPLY: &str = "WindowLayout.Apply:";
+pub(super) const APPLY: &str = "WindowLayout.Apply:";
 const RENAME: &str = "WindowLayout.Rename:";
 const DELETE: &str = "WindowLayout.Delete:";
 /// `ide.max.tool.window.layout.name.length`.

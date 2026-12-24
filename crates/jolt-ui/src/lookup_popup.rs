@@ -1128,9 +1128,8 @@ fn selection_radius(cx: &App) -> Pixels {
 /// The scheme's `LOOKUP_COLOR`, else the theme's.
 fn background(cx: &App) -> Hsla {
     let theme = cx.theme();
-    theme
-        .scheme_color("LOOKUP_COLOR")
-        .unwrap_or_else(|| theme.color_or("CompletionPopup.background", if theme.is_dark() { 0x3C3F41 } else { 0xEBF4FE }))
+    let color = theme.popup_scheme().color("LOOKUP_COLOR").map(crate::hsla);
+    color.unwrap_or_else(|| theme.color_or("CompletionPopup.background", if theme.is_dark() { 0x3C3F41 } else { 0xEBF4FE }))
 }
 
 impl Render for LookupView {
