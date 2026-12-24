@@ -99,7 +99,7 @@ impl Code<'_> {
             ("bash", _) => matches!(sign, '\\' | '|') || sign == '&' && before == Some('&'),
             ("css", _) => sign == ':',
             ("python", _) => sign == '\\',
-            ("html" | "json" | "toml" | "yaml" | "markdown" | "markdown_inline" | "", _) => false,
+            ("html" | "xml" | "json" | "toml" | "yaml" | "markdown" | "markdown_inline" | "", _) => false,
             // Names end with them.
             ("rust" | "ruby", '?') | ("ruby", '!') => false,
             (_, '+' | '-') => before != Some(sign),
@@ -383,7 +383,7 @@ impl Code<'_> {
 
     /// Whether a place is in the text of a page, not in a script or style.
     pub(super) fn is_in_text(&self, place: usize) -> bool {
-        self.language() == "html"
+        matches!(self.language(), "html" | "xml")
             && self.document.syntax().is_some_and(|syntax| !syntax.is_in_script(self.document.rope().char_to_byte(place)))
     }
 

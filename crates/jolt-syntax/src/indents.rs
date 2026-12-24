@@ -4,6 +4,7 @@ use ropey::Rope;
 use tree_sitter::Node;
 
 use crate::Syntax;
+use crate::markup::{self, Tag, VOID_ELEMENTS};
 use crate::typing::{Literal, is_interpolation, literal};
 
 /// What a line's indentation goes by. Places are bytes.
@@ -18,10 +19,6 @@ pub enum LineIndent {
     /// The code around it is broken.
     Unknown,
 }
-
-/// Elements without contents, which have no end tag.
-const VOID_ELEMENTS: &[&str] =
-    &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
 
 /// How much a line goes in from another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +56,7 @@ const CLAUSES: &[&str] = &[
     "do",
     "end_tag",
     "jsx_closing_element",
+    "ETag",
     ">",
     "/>",
     "access_specifier",
@@ -139,12 +137,6 @@ fn has_only_annotations(node: Node, at: usize) -> bool {
     })
 }
 
-/// The name of an HTML element, in lower case.
-fn element_name(rope: &Rope, element: Node) -> String {
-    let name = element.child(0).and_then(|tag| tag.children(&mut tag.walk()).find(|child| child.kind() == "tag_name"));
-    name.map(|name| rope.byte_slice(name.byte_range()).to_string().to_lowercase()).unwrap_or_default()
-}
-
 /// The place after a row's blanks.
 fn first_of(rope: &Rope, row: usize) -> usize {
     let start = rope.line_to_byte(row);
@@ -203,9 +195,14 @@ impl Syntax {
                 _ => outer = around.parent(),
             }
         }
+        // `CDATA` stays as it is.
+        if std::iter::successors(Some(node), |node| node.parent()).any(|node| node.kind() == "CDSect" && node.start_byte() < at) {
+            return None;
+        }
         if node.start_byte() < at {
             // Text goes on.
-            let element = node.parent().filter(|_| matches!(node.kind(), "text" | "jsx_text"))?;
+            let parent = node.parent().filter(|_| markup::is_text(node))?;
+            let element = markup::element_around(node).unwrap_or(parent);
             let around = std::iter::successors(Some(element), |element| element.parent());
             for element in around.filter(|element| element.kind() == "element") {
                 self.levels_in_element(rope, element)?;
@@ -223,7 +220,13 @@ impl Syntax {
         let is_plain = literal(node) == Some(Literal::Comment)
             && node.start_position().row == node.end_position().row
             && rope.get_byte_slice(at..at + 3).is_none_or(|start| start != "/**");
-        if keeps_comments && !typing.comment_indented && is_plain && rope.byte_to_line(at) > 0 && starts_row(rope, at) {
+        if keeps_comments
+            && !typing.comment_indented
+            && !language.is_markup()
+            && is_plain
+            && rope.byte_to_line(at) > 0
+            && starts_row(rope, at)
+        {
             return None;
         }
         let has_outer_labels = matches!(name, "go" | "c" | "cpp");
@@ -285,8 +288,8 @@ impl Syntax {
                 continue;
             }
             let start = parent.start_byte();
-            if matches!(parent.kind(), "element" | "jsx_element" | "jsx_fragment") && !CLAUSES.contains(&kind) {
-                return from(start, self.levels_in_element(rope, parent)?);
+            if let Some(element) = markup::element_around(node).filter(|_| !CLAUSES.contains(&kind) && markup::tag(parent).is_none()) {
+                return from(element.start_byte(), self.levels_in_element(rope, element)?);
             }
             let is_block =
                 !matches!(kind, "jsx_expression" | "array_initializer") && node.child(0).is_some_and(|first| first.kind() == "{");
@@ -318,44 +321,49 @@ impl Syntax {
             if is_bare_body(parent, node) || parent.kind() == "where_clause" {
                 return from(start, 1);
             }
-            // `HTML_ALIGN_ATTRIBUTES`.
-            if name == "html" && kind == "attribute" {
-                let first = parent.children(&mut parent.walk()).find(|child| child.kind() == "attribute" && child.end_byte() <= place);
+            // `HTML_ALIGN_ATTRIBUTES` and `XML_ALIGN_ATTRIBUTES`.
+            if language.is_markup() && markup::is_attribute(node) {
+                let first = parent.children(&mut parent.walk()).find(|child| markup::is_attribute(*child) && child.end_byte() <= place);
                 if let Some(first) = first {
                     return Some(LineIndent::Below(first.start_byte()));
                 }
             }
-            // `CONTINUATION_INDENT_SIZE` of HTML.
-            return if name == "html" { from(start, 2) } else { continued(start) };
+            // `CONTINUATION_INDENT_SIZE` of HTML and XML.
+            return if language.is_markup() { from(start, 2) } else { continued(start) };
         }
     }
 
     /// What a new line at a byte goes by between the tags of an element or in a tag; none in code, in fixed text and outside of all.
     pub fn line_indent_in_markup(&self, rope: &Rope, at: usize) -> Option<LineIndent> {
         let node = self.tree()?.root_node().descendant_for_byte_range(at.checked_sub(1)?, at)?;
-        let is_html = self.language().name == "html";
+        let language = self.language();
+        let is_void = |name: &str| language.name == "html" && VOID_ELEMENTS.contains(&name.to_lowercase().as_str());
         for node in std::iter::successors(Some(node), |node| node.parent()) {
-            let ends = |last: Node| matches!(last.kind(), "end_tag" | "jsx_closing_element");
             let place = node.start_byte();
+            let tag = markup::tag(node);
             match node.kind() {
-                "raw_text" | "comment" | "jsx_expression" | "end_tag" | "jsx_closing_element" if at < node.end_byte() => return None,
-                "start_tag" | "self_closing_tag" | "jsx_opening_element" | "jsx_self_closing_element" if at < node.end_byte() => {
-                    // `HTML_ALIGN_ATTRIBUTES`.
-                    let first = node.children(&mut node.walk()).find(|child| child.kind() == "attribute" && child.end_byte() <= at);
-                    let deeper = LineIndent::From { place, depth: Depth::Levels(if is_html { 2 } else { 1 }), spaces: 0 };
+                "raw_text" | "comment" | "Comment" | "CDSect" | "PI" | "doctypedecl" | "jsx_expression" if at < node.end_byte() => {
+                    return None;
+                }
+                _ if tag == Some(Tag::End) && at < node.end_byte() => return None,
+                _ if tag.is_some() && at < node.end_byte() => {
+                    // `HTML_ALIGN_ATTRIBUTES` and `XML_ALIGN_ATTRIBUTES`.
+                    let first = node.children(&mut node.walk()).find(|child| markup::is_attribute(*child) && child.end_byte() <= at);
+                    let first = first.filter(|_| language.is_markup());
+                    let deeper = LineIndent::From { place, depth: Depth::Levels(if language.is_markup() { 2 } else { 1 }), spaces: 0 };
                     return Some(first.map_or(deeper, |first| LineIndent::Below(first.start_byte())));
                 }
                 // One that isn't closed, at the end.
-                "start_tag" if node.parent().is_some_and(|parent| parent.is_error()) => {
-                    let name = node.children(&mut node.walk()).find(|child| child.kind() == "tag_name");
-                    let is_void = name.is_some_and(|name| VOID_ELEMENTS.iter().any(|void| rope.byte_slice(name.byte_range()) == *void));
-                    return (!is_void).then_some(LineIndent::From { place, depth: Depth::Levels(1), spaces: 0 });
+                _ if tag == Some(Tag::Start) && node.parent().is_some_and(|parent| parent.is_error()) => {
+                    let name = markup::name(node).map(|name| rope.byte_slice(name.byte_range()).to_string()).unwrap_or_default();
+                    return (!is_void(&name)).then_some(LineIndent::From { place, depth: Depth::Levels(1), spaces: 0 });
                 }
-                "element" | "script_element" | "style_element" | "jsx_element" | "jsx_fragment" => {
+                _ if tag.is_none() && markup::is_element(node) => {
                     let starts_before = node.child(0).is_some_and(|open| open.end_byte() <= at);
-                    let last = node.child(node.child_count().checked_sub(1)? as u32)?;
-                    let is_open =
-                        if ends(last) { at <= last.start_byte() } else { !VOID_ELEMENTS.contains(&element_name(rope, node).as_str()) };
+                    let is_open = match markup::closing(node) {
+                        Some(end) => at <= end.start_byte(),
+                        None => markup::tag(node.child(0)?) != Some(Tag::Empty) && !is_void(&markup::element_name(rope, node)),
+                    };
                     if starts_before && is_open {
                         let levels = self.levels_in_element(rope, node).unwrap_or(1);
                         return Some(LineIndent::From { place, depth: Depth::Levels(levels), spaces: 0 });
@@ -376,9 +384,9 @@ impl Syntax {
     /// The start of the element without contents between whose two tags a byte is (`EnterBetweenXmlTagsHandler`).
     pub fn element_split_at(&self, at: usize) -> Option<usize> {
         let node = at.checked_sub(1).zip(self.tree()).and_then(|(before, tree)| tree.root_node().descendant_for_byte_range(before, at));
-        let tag = std::iter::successors(node, |node| node.parent()).find(|node| matches!(node.kind(), "start_tag" | "jsx_opening_element"));
+        let tag = std::iter::successors(node, |node| node.parent()).find(|node| markup::tag(*node) == Some(Tag::Start));
         let next = tag.filter(|tag| tag.end_byte() == at).and_then(|tag| tag.next_sibling());
-        let next = next.filter(|next| matches!(next.kind(), "end_tag" | "jsx_closing_element") && next.start_byte() == at);
+        let next = next.filter(|next| markup::tag(*next) == Some(Tag::End) && next.start_byte() == at);
         next.and_then(|next| next.parent()).map(|element| element.start_byte())
     }
 
@@ -390,7 +398,8 @@ impl Syntax {
 
     /// How far what an element contains goes in; none if that is to be kept (`HtmlPolicy`, `HTML_DO_NOT_INDENT_CHILDREN_OF`).
     fn levels_in_element(&self, rope: &Rope, element: Node) -> Option<usize> {
-        match element_name(rope, element).as_str() {
+        match markup::element_name(rope, element).as_str() {
+            _ if self.language().name == "xml" => Some(1),
             "pre" | "textarea" => None,
             "html" | "body" | "thead" | "tbody" | "tfoot" if self.language().name == "html" => Some(0),
             _ => Some(1),

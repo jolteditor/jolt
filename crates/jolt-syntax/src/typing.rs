@@ -79,7 +79,7 @@ impl Language {
             "ruby" => Typing { quotes: "\"'`", indent: 2, ..HASH },
             "bash" => Typing { quotes: "\"'`", ..HASH },
             "toml" => HASH,
-            "html" => MARKUP,
+            "html" | "xml" => MARKUP,
             "markdown" | "markdown_inline" => Typing { quotes: "", nested_comment: None, ..MARKUP },
             _ => Typing { quotes: "", line_comments: &[], line_comment: None, block_comment: None, doc_comments: false, ..C_LIKE },
         }
@@ -98,10 +98,13 @@ pub(crate) fn literal(node: Node) -> Option<Literal> {
         return None;
     }
     let kind = node.kind();
-    if kind.contains("comment") {
+    if kind.contains("comment") || kind == "Comment" {
         return Some(Literal::Comment);
     }
     let strings = ["string", "char_literal", "character_literal", "rune_literal", "quote_scalar", "block_scalar", "heredoc_body", "quoted"];
+    if matches!(kind, "AttValue" | "PubidLiteral" | "SystemLiteral" | "EntityValue") {
+        return Some(Literal::String);
+    }
     // A plain scalar of YAML is no literal.
     (kind != "string_scalar" && (kind == "regex" || strings.iter().any(|name| kind.contains(name)))).then_some(Literal::String)
 }

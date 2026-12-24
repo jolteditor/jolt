@@ -753,7 +753,10 @@ impl Editor {
     /// Whether its language has blocks of code to fold.
     pub fn can_fold_blocks(&self) -> bool {
         self.document.syntax().is_some_and(|syntax| {
-            !matches!(syntax.language().name, "python" | "yaml" | "json" | "toml" | "html" | "markdown" | "markdown_inline" | "ruby")
+            !matches!(
+                syntax.language().name,
+                "python" | "yaml" | "json" | "toml" | "html" | "xml" | "markdown" | "markdown_inline" | "ruby"
+            )
         })
     }
 

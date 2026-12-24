@@ -102,7 +102,7 @@ static TYPES: [FileType; 28] = [
     text("TOML", file_types::TOML, &["toml"]).file_names(&["cargo.lock", "poetry.lock", "uv.lock"]),
     text("TypeScript", file_types::TYPESCRIPT, &["ts", "mts", "cts"]),
     text("TypeScript JSX", file_types::TYPESCRIPT, &["tsx"]),
-    text("XML", file_types::XML, &["xml"]),
+    text("XML", file_types::XML, jolt_syntax::XML_EXTENSIONS).file_names(&["web.config", "app.config", "nuget.config", "packages.config"]),
     text("YAML", file_types::YAML, &["yml", "yaml"]),
     text("ARCHIVE", file_types::ARCHIVE, &["zip", "jar", "gz", "tar"]).shown_as("Archive").binary(),
     text("Image", file_types::IMAGE, &["png", "jpg", "jpeg", "gif", "ico"]).binary(),

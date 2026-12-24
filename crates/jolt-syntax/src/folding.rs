@@ -24,8 +24,9 @@ use ropey::Rope;
 use tree_sitter::Node;
 
 use crate::elements::{brackets, child, range as trimmed};
+use crate::tags::Tags;
 use crate::typing::{Literal, literal};
-use crate::{Syntax, for_each_tree};
+use crate::{Syntax, for_each_tree, markup};
 
 /// What a part is, as far as an option says whether it is folded at first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,9 @@ pub struct Fold {
     /// What shows in its place.
     pub placeholder: String,
 }
+
+/// `XmlFoldingBuilder.MIN_TEXT_RANGE_LENGTH`.
+const MIN_TAG_LENGTH: usize = 3;
 
 const BLOCK: &str = "{...}";
 const DOTS: &str = "...";
@@ -196,14 +200,14 @@ impl<'a> Finder<'a> {
                 "bash" => self.bash(node, &children),
                 "markdown" => self.markdown(node),
                 "markdown_inline" => self.link(node),
-                "html" => self.tag(node, &children),
+                "html" | "xml" => self.tag(node),
                 "python" => self.python(node),
                 "ruby" => self.ruby(node, &children),
                 "java" => self.java(node),
                 _ => self.brackets(node),
             }
             if matches!(node.kind(), "jsx_element" | "jsx_self_closing_element") {
-                self.tag(node, &children);
+                self.tag(node);
             }
             self.comments(&children);
             self.imports(&children);
@@ -281,7 +285,7 @@ impl<'a> Finder<'a> {
 
     /// Each comment, those of one line with the ones after them (`CommentFoldingUtil`).
     fn comments(&mut self, children: &[Node]) {
-        if matches!(self.language, "toml" | "html" | "markdown") {
+        if matches!(self.language, "toml" | "html" | "xml" | "markdown") {
             return;
         }
         let mut i = 0;
@@ -630,45 +634,43 @@ impl<'a> Finder<'a> {
     }
 
     /// Of XML and HTML, and those in JavaScript.
-    fn tag(&mut self, node: Node, children: &[Node]) {
-        /// `MIN_TEXT_RANGE_LENGTH`.
-        const MIN_LENGTH: usize = 3;
+    fn tag(&mut self, node: Node) {
         let range = self.range(node);
         match node.kind() {
             "element" | "script_element" | "style_element" | "jsx_element" | "jsx_self_closing_element" => {
-                let start =
-                    children.first().copied().filter(|first| first.child_count() > 0).filter(|_| node.kind() != "jsx_self_closing_element");
-                let start = start.unwrap_or(node);
-                let Some(name) = start.child_by_field_name("name").or_else(|| child(start, &["tag_name"])) else { return };
+                let Some(start) = markup::opening(node) else { return };
+                let Some(name) = markup::name(start) else { return };
                 // The attributes on the first line stay.
                 let mut from = name.end_byte();
                 let mut cursor = start.walk();
-                for attribute in start.children(&mut cursor).filter(|child| matches!(child.kind(), "attribute" | "jsx_attribute")) {
+                for attribute in start.children(&mut cursor).filter(|child| markup::is_attribute(*child)) {
                     if self.text(from..attribute.start_byte()).contains('\n') {
                         break;
                     }
                     from = attribute.end_byte();
                 }
                 let to = range.end.saturating_sub(1);
-                if from + MIN_LENGTH < to {
+                if from + MIN_TAG_LENGTH < to {
                     self.add_lines(from..to, Some(FoldKind::Tag), DOTS);
                 }
             }
-            "comment" if range.len() > 7 + MIN_LENGTH && !self.markers.contains(&range.start) && self.language == "html" => {
+            "comment" | "Comment"
+                if range.len() > 7 + MIN_TAG_LENGTH && !self.markers.contains(&range.start) && matches!(self.language, "html" | "xml") =>
+            {
                 self.add_lines(range.start + 4..range.end - 3, None, DOTS);
             }
             "attribute" if self.language == "html" => {
                 let name = child(node, &["attribute_name"]).map_or("", |name| self.text(name.byte_range()));
                 let value =
                     child(node, &["attribute_value"]).or_else(|| child(child(node, &["quoted_attribute_value"])?, &["attribute_value"]));
-                let Some(value) = value.map(|value| value.byte_range()).filter(|value| value.len() > MIN_LENGTH) else { return };
+                let Some(value) = value.map(|value| value.byte_range()).filter(|value| value.len() > MIN_TAG_LENGTH) else { return };
                 if name.eq_ignore_ascii_case("style") {
                     self.add(value, Some(FoldKind::StyleAttribute), DOTS);
                 } else if name == "src" && self.text(value.clone()).starts_with("data:") {
                     self.add(value, Some(FoldKind::DataUri), "data:");
                 }
             }
-            "entity" => {
+            "entity" | "EntityRef" if node.parent().is_none_or(|parent| parent.kind() != "AttValue") => {
                 // `StringUtil.unescapeXmlEntities`.
                 let shown = match self.text(range.clone()) {
                     "&amp;" => "&",
@@ -682,6 +684,30 @@ impl<'a> Finder<'a> {
                 self.add(range, Some(FoldKind::Entity), shown);
             }
             _ => {}
+        }
+    }
+
+    /// Elements by their two tags, for a text whose tree has errors, such as one with an unfinished tag.
+    fn tag_pairs(&mut self, tags: &Tags) {
+        for tag in tags.parts.iter().filter(|tag| !tag.is_end) {
+            let end = if tag.is_whole { Some(tag) } else { tag.pair.map(|pair| &tags.parts[pair]) };
+            let Some(end) = end.filter(|end| end.is_ended) else { continue };
+            // The attributes on the first line stay.
+            let mut from = tag.name_range.end;
+            let brackets = usize::from(tag.is_ended) + usize::from(self.text(tag.range.clone()).ends_with("/>"));
+            let bare = from..tag.range.end.saturating_sub(brackets).max(from);
+            for (at, character) in self.text(bare.clone()).char_indices() {
+                let at = bare.start + at;
+                match character {
+                    '\n' if !tag.values.iter().any(|value| value.contains(&at)) => break,
+                    _ if character.is_whitespace() => {}
+                    _ => from = at + character.len_utf8(),
+                }
+            }
+            let to = end.range.end - 1;
+            if from + MIN_TAG_LENGTH < to {
+                self.add_lines(from..to, Some(FoldKind::Tag), DOTS);
+            }
         }
     }
 
@@ -774,6 +800,12 @@ impl Syntax {
             let (markers, seen) = (HashSet::new(), HashSet::new());
             let mut finder = Finder { language, text: &text, lines: &lines, markers, seen, found: std::mem::take(&mut found) };
             finder.find(tree.root_node());
+            if tree.root_node().has_error()
+                && language == self.language().name
+                && let Some(tags) = self.tags(rope).filter(|_| self.language().is_markup())
+            {
+                finder.tag_pairs(&tags);
+            }
             found = finder.found;
         });
         found
@@ -799,6 +831,15 @@ mod tests {
     /// What is folded with its placeholder, for each of them.
     fn shown(name: &str, text: &str) -> Vec<String> {
         folds(name, text).into_iter().map(|(folded, placeholder)| format!("{} > {placeholder}", folded.lines().next().unwrap())).collect()
+    }
+
+    #[test]
+    fn markup_with_an_unfinished_tag() {
+        let text = "<a b=\"c\"\n   d=\"e\">\n  <f>\n    g\n  </f>\n  <h\n</a>\n";
+        let expected = ["\n   d=\"e\">\n  <f>\n    g\n  </f>\n  <h\n</a", ">\n    g\n  </f"];
+        for name in ["a.xml", "a.html"] {
+            assert_eq!(folds(name, text).into_iter().map(|(folded, _)| folded).collect::<Vec<_>>(), expected, "{name}");
+        }
     }
 
     #[test]

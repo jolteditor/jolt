@@ -325,8 +325,10 @@ impl Scope<'_> {
 impl Syntax {
     /// What to write in place of the word at a place, for [`Self::place`] and [`Self::declared`] to look at.
     pub fn probe(&self, as_statement: bool) -> String {
-        let ends =
-            !matches!(self.language().name, "python" | "go" | "ruby" | "bash" | "html" | "css" | "yaml" | "toml" | "markdown" | "json");
+        let ends = !matches!(
+            self.language().name,
+            "python" | "go" | "ruby" | "bash" | "html" | "xml" | "css" | "yaml" | "toml" | "markdown" | "json"
+        );
         format!("{PROBE}{}", if as_statement && ends { ";" } else { "" })
     }
 
@@ -337,7 +339,9 @@ impl Syntax {
         let leaf = tree.root_node().descendant_for_byte_range(at, at + PROBE.len())?;
         let owners = || ancestors(leaf).skip(1);
         let is_literal = ancestors(leaf).take_while(|node| !is_interpolation(*node)).any(|node| literal(node).is_some());
-        let in_text = matches!(leaf.kind(), "text" | "raw_text") || is_root(leaf) || language == "html" && leaf.kind() == "ERROR";
+        let in_text = matches!(leaf.kind(), "text" | "raw_text" | "CharData" | "CData")
+            || is_root(leaf)
+            || self.language().is_markup() && leaf.kind() == "ERROR";
         let first = |node: &Node| node.start_byte() == at;
         // The largest node that starts here and that isn't just a list of statements.
         let stated = ancestors(leaf).take_while(first).find(|node| node.kind() != "ERROR" && is_statement(*node, language));
@@ -351,7 +355,7 @@ impl Syntax {
             PlaceKind::Comment
         } else if is_literal {
             PlaceKind::String
-        } else if matches!(language, "html" | "markdown") {
+        } else if matches!(language, "html" | "xml" | "markdown") {
             if in_text { PlaceKind::Text } else { PlaceKind::Other }
         } else if is_member {
             PlaceKind::Member

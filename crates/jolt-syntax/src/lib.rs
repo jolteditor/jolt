@@ -8,10 +8,12 @@ mod folding;
 mod indents;
 mod keys;
 mod language;
+mod markup;
 mod moving;
 mod place;
 mod postfix;
 mod surrounding;
+mod tags;
 mod typing;
 mod unwrapping;
 
@@ -29,11 +31,12 @@ pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
 pub use indents::{Depth, LineIndent};
 pub use keys::{Keys, is_comment, is_more_telling, is_string};
-pub use language::Language;
+pub use language::{Language, XML_EXTENSIONS};
 pub use moving::{Between, Indent, Moved, Movement, element_movement};
 pub use place::{CodePlace, Owners, PlaceKind, Variable};
 pub use postfix::{Candidate, Creates};
 pub use surrounding::{Declared, Expression, Place, Sort, Statements, Surroundable, Values};
+pub use tags::{TagPart, Tags};
 pub use typing::{Literal, Typing};
 pub use unwrapping::{Part, Unwrapping};
 
@@ -204,6 +207,10 @@ fn paint(
         for capture in found_match.captures() {
             if let Some(keys) = config.keys[capture.index as usize] {
                 found.push((capture.node.byte_range(), found_match.pattern_index, keys));
+                // `XmlNsPrefixAnnotator`.
+                if let Some(prefix) = markup::prefix(rope, capture.node) {
+                    found.push((prefix, found_match.pattern_index, &["XML_NS_PREFIX", "DEFAULT_INSTANCE_FIELD"]));
+                }
             }
         }
     }
@@ -341,6 +348,13 @@ mod tests {
         check("a.sh", "run() { go; }", &[("run", declared), ("go", call)]);
         check("a.rb", "def run\nend", &[("def", keyword), ("run", declared)]);
         check("a.php", "<?php function run() {}", &[("run", declared)]);
+        check(
+            "a.xml",
+            "<?xml version=\"1.0\"?>\n<!-- c -->\n<x:a b=\"&lt;c\">d</x:a>",
+            &[("x", "XML_NS_PREFIX"), (":a", "XML_TAG_NAME"), ("b", "XML_ATTRIBUTE_NAME"), ("&lt;", "XML_ENTITY_REFERENCE")][1..],
+        );
+        let unfinished = "<a xmlns:b=\"c\">\n    <d\n</a>";
+        check("a.xml", unfinished, &[("xmlns:", "XML_ATTRIBUTE_NAME"), ("b", "XML_NS_PREFIX"), ("d", "XML_TAG_NAME")]);
         check("a.cs", "class A { int Run() { return 1; } }", &[("int", keyword), ("Run", declared)]);
     }
 

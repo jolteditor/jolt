@@ -98,12 +98,18 @@ impl SmartKeysPage {
         self.preferred_width
     }
 
+    /// The settings with this page's options. Those of its subpage stay.
+    fn changed(&self, cx: &App) -> SmartKeysSettings {
+        SmartKeysSettings { tags: SmartKeysSettings::get(cx).tags, ..self.settings }
+    }
+
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.settings != SmartKeysSettings::get(cx)
+        self.changed(cx) != SmartKeysSettings::get(cx)
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
-        cx.set_global(self.settings);
+        let settings = self.changed(cx);
+        cx.set_global(settings);
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {

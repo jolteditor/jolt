@@ -382,6 +382,27 @@ fn files_are_wrapped_by_their_names() {
     assert!(!GeneralSettings { soft_wraps: false, ..settings("*") }.wraps(Some("a.md")));
 }
 
+/// The options of Editor | General | Smart Keys | HTML/CSS that work (`WebEditorOptions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TagSettings {
+    /// `isAutomaticallyInsertClosingTag`: `>` brings the end tag.
+    pub end_tags: bool,
+    /// `isAutoCloseTag`: `</` gets its name.
+    pub close_tags: bool,
+    /// `isInsertQuotesForAttributeValue`: `=` brings quotes.
+    pub quotes: bool,
+    /// `isSyncTagEditing`: an element's two tags are edited together.
+    pub same_names: bool,
+    /// `isSelectWholeCssIdentifierOnDoubleClick`: with its hyphens.
+    pub whole_css_names: bool,
+}
+
+impl Default for TagSettings {
+    fn default() -> Self {
+        Self { end_tags: true, close_tags: true, quotes: true, same_names: true, whole_css_names: true }
+    }
+}
+
 /// The options of Editor | General | Smart Keys that work (`CodeInsightSettings`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartKeysSettings {
@@ -407,6 +428,7 @@ pub struct SmartKeysSettings {
     pub close_comment_on_enter: bool,
     /// `SMART_BACKSPACE`.
     pub backspace: SmartBackspace,
+    pub tags: TagSettings,
 }
 
 impl Default for SmartKeysSettings {
@@ -424,6 +446,7 @@ impl Default for SmartKeysSettings {
             brace_on_enter: true,
             close_comment_on_enter: true,
             backspace: SmartBackspace::AutoIndent,
+            tags: TagSettings::default(),
         }
     }
 }

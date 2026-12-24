@@ -450,7 +450,7 @@ fn code_folding(settings: &mut CodeFoldingSettings) -> [(&'static str, &mut bool
     ]
 }
 
-fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 11] {
+fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 16] {
     [
         ("smartHome", &mut settings.smart_home),
         ("smartEnd", &mut settings.smart_end),
@@ -463,6 +463,11 @@ fn smart_keys(settings: &mut SmartKeysSettings) -> [(&'static str, &mut bool); 1
         ("indentOnEnter", &mut settings.indent_on_enter),
         ("braceOnEnter", &mut settings.brace_on_enter),
         ("closeCommentOnEnter", &mut settings.close_comment_on_enter),
+        ("endTags", &mut settings.tags.end_tags),
+        ("closeTags", &mut settings.tags.close_tags),
+        ("quotesAfterEquals", &mut settings.tags.quotes),
+        ("sameTagNames", &mut settings.tags.same_names),
+        ("wholeCssNames", &mut settings.tags.whole_css_names),
     ]
 }
 

@@ -15,9 +15,9 @@ use std::ops::Range;
 use ropey::Rope;
 use tree_sitter::Node;
 
-use crate::Syntax;
 use crate::elements::{brackets, child, has_statements, is_call};
 use crate::typing::{Literal, literal};
+use crate::{Syntax, markup};
 
 /// Ranges are of bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -648,14 +648,11 @@ impl<'a> Finder<'a> {
 
     /// `XmlEnclosingTagUnwrapper`.
     fn tag(&mut self, node: Node) {
-        if !matches!(node.kind(), "element" | "jsx_element" | "jsx_self_closing_element" | "script_element" | "style_element") {
+        if !markup::is_element(node) {
             return;
         }
-        let opening = if node.kind() == "jsx_self_closing_element" { Some(node) } else { node.child(0) };
-        let name = opening.and_then(|tag| tag.child_by_field_name("name").or_else(|| child(tag, &["tag_name"])));
-        let Some(name) = name.map(|name| self.text(name)) else { return };
-        let closing =
-            node.child(node.child_count().saturating_sub(1)).filter(|tag| matches!(tag.kind(), "end_tag" | "jsx_closing_element"));
+        let (opening, closing) = (markup::opening(node), markup::closing(node));
+        let Some(name) = opening.and_then(markup::name).map(|name| self.text(name)) else { return };
         let mut parts = Vec::new();
         if let (Some(opening), Some(closing)) = (opening, closing) {
             let range = trimmed_range(opening.end_byte()..closing.start_byte(), self.rope);
@@ -770,7 +767,7 @@ impl Syntax {
     pub fn can_unwrap(&self) -> bool {
         matches!(
             self.language().name,
-            "rust" | "c" | "cpp" | "java" | "javascript" | "typescript" | "tsx" | "go" | "c_sharp" | "php" | "python" | "html"
+            "rust" | "c" | "cpp" | "java" | "javascript" | "typescript" | "tsx" | "go" | "c_sharp" | "php" | "python" | "html" | "xml"
         )
     }
 

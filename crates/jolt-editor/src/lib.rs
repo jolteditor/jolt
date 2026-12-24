@@ -70,6 +70,6 @@ pub use search_bar::{
 };
 pub use settings::{
     CodeEditingSettings, CodeFoldingSettings, CompletionSettings, EditorSettings, GeneralSettings, OnSaveSettings, ScrollSettings,
-    SmartBackspace, SmartKeysSettings, StripSpaces,
+    SmartBackspace, SmartKeysSettings, StripSpaces, TagSettings,
 };
 pub use text_field::{EditorTextField, Outline};

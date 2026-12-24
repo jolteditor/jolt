@@ -129,6 +129,7 @@ const PAGES: &[PageDecl] = &[
         "configurable.Postfix.Completion.display.name",
     ),
     page("editor.preferences.smartKeys", "preferences.editor", 0, APPLICATION, "group.smart.keys"),
+    page("editor.preferences.webOptions", "editor.preferences.smartKeys", 0, "messages.XmlBundle", "web.editor.configuration.title"),
     page("editor.stickyLines", "preferences.editor", 0, APPLICATION, "configurable.sticky.lines"),
     page("preferences.editor.code.editing", "editor", 189, APPLICATION, "title.code.editing"),
     page("editor.preferences.fonts.default", "editor", 188, IDE, "configurable.font.name"),

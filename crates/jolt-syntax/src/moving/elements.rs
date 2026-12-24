@@ -11,7 +11,7 @@ use std::ops::Range;
 use tree_sitter::Node;
 
 use super::{children, is_comment, parents};
-use crate::Syntax;
+use crate::{Syntax, markup};
 
 /// `PsiPolyadicExpression`: the operands of the same operator are one list.
 fn operands<'a>(node: Node<'a>, operator: &str, found: &mut Vec<Node<'a>>) {
@@ -50,7 +50,9 @@ fn movable(node: Node) -> Vec<Node> {
     }
     match node.kind() {
         "modifiers" => return nodes,
-        "start_tag" | "self_closing_tag" => return nodes.into_iter().filter(|child| child.kind() == "attribute").collect(),
+        "start_tag" | "self_closing_tag" | "STag" | "EmptyElemTag" => {
+            return nodes.into_iter().filter(|child| markup::is_attribute(*child)).collect();
+        }
         // Its arms end with commas, but have lines of their own.
         "match_block" | "ERROR" => return Vec::new(),
         _ => {}

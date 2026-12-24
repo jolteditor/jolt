@@ -164,12 +164,26 @@ impl Editor {
 
     /// Types a character with what comes with it; whether there was more to do than to insert it.
     pub(super) fn type_smartly(&mut self, character: char, cx: &mut Context<Self>) -> bool {
-        if !matches!(character, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '"' | '\'' | '`') || self.marked.is_some() {
+        let quoted = std::mem::take(&mut self.quoted_at);
+        let may_be_tags = || self.document.syntax().is_some_and(|syntax| syntax.language().has_tags());
+        let is_smart = matches!(character, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '"' | '\'' | '`')
+            || matches!(character, '>' | '/' | '=' | '?') && may_be_tags();
+        if !is_smart || self.marked.is_some() {
             return false;
+        }
+        // The quotes that came with `=`.
+        let is_html = || self.document.syntax().is_some_and(|syntax| syntax.language().name == "html");
+        if (character == '"' || character == '\'' && is_html()) && !quoted.is_empty() && self.caret_offsets() == quoted {
+            return true;
         }
         let Some(edits) = self.smart_edits(|code, selection, forward| code.typed(selection, forward, character), cx) else { return false };
         self.make_smart_edits(edits, &character.to_string(), true, cx);
         true
+    }
+
+    /// Every caret without a selection.
+    fn caret_offsets(&self) -> Vec<usize> {
+        self.ranges().into_iter().filter(|(a, b)| a == b).map(|(at, _)| self.char_index(at)).collect()
     }
 
     /// Enter, Backspace, Tab, End and Start New Line, where there is more to them; whether there was.
@@ -210,7 +224,14 @@ impl Editor {
                 edit.unwrap_or_else(|| {
                     let (start, end) = (self.char_index(a), self.char_index(b));
                     let start = if typed.is_empty() && start == end { start.saturating_sub(1) } else { start };
-                    SmartEdit { range: start..end, text: typed.to_owned(), caret: typed.chars().count(), anchor: None, closes: false }
+                    SmartEdit {
+                        range: start..end,
+                        text: typed.to_owned(),
+                        caret: typed.chars().count(),
+                        anchor: None,
+                        closes: false,
+                        quotes: false,
+                    }
                 })
             })
             .collect();
@@ -222,6 +243,7 @@ impl Editor {
             self.secondary = carets.into_iter().map(|caret| (caret, caret)).collect();
             return self.move_caret(caret, cx);
         }
+        let brings_quotes = edits.iter().all(|edit| edit.quotes);
         let mut shift = 0_isize;
         let mut closed = Vec::new();
         for edit in &edits {
@@ -250,6 +272,9 @@ impl Editor {
         }
         if SmartKeysSettings::get(cx).tab_exits {
             self.tab_outs.extend(closed);
+        }
+        if brings_quotes {
+            self.quoted_at = self.caret_offsets();
         }
     }
 

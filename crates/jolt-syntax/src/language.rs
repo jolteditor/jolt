@@ -39,7 +39,49 @@ const fn language(name: &'static str, grammar: LanguageFn, highlights: &'static 
     Language { name, aliases: &[], extensions: &[], file_names: &[], grammar, highlights, injections: "", config: OnceLock::new() }
 }
 
-static LANGUAGES: [Language; 21] = [
+/// Those of IntelliJ's XML type and its project files, SVG, and those of .NET, Apple and Qt.
+pub const XML_EXTENSIONS: &[&str] = &[
+    "xml",
+    "xsd",
+    "xsl",
+    "xslt",
+    "ant",
+    "fxml",
+    "jhm",
+    "jnlp",
+    "jrxml",
+    "pom",
+    "rng",
+    "tld",
+    "wsdl",
+    "xul",
+    "iml",
+    "ipr",
+    "iws",
+    "svg",
+    "xaml",
+    "axaml",
+    "csproj",
+    "fsproj",
+    "vbproj",
+    "vcxproj",
+    "props",
+    "targets",
+    "nuspec",
+    "resx",
+    "plist",
+    "storyboard",
+    "xib",
+    "entitlements",
+    "qrc",
+    "ui",
+    "rss",
+    "atom",
+    "opml",
+    "kml",
+    "gpx",
+];
+static LANGUAGES: [Language; 22] = [
     language("rust", tree_sitter_rust::LANGUAGE, &[tree_sitter_rust::HIGHLIGHTS_QUERY, ours!("rust")]).aliases(&["rs"]).extensions(&["rs"]),
     language("c", tree_sitter_c::LANGUAGE, &[tree_sitter_c::HIGHLIGHT_QUERY, ours!("c")]).extensions(&["c", "h"]),
     language(
@@ -93,6 +135,19 @@ static LANGUAGES: [Language; 21] = [
     language("html", tree_sitter_html::LANGUAGE, &[tree_sitter_html::HIGHLIGHTS_QUERY, ours!("html")])
         .extensions(&["html", "htm", "xhtml"])
         .injections(tree_sitter_html::INJECTIONS_QUERY),
+    language("xml", tree_sitter_xml::LANGUAGE_XML, &[tree_sitter_xml::XML_HIGHLIGHT_QUERY, ours!("xml")])
+        .aliases(&["svg", "xsd", "xsl", "xslt"])
+        .extensions(XML_EXTENSIONS)
+        .file_names(&[
+            "web.config",
+            "Web.config",
+            "app.config",
+            "App.config",
+            "nuget.config",
+            "NuGet.Config",
+            "NuGet.config",
+            "packages.config",
+        ]),
     language("css", tree_sitter_css::LANGUAGE, &[tree_sitter_css::HIGHLIGHTS_QUERY, ours!("css")]).extensions(&["css"]),
     language("bash", tree_sitter_bash::LANGUAGE, &[tree_sitter_bash::HIGHLIGHT_QUERY, ours!("bash")])
         .aliases(&["sh", "shell", "zsh", "console"])
@@ -138,6 +193,7 @@ impl Language {
             "toml" => "TOML",
             "tsx" => "TypeScript JSX",
             "typescript" => "TypeScript",
+            "xml" => "XML",
             "yaml" => "YAML",
             name => name,
         }

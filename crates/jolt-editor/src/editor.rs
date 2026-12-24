@@ -38,6 +38,7 @@ pub(crate) mod completion;
 pub(crate) mod context_actions;
 mod declarations;
 pub(crate) mod decorations;
+mod deleting;
 pub(crate) mod diagnostics;
 mod drag_text;
 mod each_caret;
@@ -70,6 +71,7 @@ mod smart_typing;
 pub(crate) mod snippet;
 mod stripe_hover;
 mod surrounding;
+mod tag_names;
 mod text_actions;
 mod unwrapping;
 mod usage_example;
@@ -492,6 +494,11 @@ pub struct Editor {
     parameters: parameter_info::ParameterHint,
     occurrences: occurrences::Occurrences,
     tab_outs: Vec<smart_typing::TabOut>,
+    deleted: Option<deleting::Deleted>,
+    /// The names of an element's tags that are edited together.
+    tag_names: Option<tag_names::TagNames>,
+    /// The carets between quotes that `=` brought, as offsets, until something else is typed.
+    quoted_at: Vec<usize>,
     /// Runs an action "in different CamelHumps mode".
     other_humps: bool,
     /// Comment with Line Comment is what was done last.
@@ -1331,6 +1338,9 @@ impl Editor {
             parameters: Default::default(),
             occurrences: Default::default(),
             tab_outs: Vec::new(),
+            quoted_at: Vec::new(),
+            deleted: None,
+            tag_names: None,
             other_humps: false,
             commented_lines: false,
             kill: None,
@@ -2813,7 +2823,28 @@ impl Editor {
     /// What a double click selects.
     fn clicked_word(&self, position: Position, cx: &App) -> (Position, Position) {
         let settings = crate::SmartKeysSettings::get(cx);
-        if settings.camel_words && settings.camel_double_click { self.hump_at(position) } else { self.word_at(position) }
+        if settings.camel_words && settings.camel_double_click {
+            return self.hump_at(position);
+        }
+        let mut word = self.word_at(position);
+        let line = position.line;
+        let is_name = |column: usize| {
+            let char = self.document.char_at(line, column);
+            char.is_some_and(|char| char == '-' || char_class(char) == CharClass::Identifier)
+        };
+        let offset = self.document.rope().char_to_byte(self.char_index(word.0));
+        if settings.tags.whole_css_names
+            && is_name(word.0.column)
+            && self.document.syntax().is_some_and(|syntax| syntax.is_css_name(self.document.rope(), offset))
+        {
+            while word.0.column > 0 && is_name(word.0.column - 1) {
+                word.0.column -= 1;
+            }
+            while is_name(word.1.column) {
+                word.1.column += 1;
+            }
+        }
+        word
     }
 
     /// A line with its line break: from its start to the next line's start (or the end).
@@ -2958,6 +2989,8 @@ impl Editor {
             return;
         }
         self.before_template_edit(start, end, typing, cx);
+        self.before_tag_name_edit(start, end, &inserted, cx);
+        let (length_removed, length_inserted) = (removed.chars().count(), inserted.chars().count());
         let edit = Edit {
             extra_before: std::mem::take(&mut self.secondary),
             extra_after: vec![],
@@ -2995,6 +3028,7 @@ impl Editor {
         }
         self.redo.clear();
         self.repeat_name(cx);
+        self.repeat_tag_name(start, length_removed, length_inserted, typing, cx);
         self.after_template_edit(cx);
     }
 
@@ -3117,6 +3151,7 @@ impl Editor {
 
     fn undo_edit(&mut self, cx: &mut Context<Self>) {
         self.joins_step = None;
+        self.tag_names = None;
         let Some(edit) = self.undo.pop() else { return };
         if edit.is_mention() {
             return self.redo.push(edit);
@@ -3134,6 +3169,7 @@ impl Editor {
     }
 
     fn redo_edit(&mut self, cx: &mut Context<Self>) {
+        self.tag_names = None;
         let Some(edit) = self.redo.pop() else { return };
         if edit.is_mention() {
             return self.undo.push(edit);
@@ -3209,7 +3245,7 @@ impl Editor {
 
     fn perform_and_note(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.caret;
-        self.perform_action(action, window, cx);
+        self.joining_deletions(&action.id, |this| this.perform_action(action, window, cx));
         if declarations::is_navigation(&action.id) {
             self.navigated(from, cx);
         }

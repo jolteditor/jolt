@@ -68,6 +68,10 @@ const CAPTURES: &[(&str, Keys)] = &[
     ("variable", &["DEFAULT_LOCAL_VARIABLE", IDENTIFIER]),
     ("variable.builtin", &["DEFAULT_KEYWORD"]),
     ("variable.parameter", &["DEFAULT_PARAMETER", IDENTIFIER]),
+    ("xml.attribute", &["XML_ATTRIBUTE_NAME", "DEFAULT_ATTRIBUTE", IDENTIFIER]),
+    ("xml.entity", &["XML_ENTITY_REFERENCE", "DEFAULT_ENTITY", "DEFAULT_VALID_STRING_ESCAPE"]),
+    ("xml.prologue", &["XML_PROLOGUE"]),
+    ("xml.tag", &["XML_TAG_NAME", "DEFAULT_KEYWORD"]),
     ("yaml.key", &["YAML_SCALAR_KEY", "DEFAULT_KEYWORD"]),
 ];
 

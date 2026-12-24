@@ -23,6 +23,7 @@
 //! of them on the brackets outside strings and comments, which the syntax tree tells.
 
 mod going_on;
+mod tags;
 
 use std::ops::Range;
 
@@ -47,11 +48,13 @@ pub(crate) struct Edit {
     pub anchor: Option<usize>,
     /// It ended with a bracket or quote of its own accord, which Tab goes past (`TabOutScopesTracker`).
     pub closes: bool,
+    /// It brought quotes that the user may type too (`QUOTE_INSERTED_AT`).
+    pub quotes: bool,
 }
 
 impl Edit {
     pub(crate) fn new(range: Range<usize>, text: String, caret: usize) -> Self {
-        Self { range, text, caret, anchor: None, closes: false }
+        Self { range, text, caret, anchor: None, closes: false, quotes: false }
     }
 }
 
@@ -227,6 +230,12 @@ impl<'a> Code<'a> {
         let literals = document.literals(reach.clone());
         let mut brackets = Vec::new();
         if typing.is_some() {
+            // Brackets in a page's text are only signs.
+            let scripts = document.syntax().filter(|syntax| syntax.language().is_markup()).map(|syntax| syntax.scripts());
+            let is_code = |at: usize| {
+                let byte = || document.rope().char_to_byte(at);
+                scripts.as_ref().is_none_or(|scripts| scripts.iter().any(|script| script.contains(&byte())))
+            };
             let mut literals = literals.iter().peekable();
             for (index, character) in document.rope().chars_at(reach.start).take(reach.len()).enumerate() {
                 if !matches!(character, '(' | ')' | '[' | ']' | '{' | '}') {
@@ -234,7 +243,7 @@ impl<'a> Code<'a> {
                 }
                 let at = reach.start + index;
                 while literals.next_if(|(literal, _)| literal.end <= at).is_some() {}
-                if literals.peek().is_none_or(|(literal, _)| at < literal.start) {
+                if literals.peek().is_none_or(|(literal, _)| at < literal.start) && is_code(at) {
                     brackets.push((at, character));
                 }
             }
@@ -392,6 +401,14 @@ impl<'a> Code<'a> {
         }
         let caret = selection.start;
         self.typing?;
+        if selection.is_empty()
+            && let Some(edit) = self.typed_in_tags(caret, character)
+        {
+            return Some(edit);
+        }
+        if self.is_in_markup(caret) {
+            return None;
+        }
         match character {
             '(' | '[' | '{' => self.opened(selection, character),
             ')' | ']' | '}' => self.close(&selection, character),
@@ -722,7 +739,9 @@ impl<'a> Code<'a> {
                     at = self.brackets[open].0;
                     start = at;
                 }
-                Some('\n' | '\r') if self.typing.is_some_and(|typing| typing.colon_blocks) || self.language() == "html" => break,
+                Some('\n' | '\r') if self.typing.is_some_and(|typing| typing.colon_blocks) || matches!(self.language(), "html" | "xml") => {
+                    break;
+                }
                 Some(':') if self.ends_case(last) => break,
                 Some(c) => {
                     at = last;
@@ -861,6 +880,12 @@ impl<'a> Code<'a> {
             return edit;
         }
         if let Some(edit) = self.enter_in_comment(&selection, &own_indent, rest) {
+            return edit;
+        }
+        // The lines of a comment stay as they are, with the blanks before what goes to the next one.
+        if self.literal_around(caret).is_some_and(|(comment, kind)| *kind == Literal::Comment && !self.is_line_comment(comment)) {
+            let mut edit = plain(selection.clone(), &own_indent);
+            edit.caret += rest - selection.end;
             return edit;
         }
         if let Some((literal, _)) = self.literal_around(caret).filter(|(_, kind)| *kind == Literal::String) {
@@ -1195,6 +1220,42 @@ mod tests {
             enter("a.java", "class A {\n    int[] a =\n            {|};\n}"),
             "class A {\n    int[] a =\n            {\n                    |\n            };\n}"
         );
+    }
+
+    #[test]
+    fn tags_end_themselves() {
+        for name in ["a.html", "a.xml", "a.jsx"] {
+            let page = |text: &str| if name == "a.jsx" { format!("a = {text};\n") } else { format!("{text}\n") };
+            let check = |before: &str, character: char, after: &str| {
+                assert_eq!(typed(name, &page(before), character), page(after).replacen("a = -;", "-", 1).replacen("-\n", "-", 1), "{name}");
+            };
+            check("<b|", '>', "<b>|</b>");
+            check("<b c=\"d\"|", '>', "<b c=\"d\">|</b>");
+            check("<a><b|</a>", '>', "<a><b>|</b></a>");
+            check("<b><b|</b>", '>', "<b><b>|</b></b>");
+            check("<b|></b>", '>', "<b>|</b>");
+            check("<b|</b>", '>', "-");
+            check("<b|", '/', "<b/>|");
+            check("<b/|>", '>', "<b/>|");
+            check("<b|></b>", '/', "<b/|>");
+            check("<a><b>c<|</a>", '/', "<a><b>c</b>|</a>");
+            check("<b>\n        <|", '/', "<b>\n</b>|");
+        }
+        assert_eq!(typed("a.html", "<br|", '>'), "-");
+        assert_eq!(typed("a.xml", "<br|", '>'), "<br>|</br>");
+        assert_eq!(typed("a.html", "<script>if (a|</script>", '>'), "-");
+        assert_eq!(typed("a.html", "<!-- <b| -->", '>'), "-");
+        assert_eq!(typed("a.html", "<b>|</b>", '('), "-");
+        assert_eq!(typed("a.tsx", "const a = useState<string|", '>'), "-");
+        assert_eq!(typed("a.tsx", "const a = (b) =|", '>'), "-");
+        assert_eq!(typed("a.jsx", "const a = <b c={d =|}></b>", '>'), "-");
+        assert_eq!(typed("a.jsx", "const a = <b> </b>; const c = a |", '/'), "-");
+        assert_eq!(typed("a.jsx", "const a = <>b<|", '/'), "const a = <>b</>|");
+        assert_eq!(typed("a.jsx", "const a = <ul>{b.map(c => <li|)}</ul>;", '>'), "const a = <ul>{b.map(c => <li>|</li>)}</ul>;");
+        assert_eq!(typed("a.html", "<b c|>", '='), "<b c=\"|\">");
+        assert_eq!(typed("a.html", "<b c|=\"\">", '='), "-");
+        assert_eq!(typed("a.html", "<b|>", '='), "-");
+        assert_eq!(typed("a.xml", "<|", '?'), "<?| ?>");
     }
 
     #[test]

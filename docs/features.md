@@ -31,8 +31,8 @@ which a plugin in `plugins/` names.
 | Go | Yes | gopls | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports; reformatting a selection isn't offered | Parameter names, type arguments and values of constants | gopls's commands in `go.mod` | Yes |
 | Python | Yes | ty and Ruff | Yes, while typing | Yes | Yes | Yes | Yes, with organizing imports and reformatting a selection | Types and argument names | Its servers have none | Yes |
 | C, C++, C#, Java, JavaScript, TypeScript, TSX, Ruby, PHP, shell | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
-| HTML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
-| Kotlin, Swift, SQL, XML, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
+| HTML, XML, CSS, JSON, TOML, YAML, Markdown | Yes | None planned yet | No | No | No | No | No | No | No | Yes |
+| Kotlin, Swift, SQL, Dockerfile, SCSS and others | No | None planned yet | No | No | No | No | No | No | No | By hand |
 
 Live templates: IntelliJ's own in Java, Python, shell and HTML; Jolt's own in Rust, Go, JavaScript, TypeScript, C, C++ and C#;
 the other languages have none yet, but templates can be written for them ([Live templates](#live-templates)).
@@ -504,6 +504,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Text editing](#text-editing) | Typing, selection, undo, clipboard | Partial |
 | [Smart keys](#smart-keys) | Paired brackets and quotes, indenting on Enter, unindenting on Backspace | Partial |
 | [Usages at the caret](#usages-at-the-caret) | Highlighting where the thing at the caret, or the selected text, is used in the file | Partial |
+| [Tags](#tags) | Ending tags in HTML, XML and JSX, and editing both at once | Partial |
 | [Matching brackets](#matching-brackets) | Highlighting the pair at the caret and moving between brackets | Partial |
 | [Comments](#comments) | Comment with Line Comment and with Block Comment | Partial |
 | [Multiple carets and column selection](#multiple-carets-and-column-selection) | Editing several places at once | Partial |
@@ -711,7 +712,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The page: the image of the row that is dragged; Save as Live Template….
   - Emmet's abbreviations (`ul>li*3`); only its single elements expand.
   - Macros that ask the types of a project: `subtypes`, `expectedType` and others give nothing.
-  - Scripts inside HTML, JSX's own contexts.
+  - Scripts inside HTML, JSX's own contexts. XML has its contexts, but no templates of its own.
 - **Not checked:** the lists in dark, other than by eye; the page's window edges on screen; Windows' and Linux's keys.
 
 #### Postfix templates
@@ -826,7 +827,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - What isn't finished goes on further in: after `a =`, `a +`, `return`, a dot, `throws`, `extends`, an annotation's arguments.
     Parameters, `for (;;)` and `try (…)` line up below the first one, if IntelliJ's Java does so.
   - Enter in the middle of a line asks the syntax tree where the rest belongs.
-  - Enter in HTML and JSX goes by the tags: between `<a>` and `</a>` it opens a line, attributes line up in HTML.
+  - Enter in HTML, XML and JSX goes by the tags: between `<a>` and `</a>` it opens a line, attributes line up in HTML and XML.
+    More on tags [below](#tags).
   - Backspace goes to the line's proper indentation, then joins it to the line before.
   - `}` typed on its own line goes to its block's indentation; `{` and `(` to that of what they belong to.
   - In a Java method `{` stays open until Enter, as it may be for the statements below.
@@ -834,6 +836,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Word moves, deletions, Extend Selection and double clicks stop at "CamelHumps" if the option is on; the
     "in Different CamelHumps Mode" actions do the opposite.
   - Works at several carets; typing inside a new pair is one undo step.
+  - Deletions one after another are undone together, by characters or words. Deleting a line break is a step of its own.
   - The indentation's width, and tabs or spaces, come from the file.
   - All of it can be turned off on the Smart Keys settings page.
 - **Differs:**
@@ -848,7 +851,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Reformat block on `}`, the choices for reformatting on paste, documentation comment stubs, adding carets with a double Option
     (marked on the page).
   - A quote typed over a selected quote doesn't replace both.
-  - Closing tags aren't added for `>` or completed after `</`.
   - Blocks made of words (`do`, `then`, `end` in Ruby and shells) don't indent. Pasted text only knows the lexer rules.
   - Enter after `"""` doesn't make a text block.
   - End on a blank line at several carets.
@@ -860,6 +862,31 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   TypeScript 95.5 %, Java 94.4 %. The misses looked at were mostly a project's own style, or comments the test had joined.
 - **Checked:** the settings page, light: only text and check box edges differ. In Jolt with rust-analyzer: together with suggestions, snippets and parameter info,
   keys as the system sends them, three carets, undo.
+
+#### Tags
+
+- **Works:** in HTML, XML and JSX, also while the rest isn't finished yet:
+  - `>` adds the end tag, unless it is there or the element has none (`<br>`).
+  - `</` gets its name and the line the element's indentation; `/` in a tag ends it with `/>` and takes an empty element's end
+    tag away.
+  - Editing the name in one tag edits the other's, as one undo step.
+  - `=` adds quotes after an attribute's name in HTML and XML; a quote typed right after that doesn't add another. `<?` gets
+    its `?>` in XML.
+  - Brackets and quotes in a page's text stay alone.
+  - Double clicks take whole CSS names with their hyphens: in classes and in style sheets.
+  - Elements fold, also while a tag is unfinished. Comments and `CDATA` keep their lines on Enter.
+  - Settings | Editor | General | Smart Keys | HTML/CSS turns each off.
+- **Differs:**
+  - `</` also ends an element inside one that is already ended, and a script; IntelliJ leaves `</`. Right
+    before an end tag that fits it stays `</`, where IntelliJ adds a second one in XML.
+  - Text in `<pre>` and `CDATA` isn't indented.
+- **Missing:**
+  - Required attributes and elements when a tag is completed (marked on the page); completion has no tags yet.
+  - Entities by name other than the basic ones don't fold; XML's own from its `DOCTYPE` neither.
+- **Checked:** against the reference, in HTML and XML each: `>` in 50 places (all), `/` in 40 (36 and 35), `=` in 21 (21 and
+  20), quotes in 11, brackets and Backspace in text (all), editing names in 20 places with typing and deleting (all), and
+  undoing it (the same texts). Enter in 32 places in XML (30), Auto-Indent in 14 (all). Folding in 13 XML files, 4 of them broken (the same).
+  28 mixes of deletions and undo (all). The page, light: only the tree beside it differs. JSX by tests only, as the reference has none.
 
 #### Matching brackets
 
@@ -1009,7 +1036,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Works:**
   - What can be folded comes from the language servers (all of a file's), and is asked for again after edits. Until they
     answer, and in languages without one, it comes from the syntax tree (`jolt-syntax`), by the rules of IntelliJ's open
-    plugins: Java, JSON, YAML, TOML, shell, Markdown, HTML and Python. Others get Java's rules, Ruby its own.
+    plugins: Java, JSON, YAML, TOML, shell, Markdown, HTML, XML and Python. Others get Java's rules, Ruby its own.
   - The text in place of what is folded says what it is, such as `{ 3 keys }` or a documentation comment's first line.
   - Regions named by comments (`region`, `<editor-fold>`), also in files with a server.
   - Arrows in the gutter, fading in while the mouse is over it. A click folds or unfolds, with Option (Alt) also what is inside.
@@ -2174,8 +2201,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 #### Syntax highlighting
 
 - **Works:**
-  - Rust, C, C++, C#, Python, JavaScript, TypeScript, TSX, Go, Java, JSON, TOML, YAML, HTML, CSS,
-    shell, Ruby, PHP and Markdown, by file name or extension.
+  - Rust, C, C++, C#, Python, JavaScript, TypeScript, TSX, Go, Java, JSON, TOML, YAML, HTML, XML,
+    CSS, shell, Ruby, PHP and Markdown, by file name or extension.
   - Scripts and styles in HTML; inline text, HTML, front matter and code fences in Markdown.
   - In the editor, sticky lines, soft wrapped and folded text, Find in Files' preview, and both
     sides of a diff (a text without a path takes the other side's language).
@@ -2190,7 +2217,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   `docs/architecture.md`), and need not match IntelliJ's. For language servers, IntelliJ also colors calls
   as declarations, and leaves structures, type parameters, constants and changing variables plain.
 - **Missing:**
-  - Kotlin (its grammar crate has no rules), SQL, XML, Swift, Dockerfile, SCSS and others.
+  - Kotlin (its grammar crate has no rules), SQL, Swift, Dockerfile, SCSS and others.
+  - XML: problems with schemas and namespaces, which IntelliJ colors red. Typing `</` where nothing fits it takes the colors from
+    what follows until it is finished.
   - Backgrounds of attributes, such as Markdown's code spans and fences; effects other than
     underlines.
   - Names' colors from servers outside editors (previews, diffs' other side, Find in Files), and asking for
@@ -2311,8 +2340,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 17 of 63 pages (Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
-  Popup, Smart Keys, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git, Default Exclusions, Actions on
+- **Works:** 18 of 64 pages (Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code Completion and its
+  Popup, Smart Keys and its HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git, Default Exclusions, Actions on
   Save); the rest are empty.
 - **Missing:**
   - Search leaves out Keymap; the help button does nothing.
@@ -2743,7 +2772,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 | `json` | JSON Schema validation and completion, the SchemaStore catalog and schema mappings | Todo | JSON and YAML language servers support schemas; Jolt needs the mappings settings page |
 | `yaml` | YAML editing, key paths and schema validation | Replaced | A YAML language server (such as yaml-language-server) |
 | `toml` | TOML editing | Replaced | A TOML language server (such as Taplo) |
-| XML (top-level `xml/`) | XML and DTD editing | Replaced | An XML language server |
+| XML (top-level `xml/`) | XML and DTD editing | Partial | Colors, folding, Enter and [tags](#tags) by tree-sitter; the rest from an XML language server |
 
 ### Version control
 

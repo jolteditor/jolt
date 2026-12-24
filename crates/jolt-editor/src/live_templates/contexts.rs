@@ -55,7 +55,7 @@ const OTHERS: [[ContextType; 6]; 7] = [
     language!("RUST", "Rust"),
 ];
 
-const OWN: [ContextType; 21] = [
+const OWN: [ContextType; 25] = [
     context("JAVA_CODE", "Java"),
     part("JAVA_STATEMENT", "Statement", "JAVA_CODE"),
     // It should be there only from Java 25 on, but what a project is for isn't known.
@@ -71,6 +71,10 @@ const OWN: [ContextType; 21] = [
     part("Python_Top_Level", "Top-level", "Python"),
     context("HTML", "HTML"),
     part("HTML_TEXT", "HTML Text", "HTML"),
+    context("XML", "XML"),
+    part("XML_TEXT", "XML text", "XML"),
+    part("XML_TAG", "XML tag", "XML"),
+    part("XSL_TEXT", "XSL Text", "XML"),
     context("SHELL_SCRIPT", "Shell script"),
     context("JSON", "JSON"),
     context("MARKDOWN", "Markdown"),
@@ -100,6 +104,8 @@ pub fn language_of(id: &str) -> Option<&'static str> {
         ("JAVA_", "java"),
         ("Python", "python"),
         ("HTML", "html"),
+        ("XML", "xml"),
+        ("XSL", "xml"),
         ("SHELL_SCRIPT", "bash"),
         ("JSON", "json"),
         ("MARKDOWN", "markdown"),
@@ -147,6 +153,10 @@ fn with_everywhere(language: &str, place: &CodePlace, surrounds: bool) -> Vec<&'
         }
         "html" => {
             found.push(if place.kind == Text { "HTML_TEXT" } else { "HTML" });
+            return found;
+        }
+        "xml" => {
+            found.push(if place.kind == Text { "XML_TEXT" } else { "XML" });
             return found;
         }
         "bash" => {
@@ -207,7 +217,12 @@ pub(crate) fn applicable(doc: &Document, range: Range<usize>) -> Vec<&'static st
 /// The contexts of a template around text that starts at a place.
 pub(crate) fn applicable_around(doc: &Document, start: usize) -> Vec<&'static str> {
     let Some(syntax) = doc.syntax() else { return vec![EVERYWHERE] };
-    let place = syntax.place(doc.rope(), doc.rope().char_to_byte(start));
+    let byte = doc.rope().char_to_byte(start);
+    // `XmlElementContextType`.
+    if syntax.language().name == "xml" && syntax.starts_element(byte) {
+        return vec!["XML_TAG"];
+    }
+    let place = syntax.place(doc.rope(), byte);
     place.map_or(vec![EVERYWHERE], |place| contexts(syntax.language().name, &place, true))
 }
 
@@ -236,6 +251,8 @@ mod tests {
         assert_eq!(at("a.rs", "fn f() {\n    |\n}\n"), ["RUST_STATEMENT", "RUST_EXPRESSION"]);
         assert_eq!(at("a.rs", "|\n"), ["RUST_DECLARATION"]);
         assert_eq!(at("a.html", "<body>\n|\n</body>"), ["HTML_TEXT"]);
+        assert_eq!(at("a.xml", "<a>\n|\n</a>"), ["XML_TEXT"]);
+        assert_eq!(at("a.xml", "<a |></a>"), ["XML"]);
         assert_eq!(at("a.sh", "|\n"), ["SHELL_SCRIPT"]);
         assert_eq!(at("a.txt", "|\n"), ["OTHER"]);
     }

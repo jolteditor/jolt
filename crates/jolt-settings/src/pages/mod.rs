@@ -19,6 +19,7 @@ mod live_templates;
 mod postfix_templates;
 mod smart_keys;
 mod tool_window_preview;
+mod web_smart_keys;
 
 use gpui::{AnyView, App, AppContext as _, Context, Entity};
 
@@ -39,6 +40,7 @@ pub use inlay_hints::InlayHintsPage;
 pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template};
 pub use postfix_templates::{PostfixTemplatesPage, edit_postfix_template};
 pub use smart_keys::SmartKeysPage;
+pub use web_smart_keys::WebSmartKeysPage;
 
 /// A page of the dialog (`Configurable`): created when first shown and kept until the dialog
 /// closes, so its edits survive switching pages.
@@ -52,6 +54,7 @@ pub enum Page {
     Completion(Entity<CompletionPage>),
     CompletionPopup(Entity<CompletionPopupPage>),
     SmartKeys(Entity<SmartKeysPage>),
+    WebSmartKeys(Entity<WebSmartKeysPage>),
     CodeFolding(Entity<CodeFoldingPage>),
     EditorGeneral(Entity<EditorGeneralPage>),
     CodeEditing(Entity<CodeEditingPage>),
@@ -77,7 +80,7 @@ type SearchHits = fn(&mut App) -> Vec<gpui::SharedString>;
 /// The settings search's index of the pages Jolt has ported (`SearchableOptionsRegistrarImpl`).
 pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
     let mut index = crate::search::SearchIndex::default();
-    let pages: [(&'static str, SearchHits); 17] = [
+    let pages: [(&'static str, SearchHits); 18] = [
         ("preferences.lookFeel", appearance::search_hits),
         ("editor.preferences.tabs", tabs::search_hits),
         ("editor.preferences.appearance", editor_appearance::search_hits),
@@ -87,6 +90,7 @@ pub fn search_index(cx: &mut App) -> crate::search::SearchIndex {
         (completion::POPUP_ID, completion::popup_search_hits),
         (general::ID, general::search_hits),
         (smart_keys::ID, smart_keys::search_hits),
+        (web_smart_keys::ID, web_smart_keys::search_hits),
         (folding::ID, folding::search_hits),
         (editor_general::ID, editor_general::search_hits),
         (code_editing::ID, code_editing::search_hits),
@@ -117,6 +121,7 @@ pub fn is_ported(id: &str) -> bool {
             | completion::ID
             | completion::POPUP_ID
             | smart_keys::ID
+            | web_smart_keys::ID
             | folding::ID
             | editor_general::ID
             | code_editing::ID
@@ -142,6 +147,7 @@ impl Page {
             completion::ID => Some(Self::Completion(cx.new(|_| CompletionPage))),
             completion::POPUP_ID => Some(Self::CompletionPopup(cx.new(CompletionPopupPage::new))),
             smart_keys::ID => Some(Self::SmartKeys(cx.new(SmartKeysPage::new))),
+            web_smart_keys::ID => Some(Self::WebSmartKeys(cx.new(WebSmartKeysPage::new))),
             folding::ID => Some(Self::CodeFolding(cx.new(CodeFoldingPage::new))),
             editor_general::ID => Some(Self::EditorGeneral(cx.new(EditorGeneralPage::new))),
             code_editing::ID => Some(Self::CodeEditing(cx.new(CodeEditingPage::new))),
@@ -176,6 +182,7 @@ impl Page {
             Self::EditorAppearance(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::CompletionPopup(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::SmartKeys(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
+            Self::WebSmartKeys(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::CodeFolding(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::EditorGeneral(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
             Self::CodeEditing(page) => cx.observe(page, |_, _, cx| cx.notify()).detach(),
@@ -208,6 +215,7 @@ impl Page {
             Self::EditorAppearance(page) => page.clone().into(),
             Self::CompletionPopup(page) => page.clone().into(),
             Self::SmartKeys(page) => page.clone().into(),
+            Self::WebSmartKeys(page) => page.clone().into(),
             Self::CodeFolding(page) => page.clone().into(),
             Self::EditorGeneral(page) => page.clone().into(),
             Self::CodeEditing(page) => page.clone().into(),
@@ -232,6 +240,7 @@ impl Page {
             Self::EditorAppearance(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::CompletionPopup(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::SmartKeys(page) => page.update(cx, |page, _| page.set_width(width)),
+            Self::WebSmartKeys(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::CodeFolding(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::EditorGeneral(page) => page.update(cx, |page, _| page.set_width(width)),
             Self::CodeEditing(page) => page.update(cx, |page, _| page.set_width(width)),
@@ -256,6 +265,7 @@ impl Page {
             Self::EditorAppearance(page) => page.read(cx).preferred_width(),
             Self::CompletionPopup(page) => page.read(cx).preferred_width(),
             Self::SmartKeys(page) => page.read(cx).preferred_width(),
+            Self::WebSmartKeys(page) => page.read(cx).preferred_width(),
             Self::CodeFolding(page) => page.read(cx).preferred_width(),
             Self::EditorGeneral(page) => page.read(cx).preferred_width(),
             Self::CodeEditing(page) => page.read(cx).preferred_width(),
@@ -278,6 +288,7 @@ impl Page {
             Self::Completion(_)
             | Self::CompletionPopup(_)
             | Self::SmartKeys(_)
+            | Self::WebSmartKeys(_)
             | Self::CodeFolding(_)
             | Self::EditorGeneral(_)
             | Self::CodeEditing(_)
@@ -299,6 +310,7 @@ impl Page {
             Self::EditorAppearance(page) => page.read(cx).is_modified(cx),
             Self::CompletionPopup(page) => page.read(cx).is_modified(cx),
             Self::SmartKeys(page) => page.read(cx).is_modified(cx),
+            Self::WebSmartKeys(page) => page.read(cx).is_modified(cx),
             Self::CodeFolding(page) => page.read(cx).is_modified(cx),
             Self::EditorGeneral(page) => page.read(cx).is_modified(cx),
             Self::CodeEditing(page) => page.read(cx).is_modified(cx),
@@ -323,6 +335,7 @@ impl Page {
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::CompletionPopup(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::SmartKeys(page) => page.update(cx, |page, cx| page.apply(cx)),
+            Self::WebSmartKeys(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::CodeFolding(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::EditorGeneral(page) => page.update(cx, |page, cx| page.apply(cx)),
             Self::CodeEditing(page) => page.update(cx, |page, cx| page.apply(cx)),
@@ -347,6 +360,7 @@ impl Page {
             Self::EditorAppearance(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::CompletionPopup(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::SmartKeys(page) => page.update(cx, |page, cx| page.reset(cx)),
+            Self::WebSmartKeys(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::CodeFolding(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::EditorGeneral(page) => page.update(cx, |page, cx| page.reset(cx)),
             Self::CodeEditing(page) => page.update(cx, |page, cx| page.reset(cx)),
